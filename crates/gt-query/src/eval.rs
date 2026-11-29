@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use gt_types::{TrackRef, channel};
+use gt_types::{TrackRef, VelocitySample, channel};
 
 use crate::ast::{Func, ParamName};
 use crate::check::{
@@ -883,18 +883,18 @@ fn raw_value(provider: &impl MetricProvider, metric: QueryMetric, index: usize) 
 /// meaningful accel).
 ///
 /// Public so the UI can show the same value in match tables that the
-/// evaluator used in predicates - this is the single definition of `accel`.
+/// evaluator used in predicates. The plot draws its acceleration series from
+/// the same `gt_types::acceleration_at` derivation.
 pub fn derived_accel(provider: &impl MetricProvider, index: usize) -> Option<f64> {
-    let prev = index.checked_sub(1)?;
-    let v1 = raw_value(provider, QueryMetric::Velocity, index)?;
-    let v0 = raw_value(provider, QueryMetric::Velocity, prev)?;
-    let t1 = raw_value(provider, QueryMetric::Time, index)?;
-    let t0 = raw_value(provider, QueryMetric::Time, prev)?;
-    let dt = t1 - t0;
-    if dt <= 0.0 {
-        return None;
-    }
-    Some((v1 - v0) / dt)
+    gt_types::acceleration_at(
+        |at| {
+            Some(VelocitySample {
+                time_secs: raw_value(provider, QueryMetric::Time, at)?,
+                velocity_mps: raw_value(provider, QueryMetric::Velocity, at)?,
+            })
+        },
+        index,
+    )
 }
 
 /// Condition nodes. The checker guarantees which nodes are conditions: a value

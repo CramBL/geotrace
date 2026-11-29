@@ -1,8 +1,9 @@
 use chrono::Duration;
 use geo_types::{Coord, Point};
 use uom::si::f64::{Angle, Velocity};
-use uom::si::velocity::kilometer_per_hour;
+use uom::si::velocity::{kilometer_per_hour, meter_per_second};
 
+use crate::acceleration::VelocitySample;
 use crate::coordinates::{Latitude, Longitude, RecordedLatitude, RecordedLongitude};
 use crate::time_types::{FixTimestamp, GpsTime, SysTime};
 use crate::{
@@ -97,6 +98,16 @@ impl TimePositionVelocity {
     pub fn velocity_kmh(&self) -> Option<f64> {
         self.velocity.map(|v| v.get::<kilometer_per_hour>())
     }
+
+    /// The velocity of this fix with the time it was recorded at, `None` when
+    /// the receiver reported no velocity.
+    pub fn velocity_sample(&self) -> Option<VelocitySample> {
+        Some(VelocitySample {
+            time_secs: self.time().as_secs_f64_with_subseconds(),
+            velocity_mps: self.velocity?.get::<meter_per_second>(),
+        })
+    }
+
     pub fn heading(&self) -> Option<Angle> {
         self.heading
     }
