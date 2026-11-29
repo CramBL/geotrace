@@ -27,6 +27,7 @@ use rstar::PointDistance as _;
 use walkers::sources::OpenStreetMap;
 use walkers::{HttpTiles, Map, MapMemory, MercatorProjection, Projector, Tiles};
 
+use crate::camera_transition::{CameraPose, CameraTransitionState, TickOutcome, TransitionRequest};
 use crate::click_gesture::{
     ClickSelection, DISAMBIGUATION_POPUP_ID, MapCameraSnapshot, MapClickContext, MapClickGesture,
     PINNED_POPUP_ID, PrimaryClickState, PrimaryMapClick,
@@ -56,6 +57,7 @@ pub use viewport::{ViewportBounds, query_match_bounds, query_match_has_geometry}
 #[doc(hidden)]
 pub mod benchmark_support;
 
+mod camera_transition;
 mod click_gesture;
 mod collision_grid;
 mod controls;
@@ -470,6 +472,7 @@ pub struct NavMap {
     hover_fade: HoverFadeState,
     /// Reveal animation for the match halos of a newly completed query run.
     match_reveal: MatchRevealState,
+    camera_transition: CameraTransitionState,
     /// Geographic bounds of the last rendered viewport.
     /// `None` before the first draw call.
     last_viewport_bounds: Option<ViewportBounds>,
@@ -558,6 +561,7 @@ impl NavMap {
             new_file_boundary: 0,
             hover_fade: HoverFadeState::default(),
             match_reveal: MatchRevealState::default(),
+            camera_transition: CameraTransitionState::default(),
             last_viewport_bounds: None,
             fit_notice: None,
             right_click_ref: None,
@@ -632,6 +636,14 @@ impl NavMap {
     /// Returns `None` when no usable viewport has been drawn.
     pub fn viewport_geo_bounds(&self) -> Option<ViewportBounds> {
         self.last_viewport_bounds
+    }
+
+    pub fn is_camera_transitioning(&self) -> bool {
+        self.camera_transition.is_active()
+    }
+
+    pub fn take_camera_settled(&mut self) -> bool {
+        self.camera_transition.take_settled()
     }
 
     /// Set (or clear) the Mapbox API token. Passing an empty string clears the token
@@ -809,9 +821,8 @@ impl NavMap {
 
     pub fn draw(&mut self, ui: &mut egui::Ui, mut ctx: MapDrawContext<'_>) -> MapFrameOutcome {
         let now = ui.ctx().input(|i| i.time);
-        self.apply_camera_requests(ui, &ctx);
-        self.adopt_new_files(ui, &ctx, now);
-        self.apply_presentation_camera(ui, &ctx);
+        let reduce_motion = ui.style().animation_time <= 0.0;
+        self.advance_camera_before_input(ui, &ctx, now, reduce_motion);
         let camera_before_input = MapCameraSnapshot::of(&self.map_memory);
 
         // Read before the click below can open or close either of them: the
@@ -830,6 +841,11 @@ impl NavMap {
         let highlight = ctx.highlight.resolve(plan.presence());
         let animation = self.tick_animations(ui, &ctx, &highlight, now);
         let map_response = self.show_map(ui, &ctx, &plan, &highlight, animation, popups);
+        if self.camera_transition.is_active()
+            && MapCameraSnapshot::of(&self.map_memory) != camera_before_input
+        {
+            self.camera_transition.abort();
+        }
         let response_camera = self.map_memory.clone();
         ctx.log_hover.glyph = self.hovered_log_glyph.take();
         *ctx.clicked_log_glyph = None;
@@ -847,7 +863,7 @@ impl NavMap {
             && ui.input(|input| input.modifiers.is_none())
             && let Some(bbox) = ctx.visible_bounding_box()
         {
-            self.fit_to_bounds(map_rect, bbox);
+            self.fit_to_bounds(map_rect, bbox, now, reduce_motion);
             true
         } else {
             false
@@ -874,16 +890,33 @@ impl NavMap {
         let just_opened_disambig = match classified.gesture {
             MapClickGesture::Double { position, restore } => {
                 self.restore_click_selection(restore, ctx.highlight, scope);
-                camera_request_applied |=
-                    self.apply_double_click_navigation(map_rect, position, &response_camera, &ctx);
+                camera_request_applied |= self.apply_double_click_navigation(
+                    map_rect,
+                    position,
+                    &response_camera,
+                    &ctx,
+                    now,
+                    reduce_motion,
+                );
                 self.disambiguation_is_open()
             }
             MapClickGesture::Single(click) => self.apply_click(click, &mut ctx, &plan),
             MapClickGesture::None => false,
         };
-        self.last_viewport_bounds = (map_rect.is_finite()
-            && map_rect.intersect(ui.clip_rect()).is_positive())
-        .then(|| viewport::compute_viewport_bounds(&response_camera, map_rect));
+        if camera_request_applied && self.camera_transition.is_active() {
+            request_animation_frame(ui);
+        }
+        let bounds_camera = self
+            .camera_transition
+            .target_pose()
+            .map(CameraPose::to_map_memory);
+        self.last_viewport_bounds =
+            (map_rect.is_finite() && map_rect.intersect(ui.clip_rect()).is_positive()).then(|| {
+                viewport::compute_viewport_bounds(
+                    bounds_camera.as_ref().unwrap_or(&response_camera),
+                    map_rect,
+                )
+            });
         self.show_disambiguation_popup(ui, &mut ctx, scope, just_opened_disambig, &map_response);
 
         let mut action = self.show_context_menu(&map_response, &ctx, hover.primary());
@@ -921,19 +954,49 @@ impl NavMap {
         }
     }
 
+    fn advance_camera_before_input(
+        &mut self,
+        ui: &egui::Ui,
+        ctx: &MapDrawContext<'_>,
+        now: f64,
+        reduce_motion: bool,
+    ) {
+        if self.camera_transition.is_active()
+            && !matches!(
+                self.presentation_input(ui, ctx.highlight.sticky()),
+                MapPresentationInput::Ready
+            )
+        {
+            self.camera_transition.abort();
+        }
+        self.apply_camera_requests(ui, ctx, now, reduce_motion);
+        self.adopt_new_files(ui, ctx, now, reduce_motion);
+        self.apply_presentation_camera(ui, ctx, now, reduce_motion);
+        match self
+            .camera_transition
+            .tick(now, reduce_motion, &mut self.map_memory)
+        {
+            TickOutcome::Running => request_animation_frame(ui),
+            TickOutcome::Settled => ui.ctx().request_repaint(),
+            TickOutcome::Idle => {}
+        }
+    }
+
     fn apply_double_click_navigation(
         &mut self,
         map_rect: egui::Rect,
         pointer: egui::Pos2,
         response_camera: &MapMemory,
         ctx: &MapDrawContext<'_>,
+        now: f64,
+        reduce_motion: bool,
     ) -> bool {
         match self.controls.double_click {
             DoubleClickBehavior::FitVisible => {
                 let Some(bbox) = ctx.visible_bounding_box() else {
                     return false;
                 };
-                self.fit_to_bounds(map_rect, bbox);
+                self.fit_to_bounds(map_rect, bbox, now, reduce_motion);
                 true
             }
             DoubleClickBehavior::None => false,
@@ -946,10 +1009,12 @@ impl NavMap {
                 );
                 let center = projector.unproject(pointer.to_vec2());
                 let zoom = (response_camera.zoom() + DOUBLE_CLICK_ZOOM_INCREMENT).min(MAX_MAP_ZOOM);
-                self.map_memory.center_at(center);
-                if let Err(error) = self.map_memory.set_zoom(zoom) {
-                    log::error!("Could not zoom map: {error}");
-                }
+                self.transition_camera_to(
+                    CameraPose { center, zoom },
+                    map_rect,
+                    now,
+                    reduce_motion,
+                );
                 true
             }
         }
@@ -957,9 +1022,19 @@ impl NavMap {
 
     /// Apply the caller's camera requests: an explicit center, a position for
     /// the sticky window, and a fit around everything visible.
-    fn apply_camera_requests(&mut self, ui: &egui::Ui, ctx: &MapDrawContext<'_>) {
+    fn apply_camera_requests(
+        &mut self,
+        ui: &egui::Ui,
+        ctx: &MapDrawContext<'_>,
+        now: f64,
+        reduce_motion: bool,
+    ) {
         if let Some((lat, lon)) = ctx.center_request {
-            self.map_memory.center_at(walkers::lat_lon(lat, lon));
+            let target = CameraPose {
+                center: walkers::lat_lon(lat, lon),
+                zoom: self.target_or_current_zoom(),
+            };
+            self.transition_camera_to(target, ui.max_rect(), now, reduce_motion);
         }
         if let Some(pos) = ctx.sticky_pos_override {
             self.sticky_pos = pos;
@@ -967,37 +1042,102 @@ impl NavMap {
         if ctx.zoom_to_visible
             && let Some(bbox) = ctx.visible_bounding_box()
         {
-            self.fit_to_bounds(ui.max_rect(), bbox);
+            self.fit_to_bounds(ui.max_rect(), bbox, now, reduce_motion);
         }
         if let Some(target) = &ctx.reveal_query_matches
             && let Some(bbox) = ctx.reveal_bounding_box(target)
         {
-            self.fit_to_bounds(ui.max_rect(), bbox);
+            self.fit_to_bounds(ui.max_rect(), bbox, now, reduce_motion);
         }
     }
 
-    fn apply_presentation_camera(&mut self, ui: &egui::Ui, ctx: &MapDrawContext<'_>) {
+    fn apply_presentation_camera(
+        &mut self,
+        ui: &egui::Ui,
+        ctx: &MapDrawContext<'_>,
+        now: f64,
+        reduce_motion: bool,
+    ) {
         match ctx.presentation_camera {
             Some(PresentationCamera::Center {
                 latitude,
                 longitude,
             }) => {
-                self.map_memory.center_at(walkers::lat_lon(
-                    latitude.clamped_to_the_mercator_limit().as_degrees(),
-                    longitude.as_degrees(),
-                ));
+                let target = CameraPose {
+                    center: walkers::lat_lon(
+                        latitude.clamped_to_the_mercator_limit().as_degrees(),
+                        longitude.as_degrees(),
+                    ),
+                    zoom: self.target_or_current_zoom(),
+                };
+                self.transition_camera_to(target, ui.max_rect(), now, reduce_motion);
             }
             Some(PresentationCamera::TrackRange(bounds)) => {
-                self.fit_to_bounds(ui.max_rect(), bounds);
+                self.fit_to_bounds(ui.max_rect(), bounds, now, reduce_motion);
             }
             None => {}
         }
     }
 
+    fn transition_camera_to(
+        &mut self,
+        target: CameraPose,
+        viewport: egui::Rect,
+        now: f64,
+        reduce_motion: bool,
+    ) {
+        let start = CameraPose::from_memory(&self.map_memory, default_map_center());
+        self.camera_transition.start_or_snap(
+            &mut self.map_memory,
+            TransitionRequest {
+                start,
+                target,
+                viewport,
+                now,
+                reduce_motion,
+            },
+        );
+    }
+
     /// Frame `bounds`, keeping what the projection could not show for
     /// [`NavMap::take_fit_notice`].
-    fn fit_to_bounds(&mut self, viewport: egui::Rect, bounds: GeoBounds) {
-        self.fit_notice = viewport::zoom_to_fit(&mut self.map_memory, viewport, bounds).notice();
+    fn fit_to_bounds(
+        &mut self,
+        viewport: egui::Rect,
+        bounds: GeoBounds,
+        now: f64,
+        reduce_motion: bool,
+    ) {
+        let fit = viewport::compute_fit_target(viewport, bounds);
+        self.fit_notice = fit.outcome.notice();
+        self.transition_camera_to(
+            CameraPose {
+                center: fit.center,
+                zoom: fit.zoom,
+            },
+            viewport,
+            now,
+            reduce_motion,
+        );
+    }
+
+    fn snap_fit_to_bounds(&mut self, viewport: egui::Rect, bounds: GeoBounds) {
+        let fit = viewport::compute_fit_target(viewport, bounds);
+        self.fit_notice = fit.outcome.notice();
+        self.camera_transition.snap(
+            &mut self.map_memory,
+            CameraPose {
+                center: fit.center,
+                zoom: fit.zoom,
+            },
+            false,
+        );
+    }
+
+    fn target_or_current_zoom(&self) -> f64 {
+        self.camera_transition
+            .target_pose()
+            .map_or_else(|| self.map_memory.zoom(), |pose| pose.zoom)
     }
 
     /// What the last fit could not put on the map, cleared as it is taken.
@@ -1010,7 +1150,13 @@ impl NavMap {
     /// the spatial index around them.
     ///
     /// The automatic fit uses each file's current visibility.
-    fn adopt_new_files(&mut self, ui: &egui::Ui, ctx: &MapDrawContext<'_>, now: f64) {
+    fn adopt_new_files(
+        &mut self,
+        ui: &egui::Ui,
+        ctx: &MapDrawContext<'_>,
+        now: f64,
+        reduce_motion: bool,
+    ) {
         if ctx.files.files().len() <= self.last_file_count {
             return;
         }
@@ -1027,7 +1173,11 @@ impl NavMap {
             Some(PresentationCamera::TrackRange(_))
         ) && let Some(bbox) = ctx.visible_bounding_box()
         {
-            self.fit_to_bounds(ui.max_rect(), bbox);
+            if had_tracks {
+                self.fit_to_bounds(ui.max_rect(), bbox, now, reduce_motion);
+            } else {
+                self.snap_fit_to_bounds(ui.max_rect(), bbox);
+            }
         }
         self.spatial_index = SpatialIndex::build(ctx.files.files());
     }
@@ -1852,7 +2002,7 @@ pub const SATELLITE_LAYER_NEEDS_TOKEN: &str = "Enter a Mapbox token to use the s
 
 const DOUBLE_CLICK_ZOOM_INCREMENT: f64 = 1.0;
 const MAP_ZOOM_SPEED: f64 = 2.0;
-const MAX_MAP_ZOOM: f64 = 26.0;
+pub(crate) const MAX_MAP_ZOOM: f64 = 26.0;
 
 const BLINK_DURATION_SEC: f32 = 3.0;
 const BLINK_PULSE_HZ: f32 = 2.0;

@@ -19,7 +19,7 @@ use gt_ui_types::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use walkers::{MapMemory, MercatorProjection};
+use walkers::{MapMemory, MercatorProjection, Position};
 
 use crate::sat_labels::SatelliteLabelDisplay;
 use crate::tpv_renderer::{self, TrackIconFade};
@@ -907,19 +907,19 @@ impl FitOutcome {
     }
 }
 
-/// Center the map and set the zoom so `bounds` fills ~80 % of the viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FitTarget {
+    pub(crate) center: Position,
+    pub(crate) zoom: f64,
+    pub(crate) outcome: FitOutcome,
+}
+
+/// Compute the target center and zoom so `bounds` fills ~80 % of `viewport`.
 /// Respects walkers' valid zoom range [1, 18].
-pub(crate) fn zoom_to_fit(
-    map_memory: &mut MapMemory,
-    viewport: egui::Rect,
-    bounds: GeoBounds,
-) -> FitOutcome {
+pub(crate) fn compute_fit_target(viewport: egui::Rect, bounds: GeoBounds) -> FitTarget {
     let (center_lat, center_lon) = bounds.center();
     let center_lat = center_lat.clamped_to_the_mercator_limit();
-    map_memory.center_at(walkers::lat_lon(
-        center_lat.as_degrees(),
-        center_lon.as_degrees(),
-    ));
+    let center = walkers::lat_lon(center_lat.as_degrees(), center_lon.as_degrees());
 
     // A box over every meridian holds a polar cap, and what the fit has to
     // show of it is its diameter across the pole. Mercator draws that arc as
@@ -943,11 +943,8 @@ pub(crate) fn zoom_to_fit(
     let z_lon = MapScale::zoom_for_world_px(viewport.width() as f64 * FIT_FILL / x_extent);
     let z_lat = MapScale::zoom_for_world_px(viewport.height() as f64 * FIT_FILL / y_extent);
     let zoom = z_lon.min(z_lat).clamp(1.0, 18.0);
-    // zoom is already clamped to [1, 18], so `set_zoom` can only fail if the
-    // walkers library's valid range narrows further - ignore silently.
-    let _ignored = map_memory.set_zoom(zoom);
 
-    match (
+    let outcome = match (
         bounds.lat.north().as_degrees() > mercator::MAX_LATITUDE_DEGREES,
         bounds.lat.south().as_degrees() < -mercator::MAX_LATITUDE_DEGREES,
     ) {
@@ -955,7 +952,25 @@ pub(crate) fn zoom_to_fit(
         (true, false) => FitOutcome::FixesPastTheNorthernLimit,
         (false, true) => FitOutcome::FixesPastTheSouthernLimit,
         (true, true) => FitOutcome::FixesPastBothLimits,
+    };
+
+    FitTarget {
+        center,
+        zoom,
+        outcome,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn zoom_to_fit(
+    map_memory: &mut MapMemory,
+    viewport: egui::Rect,
+    bounds: GeoBounds,
+) -> FitOutcome {
+    let target = compute_fit_target(viewport, bounds);
+    map_memory.center_at(target.center);
+    map_memory.set_zoom(target.zoom).ok();
+    target.outcome
 }
 
 /// Longitude the normalized Mercator world spans: dividing a longitude span
