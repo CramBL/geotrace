@@ -1,6 +1,7 @@
 pub use load_warning::{AlterationWording, LoadWarning};
 pub use satellites::{Prn, SignalQuality, Snr};
 
+pub use acceleration::{VelocitySample, acceleration_at};
 pub use association_window::{AssociationConfig, AssociationWindow, InvalidAssociationWindow};
 pub use channel::{BackwardTimeStep, Channel};
 pub use coordinates::{
@@ -55,6 +56,7 @@ pub use track::{
 };
 pub use versioned::{Generation, Versionable, Versioned};
 
+mod acceleration;
 mod association_window;
 mod bitset;
 pub mod channel;
