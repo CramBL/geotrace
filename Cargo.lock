@@ -3013,6 +3013,8 @@ dependencies = [
  "gt-loaded-files",
  "gt-loader",
  "gt-plot",
+ "gt-query",
+ "gt-query-run",
  "gt-solar",
  "gt-test-utils",
  "gt-types",

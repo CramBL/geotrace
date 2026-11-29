@@ -33,6 +33,8 @@ pub enum MetricKind {
     QzssSeen,
     QzssFix,
     Velocity,
+    /// Acceleration derived from the velocity of consecutive fixes, in m/s².
+    Accel,
     Eph,
     Hdop,
     Vdop,
@@ -96,11 +98,12 @@ impl MetricKind {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde::Deserialize;
     use serde::de::IntoDeserializer;
     use serde::de::value::{Error as DeError, StrDeserializer};
     use strum::{EnumCount, IntoEnumIterator};
+
+    use super::*;
 
     /// Locks the on-disk spelling of every variant. `Settings` files persist
     /// these strings under `[plot.metric]`. A silent rename here would orphan
@@ -126,6 +129,7 @@ mod tests {
             (MetricKind::QzssSeen, "qzss_seen"),
             (MetricKind::QzssFix, "qzss_fix"),
             (MetricKind::Velocity, "velocity"),
+            (MetricKind::Accel, "accel"),
             (MetricKind::Eph, "eph"),
             (MetricKind::Hdop, "hdop"),
             (MetricKind::Vdop, "vdop"),

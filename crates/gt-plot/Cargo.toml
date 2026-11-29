@@ -47,6 +47,8 @@ gt-loader = { path = "../gt-loader" }
 # The crate's own recordings and harness, which the integration test binaries
 # draw the plot with.
 gt-plot = { path = ".", features = ["test-util"] }
+gt-query = { path = "../gt-query" }
+gt-query-run = { path = "../gt-query-run" }
 gt-test-utils = { path = "../gt-test-utils", features = ["snapshot"] }
 rstest.workspace = true
 vec1.workspace = true

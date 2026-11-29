@@ -56,6 +56,7 @@ pub(crate) struct TrackSeries {
     /// data never clutters the UI.
     pub present: ConstellationSet,
     pub velocity_kmh: Vec<FixMetricRun>,
+    pub accel_mps2: Vec<FixMetricRun>,
     pub eph_m: Vec<FixMetricRun>,
     pub heading_deg: Vec<FixMetricRun>,
     /// GPS-clock lead over the host system clock, in milliseconds.
@@ -398,6 +399,17 @@ fn build_track_series(
                     time.as_secs_f64_with_subseconds(),
                     point.tpv.velocity_kmh()?,
                 ],
+                time.utc(),
+            ))
+        }),
+        accel_mps2: build_fix_mipmaps(&track.points, &fix_ranges, None, |fix_index, point| {
+            let accel = gt_types::acceleration_at(
+                |at| track.points.get(at)?.tpv.velocity_sample(),
+                fix_index,
+            )?;
+            let time = point.tpv.time();
+            Some(KeyedSample::new(
+                [time.as_secs_f64_with_subseconds(), accel],
                 time.utc(),
             ))
         }),
@@ -827,12 +839,14 @@ const MICROS_PER_SEC: f64 = 1_000_000.0;
 mod tests {
     use geotrace_sdk_units::Unit;
     use gt_egui_mipmap::KeyBounds;
+    use gt_query_run::TrackProvider;
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::nav_point::NavPoint;
     use gt_types::time_types::GpsTime;
     use gt_types::tpv::TimePositionVelocity;
     use rstest::rstest;
-    use uom::si::f64::Angle;
+    use uom::si::f64::{Angle, Velocity};
+    use uom::si::velocity::meter_per_second;
 
     use super::*;
 
@@ -1355,6 +1369,54 @@ mod tests {
                 .utilization_evidence(SatelliteQueryScope::Global, 10.0)
                 .is_none()
         }));
+    }
+
+    #[test]
+    fn accel_series_matches_query_derived_accel_across_missing_velocities_and_run_boundaries() {
+        // An acceleration needs a speed at the fix and at the fix before it,
+        // and a time step that advances.
+        let specs = [
+            (0, Some(4.0)),
+            (2, Some(10.0)),
+            (4, Some(6.0)),
+            (6, None),
+            (8, Some(12.0)),
+            (8, Some(16.0)),
+            (7, Some(10.0)),
+            (9, Some(14.0)),
+        ];
+        let points: Vec<NavPoint> = specs
+            .into_iter()
+            .map(|(secs, velocity_mps)| {
+                let tpv = TimePositionVelocity::builder()
+                    .time(GpsTime::from_utc(at_second(secs)))
+                    .lat(Latitude::new(55.0))
+                    .lon(Longitude::new(12.0))
+                    .maybe_velocity(velocity_mps.map(Velocity::new::<meter_per_second>))
+                    .build();
+                NavPoint::new(tpv, None)
+            })
+            .collect();
+        let track = gt_test_utils::loaded_track_with_points(points);
+        let series = build_track_series(0, &track, AnalysisConfig::default());
+        let provider = TrackProvider::new(&track.points, &[], None);
+        let expected: Vec<(f64, f64)> = track
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(index, point)| {
+                let accel = gt_query::derived_accel(&provider, index)?;
+                Some((point.tpv.time().as_secs_f64_with_subseconds(), accel))
+            })
+            .collect();
+
+        assert_eq!(series.accel_mps2.len(), 2);
+        let drawn = drawn_fixes(&series.accel_mps2, usize::MAX);
+        assert_eq!(drawn, expected);
+        assert_eq!(
+            drawn.iter().map(|(_, accel)| *accel).collect::<Vec<_>>(),
+            vec![3.0, -2.0, 2.0]
+        );
     }
 }
 
