@@ -235,15 +235,6 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                     }
                     PlotViewOutcome::Unchanged => {}
                 }
-                if s.presented_session_plot
-                    .as_ref()
-                    .is_some_and(|presentation| {
-                        s.plot_state.visible_x_range() != Some(presentation.view.framed_x_range())
-                    })
-                {
-                    s.presented_session_plot = None;
-                    ui.ctx().request_repaint();
-                }
             }
         }
         UiResponse::None
