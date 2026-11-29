@@ -39,6 +39,9 @@ use self::levels::{LineViewport, TrackLevelCache};
 use self::metric_paint::LineStroke;
 use self::snap_error::SnapErrorPlotCache;
 use self::time_axis::{BandUnit, TimeAxisBandRow, TimeAxisFrame, TimeAxisLabeling};
+use self::viewport_transition::{
+    TargetYInputs, TargetYScope, ViewportStepInputs, ViewportTransitionState,
+};
 
 pub use chips::{ChannelVisibility, MetricVisibility};
 pub use legend::{LEGEND_DOCK_OFFSET, legend_is_docked};
@@ -65,6 +68,7 @@ mod style;
 mod tec;
 mod time_axis;
 mod utilization;
+mod viewport_transition;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct FilterTimeWindow(TimeWindow);
@@ -265,6 +269,17 @@ impl PlotViewRequest {
             state.channel_vis.set(channel, true);
         }
     }
+
+    fn target_y_scope(&self) -> TargetYScope<'_> {
+        if self.metrics.is_empty() && self.channel.is_none() {
+            TargetYScope::AllVisible
+        } else {
+            TargetYScope::Requested {
+                metrics: &self.metrics,
+                channel: self.channel.as_deref(),
+            }
+        }
+    }
 }
 
 /// Persistent state for the track plot panel.
@@ -341,6 +356,8 @@ pub struct PlotState {
     /// The x range in Unix seconds the plot drew on the last frame, which the
     /// app resolves the context lines over.
     last_visible_x_range: Option<RangeInclusive<f64>>,
+    last_visible_y_range: Option<RangeInclusive<f64>>,
+    viewport_transition: ViewportTransitionState,
     /// User-chosen component colors, keyed by channel name: one optional
     /// override per component, `None` = the derived hue. Edited through the
     /// chip's right-click menu. Persisted with the plot settings.
@@ -385,6 +402,8 @@ impl Default for PlotState {
             snap_error_cache: FxHashMap::default(),
             context_caches: ContextPlotCaches::default(),
             last_visible_x_range: None,
+            last_visible_y_range: None,
+            viewport_transition: ViewportTransitionState::default(),
             channel_component_colors: FxHashMap::default(),
             plot_cursor_snapped: false,
             hovered_metric_fix: None,
@@ -448,11 +467,23 @@ impl PlotState {
         self.invalidate_level_cache();
     }
 
+    pub fn take_viewport_settled(&mut self) -> bool {
+        self.viewport_transition.take_settled()
+    }
+
+    pub fn is_viewport_transitioning(&self) -> bool {
+        self.viewport_transition.is_active()
+    }
+
     /// The x range in Unix seconds the plot drew on the last frame, which is
     /// the span the context lines are resolved over. [`None`] until the plot
     /// has drawn once.
     pub fn visible_x_range(&self) -> Option<RangeInclusive<f64>> {
         self.last_visible_x_range.clone()
+    }
+
+    pub fn visible_y_range(&self) -> Option<RangeInclusive<f64>> {
+        self.last_visible_y_range.clone()
     }
 
     pub fn is_track_visible(
@@ -543,6 +574,7 @@ pub fn show_track_plot<'view>(
                     .italics(),
             );
         });
+        state.viewport_transition.abort();
         state.clear_hover();
         return PlotViewOutcome::Unchanged;
     }
@@ -697,6 +729,25 @@ pub fn show_track_plot<'view>(
     let map_x_range = map_sync_x_range
         .filter(|_| need_map_sync)
         .map(|(start, end)| start..=end);
+    let had_previous_frame = state.last_visible_x_range.is_some();
+    let now = ui.input(|input| input.time);
+    let reduce_motion = ui.style().animation_time <= 0.0;
+    let viewport_transition = &mut state.viewport_transition;
+    let target_y_inputs = TargetYInputs {
+        series_cache,
+        visible: &visible,
+        snap_error_cache,
+        context_caches,
+        metric_vis,
+        available: chip_state.available,
+        channel_vis,
+        present,
+        sections: SectionGates {
+            show_advanced,
+            show_channels,
+        },
+        time_window,
+    };
 
     let mut new_hovered_time: Option<DateTime<Utc>> = None;
     let mut new_level_cache_inputs: Option<LevelCacheInputs> = None;
@@ -770,17 +821,31 @@ pub fn show_track_plot<'view>(
     }
     let plot_response = plot.show(ui, |plot_ui| {
         let bounds = plot_ui.plot_bounds();
+        let auto_bounds = plot_ui.auto_bounds();
         let response = plot_ui.response();
+        let user_navigated = self::plot_navigation_pending(response, plot_area);
         let view =
             (can_frame && !response.ctx.will_discard() && response.interact_rect.is_positive())
                 .then(waiting_view)
                 .flatten();
-        let superseded = view.is_some() && self::plot_navigation_pending(response, plot_area);
+        let superseded = view.is_some() && user_navigated;
         let view = view.filter(|_| !superseded && !response.is_pointer_button_down_on());
-        let requested_x_range = view.map(PlotViewRequest::framed_x_range);
-        let x_range = requested_x_range
-            .clone()
-            .unwrap_or_else(|| bounds.range_x());
+        let (transition_outcome, applied_x_range) = viewport_transition.step_frame(
+            ViewportStepInputs {
+                user_navigated,
+                auto_bounds_y: auto_bounds.y,
+                had_previous_frame,
+                bounds_x: bounds.range_x(),
+                bounds_y: bounds.range_y(),
+                view: view.map(|request| (request.framed_x_range(), request.target_y_scope())),
+                map_x_range,
+                now,
+                reduce_motion,
+            },
+            &target_y_inputs,
+        );
+        let transition_frame = transition_outcome.frame();
+        let x_range = transition_frame.map_or_else(|| bounds.range_x(), |frame| frame.x.to_range());
 
         // Intersect the visible plot range with the active time filter.
         //
@@ -816,19 +881,20 @@ pub fn show_track_plot<'view>(
         // so those are part of the validity check, not just the view bounds.
         let single = levels::single_target(available_width);
         let threshold = 20.0 * (eff_x_max - eff_x_min) / single as f64;
-        let cache_valid = last_level_cache_inputs.is_some_and(|last| {
-            last.available_width_bits == inputs.available_width_bits
-                && last.sample_cap == inputs.sample_cap
-                && last.time_window == inputs.time_window
-                && level_cache.len() == series_cache.len()
-                && (inputs.effective_x_min - last.effective_x_min).abs() <= threshold
-                && (inputs.effective_x_max - last.effective_x_max).abs() <= threshold
-                && inputs
-                    .plot_x
-                    .iter()
-                    .zip(last.plot_x)
-                    .all(|(current, previous)| (current - previous).abs() <= threshold)
-        });
+        let cache_valid = transition_frame.is_none()
+            && last_level_cache_inputs.is_some_and(|last| {
+                last.available_width_bits == inputs.available_width_bits
+                    && last.sample_cap == inputs.sample_cap
+                    && last.time_window == inputs.time_window
+                    && level_cache.len() == series_cache.len()
+                    && (inputs.effective_x_min - last.effective_x_min).abs() <= threshold
+                    && (inputs.effective_x_max - last.effective_x_max).abs() <= threshold
+                    && inputs
+                        .plot_x
+                        .iter()
+                        .zip(last.plot_x)
+                        .all(|(current, previous)| (current - previous).abs() <= threshold)
+            });
 
         // Recompute if the view changed enough since the last frame.
         // Uses rayon to parallelise across series - each is independent.
@@ -843,9 +909,11 @@ pub fn show_track_plot<'view>(
             std::borrow::Cow::Owned(fresh)
         };
 
-        let next_x_range = requested_x_range.as_ref().or(map_x_range.as_ref());
-        if let Some(range) = next_x_range {
-            plot_ui.set_plot_bounds_x(range.clone());
+        if let Some(frame) = transition_frame {
+            plot_ui.set_plot_bounds_x(frame.x.to_range());
+            if let Some(y) = frame.y {
+                plot_ui.set_plot_bounds_y(y.to_range());
+            }
         }
 
         // Pointer position for anomaly-marker hit-testing, sampled once.
@@ -1009,7 +1077,7 @@ pub fn show_track_plot<'view>(
         new_hovered_time = plot_ui
             .pointer_coordinate()
             .and_then(|c| DateTime::from_timestamp(c.x as i64, 0));
-        (view, next_x_range.is_some(), superseded)
+        (view, applied_x_range, superseded, transition_outcome)
     });
     if !dark_mode {
         ui.visuals_mut().extreme_bg_color = saved_extreme_bg;
@@ -1025,25 +1093,27 @@ pub fn show_track_plot<'view>(
     if let Some(cache) = new_level_cache {
         state.level_cache = cache;
     }
-    let (applied_view, applied_x_range, superseded) = plot_response.inner;
+    let (applied_view, applied_x_range, superseded, transition_outcome) = plot_response.inner;
     if applied_x_range {
         state.applied_map_x_range = map_x_key;
     }
-    let actual_x = plot_response.transform.bounds().range_x();
+    if transition_outcome.needs_repaint() {
+        ui.ctx().request_repaint();
+    }
+    let actual_bounds = plot_response.transform.bounds();
+    let actual_x = actual_bounds.range_x();
+    let actual_y = actual_bounds.range_y();
     let outcome = if let Some(view) = applied_view {
-        if actual_x == view.framed_x_range() {
-            view.enable_series(state);
-            ui.ctx().request_repaint();
-            PlotViewOutcome::Framed
-        } else {
-            PlotViewOutcome::Superseded
-        }
+        view.enable_series(state);
+        ui.ctx().request_repaint();
+        PlotViewOutcome::Framed
     } else if superseded {
         PlotViewOutcome::Superseded
     } else {
         PlotViewOutcome::Unchanged
     };
     state.last_visible_x_range = Some(actual_x);
+    state.last_visible_y_range = Some(actual_y);
     let selected_metric = hovered_label
         .selected()
         .and_then(|hover| hover.metric_selection());

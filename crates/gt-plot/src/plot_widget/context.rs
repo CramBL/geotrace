@@ -257,6 +257,16 @@ impl ContextPlotCaches {
         );
         self.tec.sync(&lines.tec, LineShape::Interpolated);
     }
+
+    pub(super) fn runs_for(&self, kind: MetricKind) -> &[MipMap] {
+        match kind {
+            MetricKind::Jamming => &self.jamming.runs,
+            MetricKind::Hp30 => &self.hp30.runs,
+            MetricKind::Kp => &self.kp.runs,
+            MetricKind::Tec => &self.tec.runs,
+            _ => &[],
+        }
+    }
 }
 
 /// What one context line needs besides its own samples.

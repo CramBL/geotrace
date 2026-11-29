@@ -46,6 +46,12 @@ pub(crate) struct SnapErrorPlotCache {
     unsnapped: Vec<PlotPoint>,
 }
 
+impl SnapErrorPlotCache {
+    pub(super) fn runs(&self) -> &[MipMap] {
+        &self.runs
+    }
+}
+
 /// Bring the per-track snap caches in line with the frame's series: drop
 /// tracks that left the series, (re)build entries whose source changed.
 pub(super) fn sync_snap_error_cache(
