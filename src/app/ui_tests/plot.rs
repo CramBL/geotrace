@@ -44,6 +44,62 @@ fn the_plot_takes_a_range_from_the_map_only_while_sync_to_map_is_on(#[case] sync
     assert_eq!(scanned.is_some(), sync_to_map, "scanned range {scanned:?}");
 }
 
+#[test]
+fn sync_to_map_pauses_during_camera_transition_and_syncs_after_settling() {
+    let mut harness = Harness::builder()
+        .with_context_setup(gt_ui_theme::install_app_style)
+        .with_step_dt(0.05)
+        .with_wait_for_pending_images(false)
+        .build_eframe(test_util::harness::transient_app);
+    harness.state().shared.borrow_mut().plot_state.sync_to_map = true;
+    test_util::harness::drop_file_and_wait_for_load(
+        &mut harness,
+        TestDroppedFile::bytes(recording_fixtures::minimal_gtd_bytes(), "test.gtd"),
+    );
+    harness.run_steps(3);
+    let initial_range = harness
+        .state()
+        .shared
+        .borrow()
+        .map_synced_plot_range
+        .scanned_range()
+        .expect("initial synced range");
+
+    harness
+        .ctx
+        .all_styles_mut(|style| style.animation_time = 0.2);
+    harness.state().shared.borrow_mut().map_center_request = Some((0.0, 0.0));
+    harness.run_steps(2);
+    assert!(harness.state().map.is_camera_transitioning());
+    assert_eq!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .map_synced_plot_range
+            .scanned_range(),
+        Some(initial_range)
+    );
+
+    for _ in 0..30 {
+        harness.step();
+        if !harness.state().map.is_camera_transitioning() {
+            break;
+        }
+    }
+    assert!(!harness.state().map.is_camera_transitioning());
+    harness.step();
+    assert_eq!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .map_synced_plot_range
+            .scanned_range(),
+        None
+    );
+}
+
 /// Moves the legend overlay away from its docked position and expands it,
 /// for tests that exercise dragging it back.
 fn detach_legend(harness: &mut Harness<App>, offset: egui::Vec2) {
