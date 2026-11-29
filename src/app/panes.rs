@@ -182,18 +182,19 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                 if self.toggle_plot_request {
                     s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
                 }
-                let map_sync_x_range = if s.plot_state.sync_to_map {
-                    self.map.viewport_geo_bounds().and_then(|bounds| {
-                        s.map_synced_plot_range.range(
-                            bounds,
-                            s.tree.visibility(),
-                            &s.loaded_files,
-                            tpv_time_range_in_bounds,
-                        )
-                    })
-                } else {
-                    None
-                };
+                let map_sync_x_range =
+                    if s.plot_state.sync_to_map && !self.map.is_camera_transitioning() {
+                        self.map.viewport_geo_bounds().and_then(|bounds| {
+                            s.map_synced_plot_range.range(
+                                bounds,
+                                s.tree.visibility(),
+                                &s.loaded_files,
+                                tpv_time_range_in_bounds,
+                            )
+                        })
+                    } else {
+                        None
+                    };
                 let plot_ctx = ui.ctx().clone();
                 let waiting_view = || {
                     if matches!(header_action, PlotHeaderAction::HidePressed) {
