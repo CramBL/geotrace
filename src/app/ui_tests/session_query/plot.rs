@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use chrono::TimeDelta;
 use egui::accesskit::Role;
+use egui_kittest::Harness;
 use gt_loaded_files::FileHistory;
 use gt_session_bridge::{
     ErrorCode, QueryJobState, QueryMatchPosition, RangeTarget, Reply, Request, ShowOnMap,
@@ -11,9 +12,8 @@ use gt_test_utils::{Queryable as _, fixtures};
 use gt_types::{FileIdx, MetricKind};
 use rstest::rstest;
 
-use crate::app::SharedAppState;
 use crate::app::test_util::{harness, session};
-use crate::app::ui_tests;
+use crate::app::{App, SharedAppState, ui_tests};
 
 #[test]
 fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
@@ -147,11 +147,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
     assert_eq!(shared.plot_state.visible_x_range(), Some(map_range.clone()));
     assert!(shared.plot_state.sync_to_map);
     drop(shared);
-    assert!(
-        harness
-            .query_by_label("Dismiss plot presentation")
-            .is_none()
-    );
+    harness.get_by_role_and_label(Role::Button, "Dismiss plot presentation");
 
     assert_eq!(session::execute(&mut harness, frame), reply);
     harness.step();
@@ -599,4 +595,194 @@ fn a_plot_request_requires_plot_metrics_and_visible_times() {
             .pending_session_plot
             .is_none()
     );
+}
+
+#[test]
+fn show_on_plot_transitions_smoothly_over_sync_to_map_and_signals_settled() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time().timestamp() as f64;
+    let framed = base + 19.0..=base + 24.0;
+
+    harness
+        .ctx
+        .all_styles_mut(|style| style.animation_time = 0.2);
+    let mut reply = session::begin(&mut harness, self::request(track, 20..24, &[]));
+    step_by(&mut harness, 0.05);
+    assert!(matches!(
+        reply.try_recv().unwrap(),
+        Some(Reply::PlotFramed { track: framed_track, .. }) if framed_track == track
+    ));
+    {
+        let mut shared = harness.state().shared.borrow_mut();
+        assert!(shared.plot_state.sync_to_map);
+        assert!(shared.plot_state.is_viewport_transitioning());
+        assert!(!shared.plot_state.take_viewport_settled());
+        assert_ne!(shared.plot_state.visible_x_range(), Some(framed.clone()));
+    }
+
+    for _ in 0..30 {
+        step_by(&mut harness, 0.05);
+        if !harness
+            .state()
+            .shared
+            .borrow()
+            .plot_state
+            .is_viewport_transitioning()
+        {
+            break;
+        }
+    }
+    let mut shared = harness.state().shared.borrow_mut();
+    assert!(!shared.plot_state.is_viewport_transitioning());
+    assert!(shared.plot_state.take_viewport_settled());
+    assert!(!shared.plot_state.take_viewport_settled());
+    assert_eq!(shared.plot_state.visible_x_range(), Some(framed.clone()));
+    drop(shared);
+
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().shared.borrow().plot_state.visible_x_range(),
+        Some(framed)
+    );
+}
+
+#[test]
+fn user_scroll_aborts_active_transition_and_keeps_plot_presentation() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .plot_state
+        .sync_to_map = false;
+    harness
+        .ctx
+        .all_styles_mut(|style| style.animation_time = 0.2);
+
+    let mut reply = session::begin(&mut harness, self::request(track, 20..24, &[]));
+    step_by(&mut harness, 0.05);
+    assert!(matches!(
+        reply.try_recv().unwrap(),
+        Some(Reply::PlotFramed { .. })
+    ));
+    assert!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .plot_state
+            .is_viewport_transitioning()
+    );
+
+    let pane = harness
+        .state()
+        .tiles_tree
+        .tiles
+        .rect(harness.state().plot_tile_id)
+        .unwrap();
+    let pos = egui::pos2(pane.center().x, egui::lerp(pane.y_range(), 0.75));
+    harness.hover_at(pos);
+    step_by(&mut harness, 0.05);
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Wheel,
+        delta: egui::vec2(-60.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    step_by(&mut harness, 0.05);
+
+    {
+        let mut shared = harness.state().shared.borrow_mut();
+        assert!(!shared.plot_state.is_viewport_transitioning());
+        assert!(!shared.plot_state.take_viewport_settled());
+        assert!(shared.presented_session_plot.is_some());
+    }
+    harness.get_by_role_and_label(Role::Button, "Dismiss plot presentation");
+}
+
+#[test]
+fn zero_animation_time_snaps_plot_viewport_and_preserves_manual_y_lock() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time().timestamp() as f64;
+    let framed = base + 19.0..=base + 24.0;
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .plot_state
+        .sync_to_map = false;
+    harness
+        .ctx
+        .all_styles_mut(|style| style.animation_time = 0.0);
+
+    assert!(matches!(
+        session::execute(&mut harness, self::request(track, 20..24, &[])),
+        Reply::PlotFramed { .. }
+    ));
+    {
+        let mut shared = harness.state().shared.borrow_mut();
+        assert!(!shared.plot_state.is_viewport_transitioning());
+        assert!(shared.plot_state.take_viewport_settled());
+        assert_eq!(shared.plot_state.visible_x_range(), Some(framed));
+    }
+
+    let pane = harness
+        .state()
+        .tiles_tree
+        .tiles
+        .rect(harness.state().plot_tile_id)
+        .unwrap();
+    let pos = egui::pos2(pane.center().x, egui::lerp(pane.y_range(), 0.75));
+    harness.hover_at(pos);
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos + egui::vec2(0.0, 40.0)));
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: pos + egui::vec2(0.0, 40.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+
+    let locked_y = harness
+        .state()
+        .shared
+        .borrow()
+        .plot_state
+        .visible_y_range()
+        .expect("plot y range after drag");
+
+    assert!(matches!(
+        session::execute(&mut harness, self::request(track, 40..44, &["eph"])),
+        Reply::PlotFramed { .. }
+    ));
+    let after_y = harness
+        .state()
+        .shared
+        .borrow()
+        .plot_state
+        .visible_y_range()
+        .expect("plot y range after framing");
+    assert_eq!(after_y, locked_y);
+}
+
+fn step_by(harness: &mut Harness<'_, App>, dt: f64) {
+    let time = harness.ctx.input(|input| input.time);
+    harness.input_mut().time = Some(time + dt);
+    harness.step();
 }
