@@ -97,6 +97,7 @@ impl MetricKindUi for MetricKind {
             Self::SatsSeen
             | Self::SatsFix
             | Self::Velocity
+            | Self::Accel
             | Self::Eph
             | Self::Hdop
             | Self::Vdop
@@ -151,6 +152,7 @@ impl MetricKindUi for MetricKind {
             Self::QzssSeen => "QZSS seen",
             Self::QzssFix => "QZSS fix",
             Self::Velocity => "Velocity (km/h)",
+            Self::Accel => "Accel (m/s²)",
             Self::Eph => "EPH (m)",
             Self::Hdop => "HDOP",
             Self::Vdop => "VDOP",
@@ -188,6 +190,10 @@ impl MetricKindUi for MetricKind {
             Self::Kp => Some(ChipHover::Structured(GeomagneticIndex::Kp.plot_hover())),
             Self::Hdop => Some(ChipHover::Paragraph(
                 "Reported horizontal dilution of precision (dimensionless)",
+            )),
+            Self::Accel => Some(ChipHover::Paragraph(
+                "Acceleration derived from the change in speed between consecutive fixes that \
+                 both report a speed and advance in time",
             )),
             Self::Vdop => Some(ChipHover::Paragraph(
                 "Reported vertical dilution of precision (dimensionless)",
@@ -484,6 +490,9 @@ impl MetricAvailability {
             | MetricKind::Kp
             | MetricKind::Tec => None,
             _ if self.samples.contains(kind) => None,
+            MetricKind::Accel => Some(
+                "No consecutive fixes with a speed and advancing timestamps in the active time window",
+            ),
             MetricKind::SystemBootDeltaMs => {
                 Some("No complete system/boot pairs in the active time window")
             }
@@ -1149,11 +1158,13 @@ fn channel_chip(
 
 /// The chip groups always shown, in row order.
 const BASIC_GROUPS: [&[MetricKind]; 2] = [
-    // Summary metrics (total satellite counts, velocity, EPH, heading, clock delta).
+    // Summary metrics (satellite counts, velocity, acceleration, EPH,
+    // dilution of precision, snap error, heading, clock deltas).
     &[
         MetricKind::SatsSeen,
         MetricKind::SatsFix,
         MetricKind::Velocity,
+        MetricKind::Accel,
         MetricKind::Eph,
         MetricKind::Hdop,
         MetricKind::Vdop,

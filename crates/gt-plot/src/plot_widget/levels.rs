@@ -197,9 +197,10 @@ impl TrackSeries {
             .unwrap_or_default()
     }
 
-    fn fix_metrics(&self) -> [(MetricKind, &[FixMetricRun]); 4] {
+    fn fix_metrics(&self) -> [(MetricKind, &[FixMetricRun]); 5] {
         [
             (MetricKind::Velocity, &self.velocity_kmh),
+            (MetricKind::Accel, &self.accel_mps2),
             (MetricKind::Eph, &self.eph_m),
             (MetricKind::HeadingDeg, &self.heading_deg),
             (MetricKind::ClockDeltaMs, &self.clock_delta_ms),

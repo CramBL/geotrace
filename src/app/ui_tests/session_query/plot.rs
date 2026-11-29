@@ -598,6 +598,33 @@ fn a_plot_request_requires_plot_metrics_and_visible_times() {
 }
 
 #[test]
+fn show_on_plot_enables_and_frames_derived_accel() {
+    let mut harness = ui_tests::app_with_a_recording();
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .plot_state
+        .metric_vis
+        .set(MetricKind::Accel, false);
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(&mut harness, self::request(track, 1..5, &["accel"])),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(1),
+                end: base + TimeDelta::seconds(4),
+            },
+        }
+    );
+    let shared = harness.state().shared.borrow();
+    assert!(shared.plot_state.metric_vis.field(MetricKind::Accel));
+    assert!(shared.pending_session_plot.is_none());
+}
+
+#[test]
 fn show_on_plot_transitions_smoothly_over_sync_to_map_and_signals_settled() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);

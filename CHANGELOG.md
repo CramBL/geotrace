@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **Plots:** Acceleration derived from consecutive fixes is available as a plot metric.
+- **MCP:** The `show_on_plot` tool accepts `accel`.
+
 ## 0.20.0 - 2026-11-28
 
 GeoTrace includes a built-in MCP server launched with `geotrace mcp`.
