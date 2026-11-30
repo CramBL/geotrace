@@ -25,6 +25,7 @@ use strum::IntoEnumIterator as _;
 
 use crate::AnalysisConfig;
 use crate::series::{self, PlacedTrackSeries};
+use crate::series_value::{self, SeriesValue};
 
 use self::backward_time_step::BackwardTimeStepViewport;
 use self::chips::{
@@ -224,6 +225,8 @@ pub struct PlotViewRequest {
     extent: RangeInclusive<f64>,
     metrics: Vec<MetricKind>,
     channels: Vec<String>,
+    /// The point the request points at, in the series' own unit.
+    target: Option<SeriesValue>,
 }
 
 #[derive(Clone, Copy)]
@@ -248,7 +251,14 @@ impl PlotViewRequest {
             extent: start..=end,
             metrics,
             channels,
+            target: None,
         })
+    }
+
+    /// The request points at a point of a series.
+    pub fn with_target(mut self, target: SeriesValue) -> Self {
+        self.target = Some(target);
+        self
     }
 
     pub fn framed_x_range(&self) -> RangeInclusive<f64> {
@@ -270,6 +280,7 @@ impl PlotViewRequest {
                 state.channel_vis.set(channel, true);
             }
         }
+        state.target = self.target;
     }
 
     fn target_y_scope(&self) -> TargetYScope<'_> {
@@ -359,6 +370,8 @@ pub struct PlotState {
     /// app resolves the context lines over.
     last_visible_x_range: Option<RangeInclusive<f64>>,
     last_visible_y_range: Option<RangeInclusive<f64>>,
+    /// The point the last view request pointed at, in the series' own unit.
+    target: Option<SeriesValue>,
     viewport_transition: ViewportTransitionState,
     /// User-chosen component colors, keyed by channel name: one optional
     /// override per component, `None` = the derived hue. Edited through the
@@ -405,6 +418,7 @@ impl Default for PlotState {
             context_caches: ContextPlotCaches::default(),
             last_visible_x_range: None,
             last_visible_y_range: None,
+            target: None,
             viewport_transition: ViewportTransitionState::default(),
             channel_component_colors: FxHashMap::default(),
             plot_cursor_snapped: false,
@@ -441,6 +455,7 @@ impl PlotState {
     /// cheap (files already parsed, just re-indexing the surviving files).
     pub fn rebuild_all(&mut self, files: &[LoadedFile]) {
         self.series_cache = series::build_all_series(files, self.analysis);
+        self.target = None;
         self.invalidate_level_cache();
     }
 
@@ -488,6 +503,12 @@ impl PlotState {
         self.last_visible_y_range.clone()
     }
 
+    /// The point the last view request pointed at, in the series' own unit.
+    /// [`None`] when no request named a series to point at.
+    pub fn target_value(&self) -> Option<SeriesValue> {
+        self.target
+    }
+
     pub fn is_track_visible(
         &self,
         files: &[LoadedFile],
@@ -499,6 +520,65 @@ impl PlotState {
             .iter()
             .find(|series| series.track_ref() == track)
             .is_some_and(|series| self::track_is_visible(visibility, filter, files, series))
+    }
+
+    /// The value of a built-in metric at a moment.
+    ///
+    /// `None` when the track has no metric of that kind, or when the metric's
+    /// samples lie away from the moment.
+    pub fn resolve_metric_value(
+        &self,
+        track: TrackRef,
+        kind: MetricKind,
+        moment: DateTime<Utc>,
+    ) -> Option<SeriesValue> {
+        let series = self.track_series(track)?;
+        if let Some(metric) = series.metrics.get(&kind) {
+            let runs: Vec<_> = metric.runs.iter().map(|run| &run.mipmap).collect();
+            return series_value::value_at_runs(&runs, moment);
+        }
+        let runs: Vec<_> = series
+            .fix_mipmaps_for(kind)
+            .iter()
+            .map(|run| &run.mipmap)
+            .collect();
+        series_value::value_at_runs(&runs, moment)
+    }
+
+    /// The value of a channel of the loaded recordings at a moment, or the
+    /// value of one of its components.
+    ///
+    /// `None` when the track has no channel with the identifier, when the
+    /// channel has no component with the label, or when the channel's samples
+    /// lie away from the moment.
+    pub fn resolve_channel_value(
+        &self,
+        track: TrackRef,
+        channel: &str,
+        component: Option<&str>,
+        moment: DateTime<Utc>,
+    ) -> Option<SeriesValue> {
+        let series = self.track_series(track)?;
+        let channel = series.channels.iter().find(|c| c.name == channel)?;
+        let component = match component {
+            Some(label) => {
+                let index = channel
+                    .component_labels
+                    .iter()
+                    .position(|component| component == label)?;
+                channel.components.get(index)?
+            }
+            None => return series_value::channel_value_at(channel, moment),
+        };
+        let runs: Vec<_> = component.runs.iter().collect();
+        series_value::value_at_runs(&runs, moment)
+    }
+
+    fn track_series(&self, track: TrackRef) -> Option<&series::TrackSeries> {
+        self.series_cache
+            .iter()
+            .find(|series| series.track_ref() == track)
+            .map(|series| &series.series)
     }
 
     fn invalidate_level_cache(&mut self) {
@@ -763,6 +843,15 @@ pub fn show_track_plot<'view>(
     // this flag is raised at the end of that closure.
     let custom_hover_label_shown = Cell::new(false);
 
+    // The marker at the point a view request pointed at. The plot keeps the
+    // points it draws for as long as it lives, so the point is built before
+    // the plot is.
+    let target_point = state.target.map(|target| {
+        egui_plot::PlotPoint::new(
+            GpsTime::from_utc(target.time).as_secs_f64_with_subseconds(),
+            target.value,
+        )
+    });
     let mut plot = egui_plot::Plot::new(TRACK_PLOT_ID_SALT)
         .height(ui.available_height())
         .show_grid(state.show_grid)
@@ -1063,6 +1152,8 @@ pub fn show_track_plot<'view>(
             }
         }
 
+        draw_target_marker(plot_ui, target_point.as_ref());
+
         if let std::borrow::Cow::Owned(owned) = resolved {
             new_level_cache = Some(owned);
         }
@@ -1314,6 +1405,25 @@ where
     best.map(|(fi, ti, point, _)| (fi, ti, point))
 }
 
+/// Draw the marker at the point a view request points at.
+fn draw_target_marker<'a>(
+    plot_ui: &mut egui_plot::PlotUi<'a>,
+    point: Option<&'a egui_plot::PlotPoint>,
+) {
+    let Some(point) = point else {
+        return;
+    };
+    plot_ui.points(
+        egui_plot::Points::new(
+            "Target",
+            egui_plot::PlotPoints::Borrowed(std::slice::from_ref(point)),
+        )
+        .color(gt_ui_theme::HIGHLIGHT_BLUE)
+        .radius(TARGET_MARKER_RADIUS_PX)
+        .allow_hover(false),
+    );
+}
+
 /// Grid base-color intensity, as a multiplier on the theme text color.
 /// egui_plot fixes the grid stroke width at 1.0, so brightness is the only way
 /// to keep the grid from dominating the thinner data lines.
@@ -1328,6 +1438,10 @@ pub const PLOT_LINE_WIDTH_RANGE: RangeInclusive<f32> = 0.5..=5.0;
 /// Stroke width of the vertical seek lines (hovered match, map position). Above
 /// the data lines so the marker stays findable across a crowded plot.
 const SEEK_LINE_WIDTH: f32 = 1.5;
+
+/// The radius of the marker at the point a view request points at.
+const TARGET_MARKER_RADIUS_PX: f32 = 4.0;
+
 /// Stroke width of a band-row divider. egui_plot fixes its grid stroke at 1.0,
 /// and a divider continues the grid line above it.
 const BAND_DIVIDER_WIDTH: f32 = 1.0;

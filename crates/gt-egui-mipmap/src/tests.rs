@@ -509,6 +509,7 @@ fn keyed_build_with_period_preserves_wrapping_extremes_and_metadata() {
     assert_eq!(mipmap.key_at(selection, 1), Some(20));
     assert_eq!(mipmap.meta_at(selection, 0), Some(&0));
     assert_eq!(mipmap.meta_at(selection, 1), Some(&2));
+    assert_eq!(mipmap.period(), Some(WrapPeriod::full_turn_degrees()));
 }
 
 #[rstest]

@@ -1381,6 +1381,7 @@ mod tests {
         let channel = |name: &str, unit: Option<&str>, components: usize| ChannelSeries {
             name: name.to_owned(),
             unit: unit.map(str::to_owned),
+            component_labels: (0..components).map(|index| format!("i{index}")).collect(),
             components: (0..components)
                 .map(|i| ChannelComponentSeries {
                     label: format!("{name}.{i}"),

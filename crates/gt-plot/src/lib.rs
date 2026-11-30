@@ -3,10 +3,12 @@ pub use plot_widget::{
     PLOT_LINE_WIDTH_RANGE, PlotState, PlotViewOutcome, PlotViewRequest, TRACK_PLOT_ID_SALT,
     find_closest_tpv, find_closest_tpv_matching, legend_is_docked, show_track_plot,
 };
+pub use series_value::SeriesValue;
 
 mod metric_series;
 mod plot_widget;
 mod series;
+mod series_value;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_util;
 

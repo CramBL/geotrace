@@ -40,9 +40,14 @@ impl WrapPeriod {
 
     /// Signed arc from `from` to `to` in `[-period / 2, period / 2)`:
     /// negative counterclockwise, positive clockwise.
-    pub(crate) fn signed_arc(self, from: f64, to: f64) -> f64 {
+    pub fn signed_arc(self, from: f64, to: f64) -> f64 {
         let half_period = self.0 / 2.0;
         (to - from + half_period).rem_euclid(self.0) - half_period
+    }
+
+    /// The value brought into `[0, period)`.
+    pub fn normalize(self, value: f64) -> f64 {
+        value.rem_euclid(self.0)
     }
 
     fn mean_direction(self, values: impl Iterator<Item = f64>) -> Option<f64> {
