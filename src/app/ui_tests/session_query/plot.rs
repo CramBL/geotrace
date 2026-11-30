@@ -5,8 +5,8 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use gt_loaded_files::FileHistory;
 use gt_session_bridge::{
-    ErrorCode, QueryJobState, QueryMatchPosition, RangeTarget, Reply, Request, ShowOnMap,
-    ShowOnPlot, TimeRange, TrackReference,
+    DataSpaceTarget, ErrorCode, QueryJobState, QueryMatchPosition, RangeTarget, Reply, Request,
+    ShowOnMap, ShowOnPlot, TimeRange, TrackReference,
 };
 use gt_test_utils::{Queryable as _, fixtures};
 use gt_types::{FileIdx, MetricKind};
@@ -564,7 +564,7 @@ fn a_plot_request_requires_plot_metrics_and_visible_times() {
         session::execute(
             &mut harness,
             Request::ShowOnPlot(ShowOnPlot {
-                target,
+                target: target.clone(),
                 metrics: vec!["time".to_owned()]
             }),
         ),
@@ -649,6 +649,224 @@ fn show_on_plot_enables_and_frames_a_channel_of_the_recording() {
     let shared = harness.state().shared.borrow();
     assert!(shared.plot_state.show_channels);
     assert!(shared.plot_state.channel_vis.is_visible("accel"));
+}
+
+fn data_space_request(target: DataSpaceTarget, metrics: &[&str]) -> Request {
+    Request::ShowOnPlot(ShowOnPlot {
+        target: RangeTarget::DataSpace(target),
+        metrics: metrics.iter().map(|metric| (*metric).to_owned()).collect(),
+    })
+}
+
+#[test]
+fn show_on_plot_frames_a_moment_of_the_recording() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: None,
+                },
+                &[],
+            ),
+        ),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(2),
+                end: base + TimeDelta::seconds(2),
+            },
+        }
+    );
+}
+
+#[test]
+fn show_on_plot_frames_a_span_of_the_recording() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: None,
+                    start: Some(base + TimeDelta::seconds(2)),
+                    end: Some(base + TimeDelta::seconds(4)),
+                    series: None,
+                },
+                &[],
+            ),
+        ),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(2),
+                end: base + TimeDelta::seconds(4),
+            },
+        }
+    );
+}
+
+#[test]
+fn show_on_plot_frames_the_fixes_that_enclose_a_moment_between_them() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::milliseconds(2_500)),
+                    start: None,
+                    end: None,
+                    series: None,
+                },
+                &[],
+            ),
+        ),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(2),
+                end: base + TimeDelta::seconds(3),
+            },
+        }
+    );
+}
+
+#[test]
+fn show_on_plot_enables_the_series_a_data_space_target_points_at() {
+    let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .plot_state
+        .channel_vis
+        .set("accel", false);
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: Some("@accel".to_owned()),
+                },
+                &[],
+            ),
+        ),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(2),
+                end: base + TimeDelta::seconds(2),
+            },
+        }
+    );
+    let shared = harness.state().shared.borrow();
+    assert!(shared.plot_state.show_channels);
+    assert!(shared.plot_state.channel_vis.is_visible("accel"));
+}
+
+#[test]
+fn show_on_plot_enables_the_metric_and_the_series_of_a_data_space_target() {
+    let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .plot_state
+        .channel_vis
+        .set("accel", false);
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: Some("@accel".to_owned()),
+                },
+                &["velocity"],
+            ),
+        ),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(2),
+                end: base + TimeDelta::seconds(2),
+            },
+        }
+    );
+    let shared = harness.state().shared.borrow();
+    assert!(shared.plot_state.metric_vis.field(MetricKind::Velocity));
+    assert!(shared.plot_state.channel_vis.is_visible("accel"));
+}
+
+#[test]
+fn show_on_plot_rejects_a_data_space_target_without_a_span() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: None,
+                    start: Some(base + TimeDelta::seconds(2)),
+                    end: None,
+                    series: None,
+                },
+                &[],
+            ),
+        ),
+        ErrorCode::InvalidDataSpaceTarget.into()
+    );
+}
+
+#[test]
+fn show_on_plot_rejects_a_data_space_target_the_recording_does_not_cover() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::hours(1)),
+                    start: None,
+                    end: None,
+                    series: None,
+                },
+                &[],
+            ),
+        ),
+        ErrorCode::DataSpaceTargetOutsideTrack.into()
+    );
 }
 
 #[test]

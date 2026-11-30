@@ -4,8 +4,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT as _;
 use gt_pending_writes::WriteKind;
 use gt_session_bridge::{
-    ErrorCode, GetQueryResults, OpenPoint, QueryJobId, QueryJobState, QueryMatchPosition,
-    QueryPageRequest, RangeTarget, Reply, Request, ShowOnMap,
+    DataSpaceTarget, ErrorCode, GetQueryResults, OpenPoint, QueryJobId, QueryJobState,
+    QueryMatchPosition, QueryPageRequest, RangeTarget, Reply, Request, ShowOnMap,
 };
 use gt_test_utils::{
     HarnessInteraction as _, Queryable as _, SyntheticGtdSpec, recording_fixtures,
@@ -19,6 +19,27 @@ use uuid::Uuid;
 
 use crate::app::test_util::{harness, session};
 use crate::app::{App, ui_tests};
+
+#[test]
+fn session_map_rejects_a_data_space_target() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let reference = session::first_track_reference(&mut harness);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: RangeTarget::DataSpace(DataSpaceTarget {
+                    track: reference,
+                    time: Some(ui_tests::base_time() + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: None,
+                }),
+            }),
+        ),
+        ErrorCode::UnsupportedMapTarget.into()
+    );
+}
 
 #[test]
 fn session_map_frames_a_range_when_the_map_draws() {

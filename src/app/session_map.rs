@@ -351,6 +351,7 @@ impl App {
                     }),
                 )
             }
+            RangeTarget::DataSpace(_) => return Err(ErrorCode::UnsupportedMapTarget),
         };
         let shared = self.shared.borrow();
         let query_matches = self
