@@ -333,17 +333,19 @@ impl App {
             } => {
                 self.require_completed_query(session, job)?;
                 let shared = self.shared.borrow();
-                let results = self
-                    .editor_query
-                    .session()
-                    .retained_results(shared.loaded_files.view())?;
+                let files = shared.loaded_files.view();
+                let results = self.editor_query.session().retained_results(files)?;
                 let matched = results.query(query)?.match_at(position.into())?;
-                let MatchExtent::Points(points) = matched.extent() else {
-                    return Err(ErrorCode::QueryMatchIsChannel);
+                let (track, points) = match matched.extent() {
+                    MatchExtent::Points(points) => (matched.track(), points.clone()),
+                    MatchExtent::Channel { times, .. } => {
+                        let reference = TrackReference::new(session, matched.reference());
+                        reference.resolve_channel_times(files, session, times)?
+                    }
                 };
                 (
-                    matched.track(),
-                    points.clone(),
+                    track,
+                    points,
                     Some(PresentationQueryMatch {
                         job,
                         query,

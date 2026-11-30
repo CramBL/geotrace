@@ -314,7 +314,8 @@ Column metadata that exceeds 64 KiB causes a size error.
 Pass a `target` with `kind` set to `track` and a checked `track` reference to `show_on_map` to frame and highlight its visible path.
 Set `target.start` and `target.end` for a half-open range of original point indices, or omit them for the whole track.
 To frame a retained point-query match, pass a `target` with `kind` set to `query_match`, the same `job` and `query` used in `get_query_results`, and the match's `position` as `target.matched`.
-Channel sample ranges produce an error.
+For a channel match, GeoTrace frames the fixes of the track that lie within the channel's sample times.
+When no fix lies within them, GeoTrace frames the two fixes nearest them in time.
 Enable Query highlights in the map's visibility controls before calling `show_on_map`.
 GeoTrace returns an error if Query highlights is disabled.
 Pass a `track` and a zero-based `point` index to `open_point` to center the map and open point information.
@@ -341,7 +342,8 @@ A bare identifier enables the one series it identifies.
 GeoTrace reports an error for a query identifier with no corresponding plot metric, for a channel reference the loaded recordings do not hold, and for an identifier that matches several channels.
 Give `show_on_plot` a target with `kind` set to `data_space` to frame a moment of a track in data coordinates.
 The target takes a `time`, or a `start` and an `end`, as RFC 3339 UTC timestamps ending in `Z`, and the `series` the target points at.
-GeoTrace frames the fixes that lie within the moment or the span, or the two fixes that enclose it when it holds none.
+GeoTrace frames the fixes that lie within the moment or the span.
+When no fix lies within them, GeoTrace frames the two fixes nearest them in time.
 GeoTrace reports an error for a moment or a span the track does not cover.
 The `series` uses the same identifiers as the `metrics` array, and GeoTrace enables it beside them.
 The reply reports the times of the framed fixes.

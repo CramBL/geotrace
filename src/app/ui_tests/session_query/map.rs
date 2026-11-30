@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use chrono::TimeDelta;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -17,8 +19,15 @@ use gt_ui_types::{DisplayCategory, MapElementRef, MatchHighlight, MatchRevealTar
 use rstest::rstest;
 use uuid::Uuid;
 
-use crate::app::test_util::{harness, session};
+use crate::app::test_util::{harness, recordings, session};
 use crate::app::{App, ui_tests};
+
+/// The fixes of the accelerometer recording that lie within the times of the
+/// channel match: the recording's fixes are one second apart and the
+/// channel's samples sit a fraction of a second after them, so the match
+/// covers the fixes from the second after the first sample through the
+/// second of the last sample.
+const CHANNEL_MATCH_FIXES: Range<usize> = 101..120;
 
 #[test]
 fn session_map_rejects_a_data_space_target() {
@@ -313,6 +322,67 @@ fn session_map_validates_query_match_indices_and_geometry() {
             .borrow()
             .pending_session_map
             .is_none()
+    );
+}
+
+#[test]
+fn a_channel_match_frames_the_fixes_the_channel_samples_lie_among() {
+    let (mut harness, job) = super::channel_match_harness(
+        recordings::accel_channel_gtd_bytes_with_sample_offset(28.0, super::ACCEL_SAMPLE_OFFSET),
+    );
+    let (track, target) = super::first_channel_match(&mut harness, job);
+
+    assert_eq!(
+        session::execute(&mut harness, Request::ShowOnMap(ShowOnMap { target })),
+        Reply::MapRangeFramed {
+            track,
+            start: CHANNEL_MATCH_FIXES.start,
+            end: CHANNEL_MATCH_FIXES.end,
+        }
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ChannelMatchRejection {
+    HiddenTrack,
+    TrackWithoutPositions,
+}
+
+#[rstest]
+#[case::hidden_track(ChannelMatchRejection::HiddenTrack)]
+#[case::track_without_positions(ChannelMatchRejection::TrackWithoutPositions)]
+fn a_channel_match_without_visible_geometry_is_rejected(#[case] rejection: ChannelMatchRejection) {
+    let (bytes, hide_track) = match rejection {
+        ChannelMatchRejection::HiddenTrack => (
+            recordings::accel_channel_gtd_bytes_with_sample_offset(
+                28.0,
+                super::ACCEL_SAMPLE_OFFSET,
+            ),
+            true,
+        ),
+        ChannelMatchRejection::TrackWithoutPositions => (
+            recordings::accel_channel_gtd_bytes_without_positions(28.0, super::ACCEL_SAMPLE_OFFSET),
+            false,
+        ),
+    };
+    let (mut harness, job) = super::channel_match_harness(bytes);
+    if hide_track {
+        harness
+            .state_mut()
+            .shared
+            .borrow_mut()
+            .tree
+            .set_category_visible(
+                TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+                DataCategory::Track,
+                false,
+            );
+    }
+    let (_, target) = super::first_channel_match(&mut harness, job);
+
+    assert_eq!(
+        session::execute(&mut harness, Request::ShowOnMap(ShowOnMap { target })),
+        ErrorCode::NoVisibleMapGeometry.into()
     );
 }
 

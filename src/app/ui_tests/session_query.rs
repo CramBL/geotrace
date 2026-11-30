@@ -19,7 +19,6 @@ use rstest::rstest;
 use uuid::Uuid;
 
 use crate::app::test_util;
-use crate::app::test_util::harness::TestDroppedFile;
 use crate::app::test_util::session;
 use crate::app::{App, ui_tests};
 
@@ -41,6 +40,48 @@ mod visibility;
 enum PresentationPane {
     Map,
     Plot,
+}
+
+/// The offset between the accelerometer channel's samples and the
+/// recording's fixes.
+const ACCEL_SAMPLE_OFFSET: TimeDelta = TimeDelta::milliseconds(125);
+
+/// A harness with a recording that has an accelerometer channel, and the
+/// completed query over it.
+fn channel_match_harness(bytes: Vec<u8>) -> (Harness<'static, App>, QueryJobId) {
+    let mut harness = ui_tests::app_with_recording_bytes(bytes);
+    let time = ui_tests::base_time() + TimeDelta::seconds(100) + ACCEL_SAMPLE_OFFSET;
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .filter
+        .set_time_bounds(Some(time), None);
+    let job = session::start_query(
+        &mut harness,
+        "@accel | window 2 | where min(@accel.x) > 1 g | table max(@accel.x)",
+    );
+    assert!(matches!(
+        session::wait_for_query_to_stop(&mut harness, job),
+        QueryJobState::Completed { .. }
+    ));
+    (harness, job)
+}
+
+/// The track of the first match of a channel query, with the map target that
+/// frames it.
+fn first_channel_match(
+    harness: &mut Harness<'static, App>,
+    job: QueryJobId,
+) -> (TrackReference, RangeTarget) {
+    let results = session::results(harness, session::first_query_match_request(job));
+    let (matches, _) = session::match_page(results.page);
+    let target = RangeTarget::QueryMatch {
+        job,
+        query: 0,
+        matched: matches[0].position,
+    };
+    (matches[0].track, target)
 }
 
 #[rstest]
@@ -854,33 +895,13 @@ fn assert_point_rows(
 
 #[test]
 fn session_query_pages_channel_rows_on_the_filtered_timeline() {
-    let mut harness = Harness::builder()
-        .with_context_setup(gt_ui_theme::install_app_style)
-        .with_wait_for_pending_images(false)
-        .build_eframe(test_util::harness::transient_app);
-    let sample_offset = TimeDelta::milliseconds(125);
-    test_util::harness::drop_file_and_wait_for_load(
-        &mut harness,
-        TestDroppedFile::bytes(
-            test_util::recordings::accel_channel_gtd_bytes_with_sample_offset(28.0, sample_offset),
-            "accel.gtd",
+    let (mut harness, job) = self::channel_match_harness(
+        test_util::recordings::accel_channel_gtd_bytes_with_sample_offset(
+            28.0,
+            ACCEL_SAMPLE_OFFSET,
         ),
     );
-    let time = ui_tests::base_time() + TimeDelta::seconds(100) + sample_offset;
-    harness
-        .state_mut()
-        .shared
-        .borrow_mut()
-        .filter
-        .set_time_bounds(Some(time), None);
-    let job = session::start_query(
-        &mut harness,
-        "@accel | window 2 | where min(@accel.x) > 1 g | table max(@accel.x)",
-    );
-    assert!(matches!(
-        session::wait_for_query_to_stop(&mut harness, job),
-        QueryJobState::Completed { .. }
-    ));
+    let time = ui_tests::base_time() + TimeDelta::seconds(100) + ACCEL_SAMPLE_OFFSET;
     let request = session::first_query_match_request(job);
     let results = session::results(&mut harness, request);
     assert_eq!(
@@ -899,7 +920,7 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
     assert_eq!(
         matches[0].first_time,
         Some(QueryResultTime::UnixSeconds(
-            time.timestamp() as f64 + sample_offset.as_seconds_f64()
+            time.timestamp() as f64 + ACCEL_SAMPLE_OFFSET.as_seconds_f64()
         ))
     );
     assert_eq!(
@@ -918,7 +939,8 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
     assert_eq!(
         matches[0].last_time,
         Some(QueryResultTime::UnixSeconds(
-            (time + TimeDelta::seconds(19)).timestamp() as f64 + sample_offset.as_seconds_f64()
+            (time + TimeDelta::seconds(19)).timestamp() as f64
+                + ACCEL_SAMPLE_OFFSET.as_seconds_f64()
         ))
     );
     self::assert_channel_rows(&mut harness, request, &matches[0]);
@@ -927,15 +949,6 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
         query: 0,
         matched: matches[0].position,
     };
-    assert_eq!(
-        session::execute(
-            &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: target.clone()
-            })
-        ),
-        ErrorCode::QueryMatchIsChannel.into()
-    );
     let frame = ShowOnPlot {
         target,
         metrics: Vec::new(),
