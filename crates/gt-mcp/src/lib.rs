@@ -491,6 +491,9 @@ impl Server {
 
     fn reply_error_message(code: ErrorCode) -> &'static str {
         match code {
+            ErrorCode::AmbiguousPlotSeries => {
+                "Several channels match that identifier. Use a reference from list_metrics, such as @accel or @accel.x, to select one."
+            }
             ErrorCode::Busy => "GeoTrace is busy. Try again.",
             ErrorCode::DuplicateDisplayCategory => "Specify each map display category once.",
             ErrorCode::EmptyLogFile => "The log file is empty.",
@@ -601,6 +604,12 @@ impl Server {
             }
             ErrorCode::StaleTrack => {
                 "The track reference is stale. List the recording's tracks from the beginning."
+            }
+            ErrorCode::UnknownPlotComponent => {
+                "The channel has no component with that label. Use a component reference from list_metrics, such as @accel.x."
+            }
+            ErrorCode::UnknownPlotSeries => {
+                "No metric or channel has that identifier. Use a metric identifier from list_metrics that has a plot series, or a channel reference such as @accel."
             }
             ErrorCode::UnreadableFile => "GeoTrace could not read the file.",
             ErrorCode::UnrecognizedLogFormat => "GeoTrace did not recognize the log format.",

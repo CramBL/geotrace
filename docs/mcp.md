@@ -334,8 +334,11 @@ Dismiss removes the request's highlight or point information and keeps the curre
 
 Pass the same `target` to `show_on_plot` to open the plot and frame the selected timestamps.
 For a channel match, GeoTrace frames the retained sample times and enables the matched channel.
-Use the optional `metrics` array to enable plot metrics by their query identifiers, such as `velocity` and `eph`.
-GeoTrace reports an error for a query identifier with no corresponding plot metric.
+Use the optional `metrics` array to enable plot series.
+A query identifier such as `velocity` enables that metric.
+A channel reference from `list_metrics`, such as `@accel` or `@accel.x`, enables that channel.
+A bare identifier enables the one series it identifies.
+GeoTrace reports an error for a query identifier with no corresponding plot metric, for a channel reference the loaded recordings do not hold, and for an identifier that matches several channels.
 GeoTrace frames visible timestamps even when a selected metric has missing values.
 GeoTrace returns `plot_framed` after updating the plot's time range and series visibility.
 The reply includes the resolved `track` and inclusive sample `time_range` before axis padding.
