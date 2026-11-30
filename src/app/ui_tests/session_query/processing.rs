@@ -39,7 +39,12 @@ fn applying_processing_rebuilds_tracks_and_expires_old_query_and_view_requests()
         end: None,
     };
     assert_eq!(
-        session::execute(&mut harness, Request::ShowOnMap(ShowOnMap { target })),
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: target.clone()
+            })
+        ),
         Reply::MapRangeFramed {
             track: old_track,
             start: 0,

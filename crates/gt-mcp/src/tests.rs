@@ -4,22 +4,22 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta};
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use gt_query::{Diagnostic, Span};
 use gt_session_bridge::{
-    AnalysisSettingKey, ApplyProcessing, ErrorCode, GetHistoryOpenStatus, GetQueryResults,
-    GetQueryStatus, GetRangeDetails, HistoryDates, HistoryOpenId, HistoryOpenState,
-    HistoryOpenStatus, HistoryRecording, HistoryRecordings, ListHistoryRecordings, ListMetrics,
-    ListRecordings, MAX_RECORDING_BATCH, MAX_VISIBILITY_TRACKS, ManageRecordings, Metrics,
-    NumericObservation, OpenHistoryRecording, OpenPanel, OpenedFile, OpenedFileState,
-    PanelOpenState, PointDetails, QueryCounts, QueryJobId, QueryJobRequest, QueryJobState,
-    QueryJobStatus, QueryMatchPosition, QueryPageRequest, QueryResultColumn, QueryResultPage,
-    QueryResultRow, QueryResultSource, QueryResultTime, QueryResults, QueryText, QueryValidation,
-    RangeDetails, RangeTarget, Recording, RecordingReference, Recordings, Reply, Request,
-    RequestError, SessionPanel, SessionState, SetSetting, SetTrackVisibility, SettingApply,
-    SettingInfo, SettingInput, SettingKey, SettingSelection, SettingUnit, SettingValue, ShowOnMap,
-    ShowOnPlot, StatusWait, TimeRange, TrackReference, TrackVisibilityAction,
-    TrackVisibilityResult,
+    AnalysisSettingKey, ApplyProcessing, DataSpaceTarget, ErrorCode, GetHistoryOpenStatus,
+    GetQueryResults, GetQueryStatus, GetRangeDetails, HistoryDates, HistoryOpenId,
+    HistoryOpenState, HistoryOpenStatus, HistoryRecording, HistoryRecordings,
+    ListHistoryRecordings, ListMetrics, ListRecordings, MAX_RECORDING_BATCH, MAX_VISIBILITY_TRACKS,
+    ManageRecordings, Metrics, NumericObservation, OpenHistoryRecording, OpenPanel, OpenedFile,
+    OpenedFileState, PanelOpenState, PointDetails, QueryCounts, QueryJobId, QueryJobRequest,
+    QueryJobState, QueryJobStatus, QueryMatchPosition, QueryPageRequest, QueryResultColumn,
+    QueryResultPage, QueryResultRow, QueryResultSource, QueryResultTime, QueryResults, QueryText,
+    QueryValidation, RangeDetails, RangeTarget, Recording, RecordingReference, Recordings, Reply,
+    Request, RequestError, SessionPanel, SessionState, SetSetting, SetTrackVisibility,
+    SettingApply, SettingInfo, SettingInput, SettingKey, SettingSelection, SettingUnit,
+    SettingValue, ShowOnMap, ShowOnPlot, StatusWait, TimeRange, TrackReference,
+    TrackVisibilityAction, TrackVisibilityResult,
 };
 use gt_types::PointIdx;
 use rmcp::ServiceExt as _;
@@ -906,6 +906,60 @@ async fn a_pending_status_finishes_the_original_exchange() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_data_space_plot_target_reaches_the_bridge() {
+    let (mut client, worker) = Client::start(Bridge::Fixture(|request| match request {
+        Request::ShowOnPlot(ShowOnPlot { target, metrics }) => {
+            assert!(metrics.is_empty());
+            assert_eq!(
+                target,
+                &RangeTarget::DataSpace(DataSpaceTarget {
+                    track: self::track_reference(),
+                    time: Some(self::plot_time()),
+                    start: None,
+                    end: None,
+                    series: Some("@accel".to_owned()),
+                })
+            );
+            Ok(Reply::PlotFramed {
+                track: self::track_reference(),
+                time_range: TimeRange {
+                    start: self::plot_time(),
+                    end: self::plot_time(),
+                },
+            })
+        }
+        _ => panic!("unexpected plot request: {request:?}"),
+    }));
+    client.initialize().await;
+    client
+        .send_tool(
+            2,
+            "show_on_plot",
+            json!({
+                "target": {
+                    "kind": "data_space",
+                    "track": {
+                        "recording": {
+                            "session": "00000000-0000-0000-0000-000000000001",
+                            "number": 7
+                        },
+                        "index": 0,
+                        "revision": 2
+                    },
+                    "time": "2026-05-29T18:48:26.125Z",
+                    "series": "@accel"
+                }
+            }),
+        )
+        .await;
+    let response = client.receive().await;
+    assert!(response.pointer("/error").is_none());
+    assert!(response.pointer("/result/structuredContent").is_some());
+    drop(client);
+    worker.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_history_open_returns_the_desktop_settings_choice_without_waiting_for_it() {
     let (mut client, worker) = Client::start(Bridge::Fixture(|request| match request {
         Request::OpenHistoryRecording(_) => Ok(Reply::HistoryOpen {
@@ -1499,6 +1553,10 @@ const HISTORY_OPEN: HistoryOpenId = HistoryOpenId {
     session: Uuid::from_u128(1),
     id: Uuid::from_u128(8),
 };
+
+fn plot_time() -> DateTime<Utc> {
+    "2026-05-29T18:48:26.125Z".parse().unwrap()
+}
 
 fn track_reference() -> TrackReference {
     TrackReference {

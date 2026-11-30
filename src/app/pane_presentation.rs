@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use egui::{Label, Role, WidgetInfo};
 use gt_loaded_files::RecordingNames;
 use gt_session_bridge::QueryJobId;
@@ -7,8 +8,18 @@ use uuid::Uuid;
 #[derive(Clone, Copy)]
 pub(super) enum PresentationDetail {
     Point(PointIdx),
-    Points { start: usize, end: usize },
-    QueryMatch { query: usize, match_ordinal: usize },
+    Points {
+        start: usize,
+        end: usize,
+    },
+    QueryMatch {
+        query: usize,
+        match_ordinal: usize,
+    },
+    Times {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +59,16 @@ impl PanePresentation {
                 match_ordinal,
             } => {
                 format!("Query {} match {}", query + 1, match_ordinal + 1)
+            }
+            PresentationDetail::Times { start, end } if start == end => {
+                format!("Time {}", gt_fmt::format_utc_subsecond(start))
+            }
+            PresentationDetail::Times { start, end } => {
+                format!(
+                    "Times {} to {} UTC",
+                    start.format(gt_fmt::UTC_SUBSECOND_FORMAT),
+                    end.format(gt_fmt::UTC_SUBSECOND_FORMAT)
+                )
             }
         };
         Some(format!("{name} / Track {track} / {detail}"))

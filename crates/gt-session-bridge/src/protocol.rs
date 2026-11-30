@@ -119,7 +119,7 @@ pub struct OpenPoint {
     pub point: usize,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ShowOnMap {
@@ -139,10 +139,12 @@ pub struct ShowOnPlot {
     pub metrics: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RangeTarget {
+    /// A moment or a span of a track in data coordinates.
+    DataSpace(DataSpaceTarget),
     QueryMatch {
         job: QueryJobId,
         query: usize,
@@ -153,6 +155,51 @@ pub enum RangeTarget {
         start: Option<usize>,
         end: Option<usize>,
     },
+}
+
+/// A target in data coordinates: a moment or a span of a track, with the
+/// series the target points at.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DataSpaceTarget {
+    pub track: TrackReference,
+    /// The moment to point at. A span uses `start` and `end` instead.
+    #[serde(default)]
+    pub time: Option<DateTime<Utc>>,
+    /// The first moment of the span.
+    #[serde(default)]
+    pub start: Option<DateTime<Utc>>,
+    /// The last moment of the span.
+    #[serde(default)]
+    pub end: Option<DateTime<Utc>>,
+    /// The series the target points at.
+    /// The plot enables it beside the metrics the request lists.
+    #[serde(default)]
+    pub series: Option<String>,
+}
+
+/// The span of a data-space target: one moment, or a span of moments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataSpaceSpan {
+    Range {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+    Time(DateTime<Utc>),
+}
+
+impl DataSpaceTarget {
+    /// The span the target covers.
+    pub fn span(&self) -> Result<DataSpaceSpan, ErrorCode> {
+        match (self.time, self.start, self.end) {
+            (Some(time), None, None) => Ok(DataSpaceSpan::Time(time)),
+            (None, Some(start), Some(end)) if start <= end => {
+                Ok(DataSpaceSpan::Range { start, end })
+            }
+            _ => Err(ErrorCode::InvalidDataSpaceTarget),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -282,6 +329,56 @@ impl TrackReference {
         }
         Ok((track, points))
     }
+
+    /// The points of the track that cover the span: the points within it, or
+    /// the range that spans the two points nearest it in time when it holds
+    /// none.
+    pub fn resolve_data_space(
+        self,
+        files: LoadedFilesView<'_>,
+        session: Uuid,
+        span: DataSpaceSpan,
+    ) -> Result<(TrackRef, Range<usize>), ErrorCode> {
+        let track = self.resolve(files, session)?;
+        let loaded = track.resolve(files.files()).ok_or(ErrorCode::StaleTrack)?;
+        let points = points_covering(
+            loaded.points.iter().map(|point| point.tpv.time().utc()),
+            span,
+        )
+        .ok_or(ErrorCode::DataSpaceTargetOutsideTrack)?;
+        Ok((track, points))
+    }
+}
+
+fn points_covering(
+    times: impl Iterator<Item = DateTime<Utc>>,
+    span: DataSpaceSpan,
+) -> Option<Range<usize>> {
+    let (start, end) = match span {
+        DataSpaceSpan::Time(time) => (time, time),
+        DataSpaceSpan::Range { start, end } => (start, end),
+    };
+    let mut inside: Option<Range<usize>> = None;
+    let mut before: Option<(usize, DateTime<Utc>)> = None;
+    let mut after: Option<(usize, DateTime<Utc>)> = None;
+    for (index, time) in times.enumerate() {
+        if time >= start && time <= end {
+            let range = inside.get_or_insert(index..index + 1);
+            range.start = range.start.min(index);
+            range.end = range.end.max(index + 1);
+        } else if time < start {
+            if before.is_none_or(|(_, later)| time > later) {
+                before = Some((index, time));
+            }
+        } else if after.is_none_or(|(_, earlier)| time < earlier) {
+            after = Some((index, time));
+        }
+    }
+    inside.or_else(|| {
+        let (before_index, _) = before?;
+        let (after_index, _) = after?;
+        Some(before_index.min(after_index)..before_index.max(after_index) + 1)
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -375,6 +472,7 @@ impl From<ErrorCode> for Reply {
 pub enum ErrorCode {
     AmbiguousPlotSeries,
     Busy,
+    DataSpaceTargetOutsideTrack,
     DuplicateDisplayCategory,
     EmptyLogFile,
     FileNotFound,
@@ -387,6 +485,7 @@ pub enum ErrorCode {
     HistoryTrackLayoutUnavailable,
     HistoryUnavailable,
     InactiveSetting,
+    InvalidDataSpaceTarget,
     InvalidHistoryCursor,
     InvalidHistoryDateRange,
     InvalidLocalFilePath,
@@ -428,6 +527,7 @@ pub enum ErrorCode {
     UnreadableFile,
     UnrecognizedLogFormat,
     UnsupportedFileExtension,
+    UnsupportedMapTarget,
     UnsupportedRecording,
 }
 
@@ -611,7 +711,12 @@ pub const MAX_VISIBILITY_TRACKS: usize = 24;
 
 #[cfg(test)]
 mod tests {
-    use super::TimeRange;
+    use chrono::{DateTime, TimeDelta, Utc};
+    use uuid::Uuid;
+
+    use super::{
+        DataSpaceSpan, DataSpaceTarget, ErrorCode, RecordingReference, TimeRange, TrackReference,
+    };
 
     #[test]
     fn fractional_unix_seconds_on_either_side_of_the_epoch_serialize_as_utc() {
@@ -630,5 +735,155 @@ mod tests {
         for range in [0.0..=1e12, -1e12..=0.0, 0.0..=f64::INFINITY, f64::NAN..=0.0] {
             assert_eq!(TimeRange::from_unix_seconds(&range), None);
         }
+    }
+
+    fn track() -> TrackReference {
+        TrackReference {
+            recording: RecordingReference {
+                session: Uuid::nil(),
+                number: 1,
+            },
+            index: 0,
+            revision: 0,
+        }
+    }
+
+    fn base() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_705_320_000, 0).unwrap()
+    }
+
+    #[test]
+    fn a_data_space_target_covers_a_moment_or_a_span() {
+        let moment = base() + TimeDelta::seconds(2);
+        let later = base() + TimeDelta::seconds(4);
+        let target = |time, start, end| DataSpaceTarget {
+            track: track(),
+            time,
+            start,
+            end,
+            series: None,
+        };
+
+        assert_eq!(
+            target(Some(moment), None, None).span(),
+            Ok(DataSpaceSpan::Time(moment))
+        );
+        assert_eq!(
+            target(None, Some(moment), Some(later)).span(),
+            Ok(DataSpaceSpan::Range {
+                start: moment,
+                end: later,
+            })
+        );
+    }
+
+    #[test]
+    fn a_data_space_target_without_one_span_is_rejected() {
+        let moment = base() + TimeDelta::seconds(2);
+        let later = base() + TimeDelta::seconds(4);
+        let target = |time, start, end| DataSpaceTarget {
+            track: track(),
+            time,
+            start,
+            end,
+            series: None,
+        };
+
+        for target in [
+            target(None, None, None),
+            target(Some(moment), Some(moment), None),
+            target(None, Some(moment), None),
+            target(None, None, Some(later)),
+            target(None, Some(later), Some(moment)),
+        ] {
+            assert_eq!(target.span(), Err(ErrorCode::InvalidDataSpaceTarget));
+        }
+    }
+
+    #[test]
+    fn the_points_that_cover_a_span_are_the_points_within_it() {
+        let times: Vec<_> = (0..5)
+            .map(|index| base() + TimeDelta::seconds(index))
+            .collect();
+
+        assert_eq!(
+            super::points_covering(
+                times.iter().copied(),
+                DataSpaceSpan::Range {
+                    start: base() + TimeDelta::seconds(1),
+                    end: base() + TimeDelta::seconds(3),
+                },
+            ),
+            Some(1..4)
+        );
+        assert_eq!(
+            super::points_covering(
+                times.iter().copied(),
+                DataSpaceSpan::Time(base() + TimeDelta::seconds(2))
+            ),
+            Some(2..3)
+        );
+    }
+
+    #[test]
+    fn the_points_that_cover_a_span_without_any_enclose_it() {
+        let times: Vec<_> = (0..5)
+            .map(|index| base() + TimeDelta::seconds(index))
+            .collect();
+
+        assert_eq!(
+            super::points_covering(
+                times.iter().copied(),
+                DataSpaceSpan::Range {
+                    start: base() + TimeDelta::milliseconds(1_500),
+                    end: base() + TimeDelta::milliseconds(1_600),
+                },
+            ),
+            Some(1..3)
+        );
+    }
+
+    #[test]
+    fn a_span_outside_the_points_covers_none() {
+        let times: Vec<_> = (0..5)
+            .map(|index| base() + TimeDelta::seconds(index))
+            .collect();
+
+        assert_eq!(
+            super::points_covering(
+                times.iter().copied(),
+                DataSpaceSpan::Time(base() - TimeDelta::seconds(1))
+            ),
+            None
+        );
+        assert_eq!(
+            super::points_covering(
+                times.iter().copied(),
+                DataSpaceSpan::Time(base() + TimeDelta::seconds(9))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn the_points_that_enclose_a_span_are_the_ones_nearest_it_in_time() {
+        // A track holds its fixes in recording order, so a backward time step
+        // leaves a fix out of time order.
+        let times = [
+            base(),
+            base() + TimeDelta::seconds(10),
+            base() + TimeDelta::seconds(5),
+        ];
+
+        assert_eq!(
+            super::points_covering(
+                times.into_iter(),
+                DataSpaceSpan::Range {
+                    start: base() + TimeDelta::seconds(6),
+                    end: base() + TimeDelta::seconds(9),
+                },
+            ),
+            Some(1..3)
+        );
     }
 }

@@ -336,7 +336,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Open the plot and frame a track, an original point range, or a retained query match. Returns the framed sample time range after GeoTrace updates the plot.",
+        description = "Open the plot and frame a track, an original point range, a moment or a span in data coordinates, or a retained query match. Returns the framed sample time range after GeoTrace updates the plot.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -484,6 +484,9 @@ impl Server {
                 (RangeTarget::QueryMatch { job, .. }, Reply::PlotFramed { track, .. }) => {
                     track.recording.session == job.session
                 }
+                (RangeTarget::DataSpace(target), Reply::PlotFramed { track: framed, .. }) => {
+                    target.track == *framed
+                }
                 _ => false,
             },
         }
@@ -495,6 +498,9 @@ impl Server {
                 "Several channels match that identifier. Use a reference from list_metrics, such as @accel or @accel.x, to select one."
             }
             ErrorCode::Busy => "GeoTrace is busy. Try again.",
+            ErrorCode::DataSpaceTargetOutsideTrack => {
+                "The track holds no point near the target's time. Choose a time the track covers."
+            }
             ErrorCode::DuplicateDisplayCategory => "Specify each map display category once.",
             ErrorCode::EmptyLogFile => "The log file is empty.",
             ErrorCode::FileNotFound => "The file does not exist.",
@@ -516,6 +522,9 @@ impl Server {
             ErrorCode::HistoryUnavailable => "GeoTrace has no open recording History database.",
             ErrorCode::InactiveSetting => {
                 "This setting is disabled. Use describe_setting for the prerequisite."
+            }
+            ErrorCode::InvalidDataSpaceTarget => {
+                "Give the target a time, or a start and an end, with the start before the end."
             }
             ErrorCode::InvalidHistoryCursor => {
                 "Start from the first page of History after changing dates or when the list refreshes."
@@ -614,6 +623,9 @@ impl Server {
             ErrorCode::UnreadableFile => "GeoTrace could not read the file.",
             ErrorCode::UnrecognizedLogFormat => "GeoTrace did not recognize the log format.",
             ErrorCode::UnsupportedFileExtension => "Choose a .gtd recording or a .log file.",
+            ErrorCode::UnsupportedMapTarget => {
+                "The map frames a track range or a query match. A data-space target applies to the plot."
+            }
             ErrorCode::UnsupportedRecording => "GeoTrace could not read the recording format.",
         }
     }

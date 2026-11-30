@@ -928,7 +928,12 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
         matched: matches[0].position,
     };
     assert_eq!(
-        session::execute(&mut harness, Request::ShowOnMap(ShowOnMap { target })),
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: target.clone()
+            })
+        ),
         ErrorCode::QueryMatchIsChannel.into()
     );
     let frame = ShowOnPlot {
