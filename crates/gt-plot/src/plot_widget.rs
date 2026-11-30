@@ -455,7 +455,6 @@ impl PlotState {
     /// cheap (files already parsed, just re-indexing the surviving files).
     pub fn rebuild_all(&mut self, files: &[LoadedFile]) {
         self.series_cache = series::build_all_series(files, self.analysis);
-        self.target = None;
         self.invalidate_level_cache();
     }
 
@@ -463,6 +462,14 @@ impl PlotState {
         self.hovered_time = None;
         self.hovered_metric_fix = None;
         self.plot_cursor_snapped = false;
+    }
+
+    /// Drop the point the last view request pointed at.
+    ///
+    /// The app calls this when the loaded tracks change identity, so the plot
+    /// stops marking a point of a recording that is no longer loaded.
+    pub fn clear_target(&mut self) {
+        self.target = None;
     }
 
     /// Apply new analysis parameters (elevation mask), re-deriving only the

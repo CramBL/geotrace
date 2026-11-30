@@ -1436,6 +1436,7 @@ impl App {
         let mut s = self.shared.borrow_mut();
         s.highlight.clear_recording_targets();
         s.plot_state.clear_hover();
+        s.plot_state.clear_target();
         s.popup_pos_request = None;
         s.reveal_query_matches_request = None;
         s.sky_trails_request = None;
