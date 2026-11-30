@@ -7,6 +7,7 @@ use gt_loaded_files::{
     LoadedFileEntry, LoadedFilesView, MAX_RECORDINGS_PER_PAGE, RecordingPage, RecordingSummary,
     SessionTrackRef,
 };
+use gt_query::TimeSpan;
 use gt_types::{TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -330,9 +331,9 @@ impl TrackReference {
         Ok((track, points))
     }
 
-    /// The points of the track that cover the span: the points within it, or
-    /// the range that spans the two points nearest it in time when it holds
-    /// none.
+    /// The points of the track that cover the span: the points within the
+    /// span, or the range that spans the two points nearest the span in
+    /// time when no point falls within it.
     pub fn resolve_data_space(
         self,
         files: LoadedFilesView<'_>,
@@ -341,32 +342,68 @@ impl TrackReference {
     ) -> Result<(TrackRef, Range<usize>), ErrorCode> {
         let track = self.resolve(files, session)?;
         let loaded = track.resolve(files.files()).ok_or(ErrorCode::StaleTrack)?;
+        let (start, end) = match span {
+            DataSpaceSpan::Time(time) => (time, time),
+            DataSpaceSpan::Range { start, end } => (start, end),
+        };
         let points = points_covering(
             loaded.points.iter().map(|point| point.tpv.time().utc()),
-            span,
+            start..=end,
         )
         .ok_or(ErrorCode::DataSpaceTargetOutsideTrack)?;
         Ok((track, points))
     }
+
+    /// The points of the track within the channel's sample times. When no
+    /// point falls inside them, the range spans the two points nearest
+    /// them in time.
+    pub fn resolve_channel_times(
+        self,
+        files: LoadedFilesView<'_>,
+        session: Uuid,
+        times: &[f64],
+    ) -> Result<(TrackRef, Range<usize>), ErrorCode> {
+        let track = self.resolve(files, session)?;
+        let loaded = track.resolve(files.files()).ok_or(ErrorCode::StaleTrack)?;
+        let points = points_within_channel_times(
+            loaded
+                .points
+                .iter()
+                .map(|point| point.tpv.time().as_secs_f64_with_subseconds()),
+            times,
+        )?;
+        Ok((track, points))
+    }
 }
 
-fn points_covering(
-    times: impl Iterator<Item = DateTime<Utc>>,
-    span: DataSpaceSpan,
+/// The points within the channel's sample times. When no point falls inside
+/// them, the range spans the two points nearest them in time.
+fn points_within_channel_times(
+    fix_times: impl Iterator<Item = f64>,
+    times: &[f64],
+) -> Result<Range<usize>, ErrorCode> {
+    let (start, end) = TimeSpan::covering(times.iter().copied().filter(|time| time.is_finite()))
+        .map(|span| span.bounds())
+        .ok_or(ErrorCode::ChannelMatchOutsideTrack)?;
+    points_covering(fix_times, start..=end).ok_or(ErrorCode::ChannelMatchOutsideTrack)
+}
+
+/// The points within a span of times. When no point falls inside it, the
+/// range spans the two points nearest it in time. The caller passes the
+/// times and the span in the same unit.
+fn points_covering<T: Copy + PartialOrd>(
+    times: impl Iterator<Item = T>,
+    span: RangeInclusive<T>,
 ) -> Option<Range<usize>> {
-    let (start, end) = match span {
-        DataSpaceSpan::Time(time) => (time, time),
-        DataSpaceSpan::Range { start, end } => (start, end),
-    };
     let mut inside: Option<Range<usize>> = None;
-    let mut before: Option<(usize, DateTime<Utc>)> = None;
-    let mut after: Option<(usize, DateTime<Utc>)> = None;
+    let mut before: Option<(usize, T)> = None;
+    let mut after: Option<(usize, T)> = None;
     for (index, time) in times.enumerate() {
-        if time >= start && time <= end {
+        if span.contains(&time) {
             let range = inside.get_or_insert(index..index + 1);
             range.start = range.start.min(index);
             range.end = range.end.max(index + 1);
-        } else if time < start {
+        } else if time < *span.start() {
             if before.is_none_or(|(_, later)| time > later) {
                 before = Some((index, time));
             }
@@ -472,6 +509,7 @@ impl From<ErrorCode> for Reply {
 pub enum ErrorCode {
     AmbiguousPlotSeries,
     Busy,
+    ChannelMatchOutsideTrack,
     DataSpaceTargetOutsideTrack,
     DuplicateDisplayCategory,
     EmptyLogFile,
@@ -512,7 +550,6 @@ pub enum ErrorCode {
     QueryColumnsTooLarge,
     QueryHighlightsDisabled,
     QueryJobNotFound,
-    QueryMatchIsChannel,
     QueryNotComplete,
     QueryResultsUnavailable,
     RecordingNotFound,
@@ -809,17 +846,14 @@ mod tests {
         assert_eq!(
             super::points_covering(
                 times.iter().copied(),
-                DataSpaceSpan::Range {
-                    start: base() + TimeDelta::seconds(1),
-                    end: base() + TimeDelta::seconds(3),
-                },
+                base() + TimeDelta::seconds(1)..=base() + TimeDelta::seconds(3),
             ),
             Some(1..4)
         );
         assert_eq!(
             super::points_covering(
                 times.iter().copied(),
-                DataSpaceSpan::Time(base() + TimeDelta::seconds(2))
+                base() + TimeDelta::seconds(2)..=base() + TimeDelta::seconds(2),
             ),
             Some(2..3)
         );
@@ -834,10 +868,7 @@ mod tests {
         assert_eq!(
             super::points_covering(
                 times.iter().copied(),
-                DataSpaceSpan::Range {
-                    start: base() + TimeDelta::milliseconds(1_500),
-                    end: base() + TimeDelta::milliseconds(1_600),
-                },
+                base() + TimeDelta::milliseconds(1_500)..=base() + TimeDelta::milliseconds(1_600),
             ),
             Some(1..3)
         );
@@ -852,14 +883,14 @@ mod tests {
         assert_eq!(
             super::points_covering(
                 times.iter().copied(),
-                DataSpaceSpan::Time(base() - TimeDelta::seconds(1))
+                base() - TimeDelta::seconds(1)..=base() - TimeDelta::seconds(1),
             ),
             None
         );
         assert_eq!(
             super::points_covering(
                 times.iter().copied(),
-                DataSpaceSpan::Time(base() + TimeDelta::seconds(9))
+                base() + TimeDelta::seconds(9)..=base() + TimeDelta::seconds(9),
             ),
             None
         );
@@ -878,12 +909,28 @@ mod tests {
         assert_eq!(
             super::points_covering(
                 times.into_iter(),
-                DataSpaceSpan::Range {
-                    start: base() + TimeDelta::seconds(6),
-                    end: base() + TimeDelta::seconds(9),
-                },
+                base() + TimeDelta::seconds(6)..=base() + TimeDelta::seconds(9),
             ),
             Some(1..3)
+        );
+    }
+
+    #[test]
+    fn the_points_of_a_channel_match_follow_its_sample_times() {
+        let first = base().timestamp() as f64;
+        let fixes = [first, first + 1.0];
+
+        assert_eq!(
+            super::points_within_channel_times(fixes.into_iter(), &[first + 0.5]),
+            Ok(0..2)
+        );
+        assert_eq!(
+            super::points_within_channel_times(fixes.into_iter(), &[first + 500.0]),
+            Err(ErrorCode::ChannelMatchOutsideTrack)
+        );
+        assert_eq!(
+            super::points_within_channel_times(fixes.into_iter(), &[]),
+            Err(ErrorCode::ChannelMatchOutsideTrack)
         );
     }
 }

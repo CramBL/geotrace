@@ -124,7 +124,28 @@ pub fn accel_channel_gtd_bytes_with_sample_offset(
     speed_kmh: f64,
     sample_offset: TimeDelta,
 ) -> Vec<u8> {
+    let spec = accel_channel_spec(speed_kmh);
+    let channel = accel_channel(&spec, sample_offset);
+    gt_test_utils::synthetic_gtd_bytes_with_channels(spec, vec![channel])
+}
+
+/// A recording with one three-component accelerometer sample per fix, whose
+/// fixes have no position.
+pub fn accel_channel_gtd_bytes_without_positions(
+    speed_kmh: f64,
+    sample_offset: TimeDelta,
+) -> Vec<u8> {
     let spec = SyntheticGtdSpec {
+        start_lat_deg: f64::NAN,
+        start_lon_deg: f64::NAN,
+        ..accel_channel_spec(speed_kmh)
+    };
+    let channel = accel_channel(&spec, sample_offset);
+    gt_test_utils::synthetic_gtd_bytes_with_channels(spec, vec![channel])
+}
+
+fn accel_channel_spec(speed_kmh: f64) -> SyntheticGtdSpec {
+    SyntheticGtdSpec {
         point_count: 240,
         start_lat_deg: 55.0,
         start_lon_deg: 12.0,
@@ -136,7 +157,10 @@ pub fn accel_channel_gtd_bytes_with_sample_offset(
         sats_seen: 14,
         sats_in_fix: 11,
         ..recording_fixtures::minimal_gtd_spec()
-    };
+    }
+}
+
+fn accel_channel(spec: &SyntheticGtdSpec, sample_offset: TimeDelta) -> Channel {
     let mut times = Vec::with_capacity(spec.point_count);
     let mut values = Vec::with_capacity(spec.point_count * 3);
     for i in 0..spec.point_count {
@@ -148,7 +172,7 @@ pub fn accel_channel_gtd_bytes_with_sample_offset(
         };
         values.extend([x, 0.1, 0.98]);
     }
-    let channel = Channel::builder()
+    Channel::builder()
         .name("accel")
         .unit(Unit::G)
         .description("IMU acceleration")
@@ -156,8 +180,7 @@ pub fn accel_channel_gtd_bytes_with_sample_offset(
         .times(times)
         .values(values)
         .build()
-        .expect("fixture channel is valid");
-    gt_test_utils::synthetic_gtd_bytes_with_channels(spec, vec![channel])
+        .expect("fixture channel is valid")
 }
 
 /// Twenty nav points one second apart from 2025-05-23 12:53:20 UTC.

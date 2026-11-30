@@ -498,6 +498,9 @@ impl Server {
                 "Several channels match that identifier. Use a reference from list_metrics, such as @accel or @accel.x, to select one."
             }
             ErrorCode::Busy => "GeoTrace is busy. Try again.",
+            ErrorCode::ChannelMatchOutsideTrack => {
+                "The track contains no point near the channel's sample times. Choose a channel range the track covers."
+            }
             ErrorCode::DataSpaceTargetOutsideTrack => {
                 "The track holds no point near the target's time. Choose a time the track covers."
             }
@@ -591,9 +594,6 @@ impl Server {
             }
             ErrorCode::QueryJobNotFound => {
                 "GeoTrace no longer has that query job. Start the query again."
-            }
-            ErrorCode::QueryMatchIsChannel => {
-                "Choose a match from a point query to frame it on the map."
             }
             ErrorCode::QueryNotComplete => "The query is still in progress. Poll its status.",
             ErrorCode::QueryResultsUnavailable => {
