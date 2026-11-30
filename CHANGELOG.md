@@ -6,6 +6,7 @@
 
 - **Plots:** Acceleration derived from consecutive fixes is available as a plot metric.
 - **MCP:** The `show_on_plot` tool accepts `accel`.
+- **MCP:** The `show_on_plot` tool accepts a channel of the loaded recordings, such as `@accel`, beside the built-in `accel` metric.
 
 ## 0.20.0 - 2026-11-28
 

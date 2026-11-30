@@ -12,7 +12,7 @@ use gt_test_utils::{Queryable as _, fixtures};
 use gt_types::{FileIdx, MetricKind};
 use rstest::rstest;
 
-use crate::app::test_util::{harness, session};
+use crate::app::test_util::{harness, recordings, session};
 use crate::app::{App, SharedAppState, ui_tests};
 
 #[test]
@@ -622,6 +622,51 @@ fn show_on_plot_enables_and_frames_derived_accel() {
     let shared = harness.state().shared.borrow();
     assert!(shared.plot_state.metric_vis.field(MetricKind::Accel));
     assert!(shared.pending_session_plot.is_none());
+}
+
+#[test]
+fn show_on_plot_enables_and_frames_a_channel_of_the_recording() {
+    let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
+    harness
+        .state_mut()
+        .shared
+        .borrow_mut()
+        .plot_state
+        .channel_vis
+        .set("accel", false);
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(&mut harness, self::request(track, 1..5, &["@accel"])),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(1),
+                end: base + TimeDelta::seconds(4),
+            },
+        }
+    );
+    let shared = harness.state().shared.borrow();
+    assert!(shared.plot_state.show_channels);
+    assert!(shared.plot_state.channel_vis.is_visible("accel"));
+}
+
+#[test]
+fn show_on_plot_rejects_a_channel_the_recording_does_not_hold() {
+    let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
+    let track = session::first_track_reference(&mut harness);
+    assert_eq!(
+        session::execute(&mut harness, self::request(track, 1..5, &["@motor"])),
+        ErrorCode::UnknownPlotSeries.into()
+    );
+    assert!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .pending_session_plot
+            .is_none()
+    );
 }
 
 #[test]

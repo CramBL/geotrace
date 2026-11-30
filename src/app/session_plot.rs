@@ -6,10 +6,10 @@ use egui_notify::Toasts;
 use gt_filter::GlobalFilter;
 use gt_loaded_files::RecordingData;
 use gt_plot::PlotViewRequest;
-use gt_query::QueryMetric;
 use gt_query_run::MatchExtent;
 use gt_session_bridge::{
-    ErrorCode, QueryJobId, RangeTarget, Reply, SessionReply, ShowOnPlot, TimeRange, TrackReference,
+    ErrorCode, PlotSeries, QueryJobId, RangeTarget, Reply, SessionReply, ShowOnPlot, TimeRange,
+    TrackReference,
 };
 use gt_types::{Generation, GpsTime, MetricKind, TimeRange as LoadedTimeRange, TrackRef};
 use uuid::Uuid;
@@ -88,6 +88,7 @@ impl PlotPresentation {
         track: TrackRef,
         points: Range<usize>,
         metrics: Vec<MetricKind>,
+        channels: Vec<String>,
         query_match: Option<PresentationQueryMatch>,
     ) -> Result<Self, ErrorCode> {
         let loaded = track
@@ -119,7 +120,7 @@ impl PlotPresentation {
                     sample_range = sample_range.union(LoadedTimeRange::new(at, at));
                 }));
                 let seconds = times.map(|utc| GpsTime::from_utc(utc).as_secs_f64_with_subseconds());
-                let view = PlotViewRequest::new(seconds, metrics, None)
+                let view = PlotViewRequest::new(seconds, metrics, channels)
                     .ok_or(ErrorCode::NoVisiblePlotTime)?;
                 let time_range = TimeRange::from(sample_range)
                     .rfc3339()
@@ -145,21 +146,15 @@ impl App {
         session: Uuid,
         ShowOnPlot { target, metrics }: ShowOnPlot,
     ) -> Result<PlotPresentation, ErrorCode> {
-        let metrics = metrics
-            .iter()
-            .map(|name| {
-                name.parse::<QueryMetric>()
-                    .ok()
-                    .and_then(QueryMetric::metric_kind)
-                    .ok_or(ErrorCode::InvalidPlotMetric)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let (metrics, channels) = self.resolve_plot_series(&metrics)?;
         match target {
             RangeTarget::Track { track, start, end } => {
                 let shared = self.shared.borrow();
                 let (resolved, points) =
                     track.resolve_range(shared.loaded_files.view(), session, start..end)?;
-                PlotPresentation::points(&shared, session, resolved, points, metrics, None)
+                PlotPresentation::points(
+                    &shared, session, resolved, points, metrics, channels, None,
+                )
             }
             RangeTarget::QueryMatch {
                 job,
@@ -185,6 +180,7 @@ impl App {
                         matched.track(),
                         points.clone(),
                         metrics,
+                        channels,
                         Some(source),
                     ),
                     MatchExtent::Channel { name, times } => {
@@ -196,7 +192,7 @@ impl App {
                             let view = PlotViewRequest::new(
                                 times.iter().copied(),
                                 metrics,
-                                Some((*name).to_owned()),
+                                iter::once((*name).to_owned()).chain(channels).collect(),
                             )
                             .ok_or(ErrorCode::NoVisiblePlotTime)?;
                             let time_range = TimeRange::from_unix_seconds(view.extent())
@@ -207,6 +203,29 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The metrics and the channels a request identifies, resolved against the
+    /// loaded recordings.
+    fn resolve_plot_series(
+        &self,
+        references: &[String],
+    ) -> Result<(Vec<MetricKind>, Vec<String>), ErrorCode> {
+        let schema = {
+            let shared = self.shared.borrow();
+            gt_query_run::schema_from_files(shared.loaded_files.files())
+        };
+        let mut metrics = Vec::new();
+        let mut channels = Vec::new();
+        for reference in references {
+            // The plot's channel chip toggles a whole channel, so a reference
+            // to one component enables the channel the component belongs to.
+            match PlotSeries::resolve(reference, &schema)? {
+                PlotSeries::Metric(kind) => metrics.push(kind),
+                PlotSeries::Channel(channel) => channels.push(channel),
+            }
+        }
+        Ok((metrics, channels))
     }
 
     pub(super) fn queue_session_plot(

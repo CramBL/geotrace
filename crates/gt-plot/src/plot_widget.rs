@@ -223,7 +223,7 @@ pub struct ArchiveOverlays<'a> {
 pub struct PlotViewRequest {
     extent: RangeInclusive<f64>,
     metrics: Vec<MetricKind>,
-    channel: Option<String>,
+    channels: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -237,7 +237,7 @@ impl PlotViewRequest {
     pub fn new(
         times: impl IntoIterator<Item = f64>,
         metrics: Vec<MetricKind>,
-        channel: Option<String>,
+        channels: Vec<String>,
     ) -> Option<Self> {
         let mut times = times.into_iter().filter(|time| time.is_finite());
         let first = times.next()?;
@@ -247,7 +247,7 @@ impl PlotViewRequest {
         Some(Self {
             extent: start..=end,
             metrics,
-            channel,
+            channels,
         })
     }
 
@@ -264,19 +264,21 @@ impl PlotViewRequest {
             state.metric_vis.set(metric, true);
             state.show_advanced_metrics |= metric.is_advanced();
         }
-        if let Some(channel) = &self.channel {
+        if !self.channels.is_empty() {
             state.show_channels = true;
-            state.channel_vis.set(channel, true);
+            for channel in &self.channels {
+                state.channel_vis.set(channel, true);
+            }
         }
     }
 
     fn target_y_scope(&self) -> TargetYScope<'_> {
-        if self.metrics.is_empty() && self.channel.is_none() {
+        if self.metrics.is_empty() && self.channels.is_empty() {
             TargetYScope::AllVisible
         } else {
             TargetYScope::Requested {
                 metrics: &self.metrics,
-                channel: self.channel.as_deref(),
+                channels: &self.channels,
             }
         }
     }
