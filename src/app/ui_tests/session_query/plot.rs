@@ -823,6 +823,47 @@ fn show_on_plot_enables_the_metric_and_the_series_of_a_data_space_target() {
     assert!(shared.plot_state.channel_vis.is_visible("accel"));
 }
 
+#[rstest]
+#[case::a_metric("heading", 20.0)]
+#[case::a_channel_component("@accel.x", 0.2)]
+fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
+    #[case] series: &str,
+    #[case] expected: f64,
+) {
+    let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: Some(series.to_owned()),
+                },
+                &[],
+            ),
+        ),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(2),
+                end: base + TimeDelta::seconds(2),
+            },
+        }
+    );
+    let shared = harness.state().shared.borrow();
+    let target = shared
+        .plot_state
+        .target_value()
+        .expect("the value the target points at");
+    assert_eq!(target.value, expected);
+    assert_eq!(target.time, base + TimeDelta::seconds(2));
+}
+
 #[test]
 fn show_on_plot_rejects_a_data_space_target_without_a_span() {
     let mut harness = ui_tests::app_with_a_recording();

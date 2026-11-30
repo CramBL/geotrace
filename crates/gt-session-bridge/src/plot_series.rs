@@ -6,8 +6,15 @@ use crate::protocol::ErrorCode;
 /// A plot series: a built-in metric or a channel of a loaded recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlotSeries {
+    /// A channel of a loaded recording.
+    Channel {
+        /// The channel's name.
+        name: String,
+        /// The label of the component the reference named, when it named one.
+        component: Option<String>,
+    },
+    /// A built-in metric.
     Metric(MetricKind),
-    Channel(String),
 }
 
 /// The name of a channel and the label of one component within it.
@@ -57,7 +64,10 @@ impl PlotSeries {
         if schema.get(name).is_none() {
             return Err(ErrorCode::UnknownPlotSeries);
         }
-        Ok(Self::Channel(name.to_owned()))
+        Ok(Self::Channel {
+            name: name.to_owned(),
+            component: None,
+        })
     }
 
     fn component_of_channel(
@@ -70,22 +80,29 @@ impl PlotSeries {
         if info.component_index(component).is_none() {
             return Err(ErrorCode::UnknownPlotComponent);
         }
-        Ok(Self::Channel(name.to_owned()))
+        Ok(Self::Channel {
+            name: name.to_owned(),
+            component: Some(component.to_owned()),
+        })
     }
 
     /// The channel a bare identifier identifies: the one whose name matches it,
     /// or the one holding a component with that label.
     fn only_series_named(name: &str, schema: &ChannelSchema) -> Result<Self, ErrorCode> {
-        let mut named: Vec<&str> = Vec::new();
+        let mut named: Vec<(&str, Option<&str>)> = Vec::new();
         for (channel_name, info) in schema.iter_unsorted() {
-            let matches = channel_name == name || info.component_index(name).is_some();
-            if matches && !named.contains(&channel_name) {
-                named.push(channel_name);
+            if channel_name == name {
+                named.push((channel_name, None));
+            } else if info.component_index(name).is_some() {
+                named.push((channel_name, Some(name)));
             }
         }
         match named.as_slice() {
             [] => Err(ErrorCode::UnknownPlotSeries),
-            [only] => Ok(Self::Channel((*only).to_owned())),
+            [(only, component)] => Ok(Self::Channel {
+                name: (*only).to_owned(),
+                component: component.map(|component| (*component).to_owned()),
+            }),
             _ => Err(ErrorCode::AmbiguousPlotSeries),
         }
     }
@@ -135,17 +152,38 @@ mod tests {
     )]
     #[case::a_channel(
         "@baro",
-        PlotSeries::Channel("baro".to_owned())
+        PlotSeries::Channel {
+            name: "baro".to_owned(),
+            component: None,
+        }
     )]
-    #[case::a_component("@accel.x", PlotSeries::Channel("accel".to_owned()))]
-    #[case::a_bare_channel_name("baro", PlotSeries::Channel("baro".to_owned()))]
+    #[case::a_component(
+        "@accel.x",
+        PlotSeries::Channel {
+            name: "accel".to_owned(),
+            component: Some("x".to_owned()),
+        }
+    )]
+    #[case::a_bare_channel_name(
+        "baro",
+        PlotSeries::Channel {
+            name: "baro".to_owned(),
+            component: None,
+        }
+    )]
     #[case::a_bare_component_label(
         "pressure",
-        PlotSeries::Channel("baro".to_owned())
+        PlotSeries::Channel {
+            name: "baro".to_owned(),
+            component: Some("pressure".to_owned()),
+        }
     )]
     #[case::a_bare_channel_and_component(
         "baro.pressure",
-        PlotSeries::Channel("baro".to_owned())
+        PlotSeries::Channel {
+            name: "baro".to_owned(),
+            component: Some("pressure".to_owned()),
+        }
     )]
     fn a_reference_resolves_to_the_series_it_identifies(
         #[case] reference: &str,
@@ -174,8 +212,13 @@ mod tests {
         #[test]
         fn a_resolved_channel_is_a_channel_of_the_loaded_recordings(reference in ".{0,64}") {
             let schema = schema();
-            if let Ok(PlotSeries::Channel(name)) = PlotSeries::resolve(&reference, &schema) {
-                prop_assert!(schema.get(&name).is_some());
+            if let Ok(PlotSeries::Channel { name, component }) =
+                PlotSeries::resolve(&reference, &schema)
+            {
+                let info = schema.get(&name).expect("a channel of the loaded recordings");
+                if let Some(component) = component {
+                    prop_assert!(info.component_index(&component).is_some());
+                }
             }
         }
     }

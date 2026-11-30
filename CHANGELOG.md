@@ -8,6 +8,7 @@
 - **MCP:** The `show_on_plot` tool accepts `accel`.
 - **MCP:** The `show_on_plot` tool accepts a channel of the loaded recordings, such as `@accel`, beside the built-in `accel` metric.
 - **MCP:** The `show_on_plot` tool accepts a data-space target, which frames a moment or a span of a track in data coordinates.
+- **MCP:** The `show_on_plot` tool marks the value of the series a data-space target names at the moment the target points at.
 
 ## 0.20.0 - 2026-11-28
 
