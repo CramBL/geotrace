@@ -29,7 +29,7 @@ use gt_ui_types::{
     ContextLines, GeomagneticSeries, JammingSeries, SnapErrorSeries, TecSeries, TrackDataVisibility,
 };
 
-use crate::plot_widget::{self, ArchiveOverlays, PlotState, TRACK_PLOT_ID_SALT};
+use crate::plot_widget::{self, ArchiveOverlays, PlotState, PlotViewRequest, TRACK_PLOT_ID_SALT};
 
 pub fn at_second(offset: i64) -> DateTime<Utc> {
     DateTime::UNIX_EPOCH + TimeDelta::seconds(FIRST_FIX_SECS + offset)
@@ -95,6 +95,10 @@ pub struct PlotSources {
     /// The x bounds map-to-plot sync pins the view to, in seconds since the
     /// Unix epoch. A pinned view no longer re-fits to the data.
     pub map_sync_x_range: Option<(f64, f64)>,
+    /// The view request the plot applies on its next frame, the way the app
+    /// passes a pending request to the plot. The plot frames the request and
+    /// marks the target it carries.
+    pub waiting_view: Option<PlotViewRequest>,
 }
 
 impl PlotSources {
@@ -176,7 +180,7 @@ pub fn drawn_plot_in_theme(
                         context_lines: &state.sources.context_lines,
                         solar_flares: &state.sources.solar_flares,
                     },
-                    || None,
+                    || state.sources.waiting_view.as_ref(),
                     &mut state.plot,
                 );
             },
