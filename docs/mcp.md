@@ -339,6 +339,13 @@ A query identifier such as `velocity` enables that metric.
 A channel reference from `list_metrics`, such as `@accel` or `@accel.x`, enables that channel.
 A bare identifier enables the one series it identifies.
 GeoTrace reports an error for a query identifier with no corresponding plot metric, for a channel reference the loaded recordings do not hold, and for an identifier that matches several channels.
+Give `show_on_plot` a target with `kind` set to `data_space` to frame a moment of a track in data coordinates.
+The target takes a `time`, or a `start` and an `end`, as RFC 3339 UTC timestamps ending in `Z`, and the `series` the target points at.
+GeoTrace frames the fixes that lie within the moment or the span, or the two fixes that enclose it when it holds none.
+GeoTrace reports an error for a moment or a span the track does not cover.
+The `series` uses the same identifiers as the `metrics` array, and GeoTrace enables it beside them.
+The reply reports the times of the framed fixes.
+`show_on_map` reports an error for a data-space target, because the map frames a track range or a query match.
 GeoTrace frames visible timestamps even when a selected metric has missing values.
 GeoTrace returns `plot_framed` after updating the plot's time range and series visibility.
 The reply includes the resolved `track` and inclusive sample `time_range` before axis padding.
