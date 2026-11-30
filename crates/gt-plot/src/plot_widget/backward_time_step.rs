@@ -585,6 +585,7 @@ mod tests {
         ChannelSeries {
             name: name.to_owned(),
             unit: None,
+            component_labels: Vec::new(),
             components: Vec::new(),
             backward_time_steps: offsets_secs
                 .iter()

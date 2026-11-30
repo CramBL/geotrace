@@ -93,6 +93,9 @@ pub(crate) struct ChannelSeries {
     /// The producer's unit label (`g`, `deg`), shown in the chip and the
     /// line names. Purely presentational here - the plot draws raw values.
     pub unit: Option<String>,
+    /// The channel's component labels (`x`, `y`, `z`), empty for a scalar
+    /// channel. The label a request uses to name one component.
+    pub component_labels: Vec<String>,
     /// One line per component, in channel order. A scalar channel is a
     /// single component labelled by the channel name alone.
     pub components: Vec<ChannelComponentSeries>,
@@ -184,6 +187,7 @@ fn build_channel_series(channel: &gt_types::Channel) -> ChannelSeries {
     ChannelSeries {
         name: channel.name.clone(),
         unit: channel.unit.as_ref().map(ToString::to_string),
+        component_labels: channel.components.clone(),
         components,
         backward_time_steps,
     }

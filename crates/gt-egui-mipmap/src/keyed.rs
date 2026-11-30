@@ -37,6 +37,8 @@ pub struct KeyedMipMap<K, M = ()> {
     keys: Vec<K>,
     meta: Vec<M>,
     level_ranges: Vec<Range<usize>>,
+    /// The period the samples' values wrap at, for an angular series.
+    period: Option<WrapPeriod>,
 }
 
 impl<K: Copy + Ord, M: Clone> KeyedMipMap<K, M> {
@@ -62,7 +64,10 @@ impl<K: Copy + Ord, M: Clone> KeyedMipMap<K, M> {
         }
         let finest_len = points.len();
         if finest_len == 0 {
-            return Self::default();
+            return Self {
+                period,
+                ..Self::default()
+            };
         }
         if finest_len > MIN_LEVEL_POINTS {
             keys.reserve(finest_len);
@@ -81,6 +86,7 @@ impl<K: Copy + Ord, M: Clone> KeyedMipMap<K, M> {
             keys,
             meta,
             level_ranges,
+            period,
         }
     }
 }
@@ -120,6 +126,11 @@ impl<K, M> KeyedMipMap<K, M> {
         self.meta.get(range.clone())?.get(index)
     }
 
+    /// The period the samples' values wrap at, for an angular series.
+    pub fn period(&self) -> Option<WrapPeriod> {
+        self.period
+    }
+
     fn level_points(&self, level_idx: usize) -> Option<&[PlotPoint]> {
         let range = self.level_ranges.get(level_idx)?;
         self.points.get(range.clone())
@@ -137,6 +148,11 @@ impl<K, M> KeyedMipMap<K, M> {
 }
 
 impl<K: Copy + Ord, M> KeyedMipMap<K, M> {
+    /// The keys of the finest level, in the order of [`Self::finest_level`].
+    pub fn finest_keys(&self) -> &[K] {
+        self.level_keys(0).unwrap_or_default()
+    }
+
     pub fn key_at(&self, sel: LevelSelection, offset: usize) -> Option<K> {
         let range = self.level_ranges.get(sel.level_idx)?;
         let index = sel.element_index(offset)?;
@@ -244,6 +260,7 @@ impl<K, M> Default for KeyedMipMap<K, M> {
             keys: Vec::new(),
             meta: Vec::new(),
             level_ranges: Vec::new(),
+            period: None,
         }
     }
 }
