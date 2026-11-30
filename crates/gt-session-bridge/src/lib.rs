@@ -24,6 +24,7 @@ pub use crate::inspection::{
 pub use crate::metrics::{
     ChannelComponent, ChannelDefinition, ChannelEntry, MetricDefinition, Metrics,
 };
+pub use crate::plot_series::PlotSeries;
 pub use crate::protocol::{
     ApplyProcessing, ErrorCode, GetRangeDetails, GetRecording, GetTrack, ListMetrics,
     ListRecordings, MAX_VISIBILITY_TRACKS, NumericObservation, OpenPoint, QueryText, RangeTarget,
@@ -62,6 +63,7 @@ mod framing;
 mod history;
 mod inspection;
 mod metrics;
+mod plot_series;
 mod protocol;
 mod query_job;
 mod query_results;

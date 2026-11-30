@@ -131,7 +131,10 @@ pub struct ShowOnMap {
 #[serde(deny_unknown_fields)]
 pub struct ShowOnPlot {
     pub target: RangeTarget,
-    /// Query metric identifiers to enable on the plot.
+    /// Metric or channel identifiers to enable on the plot. Use `@name` for a
+    /// channel, `@name.component` for one of its components, and a bare name
+    /// for the one series it identifies. A reference to a component enables
+    /// the whole channel.
     #[serde(default)]
     pub metrics: Vec<String>,
 }
@@ -370,6 +373,7 @@ impl From<ErrorCode> for Reply {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    AmbiguousPlotSeries,
     Busy,
     DuplicateDisplayCategory,
     EmptyLogFile,
@@ -419,6 +423,8 @@ pub enum ErrorCode {
     StaleQueryResults,
     StaleSession,
     StaleTrack,
+    UnknownPlotComponent,
+    UnknownPlotSeries,
     UnreadableFile,
     UnrecognizedLogFormat,
     UnsupportedFileExtension,
