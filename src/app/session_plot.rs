@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use egui_notify::Toasts;
 use gt_filter::GlobalFilter;
 use gt_loaded_files::RecordingData;
-use gt_plot::PlotViewRequest;
+use gt_plot::{PlotViewRequest, SeriesValue};
 use gt_query_run::MatchExtent;
 use gt_session_bridge::{
     DataSpaceSpan, ErrorCode, PlotSeries, QueryJobId, RangeTarget, Reply, SessionReply, ShowOnPlot,
@@ -74,9 +74,9 @@ impl PlotSeriesSelection {
             }
             // The plot's channel chip toggles a whole channel, so a reference
             // to one component enables the channel the component belongs to.
-            PlotSeries::Channel(channel) => {
-                if !self.channels.contains(&channel) {
-                    self.channels.push(channel);
+            PlotSeries::Channel { name, .. } => {
+                if !self.channels.contains(&name) {
+                    self.channels.push(name);
                 }
             }
         }
@@ -124,6 +124,7 @@ impl PlotPresentation {
         points: Range<usize>,
         target: PlotPresentationTarget,
         series: PlotSeriesSelection,
+        target_value: Option<SeriesValue>,
     ) -> Result<Self, ErrorCode> {
         let loaded = track
             .resolve(shared.loaded_files.files())
@@ -150,8 +151,11 @@ impl PlotPresentation {
                     sample_range = sample_range.union(LoadedTimeRange::new(at, at));
                 }));
                 let seconds = times.map(|utc| GpsTime::from_utc(utc).as_secs_f64_with_subseconds());
-                let view = PlotViewRequest::new(seconds, series.metrics, series.channels)
+                let mut view = PlotViewRequest::new(seconds, series.metrics, series.channels)
                     .ok_or(ErrorCode::NoVisiblePlotTime)?;
+                if let Some(value) = target_value {
+                    view = view.with_target(value);
+                }
                 let time_range = TimeRange::from(sample_range)
                     .rfc3339()
                     .ok_or(ErrorCode::PlotTimeUnrepresentable)?;
@@ -196,7 +200,7 @@ impl App {
                     },
                     job: None,
                 };
-                PlotPresentation::points(&shared, session, resolved, points, target, series)
+                PlotPresentation::points(&shared, session, resolved, points, target, series, None)
             }
             RangeTarget::QueryMatch {
                 job,
@@ -226,6 +230,7 @@ impl App {
                             job: Some(source.job),
                         },
                         series,
+                        None,
                     ),
                     MatchExtent::Channel { name, times } => {
                         let target = PanePresentation {
@@ -250,8 +255,12 @@ impl App {
             }
             RangeTarget::DataSpace(target) => {
                 let span = target.span()?;
-                if let Some(reference) = &target.series {
-                    series.push(PlotSeries::resolve(reference, &schema)?);
+                let named_series = match &target.series {
+                    Some(reference) => Some(PlotSeries::resolve(reference, &schema)?),
+                    None => None,
+                };
+                if let Some(named) = &named_series {
+                    series.push(named.clone());
                 }
                 let shared = self.shared.borrow();
                 let (resolved, points) =
@@ -265,6 +274,21 @@ impl App {
                     },
                     DataSpaceSpan::Range { start, end } => PresentationDetail::Times { start, end },
                 };
+                let target_value = match (named_series.as_ref(), span) {
+                    (Some(PlotSeries::Metric(kind)), DataSpaceSpan::Time(moment)) => shared
+                        .plot_state
+                        .resolve_metric_value(resolved, *kind, moment),
+                    (
+                        Some(PlotSeries::Channel { name, component }),
+                        DataSpaceSpan::Time(moment),
+                    ) => shared.plot_state.resolve_channel_value(
+                        resolved,
+                        name,
+                        component.as_deref(),
+                        moment,
+                    ),
+                    _ => None,
+                };
                 PlotPresentation::points(
                     &shared,
                     session,
@@ -272,6 +296,7 @@ impl App {
                     points,
                     PlotPresentationTarget { detail, job: None },
                     series,
+                    target_value,
                 )
             }
         }
