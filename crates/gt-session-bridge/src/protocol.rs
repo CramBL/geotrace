@@ -540,6 +540,8 @@ pub enum ErrorCode {
     MapPresentationSuperseded,
     MapPresentationTimedOut,
     NoLoadedNavPoints,
+    NoPlotSeriesInTrack,
+    NoPlotSeriesSamples,
     NoSkyTrailReports,
     NoVisibleMapGeometry,
     NoVisiblePlotTime,

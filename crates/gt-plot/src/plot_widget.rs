@@ -25,7 +25,7 @@ use strum::IntoEnumIterator as _;
 
 use crate::AnalysisConfig;
 use crate::series::{self, PlacedTrackSeries};
-use crate::series_value::{self, SeriesValue};
+use crate::series_value::{self, SeriesState, SeriesValue};
 
 use self::backward_time_step::BackwardTimeStepViewport;
 use self::chips::{
@@ -529,10 +529,29 @@ impl PlotState {
             .is_some_and(|series| self::track_is_visible(visibility, filter, files, series))
     }
 
+    /// The state of a built-in metric's series in the track.
+    ///
+    /// [`SeriesState::SeriesAbsent`] when the track has no metric of that
+    /// kind, and [`SeriesState::NoSamples`] when the track has the metric
+    /// and the metric has no samples.
+    pub fn resolve_metric_state(&self, track: TrackRef, kind: MetricKind) -> SeriesState {
+        let Some(series) = self.track_series(track) else {
+            return SeriesState::SeriesAbsent;
+        };
+        if let Some(metric) = series.metrics.get(&kind) {
+            return series_value::state_of_runs(metric.runs.iter().map(|run| &run.mipmap));
+        }
+        let fix_runs = series.fix_mipmaps_for(kind);
+        if fix_runs.is_empty() {
+            return SeriesState::SeriesAbsent;
+        }
+        series_value::state_of_runs(fix_runs.iter().map(|run| &run.mipmap))
+    }
+
     /// The value of a built-in metric at a moment.
     ///
-    /// `None` when the track has no metric of that kind, or when the metric's
-    /// samples lie away from the moment.
+    /// [`None`] when the track has no metric of that kind, or when the metric
+    /// has no samples. [`Self::resolve_metric_state`] tells the two apart.
     pub fn resolve_metric_value(
         &self,
         track: TrackRef,
@@ -544,20 +563,57 @@ impl PlotState {
             let runs: Vec<_> = metric.runs.iter().map(|run| &run.mipmap).collect();
             return series_value::value_at_runs(&runs, moment);
         }
-        let runs: Vec<_> = series
-            .fix_mipmaps_for(kind)
-            .iter()
-            .map(|run| &run.mipmap)
-            .collect();
+        let fix_runs = series.fix_mipmaps_for(kind);
+        if fix_runs.is_empty() {
+            return None;
+        }
+        let runs: Vec<_> = fix_runs.iter().map(|run| &run.mipmap).collect();
         series_value::value_at_runs(&runs, moment)
+    }
+
+    /// The state of a channel's series in the track, or of one of the
+    /// channel's components.
+    ///
+    /// [`SeriesState::SeriesAbsent`] when the track has no channel with the
+    /// identifier, or when the channel has no component with the label, and
+    /// [`SeriesState::NoSamples`] when the track has the series and the
+    /// series has no samples.
+    pub fn resolve_channel_state(
+        &self,
+        track: TrackRef,
+        channel: &str,
+        component: Option<&str>,
+    ) -> SeriesState {
+        let Some(series) = self.track_series(track) else {
+            return SeriesState::SeriesAbsent;
+        };
+        let Some(channel) = series.channels.iter().find(|c| c.name == channel) else {
+            return SeriesState::SeriesAbsent;
+        };
+        match component {
+            Some(label) => {
+                let Some(index) = channel
+                    .component_labels
+                    .iter()
+                    .position(|component| component == label)
+                else {
+                    return SeriesState::SeriesAbsent;
+                };
+                let Some(component) = channel.components.get(index) else {
+                    return SeriesState::SeriesAbsent;
+                };
+                series_value::state_of_runs(component.runs.iter())
+            }
+            None => series_value::state_of_channel(channel),
+        }
     }
 
     /// The value of a channel of the loaded recordings at a moment, or the
     /// value of one of its components.
     ///
-    /// `None` when the track has no channel with the identifier, when the
-    /// channel has no component with the label, or when the channel's samples
-    /// lie away from the moment.
+    /// [`None`] when the track has no channel with the identifier, or when
+    /// the channel has no component with the label, or when the series has
+    /// no samples. [`Self::resolve_channel_state`] tells the cases apart.
     pub fn resolve_channel_value(
         &self,
         track: TrackRef,
@@ -567,18 +623,18 @@ impl PlotState {
     ) -> Option<SeriesValue> {
         let series = self.track_series(track)?;
         let channel = series.channels.iter().find(|c| c.name == channel)?;
-        let component = match component {
+        match component {
             Some(label) => {
                 let index = channel
                     .component_labels
                     .iter()
                     .position(|component| component == label)?;
-                channel.components.get(index)?
+                let component = channel.components.get(index)?;
+                let runs: Vec<_> = component.runs.iter().collect();
+                series_value::value_at_runs(&runs, moment)
             }
-            None => return series_value::channel_value_at(channel, moment),
-        };
-        let runs: Vec<_> = component.runs.iter().collect();
-        series_value::value_at_runs(&runs, moment)
+            None => series_value::channel_value_at(channel, moment),
+        }
     }
 
     fn track_series(&self, track: TrackRef) -> Option<&series::TrackSeries> {

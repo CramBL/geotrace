@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use egui_notify::Toasts;
 use gt_filter::GlobalFilter;
 use gt_loaded_files::RecordingData;
-use gt_plot::{PlotViewRequest, SeriesValue};
+use gt_plot::{PlotViewRequest, SeriesState, SeriesValue};
 use gt_query_run::MatchExtent;
 use gt_session_bridge::{
     DataSpaceSpan, ErrorCode, PlotSeries, QueryJobId, RangeTarget, Reply, SessionReply, ShowOnPlot,
@@ -274,6 +274,25 @@ impl App {
                     },
                     DataSpaceSpan::Range { start, end } => PresentationDetail::Times { start, end },
                 };
+                if let Some(named) = &named_series {
+                    let state = match named {
+                        PlotSeries::Metric(kind) => {
+                            shared.plot_state.resolve_metric_state(resolved, *kind)
+                        }
+                        PlotSeries::Channel { name, component } => shared
+                            .plot_state
+                            .resolve_channel_state(resolved, name, component.as_deref()),
+                    };
+                    match state {
+                        SeriesState::SeriesAbsent => {
+                            return Err(ErrorCode::NoPlotSeriesInTrack);
+                        }
+                        SeriesState::NoSamples => {
+                            return Err(ErrorCode::NoPlotSeriesSamples);
+                        }
+                        SeriesState::Present => {}
+                    }
+                }
                 let target_value = match (named_series.as_ref(), span) {
                     (Some(PlotSeries::Metric(kind)), DataSpaceSpan::Time(moment)) => shared
                         .plot_state

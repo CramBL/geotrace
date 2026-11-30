@@ -567,6 +567,12 @@ impl Server {
             ErrorCode::NoLoadedNavPoints => {
                 "Load a recording with navigation points before applying processing."
             }
+            ErrorCode::NoPlotSeriesInTrack => {
+                "The track has no metric, channel or channel component with that identifier. Choose a track that has a series with that identifier."
+            }
+            ErrorCode::NoPlotSeriesSamples => {
+                "The track has the series with that identifier, and the series has no samples. Choose a track that has samples of it."
+            }
             ErrorCode::NoSkyTrailReports => {
                 "The track has no satellite azimuth and elevation reports for Sky trails."
             }

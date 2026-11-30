@@ -346,6 +346,7 @@ GeoTrace frames the fixes that lie within the moment or the span.
 When no fix lies within them, GeoTrace frames the two fixes nearest them in time.
 GeoTrace reports an error for a moment or a span the track does not cover.
 The `series` uses the same identifiers as the `metrics` array, and GeoTrace enables it beside them.
+GeoTrace reports an error for a series missing from the track, and for a series with no samples in it.
 The reply reports the times of the framed fixes.
 `show_on_map` reports an error for a data-space target, because the map frames a track range or a query match.
 GeoTrace frames visible timestamps even when a selected metric has missing values.
