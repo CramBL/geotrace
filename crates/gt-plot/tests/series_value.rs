@@ -1,7 +1,7 @@
 use gt_plot::test_util;
-use gt_plot::{AnalysisConfig, PlotState};
+use gt_plot::{AnalysisConfig, PlotState, SeriesState, SeriesValue};
 use gt_types::tpv::TimePositionVelocity;
-use gt_types::{Channel, LoadedFile, MetricKind};
+use gt_types::{Channel, LoadedFile, MetricKind, NavPoint};
 use uom::si::angle::degree;
 use uom::si::f64::Angle;
 
@@ -64,14 +64,18 @@ fn a_heading_interpolates_across_its_wrap() {
         .collect();
     let state = plot_state_of(&test_util::recording(points, Vec::new()));
 
-    let value = state
-        .resolve_metric_value(
+    assert_eq!(
+        state.resolve_metric_value(
             test_util::track0(),
             MetricKind::HeadingDeg,
             test_util::at_second(5),
-        )
-        .expect("a heading at the moment between the fixes");
-    assert_eq!(value.value, 0.0, "the short arc around the circle");
+        ),
+        Some(SeriesValue {
+            time: test_util::at_second(5),
+            value: 0.0,
+        }),
+        "the short arc around the circle"
+    );
 }
 
 #[test]
@@ -82,16 +86,18 @@ fn a_channel_interpolates_its_value_at_a_moment() {
         vec![channel],
     ));
 
-    let value = state
-        .resolve_channel_value(
+    assert_eq!(
+        state.resolve_channel_value(
             test_util::track0(),
             "incline",
             None,
             test_util::at_second(5),
-        )
-        .expect("the channel's value at the moment");
-    assert_eq!(value.value, 2.0);
-    assert_eq!(value.time, test_util::at_second(5));
+        ),
+        Some(SeriesValue {
+            time: test_util::at_second(5),
+            value: 2.0,
+        })
+    );
 }
 
 #[test]
@@ -102,15 +108,18 @@ fn a_channel_component_holds_its_own_value() {
         vec![channel],
     ));
 
-    let value = state
-        .resolve_channel_value(
+    assert_eq!(
+        state.resolve_channel_value(
             test_util::track0(),
             "accel",
             Some("y"),
             test_util::at_second(0),
-        )
-        .expect("the component's value");
-    assert_eq!(value.value, 0.0);
+        ),
+        Some(SeriesValue {
+            time: test_util::at_second(0),
+            value: 0.0,
+        })
+    );
 }
 
 #[test]
@@ -125,10 +134,13 @@ fn a_vector_channel_holds_the_norm_of_its_components() {
         vec![channel],
     ));
 
-    let value = state
-        .resolve_channel_value(test_util::track0(), "accel", None, test_util::at_second(5))
-        .expect("the channel's value");
-    assert_eq!(value.value, 5.0);
+    assert_eq!(
+        state.resolve_channel_value(test_util::track0(), "accel", None, test_util::at_second(5),),
+        Some(SeriesValue {
+            time: test_util::at_second(5),
+            value: 5.0,
+        })
+    );
 }
 
 #[test]
@@ -140,15 +152,19 @@ fn a_channel_with_its_own_period_interpolates_across_its_wrap() {
         vec![channel],
     ));
 
-    let value = state
-        .resolve_channel_value(
+    assert_eq!(
+        state.resolve_channel_value(
             test_util::track0(),
             "bearing",
             None,
             test_util::at_second(5),
-        )
-        .expect("the channel's value");
-    assert_eq!(value.value, 0.0, "the short arc around the period");
+        ),
+        Some(SeriesValue {
+            time: test_util::at_second(5),
+            value: 0.0,
+        }),
+        "the short arc around the period"
+    );
 }
 
 #[test]
@@ -159,30 +175,106 @@ fn a_channel_whose_timestamps_step_back_never_interpolates_across_the_step() {
         vec![channel],
     ));
 
-    let value = state
-        .resolve_channel_value(
+    assert_eq!(
+        state.resolve_channel_value(
             test_util::track0(),
             "incline",
             None,
             test_util::at_second(7),
-        )
-        .expect("the channel's value");
-    assert_eq!(value.value, 4.2, "the later run holds the moment");
+        ),
+        Some(SeriesValue {
+            time: test_util::at_second(7),
+            value: 4.2,
+        }),
+        "the later run holds the moment"
+    );
 }
 
 #[test]
-fn a_track_without_the_named_series_holds_no_value() {
+fn a_track_without_the_named_series_reports_the_series_absent() {
     let state = plot_state_of(&test_util::recording(test_util::fixes(2, 10), Vec::new()));
 
-    assert!(
-        state
-            .resolve_channel_value(
-                test_util::track0(),
-                "incline",
-                None,
-                test_util::at_second(0)
-            )
-            .is_none(),
-        "the recording holds no such channel"
+    assert_eq!(
+        state.resolve_channel_state(test_util::track0(), "incline", None),
+        SeriesState::SeriesAbsent,
+        "the recording has no such channel"
+    );
+}
+
+#[test]
+fn a_metric_missing_from_the_track_reports_the_series_absent() {
+    let state = plot_state_of(&test_util::recording(test_util::fixes(2, 10), Vec::new()));
+
+    assert_eq!(
+        state.resolve_metric_state(test_util::track0(), MetricKind::Jamming),
+        SeriesState::SeriesAbsent,
+        "the track has no jamming series"
+    );
+}
+
+#[test]
+fn a_channel_without_samples_reports_no_samples() {
+    let channel = scalar_channel("incline", &[]);
+    let state = plot_state_of(&test_util::recording(
+        test_util::fixes(2, 10),
+        vec![channel],
+    ));
+
+    assert_eq!(
+        state.resolve_channel_state(test_util::track0(), "incline", None),
+        SeriesState::NoSamples,
+        "the channel has no samples"
+    );
+}
+
+#[test]
+fn a_metric_without_samples_reports_no_samples() {
+    let points: Vec<NavPoint> = test_util::fixes(2, 10)
+        .into_iter()
+        .map(|mut point| {
+            point.tpv = TimePositionVelocity::builder()
+                .time(point.tpv.time())
+                .lat(point.tpv.lat())
+                .lon(point.tpv.lon())
+                .build();
+            point
+        })
+        .collect();
+    let state = plot_state_of(&test_util::recording(points, Vec::new()));
+
+    assert_eq!(
+        state.resolve_metric_state(test_util::track0(), MetricKind::Velocity),
+        SeriesState::NoSamples,
+        "the fixes report no speed"
+    );
+}
+
+#[test]
+fn a_vector_channel_with_a_component_without_samples_reports_no_samples() {
+    let channel = vector_channel("accel", &["x", "y"], &[(0, vec![1.0])]);
+    let state = plot_state_of(&test_util::recording(
+        test_util::fixes(2, 10),
+        vec![channel],
+    ));
+
+    assert_eq!(
+        state.resolve_channel_state(test_util::track0(), "accel", None),
+        SeriesState::NoSamples,
+        "the channel's second component has no samples"
+    );
+}
+
+#[test]
+fn a_channel_component_missing_from_the_track_reports_the_series_absent() {
+    let channel = vector_channel("accel", &["x", "y"], &[(0, vec![1.0, 2.0])]);
+    let state = plot_state_of(&test_util::recording(
+        test_util::fixes(2, 10),
+        vec![channel],
+    ));
+
+    assert_eq!(
+        state.resolve_channel_state(test_util::track0(), "accel", Some("z")),
+        SeriesState::SeriesAbsent,
+        "the channel has no component labelled z"
     );
 }

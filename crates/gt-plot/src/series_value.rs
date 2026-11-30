@@ -16,6 +16,48 @@ pub struct SeriesValue {
     pub value: f64,
 }
 
+/// The state of a series in a track: whether the track has the series, and
+/// whether the series has samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeriesState {
+    /// The track has the series, and the series has no samples.
+    NoSamples,
+    /// The track has the series, and the series has samples.
+    Present,
+    /// The track has no series with the identifier.
+    SeriesAbsent,
+}
+
+/// The state of a series' runs in a track.
+pub(crate) fn state_of_runs<'a, M: 'a>(
+    runs: impl IntoIterator<Item = &'a KeyedMipMap<DateTime<Utc>, M>>,
+) -> SeriesState {
+    if runs.into_iter().any(|run| !run.finest_keys().is_empty()) {
+        SeriesState::Present
+    } else {
+        SeriesState::NoSamples
+    }
+}
+
+/// The state of a whole channel in a track.
+///
+/// The channel's value is the norm of its components' values, so every
+/// component needs a sample for the channel to have one.
+pub(crate) fn state_of_channel(channel: &ChannelSeries) -> SeriesState {
+    if channel.components.is_empty() {
+        return SeriesState::NoSamples;
+    }
+    if channel
+        .components
+        .iter()
+        .all(|component| state_of_runs(component.runs.iter()) == SeriesState::Present)
+    {
+        SeriesState::Present
+    } else {
+        SeriesState::NoSamples
+    }
+}
+
 /// The value of a series' samples at a moment.
 ///
 /// The samples are the runs of one series, each ascending in time. A run

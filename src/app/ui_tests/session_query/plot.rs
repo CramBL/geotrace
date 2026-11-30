@@ -956,6 +956,83 @@ fn show_on_plot_rejects_a_data_space_target_the_recording_does_not_cover() {
 }
 
 #[test]
+fn show_on_plot_rejects_a_data_space_target_naming_a_series_missing_from_the_track() {
+    let mut harness = ui_tests::app_with_a_recording();
+    harness::drop_file_and_wait_for_load(
+        &mut harness,
+        harness::TestDroppedFile::bytes(recordings::accel_channel_gtd_bytes(28.0), "accel.gtd"),
+    );
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: Some("@accel".to_owned()),
+                },
+                &[],
+            ),
+        ),
+        ErrorCode::NoPlotSeriesInTrack.into()
+    );
+}
+
+#[test]
+fn show_on_plot_rejects_a_data_space_target_naming_a_series_without_samples() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: Some(base + TimeDelta::seconds(2)),
+                    start: None,
+                    end: None,
+                    series: Some("clock_delta".to_owned()),
+                },
+                &[],
+            ),
+        ),
+        ErrorCode::NoPlotSeriesSamples.into()
+    );
+}
+
+#[test]
+fn show_on_plot_rejects_a_span_target_naming_a_series_missing_from_the_track() {
+    let mut harness = ui_tests::app_with_a_recording();
+    harness::drop_file_and_wait_for_load(
+        &mut harness,
+        harness::TestDroppedFile::bytes(recordings::accel_channel_gtd_bytes(28.0), "accel.gtd"),
+    );
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            data_space_request(
+                DataSpaceTarget {
+                    track,
+                    time: None,
+                    start: Some(base + TimeDelta::seconds(2)),
+                    end: Some(base + TimeDelta::seconds(4)),
+                    series: Some("@accel".to_owned()),
+                },
+                &[],
+            ),
+        ),
+        ErrorCode::NoPlotSeriesInTrack.into()
+    );
+}
+
+#[test]
 fn show_on_plot_rejects_a_channel_the_recording_does_not_hold() {
     let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
     let track = session::first_track_reference(&mut harness);
