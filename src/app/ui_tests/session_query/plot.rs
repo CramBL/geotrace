@@ -865,6 +865,51 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
 }
 
 #[test]
+fn unloading_the_recording_takes_the_marked_point_with_it() {
+    let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    session::execute(
+        &mut harness,
+        data_space_request(
+            DataSpaceTarget {
+                track,
+                time: Some(base + TimeDelta::seconds(2)),
+                start: None,
+                end: None,
+                series: Some("@accel.x".to_owned()),
+            },
+            &[],
+        ),
+    );
+    assert!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .plot_state
+            .target_value()
+            .is_some(),
+        "the request marked the point"
+    );
+
+    harness.state_mut().shared.borrow_mut().tree.pending_unload =
+        Some(vec![gt_side_panel::NodeKey::File(FileIdx::new(0))]);
+    harness.run_steps(3);
+
+    assert!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .plot_state
+            .target_value()
+            .is_none(),
+        "the marker went with the recording"
+    );
+}
+
+#[test]
 fn show_on_plot_rejects_a_data_space_target_without_a_span() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
