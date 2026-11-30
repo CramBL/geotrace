@@ -225,4 +225,41 @@ mod tests {
         assert_eq!(value.value, 5.0);
         assert_eq!(value.time, at_second(15));
     }
+
+    proptest::proptest! {
+        /// A moment between two samples of an ascending run holds a value
+        /// between the values of those two samples.
+        #[test]
+        fn a_moment_between_two_samples_holds_a_value_between_them(
+            values in proptest::collection::vec(-1000.0_f64..1000.0, 2..8),
+            start in 0_i64..1000,
+            step in 1_i64..10,
+            index in 0_usize..7,
+            tenths in 0_u32..=10,
+        ) {
+            let index = index % (values.len() - 1);
+            let samples: Vec<(i64, f64)> = values
+                .iter()
+                .enumerate()
+                .map(|(sample, value)| (start + sample as i64 * step, *value))
+                .collect();
+            let run = run(&samples);
+            let second = start + index as i64 * step;
+            let moment = DateTime::UNIX_EPOCH
+                + TimeDelta::milliseconds(second * 1000 + i64::from(tenths) * 100);
+
+            let value = value_at_runs(&[&run], moment).expect("a value");
+            let before = samples[index].1;
+            let after = samples[index + 1].1;
+            let (low, high) = if before <= after { (before, after) } else { (after, before) };
+            let tolerance = 1e-9 * (1.0 + high.abs());
+            proptest::prop_assert!(
+                value.value >= low - tolerance && value.value <= high + tolerance,
+                "{} lies outside the samples {} and {}",
+                value.value,
+                before,
+                after
+            );
+        }
+    }
 }
