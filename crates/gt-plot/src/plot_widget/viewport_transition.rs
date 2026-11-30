@@ -408,7 +408,7 @@ pub(super) enum TargetYScope<'a> {
     AllVisible,
     Requested {
         metrics: &'a [MetricKind],
-        channel: Option<&'a str>,
+        channels: &'a [String],
     },
 }
 
@@ -544,7 +544,9 @@ impl TargetYInputs<'_> {
             TargetYScope::AllVisible => {
                 self.sections.show_channels && self.channel_vis.is_visible(name)
             }
-            TargetYScope::Requested { channel, .. } => channel == Some(name),
+            TargetYScope::Requested { channels, .. } => {
+                channels.iter().any(|channel| channel == name)
+            }
         }
     }
 }
@@ -658,7 +660,9 @@ const CONTEXT_METRICS: [MetricKind; 4] = [
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, TimeDelta};
-    use gt_types::{GpsTime, Latitude, Longitude, MetricKind, NavPoint, TimePositionVelocity};
+    use gt_types::{
+        Channel, GpsTime, Latitude, Longitude, MetricKind, NavPoint, TimePositionVelocity,
+    };
     use uom::si::f64::Velocity;
     use uom::si::velocity::kilometer_per_hour;
 
@@ -851,8 +855,12 @@ mod tests {
         assert!(state.is_y_manually_locked(false, Some(target_y)));
     }
 
-    #[test]
-    fn target_y_bounds_fits_requested_metric_or_all_visible_with_padding() {
+    /// A recording of twenty fixes a second apart, with an optional channel of
+    /// the same span, and the y-bounds inputs that read it.
+    fn with_y_bounds_inputs<R>(
+        channel: Option<&str>,
+        body: impl for<'a> FnOnce(TargetYInputs<'a>, AxisBounds) -> R,
+    ) -> R {
         let base = DateTime::from_timestamp(1_705_320_000, 0).unwrap_or_default();
         let points: Vec<_> = (0..20)
             .map(|index| {
@@ -867,10 +875,21 @@ mod tests {
                 NavPoint::new(tpv, None)
             })
             .collect();
-        let file =
-            gt_test_utils::loaded_file_with_tracks(vec![gt_test_utils::loaded_track_with_points(
-                points,
-            )]);
+        let mut track = gt_test_utils::loaded_track_with_points(points);
+        if let Some(name) = channel {
+            track.channels = vec![Channel {
+                name: name.to_owned(),
+                unit: None,
+                period: None,
+                description: None,
+                components: vec![],
+                times: (0..20)
+                    .map(|index| base + TimeDelta::seconds(index))
+                    .collect(),
+                values: (0..20).map(|index| 500.0 + index as f64).collect(),
+            }];
+        }
+        let file = gt_test_utils::loaded_file_with_tracks(vec![track]);
         let series_cache = series::build_all_series(&[file], AnalysisConfig::default());
         let visible = vec![true];
         let mut metric_vis = MetricVisibility::default();
@@ -899,7 +918,7 @@ mod tests {
             present: ConstellationSet::empty(),
             sections: SectionGates {
                 show_advanced: false,
-                show_channels: false,
+                show_channels: channel.is_some(),
             },
             time_window: FilterTimeWindow::default(),
         };
@@ -908,21 +927,46 @@ mod tests {
             max: base.timestamp() as f64 + 10.0,
         };
 
-        let eph_only = inputs
-            .target_y_bounds(
-                target_x,
-                TargetYScope::Requested {
-                    metrics: &[MetricKind::Eph],
-                    channel: None,
-                },
-            )
-            .unwrap();
-        let all_visible = inputs
-            .target_y_bounds(target_x, TargetYScope::AllVisible)
-            .unwrap();
+        body(inputs, target_x)
+    }
 
-        assert!(eph_only.min < 2.0);
-        assert!(eph_only.max > 4.0 && eph_only.max < 6.0);
-        assert!(all_visible.max > 90.0);
+    #[test]
+    fn target_y_bounds_fits_requested_metric_or_all_visible_with_padding() {
+        with_y_bounds_inputs(None, |inputs, target_x| {
+            let eph_only = inputs
+                .target_y_bounds(
+                    target_x,
+                    TargetYScope::Requested {
+                        metrics: &[MetricKind::Eph],
+                        channels: &[],
+                    },
+                )
+                .unwrap();
+            let all_visible = inputs
+                .target_y_bounds(target_x, TargetYScope::AllVisible)
+                .unwrap();
+
+            assert!(eph_only.min < 2.0);
+            assert!(eph_only.max > 4.0 && eph_only.max < 6.0);
+            assert!(all_visible.max > 90.0);
+        });
+    }
+
+    #[test]
+    fn target_y_bounds_fits_the_channel_a_request_identifies() {
+        with_y_bounds_inputs(Some("incline"), |inputs, target_x| {
+            let channel_only = inputs
+                .target_y_bounds(
+                    target_x,
+                    TargetYScope::Requested {
+                        metrics: &[],
+                        channels: &["incline".to_owned()],
+                    },
+                )
+                .unwrap();
+
+            assert!(channel_only.min > 500.0 && channel_only.min < 505.0);
+            assert!(channel_only.max > 510.0 && channel_only.max < 515.0);
+        });
     }
 }
