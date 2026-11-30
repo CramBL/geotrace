@@ -50,6 +50,7 @@ gt-plot = { path = ".", features = ["test-util"] }
 gt-query = { path = "../gt-query" }
 gt-query-run = { path = "../gt-query-run" }
 gt-test-utils = { path = "../gt-test-utils", features = ["snapshot"] }
+proptest.workspace = true
 rstest.workspace = true
 vec1.workspace = true
 
