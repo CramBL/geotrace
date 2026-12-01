@@ -11,8 +11,9 @@ use gt_session_bridge::{
 };
 use gt_types::{DataCategory, FixRef, Generation, Latitude, Longitude, PointIdx, TrackRef};
 use gt_ui_types::{
-    DisplayCategory, MapElementRef, MapEligibility, MapHighlight, MapPresence, MapPresenceResult,
-    MatchHighlight, MatchRevealTarget, PinRevision, PresentElementRef, QueryMatches,
+    CalloutLifetime, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MapEligibility,
+    MapHighlight, MapPresence, MapPresenceResult, MatchHighlight, MatchRevealTarget, PinRevision,
+    PresentElementRef, QueryMatches,
 };
 use uuid::Uuid;
 
@@ -253,6 +254,30 @@ enum PresentationTarget {
 enum PresentationHighlight<'a> {
     Point(PresentElementRef<'a>),
     Range(MatchHighlight),
+}
+
+impl PresentationTarget {
+    /// The callout the map marks for this target.
+    ///
+    /// `open_point` marks none, because its pinned-point card is the info UI
+    /// for that point.
+    fn callout(&self) -> Option<CalloutTarget> {
+        match self {
+            Self::Point { .. } => None,
+            Self::Range { highlight, .. } => Some(if highlight.end == highlight.start + 1 {
+                CalloutTarget::MapPoint(FixRef::new(
+                    highlight.track,
+                    PointIdx::new(highlight.start),
+                ))
+            } else {
+                CalloutTarget::MapRange {
+                    track: highlight.track,
+                    start: highlight.start,
+                    end: highlight.end,
+                }
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -643,6 +668,10 @@ impl SharedAppState {
             }
         };
         self.highlight = next_highlight;
+        self.callouts.clear_framing_callout(CalloutPane::Map);
+        if let Some(callout) = presentation.target.callout() {
+            self.callouts.add(callout, None, CalloutLifetime::Framing);
+        }
         self.presented_session_map = Some(AppliedMapPresentation { presentation, pin });
         Some(SessionMapDraw {
             camera,
@@ -654,6 +683,7 @@ impl SharedAppState {
     pub(super) fn clear_session_map(&mut self, map: &mut NavMap) {
         if let Some(active) = self.presented_session_map.take() {
             active.clear(map, &mut self.highlight);
+            self.callouts.clear_framing_callout(CalloutPane::Map);
         }
     }
 

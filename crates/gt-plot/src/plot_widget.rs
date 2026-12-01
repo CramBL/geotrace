@@ -16,8 +16,8 @@ use gt_loaded_files::RecordingNames;
 use gt_types::satellites::ConstellationSet;
 use gt_types::{FileIdx, FixRef, GpsTime, LoadedFile, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
-    ContextLines, GeomagneticSeries, HighlightScope, JammingSeries, SnapErrorSeries, TecSeries,
-    TrackDataVisibility,
+    ContextLines, GeomagneticSeries, HighlightScope, JammingSeries, SeriesValue, SnapErrorSeries,
+    TecSeries, TrackDataVisibility,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -25,7 +25,7 @@ use strum::IntoEnumIterator as _;
 
 use crate::AnalysisConfig;
 use crate::series::{self, PlacedTrackSeries};
-use crate::series_value::{self, SeriesState, SeriesValue};
+use crate::series_value::{self, SeriesState};
 
 use self::backward_time_step::BackwardTimeStepViewport;
 use self::chips::{
@@ -259,6 +259,10 @@ impl PlotViewRequest {
     pub fn with_target(mut self, target: SeriesValue) -> Self {
         self.target = Some(target);
         self
+    }
+
+    pub fn target(&self) -> Option<&SeriesValue> {
+        self.target.as_ref()
     }
 
     pub fn framed_x_range(&self) -> RangeInclusive<f64> {

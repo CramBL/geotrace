@@ -2,19 +2,9 @@
 
 use chrono::{DateTime, Utc};
 use gt_egui_mipmap::KeyedMipMap;
+use gt_ui_types::SeriesValue;
 
 use crate::series::ChannelSeries;
-
-/// A series' value at a moment.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SeriesValue {
-    /// The moment the value was read at: the queried moment for an
-    /// interpolated value, the sample's own moment for a sampled one, the
-    /// first component's moment for a whole vector channel.
-    pub time: DateTime<Utc>,
-    /// The value in the series' own unit.
-    pub value: f64,
-}
 
 /// The state of a series in a track: whether the track has the series, and
 /// whether the series has samples.

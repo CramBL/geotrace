@@ -907,7 +907,7 @@ impl App {
             }
             if toggle_plot_request {
                 self.tiles_tree.tiles.toggle_visibility(self.plot_tile_id);
-                s.presented_session_plot = None;
+                s.clear_presented_session_plot();
             }
             // The plot reports the span it drew only after it has drawn, so a
             // view that moved out of the resolved span needs one more frame.

@@ -288,7 +288,7 @@ fn plot_header(
                         })
                         .show(ui)
                     {
-                        state.presented_session_plot = None;
+                        state.clear_presented_session_plot();
                     }
                     if hide.clicked() {
                         PlotHeaderAction::Hide

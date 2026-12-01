@@ -12,6 +12,7 @@ use gt_session_bridge::{
     TimeRange, TrackReference,
 };
 use gt_types::{Generation, GpsTime, MetricKind, TimeRange as LoadedTimeRange, TrackRef};
+use gt_ui_types::{CalloutLifetime, CalloutPane, CalloutTarget};
 use uuid::Uuid;
 
 use super::mcp_action_notice::McpActionNotice;
@@ -364,8 +365,13 @@ impl SharedAppState {
             .as_ref()
             .is_some_and(|active| !active.is_current(self, queries))
         {
-            self.presented_session_plot = None;
+            self.clear_presented_session_plot();
         }
+    }
+
+    pub(super) fn clear_presented_session_plot(&mut self) {
+        self.presented_session_plot = None;
+        self.callouts.clear_framing_callout(CalloutPane::Plot);
     }
 
     pub(super) fn reject_pending_session_plot(&mut self, error: ErrorCode) {
@@ -377,6 +383,21 @@ impl SharedAppState {
     pub(super) fn confirm_session_plot(&mut self, toasts: &mut Toasts) {
         if let Some(pending) = self.pending_session_plot.take() {
             let presentation = pending.presentation;
+            let track = presentation.target.track;
+            let callout = match presentation.view.target() {
+                Some(series_value) => CalloutTarget::PlotPoint {
+                    track,
+                    series_value: *series_value,
+                },
+                None => CalloutTarget::PlotRange {
+                    track,
+                    time: LoadedTimeRange::new(
+                        presentation.time_range.start,
+                        presentation.time_range.end,
+                    ),
+                },
+            };
+            self.callouts.add(callout, None, CalloutLifetime::Framing);
             let reply = Reply::PlotFramed {
                 track: presentation.track,
                 time_range: presentation.time_range,

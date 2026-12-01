@@ -28,6 +28,7 @@ pub use reference::{
     Abbreviation, ColumnWidth, ProseSpan, ReferenceBlock, ReferenceDocument, ReferenceIllustration,
     ReferenceTable, SourceLink, TableCell, TableColumn,
 };
+pub use series_value::SeriesValue;
 pub use sky_glyphs::SkyGlyphVariant;
 pub use sky_trails_request::SkyTrailsRequest;
 pub use snap_error_series::{SnapErrorKind, SnapErrorPoint, SnapErrorSeries};
@@ -60,6 +61,7 @@ pub mod metric_chip_hover;
 pub mod point_window;
 pub mod query_matches;
 pub mod reference;
+mod series_value;
 pub mod sky_glyphs;
 pub mod sky_trails_request;
 pub mod snap_error_series;

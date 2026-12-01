@@ -15,7 +15,9 @@ use gt_test_utils::{
 use gt_types::{
     DataCategory, FileIdx, FixRef, Latitude, Longitude, PointIdx, TrackIdx, TrackRef, mercator,
 };
-use gt_ui_types::{DisplayCategory, MapElementRef, MatchHighlight, MatchRevealTarget};
+use gt_ui_types::{
+    CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MatchHighlight, MatchRevealTarget,
+};
 use rstest::rstest;
 use uuid::Uuid;
 
@@ -28,6 +30,129 @@ use crate::app::{App, ui_tests};
 /// covers the fixes from the second after the first sample through the
 /// second of the last sample.
 const CHANNEL_MATCH_FIXES: Range<usize> = 101..120;
+
+#[rstest]
+#[case::a_range(
+    0,
+    33,
+    CalloutTarget::MapRange {
+        track: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+        start: 0,
+        end: 33,
+    }
+)]
+#[case::one_point(
+    0,
+    1,
+    CalloutTarget::MapPoint(FixRef::new(
+        TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+        PointIdx::new(0),
+    ))
+)]
+fn a_map_presentation_marks_a_callout(
+    #[case] start: usize,
+    #[case] end: usize,
+    #[case] expected: CalloutTarget,
+) {
+    let mut harness = ui_tests::app_with_a_recording();
+    let reference = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.map_tile_id, true);
+    harness.run_steps(2);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: RangeTarget::Track {
+                    track: reference,
+                    start: Some(start),
+                    end: Some(end),
+                },
+            }),
+        ),
+        Reply::MapRangeFramed {
+            track: reference,
+            start,
+            end,
+        }
+    );
+    assert_eq!(super::callouts(&harness, CalloutPane::Map), [expected]);
+}
+
+#[test]
+fn dismissing_the_map_presentation_drops_its_callout() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let reference = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.map_tile_id, true);
+    harness.run_steps(2);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: RangeTarget::Track {
+                    track: reference,
+                    start: Some(0),
+                    end: Some(33),
+                },
+            }),
+        ),
+        Reply::MapRangeFramed {
+            track: reference,
+            start: 0,
+            end: 33,
+        }
+    );
+    assert_eq!(super::callouts(&harness, CalloutPane::Map).len(), 1);
+    harness.run_steps(2);
+    let dismiss = harness
+        .get_by_role_and_label(Role::Button, "Dismiss map presentation")
+        .rect();
+    harness.click_at(dismiss.center());
+    harness.run_steps(2);
+    assert_eq!(super::callouts(&harness, CalloutPane::Map), []);
+}
+
+#[test]
+fn opening_a_point_drops_the_framing_callout_of_the_range() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let reference = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.map_tile_id, true);
+    harness.run_steps(2);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: RangeTarget::Track {
+                    track: reference,
+                    start: Some(0),
+                    end: Some(33),
+                },
+            }),
+        ),
+        Reply::MapRangeFramed {
+            track: reference,
+            start: 0,
+            end: 33,
+        }
+    );
+    assert_eq!(super::callouts(&harness, CalloutPane::Map).len(), 1);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::OpenPoint(OpenPoint {
+                track: reference,
+                point: 20,
+            }),
+        ),
+        Reply::MapPointOpened(OpenPoint {
+            track: reference,
+            point: 20,
+        })
+    );
+    assert_eq!(super::callouts(&harness, CalloutPane::Map), []);
+}
 
 #[test]
 fn session_map_rejects_a_data_space_target() {

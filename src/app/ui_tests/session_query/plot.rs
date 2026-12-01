@@ -4,12 +4,14 @@ use chrono::TimeDelta;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use gt_loaded_files::FileHistory;
+use gt_plot::SeriesValue;
 use gt_session_bridge::{
     DataSpaceTarget, ErrorCode, QueryJobState, QueryMatchPosition, RangeTarget, Reply, Request,
     ShowOnMap, ShowOnPlot, TimeRange, TrackReference,
 };
 use gt_test_utils::{Queryable as _, fixtures};
-use gt_types::{FileIdx, MetricKind};
+use gt_types::{FileIdx, MetricKind, TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
+use gt_ui_types::{CalloutPane, CalloutTarget};
 use rstest::rstest;
 
 use crate::app::test_util::{harness, recordings, session};
@@ -550,6 +552,30 @@ fn request(track: TrackReference, points: Range<usize>, metrics: &[&str]) -> Req
 }
 
 #[test]
+fn a_plot_presentation_marks_a_callout() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let base = ui_tests::base_time();
+    assert_eq!(
+        session::execute(&mut harness, self::request(track, 1..5, &[])),
+        Reply::PlotFramed {
+            track,
+            time_range: TimeRange {
+                start: base + TimeDelta::seconds(1),
+                end: base + TimeDelta::seconds(4),
+            },
+        }
+    );
+    assert_eq!(
+        super::callouts(&harness, CalloutPane::Plot),
+        [CalloutTarget::PlotRange {
+            track: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+            time: LoadedTimeRange::new(base + TimeDelta::seconds(1), base + TimeDelta::seconds(4),),
+        }]
+    );
+}
+
+#[test]
 fn a_plot_request_requires_plot_metrics_and_visible_times() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
@@ -855,13 +881,25 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
             },
         }
     );
-    let shared = harness.state().shared.borrow();
-    let target = shared
-        .plot_state
-        .target_value()
-        .expect("the value the target points at");
-    assert_eq!(target.value, expected);
-    assert_eq!(target.time, base + TimeDelta::seconds(2));
+    {
+        let shared = harness.state().shared.borrow();
+        let target = shared
+            .plot_state
+            .target_value()
+            .expect("the value the target points at");
+        assert_eq!(target.value, expected);
+        assert_eq!(target.time, base + TimeDelta::seconds(2));
+    }
+    assert_eq!(
+        super::callouts(&harness, CalloutPane::Plot),
+        [CalloutTarget::PlotPoint {
+            track: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+            series_value: SeriesValue {
+                time: base + TimeDelta::seconds(2),
+                value: expected,
+            },
+        }]
+    );
 }
 
 #[test]

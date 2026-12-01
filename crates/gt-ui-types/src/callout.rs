@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use gt_filter::GlobalFilter;
 use gt_types::{FixRef, LoadedFile, TimeRange, TrackRef};
 
+use crate::series_value::SeriesValue;
 use crate::visibility::TrackDataVisibility;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,8 +38,7 @@ pub enum CalloutTarget {
     /// A value of a track's series on the plot.
     PlotPoint {
         track: TrackRef,
-        time: DateTime<Utc>,
-        value: f64,
+        series_value: SeriesValue,
     },
     /// A span of a track's time on the plot.
     PlotRange { track: TrackRef, time: TimeRange },
@@ -206,8 +205,10 @@ mod tests {
     fn plot_point() -> CalloutTarget {
         CalloutTarget::PlotPoint {
             track: test_util::track0(),
-            time: test_util::start(),
-            value: 1.0,
+            series_value: SeriesValue {
+                time: test_util::start(),
+                value: 1.0,
+            },
         }
     }
 
