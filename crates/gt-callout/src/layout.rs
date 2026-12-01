@@ -1,0 +1,308 @@
+//! Where a callout's focus box and its badge sit on a pane's canvas.
+
+use egui::{Pos2, Rect, Vec2};
+
+/// The target a callout frames, in the pane's screen coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FocusTarget {
+    /// The bounds of a stretch of a track.
+    Bounds(Rect),
+    /// A single point of a track.
+    Point(Pos2),
+}
+
+impl FocusTarget {
+    /// The box the callout frames the target with.
+    ///
+    /// A point gets a square box centred on the point, a stretch a padded box
+    /// around its bounds. Both are at least [`MIN_FOCUS_BOX_PX`] on each axis,
+    /// so a narrow stretch never ends up a sliver.
+    pub fn focus_box(self) -> Rect {
+        match self {
+            Self::Bounds(bounds) => {
+                let padded = bounds.expand(FOCUS_BOX_PADDING_PX);
+                let size = Vec2::new(
+                    padded.width().max(MIN_FOCUS_BOX_PX),
+                    padded.height().max(MIN_FOCUS_BOX_PX),
+                );
+                Rect::from_center_size(padded.center(), size)
+            }
+            Self::Point(center) => Rect::from_center_size(center, Vec2::splat(MIN_FOCUS_BOX_PX)),
+        }
+    }
+}
+
+/// The side of the focus box a badge sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeAnchor {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+/// The parts a badge is drawn from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BadgeContent {
+    /// The size of the label, `None` for a badge without one.
+    pub label_size: Option<Vec2>,
+    /// The size of the cross that dismisses the callout.
+    pub dismiss_size: Vec2,
+}
+
+impl BadgeContent {
+    /// The size of the badge's plate.
+    pub fn plate_size(self) -> Vec2 {
+        let width = match self.label_size {
+            Some(label) => {
+                BADGE_PADDING_PX * 2.0 + label.x + BADGE_LABEL_GAP_PX + self.dismiss_size.x
+            }
+            None => BADGE_PADDING_PX * 2.0 + self.dismiss_size.x,
+        };
+        Vec2::new(width, self.content_height() + BADGE_PADDING_PX * 2.0)
+    }
+
+    fn content_height(self) -> f32 {
+        match self.label_size {
+            Some(label) => label.y.max(self.dismiss_size.y),
+            None => self.dismiss_size.y,
+        }
+    }
+}
+
+/// The area a badge has to stay inside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BadgeCanvas {
+    rect: Rect,
+}
+
+impl BadgeCanvas {
+    pub fn new(rect: Rect) -> Self {
+        Self { rect }
+    }
+
+    /// The bounds of the canvas.
+    pub fn rect(self) -> Rect {
+        self.rect
+    }
+}
+
+/// A badge placed beside a focus box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BadgePlacement {
+    /// The badge's plate.
+    pub rect: Rect,
+    /// The cross that dismisses the callout.
+    pub dismiss_rect: Rect,
+}
+
+/// Places the badge of a callout beside its focus box.
+///
+/// The badge is tried on the anchors above, below, right and left, in that
+/// order, and takes the first whose plate fits inside the canvas without
+/// covering one of the areas in `occupied`. A badge that fits nowhere takes
+/// the anchor above, clamped into the canvas.
+pub fn place_badge(
+    focus: Rect,
+    content: BadgeContent,
+    canvas: BadgeCanvas,
+    occupied: &[Rect],
+) -> BadgePlacement {
+    let plate = content.plate_size();
+    let anchor = BADGE_ANCHOR_ORDER.into_iter().find(|anchor| {
+        let rect = badge_rect(focus, plate, *anchor, canvas);
+        canvas.rect().contains_rect(rect) && !covers_an_occupied_area(rect, occupied)
+    });
+    let rect = badge_rect(focus, plate, anchor.unwrap_or(BadgeAnchor::Above), canvas);
+    BadgePlacement {
+        rect: clamp_into_canvas(rect, canvas.rect()),
+        dismiss_rect: dismiss_cross_rect(rect, content),
+    }
+}
+
+/// How a callout's arrival animation stands at a point in time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CalloutMotion {
+    /// The arrival ping, contracting onto the focus box.
+    Contracting {
+        /// The side of the ping's box, in pixels.
+        size: f32,
+        /// How opaque the ping is.
+        alpha: f32,
+    },
+    /// The callout at rest.
+    Settled,
+    /// The pulse that follows the ping.
+    Throbbing {
+        /// How opaque the focus box is.
+        alpha: f32,
+    },
+}
+
+/// The state of a callout's arrival animation `elapsed_secs` seconds after it
+/// landed.
+///
+/// The ping contracts onto the focus box over [`PING_DURATION_SECS`], the
+/// focus box pulses for [`THROB_DURATION_SECS`], and the callout rests after
+/// that. A callout drawn with the motion reduced never moves.
+pub fn motion_after(elapsed_secs: f32, focus: Rect, reduce_motion: bool) -> CalloutMotion {
+    if reduce_motion {
+        return CalloutMotion::Settled;
+    }
+    let focus_size = focus.width().max(focus.height());
+    if elapsed_secs < PING_DURATION_SECS {
+        let progress = (elapsed_secs / PING_DURATION_SECS).clamp(0.0, 1.0);
+        let start = (focus_size * PING_START_SCALE).clamp(PING_MIN_PX, PING_MAX_PX);
+        let eased = 1.0 - (1.0 - progress) * (1.0 - progress);
+        return CalloutMotion::Contracting {
+            size: start + (focus_size - start) * eased,
+            alpha: (std::f32::consts::PI * progress).sin(),
+        };
+    }
+    let throb_elapsed = elapsed_secs - PING_DURATION_SECS;
+    if throb_elapsed < THROB_DURATION_SECS {
+        let progress = throb_elapsed / THROB_DURATION_SECS;
+        return CalloutMotion::Throbbing {
+            alpha: 1.0 - THROB_DEPTH * (std::f32::consts::PI * progress).sin(),
+        };
+    }
+    CalloutMotion::Settled
+}
+
+/// The plate of a badge on an anchor, with its cross axis clamped
+/// into the canvas.
+fn badge_rect(focus: Rect, plate: Vec2, anchor: BadgeAnchor, canvas: BadgeCanvas) -> Rect {
+    let rect = match anchor {
+        BadgeAnchor::Above => Rect::from_center_size(
+            Pos2::new(focus.center().x, focus.top() - BADGE_GAP_PX - plate.y / 2.0),
+            plate,
+        ),
+        BadgeAnchor::Below => Rect::from_center_size(
+            Pos2::new(
+                focus.center().x,
+                focus.bottom() + BADGE_GAP_PX + plate.y / 2.0,
+            ),
+            plate,
+        ),
+        BadgeAnchor::Left => Rect::from_center_size(
+            Pos2::new(
+                focus.left() - BADGE_GAP_PX - plate.x / 2.0,
+                focus.center().y,
+            ),
+            plate,
+        ),
+        BadgeAnchor::Right => Rect::from_center_size(
+            Pos2::new(
+                focus.right() + BADGE_GAP_PX + plate.x / 2.0,
+                focus.center().y,
+            ),
+            plate,
+        ),
+    };
+    clamp_cross_axis(rect, anchor, canvas.rect())
+}
+
+/// Clamps the axis a badge runs along into the canvas, so a badge beside a
+/// target at the edge of the canvas stays inside it.
+fn clamp_cross_axis(rect: Rect, anchor: BadgeAnchor, canvas: Rect) -> Rect {
+    match anchor {
+        BadgeAnchor::Above | BadgeAnchor::Below => {
+            let left = rect.min.x.clamp(
+                canvas.min.x,
+                (canvas.max.x - rect.width()).max(canvas.min.x),
+            );
+            Rect::from_min_size(Pos2::new(left, rect.min.y), rect.size())
+        }
+        BadgeAnchor::Left | BadgeAnchor::Right => {
+            let top = rect.min.y.clamp(
+                canvas.min.y,
+                (canvas.max.y - rect.height()).max(canvas.min.y),
+            );
+            Rect::from_min_size(Pos2::new(rect.min.x, top), rect.size())
+        }
+    }
+}
+
+/// Clamps a badge into the canvas on both axes.
+fn clamp_into_canvas(rect: Rect, canvas: Rect) -> Rect {
+    let left = rect.min.x.clamp(
+        canvas.min.x,
+        (canvas.max.x - rect.width()).max(canvas.min.x),
+    );
+    let top = rect.min.y.clamp(
+        canvas.min.y,
+        (canvas.max.y - rect.height()).max(canvas.min.y),
+    );
+    Rect::from_min_size(Pos2::new(left, top), rect.size())
+}
+
+fn covers_an_occupied_area(rect: Rect, occupied: &[Rect]) -> bool {
+    occupied.iter().any(|other| rect.intersects(*other))
+}
+
+/// The cross that dismisses the callout, at the end of a badge with a label
+/// and in the middle of a badge without one.
+fn dismiss_cross_rect(badge: Rect, content: BadgeContent) -> Rect {
+    let size = content.dismiss_size;
+    let min = match content.label_size {
+        Some(_) => Pos2::new(
+            badge.max.x - BADGE_PADDING_PX - size.x,
+            badge.center().y - size.y / 2.0,
+        ),
+        None => Pos2::new(
+            badge.center().x - size.x / 2.0,
+            badge.center().y - size.y / 2.0,
+        ),
+    };
+    Rect::from_min_size(min, size)
+}
+
+/// The smallest side a focus box has, in pixels.
+pub const MIN_FOCUS_BOX_PX: f32 = 24.0;
+
+/// The room between a focus box and the target it frames, in pixels.
+pub const FOCUS_BOX_PADDING_PX: f32 = 4.0;
+
+/// The room between a focus box and the badge beside it, in pixels.
+pub const BADGE_GAP_PX: f32 = 6.0;
+
+/// The room between a badge's edge and its content, in pixels.
+pub const BADGE_PADDING_PX: f32 = 6.0;
+
+/// The room between a badge's label and its cross, in pixels.
+pub const BADGE_LABEL_GAP_PX: f32 = 4.0;
+
+/// The widest a badge's label gets before it is shortened, in pixels.
+pub const MAX_BADGE_LABEL_PX: f32 = 160.0;
+
+/// The side of the cross that dismisses a callout, in pixels.
+pub const DISMISS_CROSS_PX: f32 = 10.0;
+
+/// How long the arrival ping contracts, in seconds.
+pub const PING_DURATION_SECS: f32 = 0.6;
+
+/// How long the focus box pulses after the ping, in seconds.
+pub const THROB_DURATION_SECS: f32 = 4.0;
+
+/// How much larger the ping starts than the focus box.
+pub const PING_START_SCALE: f32 = 3.0;
+
+/// The smallest side the ping starts at, in pixels.
+pub const PING_MIN_PX: f32 = 72.0;
+
+/// The largest side the ping starts at, in pixels.
+pub const PING_MAX_PX: f32 = 240.0;
+
+/// How much the focus box dims in the middle of its pulse.
+pub const THROB_DEPTH: f32 = 0.2;
+
+/// The anchors a badge is tried on, in the order it tries them.
+const BADGE_ANCHOR_ORDER: [BadgeAnchor; 4] = [
+    BadgeAnchor::Above,
+    BadgeAnchor::Below,
+    BadgeAnchor::Right,
+    BadgeAnchor::Left,
+];
+
+#[cfg(test)]
+mod tests;
