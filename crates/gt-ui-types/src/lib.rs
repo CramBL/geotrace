@@ -1,4 +1,5 @@
 pub use arc_identity::{ArcIdentity, WeakArcIdentity};
+pub use callout::{Callout, CalloutId, CalloutLifetime, CalloutPane, CalloutStore, CalloutTarget};
 pub use context_series::{
     ContextLines, GeomagneticContextLines, IndexContextSample, JammingContextSample,
     TecContextSample,
@@ -44,6 +45,7 @@ pub use visibility::{
 };
 
 mod arc_identity;
+mod callout;
 pub mod context_series;
 pub mod display_mask;
 pub mod drawn_position;
