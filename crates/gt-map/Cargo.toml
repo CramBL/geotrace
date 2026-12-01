@@ -21,6 +21,7 @@ chrono.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
 egui-wgpu.workspace = true
+gt-callout = { path = "../gt-callout" }
 gt-filter = { path = "../gt-filter" }
 gt-fmt = { path = "../gt-fmt" }
 gt-geo-math = { path = "../gt-geo-math" }

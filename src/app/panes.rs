@@ -134,8 +134,12 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                         reveal_query_matches: reveal,
                         sticky_pos_override: popup_pos,
                         presentation_camera: presentation.as_ref().map(|draw| draw.camera),
+                        callouts: &s.callouts,
                     },
                 );
+                if let Some(dismissed) = frame.dismissed_callout {
+                    s.callouts.dismiss(dismissed);
+                }
                 if let Some(action) = frame.action {
                     match action {
                         MapAction::ShowOnlyTrack(track) => {

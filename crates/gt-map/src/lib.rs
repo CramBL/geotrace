@@ -17,16 +17,17 @@ use gt_types::{
 use gt_ui_types::log_matches::LogMatchScope;
 use gt_ui_types::reference::ReferenceDocument;
 use gt_ui_types::{
-    DisplayCategory, DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, HighlightScope,
-    LogMatchGlyph, LogMatchHover, LogMatches, MapElementRef, MapEligibility, MapHighlight,
-    MapPresence, MatchRevealTarget, PinRevision, PinnedPopup, PointWindowFolds, QueryMatches,
-    ResolvedElement, ResolvedMapHighlight, SkyGlyphVariant, SkyTrailsRequest, SnappedTracks,
-    TrackDataVisibility,
+    CalloutId, CalloutStore, DisplayCategory, DisplayMask, EventMarkerVisibility,
+    GeneratedMarkerVisibility, HighlightScope, LogMatchGlyph, LogMatchHover, LogMatches,
+    MapElementRef, MapEligibility, MapHighlight, MapPresence, MatchRevealTarget, PinRevision,
+    PinnedPopup, PointWindowFolds, QueryMatches, ResolvedElement, ResolvedMapHighlight,
+    SkyGlyphVariant, SkyTrailsRequest, SnappedTracks, TrackDataVisibility,
 };
 use rstar::PointDistance as _;
 use walkers::sources::OpenStreetMap;
 use walkers::{HttpTiles, Map, MapMemory, MercatorProjection, Projector, Tiles};
 
+use crate::callout_renderer::{CalloutDrawing, CalloutRenderer, DismissTarget};
 use crate::camera_transition::{CameraPose, CameraTransitionState, TickOutcome, TransitionRequest};
 use crate::click_gesture::{
     ClickSelection, DISAMBIGUATION_POPUP_ID, MapCameraSnapshot, MapClickContext, MapClickGesture,
@@ -57,6 +58,7 @@ pub use viewport::{ViewportBounds, query_match_bounds, query_match_has_geometry}
 #[doc(hidden)]
 pub mod benchmark_support;
 
+mod callout_renderer;
 mod camera_transition;
 mod click_gesture;
 mod collision_grid;
@@ -128,6 +130,8 @@ pub enum MapAction {
 pub struct MapFrameOutcome {
     pub action: Option<MapAction>,
     pub interaction: MapFrameInteraction,
+    /// The callout whose cross the pointer clicked.
+    pub dismissed_callout: Option<CalloutId>,
 }
 
 #[derive(Clone, Copy)]
@@ -346,6 +350,8 @@ pub struct MapDrawContext<'a> {
     pub reveal_query_matches: Option<MatchRevealTarget>,
     pub sticky_pos_override: Option<egui::Pos2>,
     pub presentation_camera: Option<PresentationCamera>,
+    /// The callouts the session tools left for the panes.
+    pub callouts: &'a CalloutStore,
 }
 
 impl<'a> MapDrawContext<'a> {
@@ -532,6 +538,10 @@ pub struct NavMap {
     tec_heatmap_opacity_percent: f32,
     /// What the last fit could not put on the map.
     fit_notice: Option<String>,
+    /// The callouts the map draws, and when each of them landed.
+    callout_renderer: CalloutRenderer,
+    /// The crosses that dismiss the callouts, as they were last frame.
+    callout_dismiss_rects: Vec<egui::Rect>,
 }
 
 impl NavMap {
@@ -564,6 +574,8 @@ impl NavMap {
             camera_transition: CameraTransitionState::default(),
             last_viewport_bounds: None,
             fit_notice: None,
+            callout_renderer: CalloutRenderer::new(),
+            callout_dismiss_rects: Vec::new(),
             right_click_ref: None,
             context_menu_area: None,
             an_egui_popup_was_open_last_frame: false,
@@ -855,6 +867,46 @@ impl NavMap {
         // the next frame.
         let scope = plan.presence();
         let hover = self.detect_hover(ui, &map_response, map_center, &plan);
+        let transform = self.map_transform(map_rect, map_center);
+        let callouts = self.callout_renderer.layout(
+            ui,
+            callout_renderer::CalloutScope {
+                callouts: ctx.callouts,
+                files: ctx.files.files(),
+                visibility: ctx.visibility,
+                filter: ctx.filter,
+            },
+            &transform,
+            callout_renderer::CalloutFrame {
+                map_rect,
+                now,
+                reduce_motion,
+                camera_busy: self.camera_transition.is_active(),
+            },
+        );
+        let dismiss_targets: Vec<DismissTarget> = callouts
+            .iter()
+            .filter_map(CalloutDrawing::dismiss_target)
+            .collect();
+        self.callout_dismiss_rects.clear();
+        self.callout_dismiss_rects
+            .extend(dismiss_targets.iter().map(|target| target.rect));
+        if callouts.iter().any(|drawing| drawing.animating) {
+            request_animation_frame(ui);
+        }
+        if let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
+            && dismiss_targets
+                .iter()
+                .any(|target| target.rect.contains(pointer))
+        {
+            ctx.highlight.suppress_hover_labels = true;
+        }
+        callout_renderer::paint(ui, map_rect, &callouts);
+        callout_renderer::show_shortened_label(
+            ui,
+            &callouts,
+            ui.input(|input| input.pointer.hover_pos()),
+        );
         self.show_hover_labels(ui, &ctx, self.hover_candidates, hover, popups);
 
         let reference_document = self.show_overlay_controls(ui, map_rect, &mut ctx);
@@ -879,6 +931,7 @@ impl NavMap {
                 double_click: self.controls.double_click,
                 selection,
                 camera: &response_camera,
+                dismiss_targets: &dismiss_targets,
             },
         );
         if let Some(glyph) = classified.confirmed_log
@@ -887,7 +940,12 @@ impl NavMap {
             *ctx.clicked_log_glyph = Self::present_log_glyph(glyph, &ctx, &plan);
         }
         let clicked = matches!(classified.gesture, MapClickGesture::Single(_));
+        let mut dismissed_callout = None;
         let just_opened_disambig = match classified.gesture {
+            MapClickGesture::DismissCallout(id) => {
+                dismissed_callout = Some(id);
+                false
+            }
             MapClickGesture::Double { position, restore } => {
                 self.restore_click_selection(restore, ctx.highlight, scope);
                 camera_request_applied |= self.apply_double_click_navigation(
@@ -951,6 +1009,7 @@ impl NavMap {
         MapFrameOutcome {
             action,
             interaction,
+            dismissed_callout,
         }
     }
 
@@ -1140,6 +1199,12 @@ impl NavMap {
             .map_or_else(|| self.map_memory.zoom(), |pose| pose.zoom)
     }
 
+    /// The crosses that dismiss the callouts on the map, as the last frame
+    /// drew them.
+    pub fn callout_dismiss_rects(&self) -> &[egui::Rect] {
+        &self.callout_dismiss_rects
+    }
+
     /// What the last fit could not put on the map, cleared as it is taken.
     /// The caller shows it once per fit, not once per frame.
     pub fn take_fit_notice(&mut self) -> Option<String> {
@@ -1266,6 +1331,18 @@ impl NavMap {
         plan
     }
 
+    /// Whether the pointer went down on the cross that dismisses a callout.
+    ///
+    /// A press on the cross keeps the camera where it is and pins no point.
+    fn press_started_on_a_dismiss_cross(&self, ui: &egui::Ui) -> bool {
+        let Some(origin) = ui.input(|input| input.pointer.press_origin()) else {
+            return false;
+        };
+        self.callout_dismiss_rects
+            .iter()
+            .any(|rect| rect.contains(origin))
+    }
+
     /// Build the base tile layer plus every enabled overlay plugin, then hand
     /// the map to the UI.
     ///
@@ -1284,6 +1361,7 @@ impl NavMap {
         animation: FrameAnimation,
         popups: OpenPopups,
     ) -> egui::Response {
+        let panning = !self.press_started_on_a_dismiss_cross(ui);
         let use_mapbox_tiles = self.layer == MapLayer::Satellite && self.mapbox_tiles.is_some();
         let tiles: Option<&mut dyn Tiles> = if let Some(tiles) = self.test_tiles.as_mut() {
             Some(tiles)
@@ -1304,9 +1382,9 @@ impl NavMap {
         let mut map = Map::new(tiles, &mut self.map_memory, default_map_center())
             .zoom_gesture(true)
             .zoom_speed(MAP_ZOOM_SPEED)
-            .panning(true)
             .zoom_with_ctrl(self.controls.scroll == ScrollBehavior::Pan)
             .drag_pan_buttons(drag_pan_buttons)
+            .panning(panning)
             .double_click_to_zoom(false)
             .double_click_to_zoom_out(false);
         // The overlays go on first so every track renderer draws over them,
@@ -1407,6 +1485,13 @@ impl NavMap {
         ui.add(map)
     }
 
+    /// The transform that projects the map's points onto the screen.
+    fn map_transform(&self, map_rect: egui::Rect, map_center: walkers::Position) -> MercTransform {
+        let projector =
+            walkers::Projector::new(map_rect, &MercatorProjection, &self.map_memory, map_center);
+        MercTransform::new(&projector, &self.map_memory, map_rect.center())
+    }
+
     /// The nearest visible element per category group within the hover
     /// threshold of the cursor.
     fn detect_hover(
@@ -1424,10 +1509,7 @@ impl NavMap {
         };
         // Recomputed from the rect the map actually took, so hit-testing lands
         // on what was drawn.
-        let map_rect = map_response.rect;
-        let projector =
-            walkers::Projector::new(map_rect, &MercatorProjection, &self.map_memory, map_center);
-        let transform = MercTransform::new(&projector, &self.map_memory, map_rect.center());
+        let transform = self.map_transform(map_response.rect, map_center);
         let cursor_merc = [
             transform.merc_x_from_screen(screen_pos.x),
             transform.merc_y_from_screen(screen_pos.y),
