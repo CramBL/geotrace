@@ -17,8 +17,8 @@ use geotrace_sdk_units::ChannelUnit;
 use gt_loaded_files::LoadedFilesView;
 use gt_query::{AggregateColumn, Construct, QueryMetric};
 use gt_query_run::{
-    QuerySession, QuerySummary, ResultTime, RetainedColumn, RetainedMatch, RetainedQuery,
-    RetainedRow, RetainedRows, RowColumn, RunResults,
+    MatchExtent, QuerySession, QuerySummary, ResultTime, RetainedColumn, RetainedMatch,
+    RetainedQuery, RetainedRow, RetainedRows, RowColumn, RunResults,
 };
 use gt_side_panel::widgets::{self, PointClickRequests};
 use gt_types::{LoadedFile, ResolvedPosition};
@@ -805,10 +805,26 @@ impl<'a> ResultsTables<'a> {
                 track: match_row.track,
                 points: match_row.rows.clone(),
             }),
-            RowNoun::Sample => Err("Channel samples have no position of their \
-                 own: the button above frames the whole run"
-                .to_owned()),
+            RowNoun::Sample => self.channel_match_target(match_row),
         }
+    }
+
+    /// What the button at the end of a channel match's row frames the map on:
+    /// the points of the track that cover the channel's sample times.
+    fn channel_match_target(&self, match_row: &MatchRow) -> Result<MatchRevealTarget, String> {
+        let stale = || StaleRunNote::RunAgainToFrameThisMatch.to_string();
+        let matched = self.retained_match(match_row).ok_or_else(stale)?;
+        let MatchExtent::Channel { times, .. } = matched.extent() else {
+            return Err(stale());
+        };
+        let loaded = match_row.track.resolve(self.files).ok_or_else(stale)?;
+        let points = loaded.points_covering_channel_times(times).ok_or_else(|| {
+            "The track contains no point near the channel's sample times".to_owned()
+        })?;
+        Ok(MatchRevealTarget::OneMatch {
+            track: match_row.track,
+            points,
+        })
     }
 
     /// What hovering a match's row echoes elsewhere. A channel sample range
@@ -1345,12 +1361,13 @@ const SAMPLE_WITHOUT_POSITION: &str = "Samples have no position: nothing to pin"
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use chrono::{DateTime, Duration, Utc};
     use geotrace_sdk_units::ChannelUnit;
     use gt_filter::GlobalFilter;
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_query::{ChannelInfo, ChannelSchema, CheckedQuery};
     use gt_query_run::{JammingValues, RunInputs, SnapErrorValues};
+    use gt_types::channel::Channel;
     use gt_types::fixtures::{self, NavPointSpec};
     use gt_types::{Latitude, Longitude};
     use gt_ui_theme::EM_DASH;
@@ -1386,15 +1403,8 @@ mod tests {
             .to_owned(),
         );
         session.sync_checks(&ChannelSchema::new());
-        let inputs = RunInputs {
-            loaded_files: files.view(),
-            visibility: &TrackDataVisibility::from_loaded(files.files()),
-            filter: &GlobalFilter::default(),
-            snap_errors: &SnapErrorValues::default(),
-            jamming: &JammingValues::default(),
-            geomagnetic: &GeomagneticSeries::default(),
-            tec: &TecSeries::default(),
-        };
+        let values = RunValues::for_files(&files);
+        let inputs = values.inputs(&files);
         let run = session.start_run(inputs).unwrap();
         session.finish_run(run.execute());
 
@@ -1417,6 +1427,12 @@ mod tests {
 
     /// A checked query over a three-component `@accel` channel in g.
     fn checked_query(text: &str) -> CheckedQuery {
+        gt_query_run::check_text(text, &accel_schema()).expect("the fixture query checks")
+    }
+
+    /// The schema the editor checks against: the three-component `accel`
+    /// channel in g.
+    fn accel_schema() -> ChannelSchema {
         let mut schema = ChannelSchema::new();
         schema.insert(
             "accel",
@@ -1426,7 +1442,92 @@ mod tests {
                 ..ChannelInfo::default()
             },
         );
-        gt_query_run::check_text(text, &schema).expect("the fixture query checks")
+        schema
+    }
+
+    /// The values a run reads beside the loaded files: the visibility of their
+    /// tracks, the filter, and the series and values the run may need.
+    struct RunValues {
+        visibility: TrackDataVisibility,
+        filter: GlobalFilter,
+        snap_errors: SnapErrorValues,
+        jamming: JammingValues,
+        geomagnetic: GeomagneticSeries,
+        tec: TecSeries,
+    }
+
+    impl RunValues {
+        /// The values a run over `files` reads, with the filter open and every
+        /// series empty.
+        fn for_files(files: &LoadedFiles) -> Self {
+            Self {
+                visibility: TrackDataVisibility::from_loaded(files.files()),
+                filter: GlobalFilter::default(),
+                snap_errors: SnapErrorValues::default(),
+                jamming: JammingValues::default(),
+                geomagnetic: GeomagneticSeries::default(),
+                tec: TecSeries::default(),
+            }
+        }
+
+        /// The inputs a run over `files` reads.
+        fn inputs<'a>(&'a self, files: &'a LoadedFiles) -> RunInputs<'a> {
+            RunInputs {
+                loaded_files: files.view(),
+                visibility: &self.visibility,
+                filter: &self.filter,
+                snap_errors: &self.snap_errors,
+                jamming: &self.jamming,
+                geomagnetic: &self.geomagnetic,
+                tec: &self.tec,
+            }
+        }
+    }
+
+    /// A three-component accelerometer channel whose samples sit at `times`.
+    fn accel_channel(times: &[DateTime<Utc>]) -> Channel {
+        Channel {
+            name: "accel".to_owned(),
+            unit: Some(ChannelUnit::from_file_label("g")),
+            period: None,
+            description: None,
+            components: ["x", "y", "z"].map(str::to_owned).to_vec(),
+            times: times.to_vec(),
+            values: times.iter().flat_map(|_| [1.5, 0.1, 0.98]).collect(),
+        }
+    }
+
+    /// A channel match whose samples lie outside the track's fixes has no
+    /// point to frame: the match's map button states why. The track builder
+    /// slices every channel to the time range of the track that owns it, so a
+    /// recording holds no such match, and the track here is built by hand.
+    #[test]
+    fn a_channel_match_outside_the_track_states_why_it_cannot_frame_the_map() {
+        let base = DateTime::<Utc>::UNIX_EPOCH;
+        let points = fixtures::nav_points_from(base, 4, 60);
+        let mut track = gt_test_utils::loaded_track_with_points(points);
+        track.channels = vec![accel_channel(&[base + Duration::hours(1)])];
+        let mut files = LoadedFiles::new();
+        files.push(
+            gt_test_utils::loaded_file_with_tracks(vec![track]),
+            FileHistory::None,
+        );
+
+        let mut session = QuerySession::new();
+        session.set_text("@accel | where @accel.x > 1 g".to_owned());
+        session.sync_checks(&accel_schema());
+        let values = RunValues::for_files(&files);
+        let inputs = values.inputs(&files);
+        let run = session.start_run(inputs).unwrap();
+        session.finish_run(run.execute());
+
+        let tables = ResultsTables::of_session(files.view(), &session).unwrap();
+        let row = tables.matches.rows().first().unwrap();
+        assert_eq!(
+            tables.reveal_target(row),
+            Err("The track contains no point near the channel's sample times".to_owned()),
+            "the match states that the track holds no point near its samples"
+        );
     }
 
     /// The table shows an aggregate column's value in the unit of the quantity
