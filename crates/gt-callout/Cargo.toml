@@ -11,6 +11,10 @@ doctest = false
 
 [dependencies]
 egui.workspace = true
+gt-filter = { path = "../gt-filter" }
+gt-types = { path = "../gt-types" }
+gt-ui-types = { path = "../gt-ui-types" }
+rustc-hash.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true

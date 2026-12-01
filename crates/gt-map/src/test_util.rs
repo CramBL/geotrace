@@ -877,6 +877,27 @@ impl RenderedMap {
             .collect()
     }
 
+    /// The triangles the last frame painted with a fill and a line around
+    /// them, with the area they were painted into.
+    pub fn outlined_triangles(&self) -> Vec<(egui::Rect, Vec<egui::Pos2>)> {
+        self.harness
+            .inner
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path)
+                    if path.points.len() == 3
+                        && path.stroke.width > 0.0
+                        && path.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some((clipped.clip_rect, path.points.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The log hexagon the last frame published under the cursor.
     pub fn hovered_log_glyph(&self) -> Option<LogMatchGlyph> {
         self.harness.state().draw.log_hover.glyph.clone()

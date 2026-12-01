@@ -3,7 +3,7 @@
 
 use gt_callout::layout::MIN_FOCUS_BOX_PX;
 use gt_map::test_util::{self, CENTRE_FIX, MapScene};
-use gt_types::{FileIdx, FixRef, PointIdx, TrackIdx, TrackRef};
+use gt_types::{FileIdx, FixRef, LoadedFile, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{CalloutLifetime, CalloutTarget};
 
 /// The track of the walking recording.
@@ -14,6 +14,33 @@ fn the_track() -> TrackRef {
 /// The fix the walking recording puts in the middle of the viewport.
 fn the_centre_fix() -> FixRef {
     FixRef::new(the_track(), PointIdx::new(CENTRE_FIX))
+}
+
+/// The fix next to the centre of the viewport, which the zoom of the scene
+/// puts outside it.
+fn the_fix_next_to_the_centre() -> FixRef {
+    FixRef::new(the_track(), PointIdx::new(CENTRE_FIX - 1))
+}
+
+/// A recording whose fixes stand far enough apart for the one beside the
+/// centre of the viewport to lie outside it.
+fn a_recording_with_its_fixes_far_apart() -> Vec<LoadedFile> {
+    test_util::a_recording_of(30, 0.05)
+}
+
+/// A scene centred on the middle of the recording, with a callout on the fix
+/// next to the centre.
+fn a_scene_with_a_callout_outside_the_viewport() -> MapScene {
+    MapScene::of(a_recording_with_its_fixes_far_apart())
+        .centred_on_fix(CENTRE_FIX)
+        .zoomed_to(16.0)
+        .draw_state(|state| {
+            state.callouts.add(
+                CalloutTarget::MapPoint(the_fix_next_to_the_centre()),
+                None,
+                CalloutLifetime::Persistent,
+            );
+        })
 }
 
 #[test]
@@ -119,5 +146,40 @@ fn a_click_on_the_cross_of_a_callout_dismisses_it_and_pins_nothing() {
     assert!(
         map.draw_state().highlight.sticky().is_none(),
         "the click on the cross pinned a point"
+    );
+}
+
+#[test]
+fn a_callout_outside_the_viewport_draws_a_marker_on_the_edge_of_the_map() {
+    let mut map = a_scene_with_a_callout_outside_the_viewport().render();
+    map.render_one_more_frame();
+
+    let markers = map.outlined_triangles();
+    assert!(
+        markers.iter().any(|(area, points)| {
+            let Some(tip) = points
+                .iter()
+                .min_by(|left, right| left.x.total_cmp(&right.x))
+            else {
+                return false;
+            };
+            (tip.x - area.min.x).abs() < 0.5 && points.iter().all(|point| area.contains(*point))
+        }),
+        "no marker on the edge of the map points at the callout: {markers:?}"
+    );
+}
+
+#[test]
+fn a_callout_outside_the_viewport_draws_no_cross() {
+    let mut map = a_scene_with_a_callout_outside_the_viewport().render();
+    map.render_one_more_frame();
+
+    let crosses = map
+        .map()
+        .map(|map| map.callout_dismiss_rects().to_vec())
+        .unwrap_or_default();
+    assert!(
+        crosses.is_empty(),
+        "the callout outside the viewport drew a cross: {crosses:?}"
     );
 }

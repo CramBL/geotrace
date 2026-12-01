@@ -1,4 +1,5 @@
-//! The geometry and the painting of a callout.
+//! The drawing of a callout, and the parts of it every pane shares.
 
 pub mod layout;
 pub mod paint;
+pub mod renderer;

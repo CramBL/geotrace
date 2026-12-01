@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use egui::{Area, Button, Context, Frame, Grid, Label, PointerButton, Popup, RichText, Window};
 use egui_phosphor::regular::GLOBE_HEMISPHERE_WEST as ICON_GLOBE_HEMISPHERE_WEST;
 use egui_phosphor::regular::MAP_TRIFOLD as ICON_MAP_TRIFOLD;
+use gt_callout::renderer::{
+    CalloutDrawing, CalloutFrame, CalloutRenderer, CalloutScope, DismissTarget, OutsideTarget,
+};
 use gt_filter::GlobalFilter;
 use gt_fmt::UTC_SECOND_FORMAT;
 use gt_jam::dataset::JamDataset;
@@ -17,7 +20,7 @@ use gt_types::{
 use gt_ui_types::log_matches::LogMatchScope;
 use gt_ui_types::reference::ReferenceDocument;
 use gt_ui_types::{
-    CalloutId, CalloutStore, DisplayCategory, DisplayMask, EventMarkerVisibility,
+    CalloutId, CalloutPane, CalloutStore, DisplayCategory, DisplayMask, EventMarkerVisibility,
     GeneratedMarkerVisibility, HighlightScope, LogMatchGlyph, LogMatchHover, LogMatches,
     MapElementRef, MapEligibility, MapHighlight, MapPresence, MatchRevealTarget, PinRevision,
     PinnedPopup, PointWindowFolds, QueryMatches, ResolvedElement, ResolvedMapHighlight,
@@ -27,7 +30,6 @@ use rstar::PointDistance as _;
 use walkers::sources::OpenStreetMap;
 use walkers::{HttpTiles, Map, MapMemory, MercatorProjection, Projector, Tiles};
 
-use crate::callout_renderer::{CalloutDrawing, CalloutRenderer, DismissTarget};
 use crate::camera_transition::{CameraPose, CameraTransitionState, TickOutcome, TransitionRequest};
 use crate::click_gesture::{
     ClickSelection, DISAMBIGUATION_POPUP_ID, MapCameraSnapshot, MapClickContext, MapClickGesture,
@@ -540,8 +542,6 @@ pub struct NavMap {
     fit_notice: Option<String>,
     /// The callouts the map draws, and when each of them landed.
     callout_renderer: CalloutRenderer,
-    /// The crosses that dismiss the callouts, as they were last frame.
-    callout_dismiss_rects: Vec<egui::Rect>,
 }
 
 impl NavMap {
@@ -574,8 +574,7 @@ impl NavMap {
             camera_transition: CameraTransitionState::default(),
             last_viewport_bounds: None,
             fit_notice: None,
-            callout_renderer: CalloutRenderer::new(),
-            callout_dismiss_rects: Vec::new(),
+            callout_renderer: CalloutRenderer::default(),
             right_click_ref: None,
             context_menu_area: None,
             an_egui_popup_was_open_last_frame: false,
@@ -870,27 +869,27 @@ impl NavMap {
         let transform = self.map_transform(map_rect, map_center);
         let callouts = self.callout_renderer.layout(
             ui,
-            callout_renderer::CalloutScope {
+            CalloutScope {
+                pane: CalloutPane::Map,
                 callouts: ctx.callouts,
                 files: ctx.files.files(),
                 visibility: ctx.visibility,
                 filter: ctx.filter,
             },
-            &transform,
-            callout_renderer::CalloutFrame {
-                map_rect,
+            CalloutFrame {
+                canvas_rect: map_rect,
                 now,
                 reduce_motion,
-                camera_busy: self.camera_transition.is_active(),
+                view_moving: self.camera_transition.is_active(),
+                outside: OutsideTarget::EdgePointer,
             },
+            &callout_renderer::overlay_control_rects(ui),
+            |callout| callout_renderer::focus_target_of(callout, ctx.files.files(), &transform),
         );
         let dismiss_targets: Vec<DismissTarget> = callouts
             .iter()
             .filter_map(CalloutDrawing::dismiss_target)
             .collect();
-        self.callout_dismiss_rects.clear();
-        self.callout_dismiss_rects
-            .extend(dismiss_targets.iter().map(|target| target.rect));
         if callouts.iter().any(|drawing| drawing.animating) {
             request_animation_frame(ui);
         }
@@ -902,7 +901,7 @@ impl NavMap {
             ctx.highlight.suppress_hover_labels = true;
         }
         callout_renderer::paint(ui, map_rect, &callouts);
-        callout_renderer::show_shortened_label(
+        gt_callout::renderer::show_shortened_label(
             ui,
             &callouts,
             ui.input(|input| input.pointer.hover_pos()),
@@ -1202,7 +1201,7 @@ impl NavMap {
     /// The crosses that dismiss the callouts on the map, as the last frame
     /// drew them.
     pub fn callout_dismiss_rects(&self) -> &[egui::Rect] {
-        &self.callout_dismiss_rects
+        self.callout_renderer.dismiss_rects()
     }
 
     /// What the last fit could not put on the map, cleared as it is taken.
@@ -1338,7 +1337,8 @@ impl NavMap {
         let Some(origin) = ui.input(|input| input.pointer.press_origin()) else {
             return false;
         };
-        self.callout_dismiss_rects
+        self.callout_renderer
+            .dismiss_rects()
             .iter()
             .any(|rect| rect.contains(origin))
     }

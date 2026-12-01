@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use egui::{Align2, Color32, PointerButton, RichText, Stroke, TextStyle};
 use egui_plot::{AxisHints, LineStyle, PlotTransform, Span, VLine};
 use gt_analysis::clock_offset::ClockOffsetPlacement;
+use gt_callout::renderer::{CalloutFrame, CalloutRenderer, CalloutScope, OutsideTarget};
 use gt_egui_mipmap::KeyBounds;
 use gt_filter::{GlobalFilter, TimeWindow};
 use gt_flare::MarkedFlare;
@@ -16,8 +17,8 @@ use gt_loaded_files::RecordingNames;
 use gt_types::satellites::ConstellationSet;
 use gt_types::{FileIdx, FixRef, GpsTime, LoadedFile, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
-    ContextLines, GeomagneticSeries, HighlightScope, JammingSeries, SeriesValue, SnapErrorSeries,
-    TecSeries, TrackDataVisibility,
+    CalloutId, CalloutPane, CalloutStore, ContextLines, GeomagneticSeries, HighlightScope,
+    JammingSeries, SeriesValue, SnapErrorSeries, TecSeries, TrackDataVisibility,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -28,6 +29,7 @@ use crate::series::{self, PlacedTrackSeries};
 use crate::series_value::{self, SeriesState};
 
 use self::backward_time_step::BackwardTimeStepViewport;
+use self::callout_renderer::CalloutTargets;
 use self::chips::{
     FlareChipState, HoveredChip, MetricAvailability, MetricChipState, MetricKindUi as _,
     SectionGates,
@@ -49,6 +51,7 @@ pub use legend::{LEGEND_DOCK_OFFSET, legend_is_docked};
 pub use overlay::EDGE_MARKER_INSET;
 
 mod backward_time_step;
+mod callout_renderer;
 mod chips;
 mod clock_offset;
 mod context;
@@ -229,11 +232,21 @@ pub struct PlotViewRequest {
     target: Option<SeriesValue>,
 }
 
+/// What the plot did with the view request it waited for.
 #[derive(Clone, Copy)]
-pub enum PlotViewOutcome {
+pub enum PlotRequestOutcome {
     Framed,
     Superseded,
     Unchanged,
+}
+
+/// What the plot did in the frame it drew.
+#[derive(Clone, Copy)]
+pub struct PlotFrameOutcome {
+    /// What the plot did with the view request it waited for.
+    pub request: PlotRequestOutcome,
+    /// The callout whose cross the pointer clicked.
+    pub dismissed_callout: Option<CalloutId>,
 }
 
 impl PlotViewRequest {
@@ -351,6 +364,8 @@ pub struct PlotState {
     /// Used to size this frame's drag-sensing background before the
     /// legend's content is laid out.
     file_legend_size: egui::Vec2,
+    /// The area the file legend took on the plot on the last frame.
+    file_legend_rect: Option<egui::Rect>,
     /// File index currently hovered in the legend overlay.
     pub legend_hover_file: Option<usize>,
     /// Mipmap cascade for every track in every loaded file.
@@ -392,6 +407,10 @@ pub struct PlotState {
     pub plot_cursor_snapped: bool,
     /// Associated fix of the selected count or diagnostic sample.
     pub hovered_metric_fix: Option<FixRef>,
+    /// The callouts the plot draws, and when each of them landed.
+    callout_renderer: CalloutRenderer,
+    /// The vertical extent of every range callout on the plot.
+    callout_targets: CalloutTargets,
 }
 
 impl Default for PlotState {
@@ -413,6 +432,7 @@ impl Default for PlotState {
             file_legend_collapsed: false,
             file_legend_offset: LEGEND_DOCK_OFFSET,
             file_legend_size: egui::Vec2::ZERO,
+            file_legend_rect: None,
             legend_hover_file: None,
             series_cache: Vec::new(),
             level_cache: Vec::new(),
@@ -427,6 +447,8 @@ impl Default for PlotState {
             channel_component_colors: FxHashMap::default(),
             plot_cursor_snapped: false,
             hovered_metric_fix: None,
+            callout_renderer: CalloutRenderer::default(),
+            callout_targets: CalloutTargets::default(),
         }
     }
 }
@@ -518,6 +540,22 @@ impl PlotState {
     /// [`None`] when no request named a series to point at.
     pub fn target_value(&self) -> Option<SeriesValue> {
         self.target
+    }
+
+    /// The crosses that dismiss the callouts on the plot, as the last frame
+    /// drew them.
+    pub fn callout_dismiss_rects(&self) -> &[egui::Rect] {
+        self.callout_renderer.dismiss_rects()
+    }
+
+    /// The badges of the callouts on the plot, as the last frame drew them.
+    pub fn callout_badge_rects(&self) -> &[egui::Rect] {
+        self.callout_renderer.badge_rects()
+    }
+
+    /// The area the file legend took on the plot, as the last frame drew it.
+    pub fn file_legend_rect(&self) -> Option<egui::Rect> {
+        self.file_legend_rect
     }
 
     pub fn is_track_visible(
@@ -677,6 +715,9 @@ pub fn show_track_plot<'view>(
     names: &RecordingNames,
     visibility: &TrackDataVisibility,
     filter: &GlobalFilter,
+    // The callouts the session tools left for the panes. The plot draws the
+    // ones that frame a value of a track's series.
+    callouts: &CalloutStore,
     hover_scope: Option<HighlightScope>,
     map_hover_time: Option<DateTime<Utc>>,
     // Time span of the match hovered in the query results table, drawn as a
@@ -702,7 +743,7 @@ pub fn show_track_plot<'view>(
     archive: ArchiveOverlays<'_>,
     waiting_view: impl FnOnce() -> Option<&'view PlotViewRequest>,
     state: &mut PlotState,
-) -> PlotViewOutcome {
+) -> PlotFrameOutcome {
     if state.sync_to_map && map_sync_x_range.is_none() {
         state.applied_map_x_range = None;
     }
@@ -725,7 +766,10 @@ pub fn show_track_plot<'view>(
         });
         state.viewport_transition.abort();
         state.clear_hover();
-        return PlotViewOutcome::Unchanged;
+        return PlotFrameOutcome {
+            request: PlotRequestOutcome::Unchanged,
+            dismissed_callout: None,
+        };
     }
 
     // Per-series count, for the line-name prefix.  Distinct from the
@@ -953,6 +997,22 @@ pub fn show_track_plot<'view>(
         plot = plot.default_x_bounds(*range.start(), *range.end());
     }
 
+    let pointer_on_badge = state.callout_renderer.pointer_on_badge(ui);
+    plot = plot_without_navigation(plot, pointer_on_badge);
+
+    // The vertical extent of a range callout is read from the series the plot
+    // shows, before the plot draws them.
+    let callout_scope = CalloutScope {
+        pane: CalloutPane::Plot,
+        callouts,
+        files,
+        visibility,
+        filter,
+    };
+    state
+        .callout_targets
+        .update_range_envelopes(callout_scope, &target_y_inputs);
+
     let dark_mode = ui.visuals().dark_mode;
     // A context line belongs to no recording, so its stroke follows the chip
     // hover alone: full color while its own chip is hovered, dimmed while
@@ -981,7 +1041,7 @@ pub fn show_track_plot<'view>(
         let bounds = plot_ui.plot_bounds();
         let auto_bounds = plot_ui.auto_bounds();
         let response = plot_ui.response();
-        let user_navigated = self::plot_navigation_pending(response, plot_area);
+        let user_navigated = self::plot_navigation_pending(response, plot_area, pointer_on_badge);
         let view =
             (can_frame && !response.ctx.will_discard() && response.interact_rect.is_positive())
                 .then(waiting_view)
@@ -1263,14 +1323,14 @@ pub fn show_track_plot<'view>(
     let actual_bounds = plot_response.transform.bounds();
     let actual_x = actual_bounds.range_x();
     let actual_y = actual_bounds.range_y();
-    let outcome = if let Some(view) = applied_view {
+    let request = if let Some(view) = applied_view {
         view.enable_series(state);
         ui.ctx().request_repaint();
-        PlotViewOutcome::Framed
+        PlotRequestOutcome::Framed
     } else if superseded {
-        PlotViewOutcome::Superseded
+        PlotRequestOutcome::Superseded
     } else {
-        PlotViewOutcome::Unchanged
+        PlotRequestOutcome::Unchanged
     };
     state.last_visible_x_range = Some(actual_x);
     state.last_visible_y_range = Some(actual_y);
@@ -1286,12 +1346,34 @@ pub fn show_track_plot<'view>(
 
     hover::show_nearest_hover_label(ui, &plot_response.response, hovered_label);
 
-    state.legend_hover_file = legend::show_file_legend_overlay(
+    let legend = legend::show_file_legend_overlay(
         ui,
         names,
         &visible_files,
         plot_response.response.rect,
         state,
+    );
+    state.legend_hover_file = legend.hovered_file;
+    state.file_legend_rect = legend.rect;
+
+    let occupied_areas = legend.rect.as_slice();
+    let dismissed_callout = draw_callouts(
+        ui,
+        &mut state.callout_renderer,
+        &state.callout_targets,
+        &CalloutPlacement {
+            scope: callout_scope,
+            transform: &plot_response.transform,
+            frame: CalloutFrame {
+                canvas_rect: *plot_response.transform.frame(),
+                now,
+                reduce_motion,
+                view_moving: state.viewport_transition.is_active(),
+                outside: OutsideTarget::Omitted,
+            },
+        },
+        occupied_areas,
+        &plot_response.response,
     );
 
     // Clear the hovered time when the cursor leaves the plot area.
@@ -1302,10 +1384,20 @@ pub fn show_track_plot<'view>(
     } else {
         None
     };
-    outcome
+    PlotFrameOutcome {
+        request,
+        dismissed_callout,
+    }
 }
 
-fn plot_navigation_pending(response: &egui::Response, plot_area: egui::Rect) -> bool {
+fn plot_navigation_pending(
+    response: &egui::Response,
+    plot_area: egui::Rect,
+    pointer_on_badge: bool,
+) -> bool {
+    if pointer_on_badge {
+        return false;
+    }
     if response.dragged_by(PointerButton::Primary)
         || response.dragged_by(PointerButton::Secondary)
         || response.drag_stopped_by(PointerButton::Secondary)
@@ -1332,6 +1424,64 @@ fn plot_navigation_pending(response: &egui::Response, plot_area: egui::Rect) -> 
             input.zoom_delta_2d() != egui::Vec2::splat(1.0)
                 || input.smooth_scroll_delta() != egui::Vec2::ZERO
         })
+}
+
+/// The plot as it draws while the pointer rests on the badge of a callout.
+fn plot_without_navigation<'a>(
+    plot: egui_plot::Plot<'a>,
+    pointer_on_badge: bool,
+) -> egui_plot::Plot<'a> {
+    if !pointer_on_badge {
+        return plot;
+    }
+    plot.allow_drag(false)
+        .allow_zoom(false)
+        .allow_scroll(false)
+        .allow_boxed_zoom(false)
+        .allow_double_click_reset(false)
+        .show_crosshair(false)
+}
+
+/// The scope, the transform and the frame the plot draws the callouts of the
+/// store in.
+struct CalloutPlacement<'a> {
+    /// The callouts the session tools left in the store, and the scope they
+    /// are drawn in.
+    scope: CalloutScope<'a>,
+    /// The transform of the plot.
+    transform: &'a PlotTransform,
+    /// The state of the frame the callouts are drawn in.
+    frame: CalloutFrame,
+}
+
+/// Draws the callouts of the store on the plot, and identifies the one whose
+/// cross the pointer clicked.
+fn draw_callouts(
+    ui: &egui::Ui,
+    renderer: &mut CalloutRenderer,
+    targets: &CalloutTargets,
+    drawing: &CalloutPlacement<'_>,
+    occupied: &[egui::Rect],
+    response: &egui::Response,
+) -> Option<CalloutId> {
+    let drawings = renderer.layout(ui, drawing.scope, drawing.frame, occupied, |callout| {
+        targets.focus_target_of(callout, drawing.transform)
+    });
+    gt_callout::renderer::paint(ui, drawing.frame.canvas_rect, &drawings);
+    gt_callout::renderer::show_shortened_label(
+        ui,
+        &drawings,
+        ui.input(|input| input.pointer.hover_pos()),
+    );
+    let dismissed = gt_callout::renderer::dismissed_callout(
+        response,
+        &drawings,
+        ui.input(|input| input.pointer.interact_pos()),
+    );
+    if drawings.iter().any(|drawing| drawing.animating) {
+        ui.ctx().request_repaint();
+    }
+    dismissed
 }
 
 fn padded_time_range(extent: &RangeInclusive<f64>) -> RangeInclusive<f64> {

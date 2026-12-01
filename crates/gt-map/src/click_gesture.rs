@@ -1,8 +1,8 @@
 use egui::{Key, PointerButton};
+use gt_callout::renderer::DismissTarget;
 use gt_ui_types::{CalloutId, LogMatchGlyph, PinRevision, PinSelection};
 use walkers::{MapMemory, Position};
 
-use crate::callout_renderer::DismissTarget;
 use crate::controls::DoubleClickBehavior;
 use crate::hover_candidates::HoverCandidates;
 
