@@ -1668,26 +1668,68 @@ fn copying_a_channel_result_writes_a_tab_separated_sample_table() {
     );
 }
 
-/// A channel match's map button is grayed out, stating on hover that a sample
-/// has no position of its own.
+/// The points of the accel recording that lie within the times of its first
+/// channel match: the channel's samples sit at the same instants as the
+/// points, so the match covers the points of the matched stretch.
+const CHANNEL_MATCH_POINTS: Range<usize> = 60..120;
+
+/// A channel match's map button frames the map on the points of its track
+/// that cover the channel's sample times.
 #[test]
-fn a_channel_match_states_why_it_cannot_frame_the_map() {
+fn a_channel_match_frames_the_map_on_the_points_its_samples_cover() {
     let mut harness = channel_app_with_query_run();
+
+    let whole_trip = harness
+        .state()
+        .map
+        .viewport_geo_bounds()
+        .expect("the map framed the loaded recording");
+
     let button = match_row_map_button(&harness, 0);
     assert!(
-        button.accesskit_node().is_disabled(),
-        "a sample range cannot frame the map"
+        !button.accesskit_node().is_disabled(),
+        "a channel match frames the map"
+    );
+    button.click();
+    harness.run_steps(3);
+
+    let framed = harness
+        .state()
+        .map
+        .viewport_geo_bounds()
+        .expect("the map framed the match");
+    assert!(
+        framed.lon_max - framed.lon_min < whole_trip.lon_max - whole_trip.lon_min,
+        "the points the samples cover frame tighter than the whole trip: \
+         {framed:?} against {whole_trip:?}"
     );
 
-    let center = button.rect().center();
-    harness.hover_at_and_settle(center, 5);
-    assert_eq!(
-        harness
-            .query_all_by_label_contains("Channel samples have no position")
-            .count(),
-        1,
-        "the disabled button states why"
-    );
+    let shared = harness.state().shared.borrow();
+    let track = TrackRef::new(FileIdx::new(0), TrackIdx::new(0))
+        .resolve(shared.loaded_files.files())
+        .expect("the accel recording's track");
+    for covered in [CHANNEL_MATCH_POINTS.start, CHANNEL_MATCH_POINTS.end - 1] {
+        let (latitude, longitude) = track.resolved_position_at(covered).expect("a position");
+        assert!(
+            (framed.lat_min..=framed.lat_max).contains(&latitude.as_degrees()),
+            "the framed area holds the point at {covered}: {framed:?}"
+        );
+        assert!(
+            (framed.lon_min..=framed.lon_max).contains(&longitude.as_degrees()),
+            "the framed area holds the point at {covered}: {framed:?}"
+        );
+    }
+    for outside in [0, track.points.len() - 1] {
+        let (latitude, longitude) = track.resolved_position_at(outside).expect("a position");
+        assert!(
+            !(framed.lat_min..=framed.lat_max).contains(&latitude.as_degrees()),
+            "the framed area leaves the point at {outside} out: {framed:?}"
+        );
+        assert!(
+            !(framed.lon_min..=framed.lon_max).contains(&longitude.as_degrees()),
+            "the framed area leaves the point at {outside} out: {framed:?}"
+        );
+    }
 }
 
 /// The query results' run-wide map button frames the map on what the run drew:
