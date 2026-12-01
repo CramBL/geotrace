@@ -1,9 +1,10 @@
+pub use gt_ui_types::SeriesValue;
 pub use plot_widget::{
     ArchiveOverlays, DEFAULT_PLOT_LINE_WIDTH, EDGE_MARKER_INSET, LEGEND_DOCK_OFFSET,
     PLOT_LINE_WIDTH_RANGE, PlotState, PlotViewOutcome, PlotViewRequest, TRACK_PLOT_ID_SALT,
     find_closest_tpv, find_closest_tpv_matching, legend_is_docked, show_track_plot,
 };
-pub use series_value::{SeriesState, SeriesValue};
+pub use series_value::SeriesState;
 
 mod metric_series;
 mod plot_widget;

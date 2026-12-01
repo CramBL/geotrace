@@ -15,6 +15,7 @@ use gt_session_bridge::{
 };
 use gt_test_utils::fixtures;
 use gt_types::{DataCategory, FileIdx, GpsTime, PointIdx, TrackIdx, TrackRef};
+use gt_ui_types::{CalloutPane, CalloutTarget};
 use rstest::rstest;
 use uuid::Uuid;
 
@@ -45,6 +46,20 @@ enum PresentationPane {
 /// The offset between the accelerometer channel's samples and the
 /// recording's fixes.
 const ACCEL_SAMPLE_OFFSET: TimeDelta = TimeDelta::milliseconds(125);
+
+fn callouts(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutTarget> {
+    let shared = harness.state().shared.borrow();
+    shared
+        .callouts
+        .visible(
+            pane,
+            shared.loaded_files.files(),
+            shared.tree.visibility(),
+            &shared.filter,
+        )
+        .map(|callout| *callout.target())
+        .collect()
+}
 
 /// A harness with a recording that has an accelerometer channel, and the
 /// completed query over it.
