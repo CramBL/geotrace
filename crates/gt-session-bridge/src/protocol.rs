@@ -7,7 +7,6 @@ use gt_loaded_files::{
     LoadedFileEntry, LoadedFilesView, MAX_RECORDINGS_PER_PAGE, RecordingPage, RecordingSummary,
     SessionTrackRef,
 };
-use gt_query::TimeSpan;
 use gt_types::{TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -331,9 +330,7 @@ impl TrackReference {
         Ok((track, points))
     }
 
-    /// The points of the track that cover the span: the points within the
-    /// span, or the range that spans the two points nearest the span in
-    /// time when no point falls within it.
+    /// The points of the track that cover a data-space target's span.
     pub fn resolve_data_space(
         self,
         files: LoadedFilesView<'_>,
@@ -346,17 +343,13 @@ impl TrackReference {
             DataSpaceSpan::Time(time) => (time, time),
             DataSpaceSpan::Range { start, end } => (start, end),
         };
-        let points = points_covering(
-            loaded.points.iter().map(|point| point.tpv.time().utc()),
-            start..=end,
-        )
-        .ok_or(ErrorCode::DataSpaceTargetOutsideTrack)?;
+        let points = loaded
+            .points_covering_instant_span(start..=end)
+            .ok_or(ErrorCode::DataSpaceTargetOutsideTrack)?;
         Ok((track, points))
     }
 
-    /// The points of the track within the channel's sample times. When no
-    /// point falls inside them, the range spans the two points nearest
-    /// them in time.
+    /// The points of the track that cover a channel match's sample times.
     pub fn resolve_channel_times(
         self,
         files: LoadedFilesView<'_>,
@@ -365,57 +358,11 @@ impl TrackReference {
     ) -> Result<(TrackRef, Range<usize>), ErrorCode> {
         let track = self.resolve(files, session)?;
         let loaded = track.resolve(files.files()).ok_or(ErrorCode::StaleTrack)?;
-        let points = points_within_channel_times(
-            loaded
-                .points
-                .iter()
-                .map(|point| point.tpv.time().as_secs_f64_with_subseconds()),
-            times,
-        )?;
+        let points = loaded
+            .points_covering_channel_times(times)
+            .ok_or(ErrorCode::ChannelMatchOutsideTrack)?;
         Ok((track, points))
     }
-}
-
-/// The points within the channel's sample times. When no point falls inside
-/// them, the range spans the two points nearest them in time.
-fn points_within_channel_times(
-    fix_times: impl Iterator<Item = f64>,
-    times: &[f64],
-) -> Result<Range<usize>, ErrorCode> {
-    let (start, end) = TimeSpan::covering(times.iter().copied().filter(|time| time.is_finite()))
-        .map(|span| span.bounds())
-        .ok_or(ErrorCode::ChannelMatchOutsideTrack)?;
-    points_covering(fix_times, start..=end).ok_or(ErrorCode::ChannelMatchOutsideTrack)
-}
-
-/// The points within a span of times. When no point falls inside it, the
-/// range spans the two points nearest it in time. The caller passes the
-/// times and the span in the same unit.
-fn points_covering<T: Copy + PartialOrd>(
-    times: impl Iterator<Item = T>,
-    span: RangeInclusive<T>,
-) -> Option<Range<usize>> {
-    let mut inside: Option<Range<usize>> = None;
-    let mut before: Option<(usize, T)> = None;
-    let mut after: Option<(usize, T)> = None;
-    for (index, time) in times.enumerate() {
-        if span.contains(&time) {
-            let range = inside.get_or_insert(index..index + 1);
-            range.start = range.start.min(index);
-            range.end = range.end.max(index + 1);
-        } else if time < *span.start() {
-            if before.is_none_or(|(_, later)| time > later) {
-                before = Some((index, time));
-            }
-        } else if after.is_none_or(|(_, earlier)| time < earlier) {
-            after = Some((index, time));
-        }
-    }
-    inside.or_else(|| {
-        let (before_index, _) = before?;
-        let (after_index, _) = after?;
-        Some(before_index.min(after_index)..before_index.max(after_index) + 1)
-    })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -751,6 +698,9 @@ pub const MAX_VISIBILITY_TRACKS: usize = 24;
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, TimeDelta, Utc};
+    use gt_loaded_files::{FileHistory, LoadedFiles};
+    use gt_test_utils::{fixtures, track_fixtures};
+    use gt_types::{FileIdx, TrackIdx, TrackRef};
     use uuid::Uuid;
 
     use super::{
@@ -785,6 +735,38 @@ mod tests {
             index: 0,
             revision: 0,
         }
+    }
+
+    /// A channel match whose sample times lie outside the track's fixes
+    /// returns `ErrorCode::ChannelMatchOutsideTrack`. The track builder
+    /// slices every channel to the time range of the track that owns it, so a
+    /// recording holds no such match, and the track here is built by hand.
+    #[test]
+    fn a_channel_match_outside_the_track_answers_that_the_track_holds_no_point() {
+        let base = DateTime::<Utc>::UNIX_EPOCH;
+        let points = fixtures::nav_points_from(base, 4, 60);
+        let track = track_fixtures::loaded_track_with_points(points);
+        let mut files = LoadedFiles::new();
+        files.push(
+            track_fixtures::loaded_file_with_tracks(vec![track]),
+            FileHistory::None,
+        );
+
+        let session = Uuid::nil();
+        let track_ref = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+        let session_ref = files
+            .view()
+            .session_track_ref(track_ref)
+            .expect("the loaded file holds the track");
+        let reference = TrackReference::new(session, session_ref);
+        let outside = (base + TimeDelta::hours(1)).timestamp() as f64;
+
+        assert_eq!(
+            reference
+                .resolve_channel_times(files.view(), session, &[outside])
+                .err(),
+            Some(ErrorCode::ChannelMatchOutsideTrack)
+        );
     }
 
     fn base() -> DateTime<Utc> {
@@ -837,102 +819,5 @@ mod tests {
         ] {
             assert_eq!(target.span(), Err(ErrorCode::InvalidDataSpaceTarget));
         }
-    }
-
-    #[test]
-    fn the_points_that_cover_a_span_are_the_points_within_it() {
-        let times: Vec<_> = (0..5)
-            .map(|index| base() + TimeDelta::seconds(index))
-            .collect();
-
-        assert_eq!(
-            super::points_covering(
-                times.iter().copied(),
-                base() + TimeDelta::seconds(1)..=base() + TimeDelta::seconds(3),
-            ),
-            Some(1..4)
-        );
-        assert_eq!(
-            super::points_covering(
-                times.iter().copied(),
-                base() + TimeDelta::seconds(2)..=base() + TimeDelta::seconds(2),
-            ),
-            Some(2..3)
-        );
-    }
-
-    #[test]
-    fn the_points_that_cover_a_span_without_any_enclose_it() {
-        let times: Vec<_> = (0..5)
-            .map(|index| base() + TimeDelta::seconds(index))
-            .collect();
-
-        assert_eq!(
-            super::points_covering(
-                times.iter().copied(),
-                base() + TimeDelta::milliseconds(1_500)..=base() + TimeDelta::milliseconds(1_600),
-            ),
-            Some(1..3)
-        );
-    }
-
-    #[test]
-    fn a_span_outside_the_points_covers_none() {
-        let times: Vec<_> = (0..5)
-            .map(|index| base() + TimeDelta::seconds(index))
-            .collect();
-
-        assert_eq!(
-            super::points_covering(
-                times.iter().copied(),
-                base() - TimeDelta::seconds(1)..=base() - TimeDelta::seconds(1),
-            ),
-            None
-        );
-        assert_eq!(
-            super::points_covering(
-                times.iter().copied(),
-                base() + TimeDelta::seconds(9)..=base() + TimeDelta::seconds(9),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn the_points_that_enclose_a_span_are_the_ones_nearest_it_in_time() {
-        // A track holds its fixes in recording order, so a backward time step
-        // leaves a fix out of time order.
-        let times = [
-            base(),
-            base() + TimeDelta::seconds(10),
-            base() + TimeDelta::seconds(5),
-        ];
-
-        assert_eq!(
-            super::points_covering(
-                times.into_iter(),
-                base() + TimeDelta::seconds(6)..=base() + TimeDelta::seconds(9),
-            ),
-            Some(1..3)
-        );
-    }
-
-    #[test]
-    fn the_points_of_a_channel_match_follow_its_sample_times() {
-        let first = base().timestamp() as f64;
-        let fixes = [first, first + 1.0];
-
-        assert_eq!(
-            super::points_within_channel_times(fixes.into_iter(), &[first + 0.5]),
-            Ok(0..2)
-        );
-        assert_eq!(
-            super::points_within_channel_times(fixes.into_iter(), &[first + 500.0]),
-            Err(ErrorCode::ChannelMatchOutsideTrack)
-        );
-        assert_eq!(
-            super::points_within_channel_times(fixes.into_iter(), &[]),
-            Err(ErrorCode::ChannelMatchOutsideTrack)
-        );
     }
 }

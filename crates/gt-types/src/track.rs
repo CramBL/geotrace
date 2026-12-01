@@ -13,7 +13,7 @@ use crate::satellites::Satellites;
 use crate::time_types::GpsTime;
 use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
 use rustc_hash::FxHashMap;
-use std::ops::{AddAssign, Range};
+use std::ops::{AddAssign, Range, RangeInclusive};
 use std::path::PathBuf;
 use std::sync::Arc;
 use uom::si::f64::Length;
@@ -657,6 +657,66 @@ impl LoadedTrack {
             (earlier, later) => earlier.or(later),
         }
     }
+
+    /// The range of points that cover a span of instants: the range spans the
+    /// points within the span, or the two points nearest it in time when no
+    /// point falls inside it.
+    pub fn points_covering_instant_span(
+        &self,
+        span: RangeInclusive<DateTime<Utc>>,
+    ) -> Option<Range<usize>> {
+        points_covering_span(self.points.iter().map(|point| point.tpv.time().utc()), span)
+    }
+
+    /// The range of points that cover a channel's sample times: the range
+    /// spans the points within the span the times cover, or the two points
+    /// nearest it in time when no point falls inside it.
+    ///
+    /// The times are Unix seconds, the unit a channel's times hold.
+    pub fn points_covering_channel_times(&self, times: &[f64]) -> Option<Range<usize>> {
+        let mut present = times.iter().copied().filter(|time| time.is_finite());
+        let first = present.next()?;
+        let (mut start, mut end) = (first, first);
+        for time in present {
+            start = start.min(time);
+            end = end.max(time);
+        }
+        points_covering_span(
+            self.points
+                .iter()
+                .map(|point| point.tpv.time().as_secs_f64_with_subseconds()),
+            start..=end,
+        )
+    }
+}
+
+/// The range of points that cover a span of times, from the times of the
+/// points in order.
+fn points_covering_span<T: Copy + PartialOrd>(
+    point_times: impl Iterator<Item = T>,
+    span: RangeInclusive<T>,
+) -> Option<Range<usize>> {
+    let mut inside: Option<Range<usize>> = None;
+    let mut before: Option<(usize, T)> = None;
+    let mut after: Option<(usize, T)> = None;
+    for (index, time) in point_times.enumerate() {
+        if span.contains(&time) {
+            let range = inside.get_or_insert(index..index + 1);
+            range.start = range.start.min(index);
+            range.end = range.end.max(index + 1);
+        } else if time < *span.start() {
+            if before.is_none_or(|(_, later)| time > later) {
+                before = Some((index, time));
+            }
+        } else if after.is_none_or(|(_, earlier)| time < earlier) {
+            after = Some((index, time));
+        }
+    }
+    inside.or_else(|| {
+        let (before_index, _) = before?;
+        let (after_index, _) = after?;
+        Some(before_index.min(after_index)..before_index.max(after_index) + 1)
+    })
 }
 
 /// `point`'s report paired with its age relative to `time`, `None` for
@@ -1186,6 +1246,92 @@ mod tests {
     fn nearest_satellite_report_of_an_out_of_bounds_index_is_none() {
         let track = track(&[(0, Some(3))]);
         assert!(track.nearest_satellite_report(PointIdx::new(9)).is_none());
+    }
+
+    /// The instant the first fix of a test track sits at.
+    fn base() -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(1_748_000_000, 0).expect("valid")
+    }
+
+    /// A track whose fixes sit at `secs` seconds after [`base`].
+    fn track_at(secs: &[i64]) -> LoadedTrack {
+        let spec: Vec<_> = secs.iter().map(|&sec| (sec, None)).collect();
+        track(&spec)
+    }
+
+    #[test]
+    fn the_points_that_cover_a_span_are_the_points_within_it() {
+        let track = track_at(&[0, 1, 2, 3, 4]);
+
+        assert_eq!(
+            track.points_covering_instant_span(
+                base() + Duration::seconds(1)..=base() + Duration::seconds(3),
+            ),
+            Some(1..4)
+        );
+        assert_eq!(
+            track.points_covering_instant_span(
+                base() + Duration::seconds(2)..=base() + Duration::seconds(2),
+            ),
+            Some(2..3)
+        );
+    }
+
+    #[test]
+    fn the_points_that_cover_a_span_without_any_enclose_it() {
+        let track = track_at(&[0, 1, 2, 3, 4]);
+
+        assert_eq!(
+            track.points_covering_instant_span(
+                base() + Duration::milliseconds(1_500)..=base() + Duration::milliseconds(1_600),
+            ),
+            Some(1..3)
+        );
+    }
+
+    #[test]
+    fn a_span_outside_the_points_covers_none() {
+        let track = track_at(&[0, 1, 2, 3, 4]);
+
+        assert_eq!(
+            track.points_covering_instant_span(
+                base() - Duration::seconds(1)..=base() - Duration::seconds(1),
+            ),
+            None
+        );
+        assert_eq!(
+            track.points_covering_instant_span(
+                base() + Duration::seconds(9)..=base() + Duration::seconds(9),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn the_points_that_enclose_a_span_are_the_ones_nearest_it_in_time() {
+        // A track holds its fixes in recording order, so a backward time step
+        // leaves a fix out of time order.
+        let track = track_at(&[0, 10, 5]);
+
+        assert_eq!(
+            track.points_covering_instant_span(
+                base() + Duration::seconds(6)..=base() + Duration::seconds(9),
+            ),
+            Some(1..3)
+        );
+    }
+
+    #[test]
+    fn the_points_that_cover_a_channel_match_follow_its_sample_times() {
+        let track = track_at(&[0, 1]);
+        let first = base().timestamp() as f64;
+
+        assert_eq!(
+            track.points_covering_channel_times(&[first + 0.5]),
+            Some(0..2)
+        );
+        assert_eq!(track.points_covering_channel_times(&[first + 500.0]), None);
+        assert_eq!(track.points_covering_channel_times(&[]), None);
     }
 
     /// 1.5° of longitude wide, from 179.0° E to 179.5° W.
