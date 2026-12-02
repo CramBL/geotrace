@@ -4,7 +4,7 @@
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use gt_callout::layout::FocusTarget;
 use gt_callout::renderer::CalloutDrawing;
-use gt_types::{LoadedFile, PlacedPoints};
+use gt_types::{LoadedFile, PlacedPoints, mercator};
 use gt_ui_types::{Callout, CalloutTarget};
 
 use crate::transform::MercTransform;
@@ -48,6 +48,12 @@ pub(crate) fn focus_target_of(
             let points = loaded.placed_points()?.range(*start..*end)?;
             Some(FocusTarget::Bounds(screen_bounds(points, transform)?))
         }
+        CalloutTarget::MapPosition {
+            latitude,
+            longitude,
+        } => Some(FocusTarget::Point(
+            transform.to_screen(mercator::normalize(*latitude, *longitude)),
+        )),
         CalloutTarget::PlotPoint { .. } | CalloutTarget::PlotRange { .. } => None,
     }
 }
