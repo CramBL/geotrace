@@ -7,21 +7,22 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use gt_query::{Diagnostic, Span};
 use gt_session_bridge::{
-    AnalysisSettingKey, ApplyProcessing, DataSpaceTarget, ErrorCode, GetHistoryOpenStatus,
-    GetQueryResults, GetQueryStatus, GetRangeDetails, HistoryDates, HistoryOpenId,
-    HistoryOpenState, HistoryOpenStatus, HistoryRecording, HistoryRecordings,
+    AnalysisSettingKey, ApplyProcessing, CalloutScope, ClearCallouts, DataSpaceTarget, ErrorCode,
+    GetHistoryOpenStatus, GetQueryResults, GetQueryStatus, GetRangeDetails, HistoryDates,
+    HistoryOpenId, HistoryOpenState, HistoryOpenStatus, HistoryRecording, HistoryRecordings,
     ListHistoryRecordings, ListMetrics, ListRecordings, MAX_RECORDING_BATCH, MAX_VISIBILITY_TRACKS,
     ManageRecordings, Metrics, NumericObservation, OpenHistoryRecording, OpenPanel, OpenedFile,
-    OpenedFileState, PanelOpenState, PointDetails, QueryCounts, QueryJobId, QueryJobRequest,
-    QueryJobState, QueryJobStatus, QueryMatchPosition, QueryPageRequest, QueryResultColumn,
-    QueryResultPage, QueryResultRow, QueryResultSource, QueryResultTime, QueryResults, QueryText,
-    QueryValidation, RangeDetails, RangeTarget, Recording, RecordingReference, Recordings, Reply,
-    Request, RequestError, SessionPanel, SessionState, SetSetting, SetTrackVisibility,
-    SettingApply, SettingInfo, SettingInput, SettingKey, SettingSelection, SettingUnit,
-    SettingValue, ShowOnMap, ShowOnPlot, StatusWait, TimeRange, TrackReference,
-    TrackVisibilityAction, TrackVisibilityResult,
+    OpenedFileState, PanelOpenState, Ping, PingTarget, PointDetails, QueryCounts, QueryJobId,
+    QueryJobRequest, QueryJobState, QueryJobStatus, QueryMatchPosition, QueryPageRequest,
+    QueryResultColumn, QueryResultPage, QueryResultRow, QueryResultSource, QueryResultTime,
+    QueryResults, QueryText, QueryValidation, RangeDetails, RangeTarget, Recording,
+    RecordingReference, Recordings, Reply, Request, RequestError, SessionPanel, SessionState,
+    SetSetting, SetTrackVisibility, SettingApply, SettingInfo, SettingInput, SettingKey,
+    SettingSelection, SettingUnit, SettingValue, ShowOnMap, ShowOnPlot, StatusWait, TimeRange,
+    TrackReference, TrackVisibilityAction, TrackVisibilityResult,
 };
 use gt_types::PointIdx;
+use gt_ui_types::CalloutPane;
 use rmcp::ServiceExt as _;
 use rmcp::model::ErrorCode as McpErrorCode;
 use rstest::rstest;
@@ -310,6 +311,79 @@ async fn show_on_map_reports_disabled_query_highlights() {
 }
 
 #[tokio::test]
+async fn the_ping_tool_places_a_callout_on_the_pane_of_its_target() {
+    let (mut client, worker) = Client::start(Bridge::Fixture(|request| {
+        assert_eq!(
+            *request,
+            Request::Ping(Ping {
+                target: PingTarget::MapPoint {
+                    track: self::track_reference(),
+                    point: 3,
+                },
+                label: Some("Ping".to_owned()),
+                move_camera: false,
+                persistent: None,
+                keep_existing: None,
+            })
+        );
+        Ok(Reply::CalloutPlaced {
+            pane: CalloutPane::Map,
+        })
+    }));
+    client.initialize().await;
+    let result = client
+        .exchange(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "ping", "arguments": {
+                "target": {"kind": "map_point", "track": self::track_reference(), "point": 3},
+                "label": "Ping"
+            }}
+        }))
+        .await;
+    assert_eq!(
+        result.pointer("/result/structuredContent"),
+        Some(&json!({"status": "callout_placed", "pane": "map"}))
+    );
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(2), worker)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_clear_callouts_tool_reports_the_number_of_removed_callouts() {
+    let (mut client, worker) = Client::start(Bridge::Fixture(|request| {
+        assert_eq!(
+            *request,
+            Request::ClearCallouts(ClearCallouts {
+                pane: CalloutScope::Both,
+            })
+        );
+        Ok(Reply::CalloutsCleared {
+            pane: CalloutScope::Both,
+            cleared: 3,
+        })
+    }));
+    client.initialize().await;
+    let result = client
+        .exchange(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "clear_callouts", "arguments": {"pane": "both"}}
+        }))
+        .await;
+    assert_eq!(
+        result.pointer("/result/structuredContent"),
+        Some(&json!({"status": "callouts_cleared", "pane": "both", "cleared": 3}))
+    );
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(2), worker)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn the_query_language_resource_is_available_without_the_desktop() {
     let (mut client, worker) = Client::start(Bridge::Fixture(|_| {
         panic!("resource lookup sent a desktop request")
@@ -407,6 +481,7 @@ async fn the_server_lists_tools_and_returns_structured_results() {
             "apply_processing",
             "cancel_query",
             "check_query",
+            "clear_callouts",
             "describe_setting",
             "get_history_open_status",
             "get_query_results",
@@ -425,6 +500,7 @@ async fn the_server_lists_tools_and_returns_structured_results() {
             "open_point",
             "open_query",
             "open_setting",
+            "ping",
             "run_query",
             "set_session_view",
             "set_setting",
@@ -1790,6 +1866,12 @@ async fn pre_send_bridge_errors_omit_uncertain_mutation_warnings(
     json!({"recording": Uuid::from_u128(6)}),
     ErrorKind::ConnectionReset,
     "Lost the connection to GeoTrace (connection reset) after sending the request. GeoTrace may have already started opening the recording. Check list_recordings, or retry open_history_recording if it is still pending."
+)]
+#[case::ping_timeout(
+    "ping",
+    json!({"target": {"kind": "map_position", "latitude_deg": 55.0, "longitude_deg": 12.0}}),
+    ErrorKind::TimedOut,
+    "GeoTrace did not respond in time. GeoTrace may have already placed the callout. Clear the callouts with clear_callouts before retrying."
 )]
 #[tokio::test]
 async fn exchange_timeouts_and_disconnects_report_retry_guidance_by_request_kind(

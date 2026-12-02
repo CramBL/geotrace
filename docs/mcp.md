@@ -69,6 +69,8 @@ If a query is still running, call `run_query` to get its new job identifier in t
 | `show_on_map` | Frame and highlight a track, range, or point-query match. |
 | `open_point` | Center the map on a point and open its information. |
 | `show_on_plot` | Frame a track, range, or query match on the plot. |
+| `ping` | Mark a point, range, position, or query match with a callout. |
+| `clear_callouts` | Remove the callouts of the map, the plot, or both. |
 | `get_settings` | Read current Analysis and recording Processing settings. |
 | `describe_setting` | Read a setting's value, limits, and help. |
 | `open_setting` | Reveal a control in Settings. |
@@ -78,16 +80,21 @@ If a query is still running, call `run_query` to get its new job identifier in t
 | `open_history_recording` | Start opening a recording from History. |
 | `get_history_open_status` | Check a History open and get the loaded recording reference when ready. |
 
+The server exposes 29 tools.
+`ping` places a callout without moving the camera, which `show_on_map` and `show_on_plot` cannot do because they frame their target.
+`clear_callouts` removes the callouts of a pane, which no other tool does, and the pane is the only thing it takes.
+
 ## Connection errors and retries
 
 Failures before the MCP server sends a request, such as a missing desktop session, permission denial, an oversized request, or a connection timeout, leave GeoTrace unchanged and are safe to retry after resolving the cause.
 A timeout or disconnect after the MCP server sends a request leaves the outcome uncertain for mutating tools because GeoTrace may have already received and started or applied the request.
 
 Read-only tools (`get_session_state`, `list_recordings`, `get_recording`, `get_track`, `get_range_details`, `list_metrics`, `get_settings`, `describe_setting`, `list_history_recordings`, `get_history_open_status`, `check_query`, `get_query_status`, and `get_query_results`) are safe to retry after any timeout or disconnect.
-For idempotent mutating tools (`cancel_query`, `open_panel`, `open_point`, `open_query`, `open_setting`, `set_session_view`, `set_setting`, `set_track_visibility`, `show_on_map`, and `show_on_plot`), the MCP server reports that GeoTrace may have applied the change and that inspecting state or retrying the same call is safe.
+For idempotent mutating tools (`cancel_query`, `clear_callouts`, `open_panel`, `open_point`, `open_query`, `open_setting`, `set_session_view`, `set_setting`, `set_track_visibility`, `show_on_map`, and `show_on_plot`), the MCP server reports that GeoTrace may have applied the change and that inspecting state or retrying the same call is safe.
 For non-idempotent mutating tools, inspect state before retrying:
 
 - `manage_recordings` and `apply_processing`: check `list_recordings` or `get_session_state` before retrying.
+- `ping`: clear the callouts of the pane with `clear_callouts` before retrying.
 - `run_query`: retry `run_query` to reclaim an active job or start a new one if the run already finished.
 - `open_history_recording`: check `list_recordings`, or retry `open_history_recording` if the open is still pending.
 
@@ -359,6 +366,23 @@ A change to the target, a later plot action, or a timeout can prevent framing an
 With Sync to map enabled, the plot keeps that time range until the map's visible time range changes or the user changes the plot view.
 The plot shows which range or query match it framed.
 Dismiss removes the presentation label and keeps the current time range and enabled series.
+
+Call `ping` to mark a target with a callout that carries a label and a cross to dismiss it.
+The map takes a `target` with `kind` set to `map_point`, `map_point_range`, `map_position`, or `map_query_match`.
+The plot takes a `target` with `kind` set to `plot_time`, `plot_time_range`, or `plot_query_match`.
+A `map_point` takes a `track` and a zero-based `point` index.
+A `map_point_range` takes a `track` with an optional `start` and `end` of original point indices, and covers the whole track when it gives no bound.
+A `map_position` takes a `latitude_deg` and a `longitude_deg`.
+A `map_query_match` and a `plot_query_match` take the same `job`, `query`, and `matched` as the target of `show_on_map`.
+A `plot_time` takes a `track` and an RFC 3339 UTC `time`, and a `plot_time_range` takes a `track`, a `start`, and an `end`.
+Both plot targets take an optional `series`, the identifier the target points at.
+The camera moves to the target only when `move_camera` is set.
+GeoTrace opens the plot when the target belongs to the plot and the plot is hidden.
+GeoTrace reports an error for a target with no visible data under the current track visibility and time filter.
+A ping without a label is an arrival ping alone, and a ping with a label stays until it is dismissed.
+Give `persistent` to keep a ping without a label, and give `persistent` as false to release a ping that carries one.
+Give `keep_existing` as false to replace the pings of the pane.
+Call `clear_callouts` with a `pane` of `map`, `plot`, or `both` to remove the callouts of a pane.
 
 ## Settings
 

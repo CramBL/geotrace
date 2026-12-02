@@ -15,7 +15,7 @@ use gt_session_bridge::{
 };
 use gt_test_utils::fixtures;
 use gt_types::{DataCategory, FileIdx, GpsTime, PointIdx, TrackIdx, TrackRef};
-use gt_ui_types::{CalloutPane, CalloutTarget};
+use gt_ui_types::{CalloutLifetime, CalloutPane, CalloutTarget};
 use rstest::rstest;
 use uuid::Uuid;
 
@@ -24,6 +24,7 @@ use crate::app::test_util::session;
 use crate::app::{App, ui_tests};
 
 mod background;
+mod callout;
 mod history;
 mod inspection;
 mod map;
@@ -58,6 +59,20 @@ fn callouts(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutTarget>
             &shared.filter,
         )
         .map(|callout| *callout.target())
+        .collect()
+}
+
+fn callout_lifetimes(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutLifetime> {
+    let shared = harness.state().shared.borrow();
+    shared
+        .callouts
+        .visible(
+            pane,
+            shared.loaded_files.files(),
+            shared.tree.visibility(),
+            &shared.filter,
+        )
+        .map(|callout| callout.lifetime())
         .collect()
 }
 

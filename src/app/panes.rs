@@ -100,12 +100,14 @@ impl MainBehavior<'_> {
             if matches!(header_action, PlotHeaderAction::HidePressed) {
                 return None;
             }
-            let pending = s.pending_session_plot.as_ref()?;
-            if self.checked_plot_visibility != s.tree.visibility_generation() {
-                plot_ctx.request_repaint();
-                return None;
+            if let Some(pending) = s.pending_session_plot.as_ref() {
+                if self.checked_plot_visibility != s.tree.visibility_generation() {
+                    plot_ctx.request_repaint();
+                    return None;
+                }
+                return pending.waiting_view();
             }
-            pending.waiting_view()
+            s.pending_plot_view.as_ref()
         };
         let outcome = gt_plot::show_track_plot(
             ui,
@@ -133,8 +135,15 @@ impl MainBehavior<'_> {
             s.callouts.dismiss(dismissed);
         }
         match outcome.request {
-            PlotRequestOutcome::Framed => s.confirm_session_plot(self.toasts),
+            PlotRequestOutcome::Framed => {
+                if s.pending_session_plot.is_some() {
+                    s.confirm_session_plot(self.toasts);
+                } else {
+                    s.pending_plot_view = None;
+                }
+            }
             PlotRequestOutcome::Superseded => {
+                s.pending_plot_view = None;
                 s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
             }
             PlotRequestOutcome::Unchanged => {}
@@ -163,6 +172,7 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                 let GuiCameraRequests {
                     center,
                     zoom_to_visible,
+                    frame_bounds,
                     reveal,
                 } = if can_draw_map {
                     s.take_gui_camera_requests_for_draw()
@@ -199,6 +209,7 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                         point_window_folds: &mut s.point_window_folds,
                         center_request: center,
                         zoom_to_visible,
+                        frame_bounds,
                         reveal_query_matches: reveal,
                         sticky_pos_override: popup_pos,
                         presentation_camera: presentation.as_ref().map(|draw| draw.camera),

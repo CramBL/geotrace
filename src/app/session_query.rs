@@ -177,6 +177,7 @@ impl App {
             Request::CheckQuery(args) => {
                 self.inspect_session_request(session, InspectionRequest::CheckQuery(args))
             }
+            Request::ClearCallouts(args) => self.session_clear_callouts(args),
             Request::DescribeSetting(args) => Ok(Reply::Setting {
                 setting: self.describe_setting(args.key),
             }),
@@ -242,6 +243,7 @@ impl App {
             }
             Request::OpenQuery(args) => self.open_session_query_draft(args.text),
             Request::OpenSetting(args) => self.open_session_setting(args.key),
+            Request::Ping(args) => self.session_ping(session, args),
             Request::RunQuery(args) => return self.submit_session_query(session, args.text),
             Request::SetSessionView(args) => self.set_session_view(session, args),
             Request::SetSetting(args) => self

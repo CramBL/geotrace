@@ -57,7 +57,9 @@ pub use display_toggle::{DISPLAY_TOGGLE_BUTTON_AREA_ID, DISPLAY_TOGGLE_POPUP_ARE
 pub use sky_trails_window::SkyTrailsWindow;
 pub use space_weather_indicator::SpaceWeatherIndicator;
 pub use tec_renderer::{TecHeatmapSnapshot, TecLayer};
-pub use viewport::{ViewportBounds, query_match_bounds, query_match_has_geometry};
+pub use viewport::{
+    ViewportBounds, query_match_bounds, query_match_has_geometry, track_range_bounds,
+};
 
 #[cfg(any(test, feature = "test-util"))]
 #[doc(hidden)]
@@ -351,6 +353,8 @@ pub struct MapDrawContext<'a> {
     pub point_window_folds: &'a mut PointWindowFolds,
     pub center_request: Option<(f64, f64)>,
     pub zoom_to_visible: bool,
+    /// The bounds the map frames without touching the query-match halos.
+    pub frame_bounds: Option<GeoBounds>,
     /// The map restarts the match reveal animation for each request.
     pub reveal_query_matches: Option<MatchRevealTarget>,
     pub sticky_pos_override: Option<egui::Pos2>,
@@ -1095,6 +1099,9 @@ impl NavMap {
         if ctx.zoom_to_visible
             && let Some(bbox) = ctx.visible_bounding_box()
         {
+            self.fit_to_bounds(ui.max_rect(), bbox, now, reduce_motion);
+        }
+        if let Some(bbox) = ctx.frame_bounds {
             self.fit_to_bounds(ui.max_rect(), bbox, now, reduce_motion);
         }
         if let Some(target) = &ctx.reveal_query_matches

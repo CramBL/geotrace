@@ -8,8 +8,8 @@ use gt_filter::GlobalFilter;
 use gt_track_builder::SpatialIndex;
 use gt_types::{
     DataCategory, DataCategorySet, FileIdx, FixRef, GeoBounds, Latitude, LoadedFile, LoadedTrack,
-    Longitude, MercBounds, PlacedPoint, PointIdx, PoleWinding, SpatialPoint, TrackIdx, TrackRef,
-    mercator,
+    Longitude, MercBounds, PlacedPoint, PlacedPoints, PointIdx, PoleWinding, SpatialPoint,
+    TrackIdx, TrackRef, mercator,
 };
 use gt_ui_types::{
     DisplayCategory, DisplayMask, EligibleElementRef, EventMarkerVisibility,
@@ -715,6 +715,19 @@ pub fn query_match_has_geometry(
     .is_some()
 }
 
+/// The bounds of the points of a stretch of a track.
+pub fn track_range_bounds(
+    scope: MapPresence<'_>,
+    track: TrackRef,
+    points: &Range<usize>,
+) -> Option<GeoBounds> {
+    let prepared = scope.eligibility().prepare_track(track);
+    let track_is_drawn = prepared.category_visible(DataCategory::Track);
+    track_bounds_of(|| {
+        track_positions_in_ranges(prepared, track_is_drawn, std::slice::from_ref(points))
+    })
+}
+
 pub fn query_match_bounds(
     scope: MapPresence<'_>,
     track: TrackRef,
@@ -732,11 +745,7 @@ fn query_track_bounds(
     mask: DisplayMask,
     ranges: &[Range<usize>],
 ) -> Option<GeoBounds> {
-    let positions = || self::query_track_positions(prepared, mask, ranges);
-    Some(
-        GeoBounds::from_positions(positions())?
-            .extended_to_the_encircled_pole(PoleWinding::of_track(positions())),
-    )
+    track_bounds_of(|| self::query_track_positions(prepared, mask, ranges))
 }
 
 fn query_track_positions<'a>(
@@ -744,13 +753,38 @@ fn query_track_positions<'a>(
     mask: DisplayMask,
     ranges: &'a [Range<usize>],
 ) -> impl Iterator<Item = (Latitude, Longitude)> + 'a {
+    let track_is_drawn = prepared.category_visible(DataCategory::Track)
+        && mask.is_visible(DisplayCategory::QueryHighlights);
+    track_positions_in_ranges(prepared, track_is_drawn, ranges)
+}
+
+fn track_positions_in_ranges<'a>(
+    prepared: PreparedTrackEligibility<'a>,
+    track_is_drawn: bool,
+    ranges: &'a [Range<usize>],
+) -> impl Iterator<Item = (Latitude, Longitude)> + 'a {
     let placed = prepared
         .track()
-        .filter(|_| {
-            prepared.category_visible(DataCategory::Track)
-                && mask.is_visible(DisplayCategory::QueryHighlights)
-        })
+        .filter(|_| track_is_drawn)
         .and_then(LoadedTrack::placed_points);
+    placed_points_in_ranges(placed, prepared, ranges)
+}
+
+fn track_bounds_of<I>(positions: impl Fn() -> I) -> Option<GeoBounds>
+where
+    I: Iterator<Item = (Latitude, Longitude)>,
+{
+    Some(
+        GeoBounds::from_positions(positions())?
+            .extended_to_the_encircled_pole(PoleWinding::of_track(positions())),
+    )
+}
+
+fn placed_points_in_ranges<'a>(
+    placed: Option<PlacedPoints<'a>>,
+    prepared: PreparedTrackEligibility<'a>,
+    ranges: &'a [Range<usize>],
+) -> impl Iterator<Item = (Latitude, Longitude)> + 'a {
     placed.into_iter().flat_map(move |placed| {
         ranges
             .iter()
@@ -762,6 +796,50 @@ fn query_track_positions<'a>(
 }
 
 #[cfg(test)]
+struct TestMapPolicy<'a> {
+    files: &'a [LoadedFile],
+    visibility: &'a TrackDataVisibility,
+    filter: &'a GlobalFilter,
+    query_matches: Option<&'a QueryMatches>,
+    generated_markers: GeneratedMarkerVisibility,
+    event_markers: EventMarkerVisibility,
+    mask: DisplayMask,
+}
+
+#[cfg(test)]
+impl<'a> TestMapPolicy<'a> {
+    fn new(
+        files: &'a [LoadedFile],
+        visibility: &'a TrackDataVisibility,
+        filter: &'a GlobalFilter,
+        query_matches: Option<&'a QueryMatches>,
+        mask: DisplayMask,
+    ) -> Self {
+        Self {
+            files,
+            visibility,
+            filter,
+            query_matches,
+            generated_markers: GeneratedMarkerVisibility::default(),
+            event_markers: EventMarkerVisibility::default(),
+            mask,
+        }
+    }
+
+    fn presence(&self) -> MapPresence<'_> {
+        MapEligibility::new(
+            self.files,
+            self.visibility,
+            self.filter,
+            self.query_matches,
+            &self.generated_markers,
+            &self.event_markers,
+        )
+        .with_display_mask(self.mask)
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn compute_visible_bounding_box(
     files: &[LoadedFile],
     visibility: &TrackDataVisibility,
@@ -769,15 +847,7 @@ pub(crate) fn compute_visible_bounding_box(
     mask: DisplayMask,
 ) -> Option<GeoBounds> {
     visible_bounds(
-        MapEligibility::new(
-            files,
-            visibility,
-            filter,
-            None,
-            &GeneratedMarkerVisibility::default(),
-            &EventMarkerVisibility::default(),
-        )
-        .with_display_mask(mask),
+        TestMapPolicy::new(files, visibility, filter, None, mask).presence(),
         SkyGlyphVariant::default(),
     )
 }
@@ -788,16 +858,16 @@ pub(crate) fn matched_bounding_box(
     matches: &QueryMatches,
     filter: &GlobalFilter,
 ) -> Option<GeoBounds> {
+    let visibility = TrackDataVisibility::from_loaded(files);
     query_bounds(
-        MapEligibility::new(
+        TestMapPolicy::new(
             files,
-            &TrackDataVisibility::from_loaded(files),
+            &visibility,
             filter,
             Some(matches),
-            &GeneratedMarkerVisibility::default(),
-            &EventMarkerVisibility::default(),
+            DisplayMask::default(),
         )
-        .with_display_mask(DisplayMask::default()),
+        .presence(),
         matches,
     )
 }
@@ -809,16 +879,25 @@ pub(crate) fn match_bounding_box(
     points: &Range<usize>,
     filter: &GlobalFilter,
 ) -> Option<GeoBounds> {
+    let visibility = TrackDataVisibility::from_loaded(files);
     query_match_bounds(
-        MapEligibility::new(
-            files,
-            &TrackDataVisibility::from_loaded(files),
-            filter,
-            None,
-            &GeneratedMarkerVisibility::default(),
-            &EventMarkerVisibility::default(),
-        )
-        .with_display_mask(DisplayMask::default()),
+        TestMapPolicy::new(files, &visibility, filter, None, DisplayMask::default()).presence(),
+        track,
+        points,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn track_bounds(
+    files: &[LoadedFile],
+    track: TrackRef,
+    points: &Range<usize>,
+    filter: &GlobalFilter,
+    mask: DisplayMask,
+) -> Option<GeoBounds> {
+    let visibility = TrackDataVisibility::from_loaded(files);
+    track_range_bounds(
+        TestMapPolicy::new(files, &visibility, filter, None, mask).presence(),
         track,
         points,
     )
