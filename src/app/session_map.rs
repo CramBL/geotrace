@@ -7,9 +7,12 @@ use gt_loaded_files::RecordingData;
 use gt_map::{MapFrameInteraction, MapPresentationInput, NavMap, PresentationCamera};
 use gt_query_run::MatchExtent;
 use gt_session_bridge::{
-    ErrorCode, OpenPoint, RangeTarget, Reply, SessionReply, ShowOnMap, TrackReference,
+    ErrorCode, OpenPoint, QueryJobId, QueryMatchPosition, RangeTarget, Reply, SessionReply,
+    ShowOnMap, TrackReference,
 };
-use gt_types::{DataCategory, FixRef, Generation, Latitude, Longitude, PointIdx, TrackRef};
+use gt_types::{
+    DataCategory, FixRef, Generation, GeoBounds, Latitude, Longitude, PointIdx, TrackRef,
+};
 use gt_ui_types::{
     CalloutLifetime, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MapEligibility,
     MapHighlight, MapPresence, MapPresenceResult, MatchHighlight, MatchRevealTarget, PinRevision,
@@ -59,6 +62,7 @@ enum PresentationRejection {
 pub(super) struct GuiCameraRequests {
     pub(super) center: Option<(f64, f64)>,
     pub(super) zoom_to_visible: bool,
+    pub(super) frame_bounds: Option<GeoBounds>,
     pub(super) reveal: Option<MatchRevealTarget>,
 }
 
@@ -356,18 +360,8 @@ impl App {
                 query,
                 matched: position,
             } => {
-                self.require_completed_query(session, job)?;
-                let shared = self.shared.borrow();
-                let files = shared.loaded_files.view();
-                let results = self.editor_query.session().retained_results(files)?;
-                let matched = results.query(query)?.match_at(position.into())?;
-                let (track, points) = match matched.extent() {
-                    MatchExtent::Points(points) => (matched.track(), points.clone()),
-                    MatchExtent::Channel { times, .. } => {
-                        let reference = TrackReference::new(session, matched.reference());
-                        reference.resolve_channel_times(files, session, times)?
-                    }
-                };
+                let (track, points) =
+                    self.resolve_query_match_points(session, job, query, position)?;
                 (
                     track,
                     points,
@@ -387,12 +381,35 @@ impl App {
             .map_matches(shared.loaded_files.view());
         MapPresentation::track_range(&shared, query_matches, session, track, points, query_match)
     }
+
+    /// The track and the points a retained query match covers.
+    pub(super) fn resolve_query_match_points(
+        &mut self,
+        session: Uuid,
+        job: QueryJobId,
+        query: usize,
+        position: QueryMatchPosition,
+    ) -> Result<(TrackRef, Range<usize>), ErrorCode> {
+        self.require_completed_query(session, job)?;
+        let shared = self.shared.borrow();
+        let files = shared.loaded_files.view();
+        let results = self.editor_query.session().retained_results(files)?;
+        let matched = results.query(query)?.match_at(position.into())?;
+        match matched.extent() {
+            MatchExtent::Points(points) => Ok((matched.track(), points.clone())),
+            MatchExtent::Channel { times, .. } => {
+                let reference = TrackReference::new(session, matched.reference());
+                reference.resolve_channel_times(files, session, times)
+            }
+        }
+    }
 }
 
 impl SharedAppState {
     fn has_gui_camera_requests(&self) -> bool {
         self.map_center_request.is_some()
             || self.zoom_to_visible_request
+            || self.frame_bounds_request.is_some()
             || self.reveal_query_matches_request.is_some()
     }
 
@@ -400,6 +417,7 @@ impl SharedAppState {
         GuiCameraRequests {
             center: self.map_center_request.take(),
             zoom_to_visible: std::mem::take(&mut self.zoom_to_visible_request),
+            frame_bounds: self.frame_bounds_request.take(),
             reveal: self.reveal_query_matches_request.take(),
         }
     }
@@ -426,6 +444,7 @@ impl SharedAppState {
         {
             self.map_center_request = earlier.requests.center;
             self.zoom_to_visible_request = earlier.requests.zoom_to_visible;
+            self.frame_bounds_request = earlier.requests.frame_bounds;
             if earlier.generation == self.loaded_files.data_generation() {
                 self.reveal_query_matches_request = earlier.requests.reveal;
             }
@@ -687,7 +706,10 @@ impl SharedAppState {
         }
     }
 
-    fn map_presence<'a>(&'a self, query_matches: Option<&'a QueryMatches>) -> MapPresence<'a> {
+    pub(super) fn map_presence<'a>(
+        &'a self,
+        query_matches: Option<&'a QueryMatches>,
+    ) -> MapPresence<'a> {
         MapEligibility::new(
             self.loaded_files.files(),
             self.tree.visibility(),

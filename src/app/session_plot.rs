@@ -25,7 +25,7 @@ pub(super) struct PlotPresentation {
     pub(super) view: PlotViewRequest,
     pub(super) target: PanePresentation,
     track: TrackReference,
-    time_range: TimeRange,
+    pub(super) time_range: TimeRange,
     generation: Generation<RecordingData>,
     filter: GlobalFilter,
     job: Option<QueryJobId>,

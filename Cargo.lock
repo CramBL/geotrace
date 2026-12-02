@@ -2992,6 +2992,7 @@ dependencies = [
  "gt-query",
  "gt-session-bridge",
  "gt-types",
+ "gt-ui-types",
  "rmcp",
  "rstest",
  "serde_json",

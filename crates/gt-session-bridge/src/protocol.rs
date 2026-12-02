@@ -8,6 +8,7 @@ use gt_loaded_files::{
     SessionTrackRef,
 };
 use gt_types::{TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
+use gt_ui_types::{CalloutPane, CalloutScope};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,6 +33,7 @@ pub enum Request {
     ApplyProcessing(ApplyProcessing),
     CancelQuery(QueryJobRequest),
     CheckQuery(QueryText),
+    ClearCallouts(ClearCallouts),
     DescribeSetting(SettingSelection),
     GetHistoryOpenStatus(GetHistoryOpenStatus),
     GetQueryResults(GetQueryResults),
@@ -50,6 +52,7 @@ pub enum Request {
     OpenPoint(OpenPoint),
     OpenQuery(QueryText),
     OpenSetting(SettingSelection),
+    Ping(Ping),
     RunQuery(QueryText),
     SetSessionView(SetSessionView),
     SetSetting(SetSetting),
@@ -137,6 +140,85 @@ pub struct ShowOnPlot {
     /// the whole channel.
     #[serde(default)]
     pub metrics: Vec<String>,
+}
+
+/// A request to place a callout on a pane.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Ping {
+    pub target: PingTarget,
+    /// The label the badge of the callout shows.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether the pane moves its camera to the target.
+    #[serde(default)]
+    pub move_camera: bool,
+    /// Whether the callout stays until it is dismissed. A ping with a label
+    /// stays, and a ping without one is an arrival ping alone.
+    #[serde(default)]
+    pub persistent: Option<bool>,
+    /// Whether the pings of the pane stay when the new one is placed. They
+    /// stay unless the request names otherwise.
+    #[serde(default)]
+    pub keep_existing: Option<bool>,
+}
+
+/// What a ping marks, and the pane that draws it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PingTarget {
+    /// A recorded point of a track on the map.
+    MapPoint { track: TrackReference, point: usize },
+    /// A range of the recorded points of a track on the map. The range covers
+    /// the whole track when it gives no bound.
+    MapPointRange {
+        track: TrackReference,
+        start: Option<usize>,
+        end: Option<usize>,
+    },
+    /// A position on the map that no track owns.
+    MapPosition {
+        latitude_deg: f64,
+        longitude_deg: f64,
+    },
+    /// A retained query match on the map.
+    MapQueryMatch {
+        job: QueryJobId,
+        query: usize,
+        matched: QueryMatchPosition,
+    },
+    /// A retained query match on the plot.
+    PlotQueryMatch {
+        job: QueryJobId,
+        query: usize,
+        matched: QueryMatchPosition,
+    },
+    /// A moment of a track on the plot.
+    PlotTime {
+        track: TrackReference,
+        time: DateTime<Utc>,
+        /// The series the moment points at.
+        series: Option<String>,
+    },
+    /// A span of the time of a track on the plot.
+    PlotTimeRange {
+        track: TrackReference,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        /// The series the span points at.
+        series: Option<String>,
+    },
+}
+
+/// A request to remove the callouts of a pane.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ClearCallouts {
+    /// The panes the callouts are removed from.
+    pub pane: CalloutScope,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -368,6 +450,13 @@ impl TrackReference {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Reply {
+    CalloutPlaced {
+        pane: CalloutPane,
+    },
+    CalloutsCleared {
+        pane: CalloutScope,
+        cleared: usize,
+    },
     Error {
         code: ErrorCode,
     },
@@ -476,6 +565,7 @@ pub enum ErrorCode {
     InvalidLocalFilePath,
     InvalidPlotMetric,
     InvalidPoint,
+    InvalidPosition,
     InvalidQueryCursor,
     InvalidRange,
     InvalidRequest,
@@ -508,6 +598,7 @@ pub enum ErrorCode {
     StaleQueryResults,
     StaleSession,
     StaleTrack,
+    TrackNotOnShow,
     UnknownPlotComponent,
     UnknownPlotSeries,
     UnreadableFile,
@@ -704,8 +795,39 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        DataSpaceSpan, DataSpaceTarget, ErrorCode, RecordingReference, TimeRange, TrackReference,
+        DataSpaceSpan, DataSpaceTarget, ErrorCode, PingTarget, RecordingReference, TimeRange,
+        TrackReference,
     };
+
+    #[test]
+    fn a_ping_target_leaves_its_optional_fields_out() {
+        let track = serde_json::json!({
+            "recording": {"session": Uuid::nil(), "number": 0},
+            "index": 0,
+            "revision": 0,
+        });
+        let range: PingTarget = serde_json::from_value(serde_json::json!({
+            "kind": "map_point_range",
+            "track": track,
+        }))
+        .unwrap();
+        assert!(matches!(
+            range,
+            PingTarget::MapPointRange {
+                start: None,
+                end: None,
+                ..
+            }
+        ));
+
+        let moment: PingTarget = serde_json::from_value(serde_json::json!({
+            "kind": "plot_time",
+            "track": track,
+            "time": "2026-02-01T14:00:00Z",
+        }))
+        .unwrap();
+        assert!(matches!(moment, PingTarget::PlotTime { series: None, .. }));
+    }
 
     #[test]
     fn fractional_unix_seconds_on_either_side_of_the_epoch_serialize_as_utc() {

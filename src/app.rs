@@ -107,6 +107,7 @@ mod recording_names_cache;
 mod recording_ui_state;
 mod reference_window;
 mod session_bridge;
+mod session_callout;
 mod session_history;
 mod session_map;
 mod session_operations;
@@ -168,9 +169,14 @@ struct SharedAppState {
     popup_pos_request: Option<egui::Pos2>,
     /// When `true`, `NavMap::draw` zooms the map to fit all currently visible data.
     zoom_to_visible_request: bool,
+    /// The bounds the map frames for a session tool.
+    frame_bounds_request: Option<gt_types::GeoBounds>,
     reveal_query_matches_request: Option<gt_ui_types::MatchRevealTarget>,
     pending_session_map: Option<QueuedMapPresentation>,
     pending_session_plot: Option<QueuedPlotPresentation>,
+    /// The view request of a ping that moves the plot, without a reply to
+    /// wait for.
+    pending_plot_view: Option<gt_plot::PlotViewRequest>,
     presented_session_map: Option<AppliedMapPresentation>,
     presented_session_plot: Option<PlotPresentation>,
     /// Filename and warnings for the currently open data quality warnings dialog, if any.
@@ -715,9 +721,11 @@ impl App {
                 map_center_request: None,
                 popup_pos_request: None,
                 zoom_to_visible_request: false,
+                frame_bounds_request: None,
                 reveal_query_matches_request: None,
                 pending_session_map: None,
                 pending_session_plot: None,
+                pending_plot_view: None,
                 presented_session_map: None,
                 presented_session_plot: None,
                 sky_trails_request: None,
