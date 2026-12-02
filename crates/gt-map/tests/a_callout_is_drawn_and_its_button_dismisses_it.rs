@@ -4,7 +4,7 @@
 use gt_callout::layout::MIN_FOCUS_BOX_PX;
 use gt_map::test_util::{self, CENTRE_FIX, MapScene};
 use gt_test_utils::HarnessInteraction as _;
-use gt_types::{FileIdx, FixRef, LoadedFile, PointIdx, TrackIdx, TrackRef};
+use gt_types::{FileIdx, FixRef, Latitude, LoadedFile, Longitude, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutTarget};
 
 /// The track of the walking recording.
@@ -105,6 +105,37 @@ fn a_callout_of_a_range_of_fixes_frames_a_box_wider_than_it_is_high() {
             .iter()
             .any(|rect| { rect.width() > MIN_FOCUS_BOX_PX && rect.height() >= MIN_FOCUS_BOX_PX }),
         "no box frames the stretch of the track: {boxes:?}"
+    );
+}
+
+#[test]
+fn a_callout_of_a_position_frames_the_position_with_a_square_box() {
+    let files = test_util::a_walking_recording();
+    let (latitude, longitude) = test_util::fix_position(&files, CENTRE_FIX);
+    let mut map = MapScene::of(files)
+        .centred_on_fix(CENTRE_FIX)
+        .draw_state(|state| {
+            state.callouts.add(
+                CalloutTarget::MapPosition {
+                    latitude: Latitude::new(latitude),
+                    longitude: Longitude::new(longitude),
+                },
+                CalloutBadge::DismissOnly,
+                CalloutLifetime::Persistent,
+            );
+        })
+        .render();
+    map.render_one_more_frame();
+
+    let centre = test_util::viewport_center();
+    let boxes = map.stroked_rects();
+    assert!(
+        boxes.iter().any(|rect| {
+            (rect.width() - MIN_FOCUS_BOX_PX).abs() < 0.001
+                && (rect.height() - MIN_FOCUS_BOX_PX).abs() < 0.001
+                && (rect.center() - centre).length() < 1.0
+        }),
+        "no square box frames the position at {centre:?}: {boxes:?}"
     );
 }
 

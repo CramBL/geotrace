@@ -63,7 +63,9 @@ impl CalloutTargets {
                 self.envelopes.get(&callout.id()).copied(),
                 *time,
             )?)),
-            CalloutTarget::MapPoint(_) | CalloutTarget::MapRange { .. } => None,
+            CalloutTarget::MapPoint(_)
+            | CalloutTarget::MapRange { .. }
+            | CalloutTarget::MapPosition { .. } => None,
         }
     }
 }
