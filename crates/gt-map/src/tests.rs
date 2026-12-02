@@ -1276,6 +1276,35 @@ fn match_bounding_box_covers_one_match() {
     );
 }
 
+/// The bounds of a stretch of a track cover the points the map draws, and
+/// they do not depend on the query-match halos being on.
+#[test]
+fn track_bounds_cover_the_points_of_the_range() {
+    let files = vec![gt_test_utils::loaded_file_with_tracks(vec![track_at(
+        55.0, 12.0,
+    )])];
+    let track = test_util::track0();
+    let mut mask = DisplayMask::default();
+    mask.set_visible(DisplayCategory::QueryHighlights, false);
+    assert_eq!(
+        viewport::track_bounds(&files, track, &(0..1), &GlobalFilter::default(), mask),
+        Some(GeoBounds::single_position(
+            Latitude::new(55.0),
+            Longitude::new(12.0)
+        ))
+    );
+    assert_eq!(
+        viewport::track_bounds(
+            &files,
+            track,
+            &(0..10_000),
+            &GlobalFilter::default(),
+            DisplayMask::default()
+        ),
+        None
+    );
+}
+
 /// Every framing fold covers where the points are drawn. A dead-reckoned fix
 /// the builder resolved between its neighbours is framed there, and not at the
 /// coordinates the receiver wrote for it: here the null island, half a world

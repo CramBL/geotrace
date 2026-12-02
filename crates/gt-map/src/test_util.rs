@@ -523,6 +523,7 @@ impl DrawState {
             center_request: self.center_request,
             zoom_to_visible: false,
             reveal_query_matches: None,
+            frame_bounds: None,
             sticky_pos_override: None,
             presentation_camera: None,
             callouts: &self.callouts,

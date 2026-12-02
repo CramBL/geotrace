@@ -2,11 +2,11 @@ use std::error::Error;
 use std::io::{self, ErrorKind};
 
 use gt_session_bridge::{
-    ApplyProcessing, ErrorCode, GetHistoryOpenStatus, GetQueryResults, GetQueryStatus,
-    GetRangeDetails, GetRecording, GetTrack, ListHistoryRecordings, ListMetrics, ListRecordings,
-    ManageRecordings, OpenHistoryRecording, OpenPanel, OpenPoint, PanelOpenState, QueryJobRequest,
-    QueryText, RangeTarget, Reply, Request, RequestError, SessionPanel, SetSessionView, SetSetting,
-    SetTrackVisibility, SettingSelection, ShowOnMap, ShowOnPlot,
+    ApplyProcessing, ClearCallouts, ErrorCode, GetHistoryOpenStatus, GetQueryResults,
+    GetQueryStatus, GetRangeDetails, GetRecording, GetTrack, ListHistoryRecordings, ListMetrics,
+    ListRecordings, ManageRecordings, OpenHistoryRecording, OpenPanel, OpenPoint, PanelOpenState,
+    Ping, QueryJobRequest, QueryText, RangeTarget, Reply, Request, RequestError, SessionPanel,
+    SetSessionView, SetSetting, SetTrackVisibility, SettingSelection, ShowOnMap, ShowOnPlot,
 };
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -76,6 +76,18 @@ impl Server {
     )]
     async fn check_query(&self, Parameters(args): Parameters<QueryText>) -> CallToolResult {
         self.inspect(Request::CheckQuery(args)).await
+    }
+
+    #[tool(
+        description = "Remove the callouts of the map, the plot, or both. Returns the number of callouts removed.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn clear_callouts(&self, Parameters(args): Parameters<ClearCallouts>) -> CallToolResult {
+        self.inspect(Request::ClearCallouts(args)).await
     }
 
     #[tool(
@@ -274,6 +286,18 @@ impl Server {
     }
 
     #[tool(
+        description = "Mark a point, a position, a range, or a query match on the map or the plot with a callout. A ping with a label stays until it is dismissed, and the camera moves only when move_camera is set. Returns the pane that holds the callout.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn ping(&self, Parameters(args): Parameters<Ping>) -> CallToolResult {
+        self.inspect(Request::Ping(args)).await
+    }
+
+    #[tool(
         description = "Run a query in the desktop Query window using the current filter and enabled tracks. Waits briefly for completion. Poll get_query_status if pending. A busy response identifies the active job.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
@@ -365,7 +389,9 @@ impl Server {
                 return Self::tool_error("GeoTrace returned an unexpected reply for this tool.");
             }
             Ok(
-                reply @ (Reply::FilesOpened { .. }
+                reply @ (Reply::CalloutPlaced { .. }
+                | Reply::CalloutsCleared { .. }
+                | Reply::FilesOpened { .. }
                 | Reply::MapPointOpened(_)
                 | Reply::MapRangeFramed { .. }
                 | Reply::PanelOpen { .. }
@@ -413,6 +439,7 @@ impl Server {
                 matches!(reply, Reply::QueryJob { job } if job.job == args.job)
             }
             Request::CheckQuery(_) => matches!(reply, Reply::QueryCheck { .. }),
+            Request::ClearCallouts(_) => matches!(reply, Reply::CalloutsCleared { .. }),
             Request::DescribeSetting(_) | Request::SetSetting(_) => {
                 matches!(reply, Reply::Setting { .. })
             }
@@ -473,6 +500,7 @@ impl Server {
             Request::OpenSetting(args) => {
                 matches!(reply, Reply::SettingOpened { key } if *key == args.key)
             }
+            Request::Ping(_) => matches!(reply, Reply::CalloutPlaced { .. }),
             Request::RunQuery(_) => {
                 matches!(reply, Reply::QueryCheck { .. } | Reply::QueryJob { .. })
             }
@@ -540,6 +568,9 @@ impl Server {
                 "Use metric identifiers from list_metrics that have plot series, such as velocity or eph."
             }
             ErrorCode::InvalidPoint => "The point index is outside the track.",
+            ErrorCode::InvalidPosition => {
+                "Give a latitude between -90 and 90 and a longitude between -180 and 180."
+            }
             ErrorCode::InvalidQueryCursor => "The query, match or row index is outside the result.",
             ErrorCode::InvalidRange => "Choose an ordered point range within the track.",
             ErrorCode::InvalidRequest => {
@@ -620,6 +651,9 @@ impl Server {
             ErrorCode::StaleTrack => {
                 "The track reference is stale. List the recording's tracks from the beginning."
             }
+            ErrorCode::TrackNotOnShow => {
+                "The track is off in the tree or outside the time filter. Show it and try again."
+            }
             ErrorCode::UnknownPlotComponent => {
                 "The channel has no component with that label. Use a component reference from list_metrics, such as @accel.x."
             }
@@ -687,6 +721,7 @@ impl Server {
             | Request::ListMetrics(_)
             | Request::ListRecordings(_) => None,
             Request::CancelQuery(_)
+            | Request::ClearCallouts(_)
             | Request::OpenPanel(_)
             | Request::OpenPoint(_)
             | Request::OpenQuery(_)
@@ -703,6 +738,9 @@ impl Server {
             ),
             Request::OpenHistoryRecording(_) => Some(
                 "GeoTrace may have already started opening the recording. Check list_recordings, or retry open_history_recording if it is still pending.",
+            ),
+            Request::Ping(_) => Some(
+                "GeoTrace may have already placed the callout. Clear the callouts with clear_callouts before retrying.",
             ),
             Request::RunQuery(_) => Some(
                 "GeoTrace may have already started the query. Retry run_query to reclaim an active job or start a new one if it already finished.",

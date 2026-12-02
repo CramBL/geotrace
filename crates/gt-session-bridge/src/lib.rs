@@ -26,11 +26,11 @@ pub use crate::metrics::{
 };
 pub use crate::plot_series::PlotSeries;
 pub use crate::protocol::{
-    ApplyProcessing, DataSpaceSpan, DataSpaceTarget, ErrorCode, GetRangeDetails, GetRecording,
-    GetTrack, ListMetrics, ListRecordings, MAX_VISIBILITY_TRACKS, NumericObservation, OpenPoint,
-    QueryText, RangeTarget, Recording, RecordingReference, Recordings, Reply, Request,
-    SetTrackVisibility, ShowOnMap, ShowOnPlot, TimeRange, TrackReference, TrackVisibilityAction,
-    TrackVisibilityCountError, TrackVisibilityResult, VisibilityTrackRefs,
+    ApplyProcessing, ClearCallouts, DataSpaceSpan, DataSpaceTarget, ErrorCode, GetRangeDetails,
+    GetRecording, GetTrack, ListMetrics, ListRecordings, MAX_VISIBILITY_TRACKS, NumericObservation,
+    OpenPoint, Ping, PingTarget, QueryText, RangeTarget, Recording, RecordingReference, Recordings,
+    Reply, Request, SetTrackVisibility, ShowOnMap, ShowOnPlot, TimeRange, TrackReference,
+    TrackVisibilityAction, TrackVisibilityCountError, TrackVisibilityResult, VisibilityTrackRefs,
 };
 pub use crate::query_job::{
     GetQueryStatus, QueryCounts, QueryJobId, QueryJobRequest, QueryJobState, QueryJobStatus,
@@ -57,6 +57,7 @@ pub use crate::settings::{
 pub use crate::status_wait::{StatusWait, StatusWaitOutOfRange};
 use crate::traffic_capture::ExchangeCapture;
 pub use crate::traffic_capture::{TrafficCapture, TrafficDirection, TrafficFrame};
+pub use gt_ui_types::CalloutScope;
 
 mod endpoint;
 mod framing;
