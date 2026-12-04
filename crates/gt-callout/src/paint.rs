@@ -67,9 +67,14 @@ pub fn paint_focus_box(painter: &Painter, rect: Rect, alpha: f32) {
 }
 
 /// Draws the badge of a callout, with its cross and its label.
-pub fn paint_badge(painter: &Painter, placement: &BadgePlacement, label: Option<&Arc<Galley>>) {
+pub fn paint_badge(
+    painter: &Painter,
+    placement: &BadgePlacement,
+    label: Option<&Arc<Galley>>,
+    cross_hovered: bool,
+) {
     painter.rect_filled(placement.rect, BADGE_CORNER_RADIUS_PX, BADGE_FILL);
-    paint_cross(painter, placement.dismiss_rect);
+    paint_cross(painter, placement.dismiss_rect, cross_hovered);
     if let Some(galley) = label {
         let pos = placement.label_position(galley.size().y);
         painter.galley(pos, galley.clone(), BADGE_TEXT_COLOR);
@@ -77,7 +82,14 @@ pub fn paint_badge(painter: &Painter, placement: &BadgePlacement, label: Option<
 }
 
 /// Draws the cross that dismisses a callout.
-fn paint_cross(painter: &Painter, rect: Rect) {
+fn paint_cross(painter: &Painter, rect: Rect, hovered: bool) {
+    if hovered {
+        painter.rect_filled(
+            rect.expand(CROSS_HOVER_PADDING_PX),
+            CROSS_HOVER_CORNER_RADIUS_PX,
+            CROSS_HOVER_FILL,
+        );
+    }
     let stroke = Stroke::new(CROSS_WIDTH_PX, CROSS_COLOR);
     painter.line_segment([rect.left_top(), rect.right_bottom()], stroke);
     painter.line_segment([rect.right_top(), rect.left_bottom()], stroke);
@@ -120,6 +132,14 @@ pub const CROSS_COLOR: Color32 = Color32::WHITE;
 /// The width of the cross that dismisses a callout, in pixels.
 pub const CROSS_WIDTH_PX: f32 = 1.5;
 
+/// The plate behind the cross while the pointer is on it.
+pub const CROSS_HOVER_FILL: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 56);
+
+/// How far the plate behind the cross reaches past it, in pixels.
+pub const CROSS_HOVER_PADDING_PX: f32 = 2.0;
+
+/// The radius of the corners of the plate behind the cross, in pixels.
+pub const CROSS_HOVER_CORNER_RADIUS_PX: f32 = 3.0;
 
 #[cfg(test)]
 mod tests;

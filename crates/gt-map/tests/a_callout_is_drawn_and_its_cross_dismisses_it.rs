@@ -149,6 +149,31 @@ fn snapshot_a_callout_on_the_map() {
 }
 
 #[test]
+fn snapshot_the_cross_of_a_callout_under_the_pointer() {
+    let files = test_util::a_walking_recording();
+    let mut map = MapScene::of(files)
+        .centred_on_fix(CENTRE_FIX)
+        .without_motion()
+        .draw_state(|state| {
+            state.callouts.add(
+                CalloutTarget::MapPoint(the_centre_fix()),
+                Some(String::from("Fix 12")),
+                CalloutLifetime::Persistent,
+            );
+        })
+        .render();
+    map.render_one_more_frame();
+
+    let cross = map
+        .map()
+        .and_then(|map| map.callout_dismiss_rects().first().copied())
+        .expect("the callout draws no cross");
+    map.hover_at_and_settle(cross.center());
+
+    map.snapshot("the_cross_of_a_callout_under_the_pointer");
+}
+
+#[test]
 fn a_click_on_the_cross_of_a_callout_dismisses_it_and_pins_nothing() {
     let files = test_util::a_walking_recording();
     let mut map = MapScene::of(files)

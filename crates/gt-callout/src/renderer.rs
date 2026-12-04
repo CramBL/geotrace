@@ -290,13 +290,15 @@ pub fn paint(ui: &egui::Ui, canvas_rect: Rect, drawings: &[CalloutDrawing]) {
     let painter = ui
         .painter()
         .with_clip_rect(ui.clip_rect().intersect(canvas_rect));
+    let pointer = ui.input(|input| input.pointer.hover_pos());
     for drawing in drawings {
         if let Some(ping) = &drawing.ping {
             paint::paint_focus_box(&painter, ping.rect, ping.alpha);
         }
         paint::paint_focus_box(&painter, drawing.focus_rect, drawing.alpha);
         if let Some(badge) = &drawing.badge {
-            paint::paint_badge(&painter, badge, drawing.label.shown.as_ref());
+            let cross_hovered = pointer.is_some_and(|pointer| badge.dismiss_rect.contains(pointer));
+            paint::paint_badge(&painter, badge, drawing.label.shown.as_ref(), cross_hovered);
         }
     }
 }
