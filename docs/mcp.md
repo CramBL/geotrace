@@ -66,9 +66,9 @@ If a query is still running, call `run_query` to get its new job identifier in t
 | `get_query_status` | Check a query job's progress or completion summary. |
 | `cancel_query` | Cancel a running query. |
 | `get_query_results` | Read pages of matches or rows from one match. |
-| `show_on_map` | Frame and highlight a track, range, or point-query match. |
+| `show_on_map` | Frame and highlight a track, range, or point-query match, and mark it with a callout. |
 | `open_point` | Center the map on a point and open its information. |
-| `show_on_plot` | Frame a track, range, or query match on the plot. |
+| `show_on_plot` | Frame a track, range, or query match on the plot, and mark it with a callout. |
 | `ping` | Mark a point, range, position, or query match with a callout. |
 | `clear_callouts` | Remove the callouts of the map, the plot, or both. |
 | `get_settings` | Read current Analysis and recording Processing settings. |
@@ -81,7 +81,7 @@ If a query is still running, call `run_query` to get its new job identifier in t
 | `get_history_open_status` | Check a History open and get the loaded recording reference when ready. |
 
 The server exposes 29 tools.
-`ping` places a callout without moving the camera, which `show_on_map` and `show_on_plot` cannot do because they frame their target.
+`ping` places a callout on a pane without waiting for a frame that moves the view.
 `clear_callouts` removes the callouts of a pane, which no other tool does, and the pane is the only thing it takes.
 
 ## Connection errors and retries
@@ -325,6 +325,11 @@ For a channel match, GeoTrace frames the fixes of the track that lie within the 
 When no fix lies within them, GeoTrace frames the two fixes nearest them in time.
 Enable Query highlights in the map's visibility controls before calling `show_on_map`.
 GeoTrace returns an error if Query highlights is disabled.
+`show_on_map` marks its target with a callout.
+Give `label` to name the callout, and its badge shows the text.
+Give `move_camera` as false to place the callout alone, without framing the target or highlighting it.
+Give `keep_existing` to keep the callouts the map holds beside the new one, and without it the new callout replaces the framing callout of the map.
+A request that keeps the camera returns `callout_placed` with the pane that holds the callout.
 Pass a `track` and a zero-based `point` index to `open_point` to center the map and open point information.
 Both tools use the current filters and visibility and report an error for a target with no visible geometry.
 `map_range_framed` confirms the camera fit and highlight and returns the `track`, `start` and `end` of the original point range.
@@ -365,9 +370,11 @@ GeoTrace opens the plot when it accepts the request and waits briefly for a draw
 A change to the target, a later plot action, or a timeout can prevent framing and leave the plot open.
 With Sync to map enabled, the plot keeps that time range until the map's visible time range changes or the user changes the plot view.
 The plot shows which range or query match it framed.
+`show_on_plot` marks its target with a callout and takes the same `label`, `move_camera` and `keep_existing` options as `show_on_map`.
+A request that keeps the camera returns `callout_placed` with the pane that holds the callout.
 Dismiss removes the presentation label and keeps the current time range and enabled series.
 
-Call `ping` to mark a target with a callout that carries a label and a cross to dismiss it.
+Call `ping` to mark a target with a callout that carries a label and a button to dismiss it.
 The map takes a `target` with `kind` set to `map_point`, `map_point_range`, `map_position`, or `map_query_match`.
 The plot takes a `target` with `kind` set to `plot_time`, `plot_time_range`, or `plot_query_match`.
 A `map_point` takes a `track` and a zero-based `point` index.
@@ -381,7 +388,8 @@ GeoTrace opens the plot when the target belongs to the plot and the plot is hidd
 GeoTrace reports an error for a target with no visible data under the current track visibility and time filter.
 A ping without a label is an arrival ping alone, and a ping with a label stays until it is dismissed.
 Give `persistent` to keep a ping without a label, and give `persistent` as false to release a ping that carries one.
-Give `keep_existing` as false to replace the pings of the pane.
+The pings of the pane stay beside the new one.
+Give `keep_existing` as false to replace them.
 Call `clear_callouts` with a `pane` of `map`, `plot`, or `both` to remove the callouts of a pane.
 
 ## Settings
