@@ -9,6 +9,10 @@
 - **MCP:** The `show_on_plot` tool accepts a channel of the loaded recordings, such as `@accel`, beside the built-in `accel` metric.
 - **MCP:** The `show_on_plot` tool accepts a data-space target, which frames a moment or a span of a track in data coordinates.
 - **MCP:** The `show_on_plot` tool marks the value of a data-space target's series at the moment the target points at, and reports an error when the track has no such series or no samples of it.
+- **Map & Tracks:** The map draws the target a session tool framed as a callout, a square box around the point or the range with a badge that shows the label and a cross that dismisses it.
+- **Plots:** The plot draws the target a session tool framed as a callout, a square box around the series value or the span with a badge that shows the label and a cross that dismisses it.
+- **MCP:** The `ping` tool marks a point, a range, a position or a query match on the map or the plot with a callout, and the `clear_callouts` tool removes the callouts of a pane.
+- **MCP:** The `show_on_map` and `show_on_plot` tools mark their target with a callout, and take a label, a `move_camera` flag and a `keep_existing` flag.
 
 ### Changed
 

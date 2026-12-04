@@ -66,9 +66,9 @@ If a query is still running, call `run_query` to get its new job identifier in t
 | `get_query_status` | Check a query job's progress or completion summary. |
 | `cancel_query` | Cancel a running query. |
 | `get_query_results` | Read pages of matches or rows from one match. |
-| `show_on_map` | Frame and highlight a track, range, or point-query match. |
+| `show_on_map` | Frame and highlight a track, range, or point-query match, and mark it with a callout. |
 | `open_point` | Center the map on a point and open its information. |
-| `show_on_plot` | Frame a track, range, or query match on the plot. |
+| `show_on_plot` | Frame a track, range, or query match on the plot, and mark it with a callout. |
 | `ping` | Mark a point, range, position, or query match with a callout. |
 | `clear_callouts` | Remove the callouts of the map, the plot, or both. |
 | `get_settings` | Read current Analysis and recording Processing settings. |
@@ -325,6 +325,11 @@ For a channel match, GeoTrace frames the fixes of the track that lie within the 
 When no fix lies within them, GeoTrace frames the two fixes nearest them in time.
 Enable Query highlights in the map's visibility controls before calling `show_on_map`.
 GeoTrace returns an error if Query highlights is disabled.
+`show_on_map` marks its target with a callout.
+Give `label` to name the callout, and its badge shows the text.
+Give `move_camera` as false to place the callout without moving the camera.
+Give `keep_existing` to keep the callouts the map holds beside the new one, and without it the new callout replaces them.
+A request that keeps the camera returns `callout_placed` with the pane that holds the callout.
 Pass a `track` and a zero-based `point` index to `open_point` to center the map and open point information.
 Both tools use the current filters and visibility and report an error for a target with no visible geometry.
 `map_range_framed` confirms the camera fit and highlight and returns the `track`, `start` and `end` of the original point range.
@@ -365,6 +370,8 @@ GeoTrace opens the plot when it accepts the request and waits briefly for a draw
 A change to the target, a later plot action, or a timeout can prevent framing and leave the plot open.
 With Sync to map enabled, the plot keeps that time range until the map's visible time range changes or the user changes the plot view.
 The plot shows which range or query match it framed.
+`show_on_plot` marks its target with a callout and takes the same `label`, `move_camera` and `keep_existing` options as `show_on_map`.
+A request that keeps the camera returns `callout_placed` with the pane that holds the callout.
 Dismiss removes the presentation label and keeps the current time range and enabled series.
 
 Call `ping` to mark a target with a callout that carries a label and a cross to dismiss it.
