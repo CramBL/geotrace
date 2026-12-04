@@ -57,7 +57,7 @@ pub use crate::settings::{
 pub use crate::status_wait::{StatusWait, StatusWaitOutOfRange};
 use crate::traffic_capture::ExchangeCapture;
 pub use crate::traffic_capture::{TrafficCapture, TrafficDirection, TrafficFrame};
-pub use gt_ui_types::CalloutScope;
+pub use gt_ui_types::{CalloutPane, CalloutScope};
 
 mod endpoint;
 mod framing;

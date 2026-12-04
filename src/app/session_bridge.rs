@@ -208,10 +208,13 @@ impl App {
         };
         match self.execute_session_request(request) {
             Ok(SessionCommand::Completed(completed)) => reply.send(completed),
-            Ok(SessionCommand::Map(presentation)) => {
+            Ok(SessionCommand::Map {
+                presentation,
+                callout,
+            }) => {
                 self.shared
                     .borrow_mut()
-                    .queue_session_map(presentation, reply);
+                    .queue_session_map(presentation, callout, reply);
                 self.ctx.request_repaint();
             }
             Ok(SessionCommand::Operation { status, wait }) => {
@@ -220,7 +223,10 @@ impl App {
             Ok(SessionCommand::Panel { session, args }) => {
                 self.open_session_panel(session, args, reply)
             }
-            Ok(SessionCommand::Plot(presentation)) => self.queue_session_plot(presentation, reply),
+            Ok(SessionCommand::Plot {
+                presentation,
+                callout,
+            }) => self.queue_session_plot(presentation, callout, reply),
             Err(error) => reply.send(error),
         }
     }

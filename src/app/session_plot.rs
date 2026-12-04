@@ -8,16 +8,17 @@ use gt_loaded_files::RecordingData;
 use gt_plot::{PlotViewRequest, SeriesState, SeriesValue};
 use gt_query_run::MatchExtent;
 use gt_session_bridge::{
-    DataSpaceSpan, ErrorCode, PlotSeries, QueryJobId, RangeTarget, Reply, SessionReply, ShowOnPlot,
-    TimeRange, TrackReference,
+    DataSpaceSpan, ErrorCode, PlotSeries, QueryJobId, RangeTarget, Reply, SessionReply, TimeRange,
+    TrackReference,
 };
 use gt_types::{Generation, GpsTime, MetricKind, TimeRange as LoadedTimeRange, TrackRef};
-use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget};
+use gt_ui_types::{CalloutPane, CalloutTarget};
 use uuid::Uuid;
 
 use super::mcp_action_notice::McpActionNotice;
 use super::pane_presentation::{PanePresentation, PresentationDetail, PresentationQueryMatch};
 use super::query_run::BackgroundQuery;
+use super::session_callout::CalloutOptions;
 use super::{App, SharedAppState};
 
 pub(super) struct PlotPresentation {
@@ -33,6 +34,7 @@ pub(super) struct PlotPresentation {
 
 pub(super) struct QueuedPlotPresentation {
     presentation: PlotPresentation,
+    callout: CalloutOptions,
     reply: SessionReply,
     expires: Instant,
 }
@@ -85,6 +87,20 @@ impl PlotSeriesSelection {
 }
 
 impl PlotPresentation {
+    /// The callout the plot marks for this presentation.
+    fn callout_target(&self) -> CalloutTarget {
+        match self.view.target() {
+            Some(series_value) => CalloutTarget::PlotPoint {
+                track: self.target.track,
+                series_value: *series_value,
+            },
+            None => CalloutTarget::PlotRange {
+                track: self.target.track,
+                time: LoadedTimeRange::new(self.time_range.start, self.time_range.end),
+            },
+        }
+    }
+
     fn new(
         shared: &SharedAppState,
         session: Uuid,
@@ -176,24 +192,45 @@ impl PlotPresentation {
 }
 
 impl App {
-    pub(super) fn session_show_on_plot(
+    /// Places the callout of a request in the plot and enables the series the
+    /// request names, without moving the viewport.
+    pub(super) fn place_plot_callout(
+        &mut self,
+        presentation: &PlotPresentation,
+        callout: &CalloutOptions,
+    ) {
+        let target = presentation.callout_target();
+        {
+            let mut shared = self.shared.borrow_mut();
+            callout.place(Some(target), CalloutPane::Plot, &mut shared.callouts);
+            presentation
+                .view
+                .enable_series_and_mark_the_target(&mut shared.plot_state);
+        }
+        self.tiles_tree.tiles.set_visible(self.plot_tile_id, true);
+        McpActionNotice::PlaceCallout.enqueue(&mut self.toasts);
+    }
+
+    /// Resolves the target of a plot request into the view the plot shows.
+    pub(super) fn resolve_show_on_plot(
         &mut self,
         session: Uuid,
-        ShowOnPlot { target, metrics }: ShowOnPlot,
+        target: &RangeTarget,
+        metrics: &[String],
     ) -> Result<PlotPresentation, ErrorCode> {
         let schema = {
             let shared = self.shared.borrow();
             gt_query_run::schema_from_files(shared.loaded_files.files())
         };
         let mut series = PlotSeriesSelection::default();
-        for reference in &metrics {
+        for reference in metrics {
             series.push(PlotSeries::resolve(reference, &schema)?);
         }
         match target {
             RangeTarget::Track { track, start, end } => {
                 let shared = self.shared.borrow();
                 let (resolved, points) =
-                    track.resolve_range(shared.loaded_files.view(), session, start..end)?;
+                    track.resolve_range(shared.loaded_files.view(), session, *start..*end)?;
                 let target = PlotPresentationTarget {
                     detail: PresentationDetail::Points {
                         start: points.start,
@@ -208,16 +245,16 @@ impl App {
                 query,
                 matched: position,
             } => {
-                self.require_completed_query(session, job)?;
+                self.require_completed_query(session, *job)?;
                 let shared = self.shared.borrow();
                 let results = self
                     .editor_query
                     .session()
                     .retained_results(shared.loaded_files.view())?;
-                let matched = results.query(query)?.match_at(position.into())?;
+                let matched = results.query(*query)?.match_at((*position).into())?;
                 let source = PresentationQueryMatch {
-                    job,
-                    query,
+                    job: *job,
+                    query: *query,
                     match_ordinal: position.match_ordinal,
                 };
                 match matched.extent() {
@@ -238,7 +275,7 @@ impl App {
                             track: matched.track(),
                             detail: source.detail(),
                         };
-                        PlotPresentation::new(&shared, session, target, Some(job), || {
+                        PlotPresentation::new(&shared, session, target, Some(*job), || {
                             let mut channels = vec![(*name).to_owned()];
                             channels.extend(series.channels);
                             let view = PlotViewRequest::new(
@@ -325,6 +362,7 @@ impl App {
     pub(super) fn queue_session_plot(
         &mut self,
         presentation: PlotPresentation,
+        callout: CalloutOptions,
         reply: SessionReply,
     ) {
         if !reply.client_is_waiting() {
@@ -335,6 +373,7 @@ impl App {
         shared.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
         shared.pending_session_plot = Some(QueuedPlotPresentation {
             presentation,
+            callout,
             reply,
             expires: Instant::now() + PLOT_PRESENTATION_WAIT,
         });
@@ -383,22 +422,11 @@ impl SharedAppState {
     pub(super) fn confirm_session_plot(&mut self, toasts: &mut Toasts) {
         if let Some(pending) = self.pending_session_plot.take() {
             let presentation = pending.presentation;
-            let track = presentation.target.track;
-            let callout = match presentation.view.target() {
-                Some(series_value) => CalloutTarget::PlotPoint {
-                    track,
-                    series_value: *series_value,
-                },
-                None => CalloutTarget::PlotRange {
-                    track,
-                    time: LoadedTimeRange::new(
-                        presentation.time_range.start,
-                        presentation.time_range.end,
-                    ),
-                },
-            };
-            self.callouts
-                .add(callout, CalloutBadge::DismissOnly, CalloutLifetime::Framing);
+            pending.callout.place(
+                Some(presentation.callout_target()),
+                CalloutPane::Plot,
+                &mut self.callouts,
+            );
             let reply = Reply::PlotFramed {
                 track: presentation.track,
                 time_range: presentation.time_range,
