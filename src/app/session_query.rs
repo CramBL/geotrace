@@ -249,7 +249,7 @@ impl App {
                 let presentation = self.session_open_point(session, args)?;
                 return Ok(SessionCommand::Map {
                     presentation,
-                    callout: CalloutOptions::framing(),
+                    callout: CalloutOptions::pinned(),
                 });
             }
             Request::OpenQuery(args) => self.open_session_query_draft(args.text),

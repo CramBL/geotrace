@@ -13,6 +13,7 @@
 - **Plots:** The plot draws the target a session tool framed as a callout, a square box around the series value or the span with a badge that shows the label and a cross that dismisses it.
 - **MCP:** The `ping` tool marks a point, a range, a position or a query match on the map or the plot with a callout, and the `clear_callouts` tool removes the callouts of a pane.
 - **MCP:** The `show_on_map` and `show_on_plot` tools mark their target with a callout, and take a label, a `move_camera` flag and a `keep_existing` flag.
+- **MCP:** The `open_point` tool marks the point whose card it opens with a square box on the map, and a contracting ping arrives on the box.
 
 ### Changed
 

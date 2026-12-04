@@ -36,7 +36,7 @@ pub(super) struct MapPresentation {
 
 impl MapPresentation {
     /// The callout the map marks for this presentation.
-    pub(super) fn callout_target(&self) -> Option<CalloutTarget> {
+    pub(super) fn callout_target(&self) -> CalloutTarget {
         self.target.callout()
     }
 }
@@ -271,24 +271,23 @@ enum PresentationHighlight<'a> {
 
 impl PresentationTarget {
     /// The callout the map marks for this target.
-    ///
-    /// `open_point` marks none, because its pinned-point card is the info UI
-    /// for that point.
-    fn callout(&self) -> Option<CalloutTarget> {
+    fn callout(&self) -> CalloutTarget {
         match self {
-            Self::Point { .. } => None,
-            Self::Range { highlight, .. } => Some(if highlight.end == highlight.start + 1 {
-                CalloutTarget::MapPoint(FixRef::new(
-                    highlight.track,
-                    PointIdx::new(highlight.start),
-                ))
-            } else {
-                CalloutTarget::MapRange {
-                    track: highlight.track,
-                    start: highlight.start,
-                    end: highlight.end,
+            Self::Point { fix, .. } => CalloutTarget::MapPoint(*fix),
+            Self::Range { highlight, .. } => {
+                if highlight.end == highlight.start + 1 {
+                    CalloutTarget::MapPoint(FixRef::new(
+                        highlight.track,
+                        PointIdx::new(highlight.start),
+                    ))
+                } else {
+                    CalloutTarget::MapRange {
+                        track: highlight.track,
+                        start: highlight.start,
+                        end: highlight.end,
+                    }
                 }
-            }),
+            }
         }
     }
 }
@@ -399,11 +398,7 @@ impl App {
     ) {
         {
             let mut shared = self.shared.borrow_mut();
-            callout.place(
-                presentation.callout_target(),
-                CalloutPane::Map,
-                &mut shared.callouts,
-            );
+            callout.place(presentation.callout_target(), &mut shared.callouts);
         }
         McpActionNotice::PlaceCallout.enqueue(&mut self.toasts);
     }
@@ -720,11 +715,7 @@ impl SharedAppState {
             }
         };
         self.highlight = next_highlight;
-        callout.place(
-            presentation.target.callout(),
-            CalloutPane::Map,
-            &mut self.callouts,
-        );
+        callout.place(presentation.target.callout(), &mut self.callouts);
         self.presented_session_map = Some(AppliedMapPresentation { presentation, pin });
         Some(SessionMapDraw {
             camera,

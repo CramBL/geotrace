@@ -202,7 +202,7 @@ impl App {
         let target = presentation.callout_target();
         {
             let mut shared = self.shared.borrow_mut();
-            callout.place(Some(target), CalloutPane::Plot, &mut shared.callouts);
+            callout.place(target, &mut shared.callouts);
             presentation.view.enable_series(&mut shared.plot_state);
         }
         self.tiles_tree.tiles.set_visible(self.plot_tile_id, true);
@@ -420,11 +420,9 @@ impl SharedAppState {
     pub(super) fn confirm_session_plot(&mut self, toasts: &mut Toasts) {
         if let Some(pending) = self.pending_session_plot.take() {
             let presentation = pending.presentation;
-            pending.callout.place(
-                Some(presentation.callout_target()),
-                CalloutPane::Plot,
-                &mut self.callouts,
-            );
+            pending
+                .callout
+                .place(presentation.callout_target(), &mut self.callouts);
             let reply = Reply::PlotFramed {
                 track: presentation.track,
                 time_range: presentation.time_range,

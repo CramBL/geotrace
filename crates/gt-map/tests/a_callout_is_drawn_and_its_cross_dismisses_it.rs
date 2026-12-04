@@ -239,3 +239,57 @@ fn a_callout_outside_the_viewport_draws_no_cross() {
         "the callout outside the viewport drew a cross: {crosses:?}"
     );
 }
+
+#[test]
+fn a_callout_without_a_badge_draws_its_box_and_no_cross() {
+    let files = test_util::a_walking_recording();
+    let mut map = MapScene::of(files)
+        .centred_on_fix(CENTRE_FIX)
+        .draw_state(|state| {
+            state.callouts.add(
+                CalloutTarget::MapPoint(the_centre_fix()),
+                CalloutBadge::Absent,
+                CalloutLifetime::Persistent,
+            );
+        })
+        .render();
+    map.render_one_more_frame();
+
+    let centre = test_util::viewport_center();
+    let boxes = map.stroked_rects();
+    assert!(
+        boxes.iter().any(|rect| {
+            (rect.width() - MIN_FOCUS_BOX_PX).abs() < 0.001
+                && (rect.height() - MIN_FOCUS_BOX_PX).abs() < 0.001
+                && (rect.center() - centre).length() < 1.0
+        }),
+        "no square box frames the fix at {centre:?}: {boxes:?}"
+    );
+    let crosses = map
+        .map()
+        .map(|map| map.callout_dismiss_rects().to_vec())
+        .unwrap_or_default();
+    assert!(
+        crosses.is_empty(),
+        "the callout without a badge drew a cross: {crosses:?}"
+    );
+}
+
+#[test]
+fn snapshot_a_pinned_point_shows_a_box_without_a_badge() {
+    let files = test_util::a_walking_recording();
+    let mut map = MapScene::of(files)
+        .centred_on_fix(CENTRE_FIX)
+        .without_motion()
+        .draw_state(|state| {
+            state.callouts.add(
+                CalloutTarget::MapPoint(the_centre_fix()),
+                CalloutBadge::Absent,
+                CalloutLifetime::Persistent,
+            );
+        })
+        .render();
+    map.render_one_more_frame();
+
+    map.snapshot("a_pinned_point_shows_a_box_without_a_badge");
+}
