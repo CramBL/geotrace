@@ -8,21 +8,22 @@ use gt_map::{MapFrameInteraction, MapPresentationInput, NavMap, PresentationCame
 use gt_query_run::MatchExtent;
 use gt_session_bridge::{
     ErrorCode, OpenPoint, QueryJobId, QueryMatchPosition, RangeTarget, Reply, SessionReply,
-    ShowOnMap, TrackReference,
+    TrackReference,
 };
 use gt_types::{
     DataCategory, FixRef, Generation, GeoBounds, Latitude, Longitude, PointIdx, TrackRef,
 };
 use gt_ui_types::{
-    CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef,
-    MapEligibility, MapHighlight, MapPresence, MapPresenceResult, MatchHighlight,
-    MatchRevealTarget, PinRevision, PresentElementRef, QueryMatches,
+    CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MapEligibility, MapHighlight,
+    MapPresence, MapPresenceResult, MatchHighlight, MatchRevealTarget, PinRevision,
+    PresentElementRef, QueryMatches,
 };
 use uuid::Uuid;
 
 use super::mcp_action_notice::McpActionNotice;
 use super::pane_presentation::{PanePresentation, PresentationDetail, PresentationQueryMatch};
 use super::query_run::BackgroundQuery;
+use super::session_callout::CalloutOptions;
 use super::{App, SharedAppState};
 
 #[derive(Clone, Copy)]
@@ -33,8 +34,16 @@ pub(super) struct MapPresentation {
     inputs: MapPresentationInputs,
 }
 
+impl MapPresentation {
+    /// The callout the map marks for this presentation.
+    pub(super) fn callout_target(&self) -> Option<CalloutTarget> {
+        self.target.callout()
+    }
+}
+
 pub(super) struct QueuedMapPresentation {
     presentation: MapPresentation,
+    callout: CalloutOptions,
     pin_revision: Option<PinRevision>,
     reply: SessionReply,
     expires: Instant,
@@ -343,7 +352,7 @@ impl App {
     pub(super) fn session_show_on_map(
         &mut self,
         session: Uuid,
-        ShowOnMap { target }: ShowOnMap,
+        target: &RangeTarget,
     ) -> Result<MapPresentation, ErrorCode> {
         if self.shutdown_requested() {
             return Err(ErrorCode::ShuttingDown);
@@ -352,7 +361,7 @@ impl App {
             RangeTarget::Track { track, start, end } => {
                 let shared = self.shared.borrow();
                 let files = shared.loaded_files.view();
-                let (track, points) = track.resolve_range(files, session, start..end)?;
+                let (track, points) = track.resolve_range(files, session, *start..*end)?;
                 (track, points, None)
             }
             RangeTarget::QueryMatch {
@@ -361,13 +370,13 @@ impl App {
                 matched: position,
             } => {
                 let (track, points) =
-                    self.resolve_query_match_points(session, job, query, position)?;
+                    self.resolve_query_match_points(session, *job, *query, *position)?;
                 (
                     track,
                     points,
                     Some(PresentationQueryMatch {
-                        job,
-                        query,
+                        job: *job,
+                        query: *query,
                         match_ordinal: position.match_ordinal,
                     }),
                 )
@@ -380,6 +389,23 @@ impl App {
             .session()
             .map_matches(shared.loaded_files.view());
         MapPresentation::track_range(&shared, query_matches, session, track, points, query_match)
+    }
+
+    /// Places the callout of a request in the map without moving the camera.
+    pub(super) fn place_map_callout(
+        &mut self,
+        presentation: &MapPresentation,
+        callout: &CalloutOptions,
+    ) {
+        {
+            let mut shared = self.shared.borrow_mut();
+            callout.place(
+                presentation.callout_target(),
+                CalloutPane::Map,
+                &mut shared.callouts,
+            );
+        }
+        McpActionNotice::PlaceCallout.enqueue(&mut self.toasts);
     }
 
     /// The track and the points a retained query match covers.
@@ -463,7 +489,12 @@ impl SharedAppState {
         Some(pending)
     }
 
-    pub(super) fn queue_session_map(&mut self, presentation: MapPresentation, reply: SessionReply) {
+    pub(super) fn queue_session_map(
+        &mut self,
+        presentation: MapPresentation,
+        callout: CalloutOptions,
+        reply: SessionReply,
+    ) {
         if !reply.client_is_waiting() {
             return;
         }
@@ -482,6 +513,7 @@ impl SharedAppState {
             .then(|| self.highlight.pin_revision());
         self.pending_session_map = Some(QueuedMapPresentation {
             presentation,
+            callout,
             pin_revision,
             reply,
             expires: Instant::now() + MAP_PRESENTATION_WAIT,
@@ -620,6 +652,7 @@ impl SharedAppState {
     ) -> Option<SessionMapDraw> {
         let pending = self.take_current_session_map(query_matches, queries)?;
         let presentation = pending.presentation;
+        let callout = pending.callout.clone();
         let scope = self.map_presence(query_matches);
         let (camera, highlight) = match presentation.target {
             PresentationTarget::Point {
@@ -687,11 +720,11 @@ impl SharedAppState {
             }
         };
         self.highlight = next_highlight;
-        self.callouts.clear_framing_callout(CalloutPane::Map);
-        if let Some(callout) = presentation.target.callout() {
-            self.callouts
-                .add(callout, CalloutBadge::DismissOnly, CalloutLifetime::Framing);
-        }
+        callout.place(
+            presentation.callout_target(),
+            CalloutPane::Map,
+            &mut self.callouts,
+        );
         self.presented_session_map = Some(AppliedMapPresentation { presentation, pin });
         Some(SessionMapDraw {
             camera,

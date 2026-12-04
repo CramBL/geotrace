@@ -286,7 +286,9 @@ impl PlotViewRequest {
         &self.extent
     }
 
-    fn enable_series(&self, state: &mut PlotState) {
+    /// Enables the series the request names on the plot and marks the point
+    /// it points at.
+    pub fn enable_series_and_mark_the_target(&self, state: &mut PlotState) {
         for &metric in &self.metrics {
             state.metric_vis.set(metric, true);
             state.show_advanced_metrics |= metric.is_advanced();
@@ -1324,7 +1326,7 @@ pub fn show_track_plot<'view>(
     let actual_x = actual_bounds.range_x();
     let actual_y = actual_bounds.range_y();
     let request = if let Some(view) = applied_view {
-        view.enable_series(state);
+        view.enable_series_and_mark_the_target(state);
         ui.ctx().request_repaint();
         PlotRequestOutcome::Framed
     } else if superseded {

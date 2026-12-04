@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use egui_kittest::Harness;
-use gt_session_bridge::{ErrorCode, OpenPoint, RangeTarget, Reply, Request, ShowOnMap};
+use gt_session_bridge::{ErrorCode, OpenPoint, RangeTarget, Reply, Request};
 use gt_test_utils::recording_fixtures;
 use gt_types::{FileIdx, TrackIdx, TrackRef};
 use gt_ui_types::MatchRevealTarget;
@@ -27,13 +27,11 @@ fn an_unapplied_map_request_keeps_the_earlier_desktop_reveal(#[case] end: WaitEn
         TestDroppedFile::bytes(recording_fixtures::minimal_gtd_bytes(), "test.gtd"),
     );
     let track = session::first_track_reference(&mut harness);
-    let active = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::Track {
-            track,
-            start: Some(30),
-            end: Some(33),
-        },
-    });
+    let active = Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+        track,
+        start: Some(30),
+        end: Some(33),
+    }));
     assert_eq!(
         session::execute(&mut harness, active),
         Reply::MapRangeFramed {

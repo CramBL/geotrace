@@ -2,7 +2,7 @@ use std::error::Error;
 use std::io::{self, ErrorKind};
 
 use gt_session_bridge::{
-    ApplyProcessing, ClearCallouts, ErrorCode, GetHistoryOpenStatus, GetQueryResults,
+    ApplyProcessing, CalloutPane, ClearCallouts, ErrorCode, GetHistoryOpenStatus, GetQueryResults,
     GetQueryStatus, GetRangeDetails, GetRecording, GetTrack, ListHistoryRecordings, ListMetrics,
     ListRecordings, ManageRecordings, OpenHistoryRecording, OpenPanel, OpenPoint, PanelOpenState,
     Ping, QueryJobRequest, QueryText, RangeTarget, Reply, Request, RequestError, SessionPanel,
@@ -286,7 +286,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Mark a point, a position, a range, or a query match on the map or the plot with a callout. A ping with a label stays until it is dismissed, and the camera moves only when move_camera is set. Returns the pane that holds the callout.",
+        description = "Mark a point, a position, a range, or a query match on the map or the plot with a callout. A ping with a label stays until it is dismissed, and the camera moves only when move_camera is set. The pings of the pane stay beside the new one unless keep_existing is false. Returns the pane that holds the callout.",
         annotations(
             destructive_hint = false,
             idempotent_hint = false,
@@ -348,7 +348,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Frame and highlight a track, point range or retained point-query match on the map. Returns the track and half-open point range. Requires Query highlights.",
+        description = "Frame and highlight a track, point range or retained point-query match on the map, and mark it with a callout. A request with move_camera set to false places the callout alone and leaves the framing and the highlight of the target undone. The callouts the map holds stay when the new one is placed only if keep_existing is set. Returns the track and half-open point range, or the pane of the callout when the request keeps the camera. Requires Query highlights.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -360,7 +360,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Open the plot and frame a track, an original point range, a moment or a span in data coordinates, or a retained query match. Returns the framed sample time range after GeoTrace updates the plot.",
+        description = "Open the plot and frame a track, an original point range, a moment or a span in data coordinates, or a retained query match, and mark it with a callout. A request with move_camera set to false places the callout alone and leaves the framing of the target undone. The callouts the plot holds stay when the new one is placed only if keep_existing is set. Returns the framed sample time range, or the pane of the callout when the request keeps the camera.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,
@@ -476,6 +476,9 @@ impl Server {
             Request::OpenPoint(args) => {
                 matches!(reply, Reply::MapPointOpened(point) if point == args)
             }
+            Request::ShowOnMap(args) if !args.move_camera => {
+                matches!(reply, Reply::CalloutPlaced { pane } if *pane == CalloutPane::Map)
+            }
             Request::ShowOnMap(args) => match (&args.target, reply) {
                 (
                     RangeTarget::Track { track, start, end },
@@ -505,6 +508,9 @@ impl Server {
                 matches!(reply, Reply::QueryCheck { .. } | Reply::QueryJob { .. })
             }
             Request::SetTrackVisibility(_) => matches!(reply, Reply::TrackVisibility(_)),
+            Request::ShowOnPlot(args) if !args.move_camera => {
+                matches!(reply, Reply::CalloutPlaced { pane } if *pane == CalloutPane::Plot)
+            }
             Request::ShowOnPlot(args) => match (&args.target, reply) {
                 (RangeTarget::Track { track, .. }, Reply::PlotFramed { track: framed, .. }) => {
                     track == framed

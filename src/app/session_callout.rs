@@ -3,17 +3,72 @@ use std::ops::Range;
 use gt_plot::PlotViewRequest;
 use gt_session_bridge::{
     ClearCallouts, DataSpaceTarget, ErrorCode, Ping, PingTarget, QueryJobId, QueryMatchPosition,
-    RangeTarget, Reply, ShowOnPlot, TrackReference,
+    RangeTarget, Reply, TrackReference,
 };
 use gt_types::{
     FixRef, GeoBounds, Latitude, Longitude, PointIdx, TimeRange as LoadedTimeRange, TrackRef,
 };
-use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget, MapElementRef};
+use gt_ui_types::{
+    CalloutBadge, CalloutLifetime, CalloutPane, CalloutStore, CalloutTarget, MapElementRef,
+};
 use uuid::Uuid;
 
 use super::mcp_action_notice::McpActionNotice;
 use super::session_plot::PlotPresentation;
 use super::{App, SharedAppState};
+
+/// The options a session request gives for the callout it places in a pane.
+#[derive(Clone)]
+pub(super) struct CalloutOptions {
+    badge: CalloutBadge,
+    keep_existing: bool,
+}
+
+impl CalloutOptions {
+    /// The badge of the callout a request places, and whether the pane keeps
+    /// the callouts it holds.
+    pub(super) fn of_request(label: Option<String>, keep_existing: bool) -> Self {
+        Self {
+            badge: CalloutBadge::of_label(label),
+            keep_existing,
+        }
+    }
+
+    /// The options of a request that frames its target.
+    pub(super) fn framing() -> Self {
+        Self {
+            badge: CalloutBadge::DismissOnly,
+            keep_existing: false,
+        }
+    }
+
+    /// Places the callout of the request in the pane.
+    ///
+    /// The callout an earlier request placed in the pane gives way to the new
+    /// one, unless the request keeps it. A request with no callout to place
+    /// removes the framing callout of the pane.
+    pub(super) fn place(
+        &self,
+        target: Option<CalloutTarget>,
+        pane: CalloutPane,
+        callouts: &mut CalloutStore,
+    ) {
+        match target {
+            Some(target) if self.keep_existing => {
+                callouts.add_keeping_the_others(
+                    target,
+                    self.badge.clone(),
+                    CalloutLifetime::Framing,
+                );
+            }
+            Some(target) => {
+                callouts.add(target, self.badge.clone(), CalloutLifetime::Framing);
+            }
+            None if !self.keep_existing => callouts.clear_framing_callout(pane),
+            None => {}
+        }
+    }
+}
 
 struct PingPlacement {
     callout: CalloutTarget,
@@ -260,13 +315,8 @@ impl App {
             target.track.resolve(shared.loaded_files.view(), session)?
         };
         self.require_track_on_show(track)?;
-        let presentation = self.session_show_on_plot(
-            session,
-            ShowOnPlot {
-                target: RangeTarget::DataSpace(target),
-                metrics: Vec::new(),
-            },
-        )?;
+        let presentation =
+            self.resolve_show_on_plot(session, &RangeTarget::DataSpace(target), &[])?;
         Ok(Self::plot_placement(presentation))
     }
 
@@ -279,16 +329,14 @@ impl App {
     ) -> Result<PingPlacement, ErrorCode> {
         let (track, _) = self.resolve_query_match_points(session, job, query, matched)?;
         self.require_track_on_show(track)?;
-        let presentation = self.session_show_on_plot(
+        let presentation = self.resolve_show_on_plot(
             session,
-            ShowOnPlot {
-                target: RangeTarget::QueryMatch {
-                    job,
-                    query,
-                    matched,
-                },
-                metrics: Vec::new(),
+            &RangeTarget::QueryMatch {
+                job,
+                query,
+                matched,
             },
+            &[],
         )?;
         Ok(Self::plot_placement(presentation))
     }
