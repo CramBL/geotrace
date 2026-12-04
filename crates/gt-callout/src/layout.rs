@@ -47,7 +47,7 @@ pub struct BadgeContent {
     /// The size of the label, `None` for a badge without one.
     pub label_size: Option<Vec2>,
     /// The size of the button that holds the cross that dismisses the callout.
-    pub dismiss_size: Vec2,
+    pub dismiss_button_size: Vec2,
 }
 
 impl BadgeContent {
@@ -55,9 +55,9 @@ impl BadgeContent {
     pub fn plate_size(self) -> Vec2 {
         let width = match self.label_size {
             Some(label) => {
-                BADGE_PADDING_PX * 2.0 + label.x + BADGE_LABEL_GAP_PX + self.dismiss_size.x
+                BADGE_PADDING_PX * 2.0 + label.x + BADGE_LABEL_GAP_PX + self.dismiss_button_size.x
             }
-            None => BADGE_PADDING_PX * 2.0 + self.dismiss_size.x,
+            None => BADGE_PADDING_PX * 2.0 + self.dismiss_button_size.x,
         };
         Vec2::new(width, self.content_height() + BADGE_PADDING_PX * 2.0)
     }
@@ -65,7 +65,7 @@ impl BadgeContent {
     fn content_height(self) -> f32 {
         match self.label_size {
             Some(label) => label.y + BADGE_CORNER_ROW_PX,
-            None => self.dismiss_size.y,
+            None => self.dismiss_button_size.y,
         }
     }
 }
@@ -92,15 +92,16 @@ impl BadgeCanvas {
 pub struct BadgePlacement {
     /// The badge's plate.
     pub rect: Rect,
-    /// The cross that dismisses the callout.
-    pub dismiss_rect: Rect,
+    /// The button that holds the cross that dismisses the callout.
+    pub dismiss_button: Rect,
 }
 
 impl BadgePlacement {
-    /// The position of the badge's label, which follows the corner button.
+    /// The position of the badge's label, which follows the corner button and
+    /// sits below it.
     pub fn label_position(&self, label_height: f32) -> Pos2 {
         Pos2::new(
-            self.dismiss_rect.max.x + BADGE_LABEL_GAP_PX,
+            self.dismiss_button.max.x + BADGE_LABEL_GAP_PX,
             self.rect.max.y - BADGE_PADDING_PX - label_height,
         )
     }
@@ -129,7 +130,7 @@ pub fn place_badge(
     );
     BadgePlacement {
         rect,
-        dismiss_rect: dismiss_cross_rect(rect, content),
+        dismiss_button: dismiss_button_rect(rect, content),
     }
 }
 
@@ -255,8 +256,8 @@ fn covers_an_occupied_area(rect: Rect, occupied: &[Rect]) -> bool {
 
 /// The button that holds the cross that dismisses the callout, in the top
 /// left corner of the badge.
-fn dismiss_cross_rect(badge: Rect, content: BadgeContent) -> Rect {
-    let size = content.dismiss_size;
+fn dismiss_button_rect(badge: Rect, content: BadgeContent) -> Rect {
+    let size = content.dismiss_button_size;
     let min = Pos2::new(
         badge.min.x + BADGE_PADDING_PX,
         badge.min.y + BADGE_PADDING_PX,

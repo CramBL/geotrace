@@ -4,6 +4,7 @@
 use egui::{FontId, Pos2, Rect, Vec2};
 use gt_filter::GlobalFilter;
 use gt_types::LoadedFile;
+use gt_ui_theme::CALLOUT_TEXT;
 use gt_ui_types::{
     Callout, CalloutBadge, CalloutId, CalloutPane, CalloutStore, TrackDataVisibility,
 };
@@ -12,7 +13,7 @@ use rustc_hash::FxHashMap;
 use crate::layout::{
     self, BadgeCanvas, BadgeContent, BadgePlacement, CalloutMotion, DISMISS_BUTTON_PX, FocusTarget,
 };
-use crate::paint::{self, BADGE_FONT_PX, BADGE_TEXT_COLOR, BadgeLabel};
+use crate::paint::{self, BADGE_FONT_PX, BadgeLabel};
 
 /// The callouts of a pane, and the scope they are drawn in.
 #[derive(Clone, Copy)]
@@ -72,7 +73,8 @@ pub struct CalloutRenderer {
     /// The badges the last frame drew, which take the pointer before the pane
     /// does.
     badge_rects: Vec<Rect>,
-    /// The crosses that dismiss the callouts, as the last frame drew them.
+    /// The buttons that hold the crosses that dismiss the callouts, as the
+    /// last frame drew them.
     dismiss_rects: Vec<Rect>,
 }
 
@@ -105,13 +107,14 @@ pub struct CalloutDrawing {
 }
 
 impl CalloutDrawing {
-    /// The cross that dismisses the callout, `None` while the callout draws
-    /// its focus box alone or its target lies outside the canvas of the pane.
+    /// The button that holds the cross that dismisses the callout, `None`
+    /// while the callout draws its focus box alone or its target lies outside
+    /// the canvas of the pane.
     pub fn dismiss_target(&self) -> Option<DismissTarget> {
         let badge = self.badge.as_ref()?;
         Some(DismissTarget {
             id: self.id,
-            rect: badge.dismiss_rect,
+            rect: badge.dismiss_button,
         })
     }
 }
@@ -125,17 +128,18 @@ pub struct Ping {
     pub alpha: f32,
 }
 
-/// The cross that dismisses a callout.
+/// The button that holds the cross that dismisses a callout.
 #[derive(Debug, Clone, Copy)]
 pub struct DismissTarget {
     /// Which callout the cross dismisses.
     pub id: CalloutId,
-    /// Where the cross sits.
+    /// Where the button sits.
     pub rect: Rect,
 }
 
 impl CalloutRenderer {
-    /// The crosses that dismiss the callouts, as the last frame drew them.
+    /// The buttons that hold the crosses that dismiss the callouts, as the
+    /// last frame drew them.
     pub fn dismiss_rects(&self) -> &[Rect] {
         &self.dismiss_rects
     }
@@ -231,7 +235,7 @@ impl CalloutRenderer {
                     ui.painter(),
                     Some(label),
                     FontId::proportional(BADGE_FONT_PX),
-                    BADGE_TEXT_COLOR,
+                    CALLOUT_TEXT,
                 ),
                 true,
             ),
@@ -241,7 +245,7 @@ impl CalloutRenderer {
         let badge = if shows_badge && on_canvas {
             let content = BadgeContent {
                 label_size: label.size(),
-                dismiss_size: Vec2::splat(DISMISS_BUTTON_PX),
+                dismiss_button_size: Vec2::splat(DISMISS_BUTTON_PX),
             };
             let placement = layout::place_badge(
                 focus,
@@ -306,8 +310,14 @@ pub fn paint(ui: &egui::Ui, canvas_rect: Rect, drawings: &[CalloutDrawing]) {
         }
         paint::paint_focus_box(&painter, drawing.focus_rect, drawing.alpha);
         if let Some(badge) = &drawing.badge {
-            let cross_hovered = pointer.is_some_and(|pointer| badge.dismiss_rect.contains(pointer));
-            paint::paint_badge(&painter, badge, drawing.label.shown.as_ref(), cross_hovered);
+            let button_hovered =
+                pointer.is_some_and(|pointer| badge.dismiss_button.contains(pointer));
+            paint::paint_badge(
+                &painter,
+                badge,
+                drawing.label.shown.as_ref(),
+                button_hovered,
+            );
         }
     }
 }

@@ -2574,6 +2574,7 @@ dependencies = [
  "egui",
  "gt-filter",
  "gt-types",
+ "gt-ui-theme",
  "gt-ui-types",
  "rstest",
  "rustc-hash 2.1.3",

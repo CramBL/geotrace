@@ -13,6 +13,7 @@ doctest = false
 egui.workspace = true
 gt-filter = { path = "../gt-filter" }
 gt-types = { path = "../gt-types" }
+gt-ui-theme = { path = "../gt-ui-theme" }
 gt-ui-types = { path = "../gt-ui-types" }
 rustc-hash.workspace = true
 

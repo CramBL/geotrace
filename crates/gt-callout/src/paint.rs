@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Color32, FontId, Galley, Painter, Rect, Stroke, StrokeKind, Vec2};
+use egui::{Color32, FontId, Galley, Painter, Rect, Shape, Stroke, StrokeKind, Vec2};
+use gt_ui_theme::{
+    CALLOUT_ACCENT, CALLOUT_BUTTON_HOVER, CALLOUT_CROSS, CALLOUT_FOCUS_OUTER, CALLOUT_PLATE,
+    CALLOUT_TEXT,
+};
 
 use crate::layout::{BadgePlacement, MAX_BADGE_LABEL_PX};
 
@@ -42,16 +46,16 @@ impl BadgeLabel {
 
 /// Draws the double outline around a callout's focus box.
 ///
-/// The dark line frames the light one, so the box reads on a light map and on
-/// a dark one alike.
+/// The dark line frames the accent one, so the box reads on a light map and
+/// on a dark one alike.
 pub fn paint_focus_box(painter: &Painter, rect: Rect, alpha: f32) {
-    let alpha = alpha_byte(alpha);
+    let alpha = gt_ui_theme::unit_to_u8(alpha);
     painter.rect_stroke(
         rect,
         0.0,
         Stroke::new(
             FOCUS_BOX_OUTER_WIDTH_PX,
-            Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
+            gt_ui_theme::with_alpha(CALLOUT_FOCUS_OUTER, alpha),
         ),
         StrokeKind::Middle,
     );
@@ -60,34 +64,46 @@ pub fn paint_focus_box(painter: &Painter, rect: Rect, alpha: f32) {
         0.0,
         Stroke::new(
             FOCUS_BOX_INNER_WIDTH_PX,
-            Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
+            gt_ui_theme::with_alpha(CALLOUT_ACCENT, alpha),
         ),
         StrokeKind::Middle,
     );
 }
 
-/// Draws the badge of a callout, with its cross and its label.
+/// Draws the badge of a callout, with its dismiss button and its label.
 pub fn paint_badge(
     painter: &Painter,
     placement: &BadgePlacement,
     label: Option<&Arc<Galley>>,
-    cross_hovered: bool,
+    button_hovered: bool,
 ) {
-    painter.rect_filled(placement.rect, BADGE_CORNER_RADIUS_PX, BADGE_FILL);
-    paint_cross(painter, placement.dismiss_rect, cross_hovered);
+    painter.add(Shape::from(
+        BADGE_SHADOW.as_shape(placement.rect, BADGE_CORNER_RADIUS_PX),
+    ));
+    painter.rect_filled(placement.rect, BADGE_CORNER_RADIUS_PX, CALLOUT_PLATE);
+    painter.rect_stroke(
+        placement.rect,
+        BADGE_CORNER_RADIUS_PX,
+        Stroke::new(BADGE_RIM_WIDTH_PX, CALLOUT_ACCENT),
+        StrokeKind::Inside,
+    );
+    paint_dismiss_button(painter, placement.dismiss_button, button_hovered);
     if let Some(galley) = label {
         let pos = placement.label_position(galley.size().y);
-        painter.galley(pos, galley.clone(), BADGE_TEXT_COLOR);
+        painter.galley(pos, galley.clone(), CALLOUT_TEXT);
     }
 }
 
-/// Draws the cross that dismisses a callout, inside its corner button.
-fn paint_cross(painter: &Painter, rect: Rect, hovered: bool) {
-    if hovered {
-        painter.rect_filled(rect, CROSS_HOVER_CORNER_RADIUS_PX, CROSS_HOVER_FILL);
-    }
+/// Draws the button that holds the cross that dismisses a callout.
+fn paint_dismiss_button(painter: &Painter, rect: Rect, hovered: bool) {
+    let fill = if hovered {
+        CALLOUT_BUTTON_HOVER
+    } else {
+        CALLOUT_ACCENT
+    };
+    painter.rect_filled(rect, CROSS_CORNER_RADIUS_PX, fill);
     let strokes = rect.shrink(CROSS_INSET_PX);
-    let stroke = Stroke::new(CROSS_WIDTH_PX, CROSS_COLOR);
+    let stroke = Stroke::new(CROSS_WIDTH_PX, CALLOUT_CROSS);
     painter.line_segment([strokes.left_top(), strokes.right_bottom()], stroke);
     painter.line_segment([strokes.right_top(), strokes.left_bottom()], stroke);
 }
@@ -99,44 +115,37 @@ fn layout_label(painter: &Painter, label: &str, font: FontId, color: Color32) ->
     painter.layout_job(job)
 }
 
-fn alpha_byte(alpha: f32) -> u8 {
-    #[expect(clippy::cast_sign_loss, reason = "the clamped alpha is never negative")]
-    let byte = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    byte
-}
-
 /// The width of the dark line of a focus box's double outline, in pixels.
 pub const FOCUS_BOX_OUTER_WIDTH_PX: f32 = 3.0;
 
-/// The width of the light line of a focus box's double outline, in pixels.
+/// The width of the accent line of a focus box's double outline, in pixels.
 pub const FOCUS_BOX_INNER_WIDTH_PX: f32 = 1.0;
 
 /// The radius of a badge's corners, in pixels.
-pub const BADGE_CORNER_RADIUS_PX: f32 = 4.0;
+pub const BADGE_CORNER_RADIUS_PX: f32 = 8.0;
 
 /// The size of the text on a badge, in pixels.
-pub const BADGE_FONT_PX: f32 = 12.0;
+pub const BADGE_FONT_PX: f32 = 13.0;
 
-/// The plate behind a badge's text and its cross.
-pub const BADGE_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 160);
+/// The width of the accent rim around a badge's plate, in pixels.
+pub const BADGE_RIM_WIDTH_PX: f32 = 2.0;
 
-/// The colour of a badge's text.
-pub const BADGE_TEXT_COLOR: Color32 = Color32::WHITE;
+/// The shadow under the plate of a badge.
+const BADGE_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
+    offset: [0, 2],
+    blur: 6,
+    spread: 0,
+    color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 120),
+};
 
-/// The colour of the cross that dismisses a callout.
-pub const CROSS_COLOR: Color32 = Color32::WHITE;
+/// The radius of the corners of the button that holds the cross, in pixels.
+pub const CROSS_CORNER_RADIUS_PX: f32 = 4.0;
 
 /// The width of the cross that dismisses a callout, in pixels.
 pub const CROSS_WIDTH_PX: f32 = 1.5;
 
 /// The room between the cross and the edge of its button, in pixels.
 pub const CROSS_INSET_PX: f32 = 4.0;
-
-/// The plate of the corner button while the pointer is on it.
-pub const CROSS_HOVER_FILL: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 56);
-
-/// The radius of the corners of the plate behind the cross, in pixels.
-pub const CROSS_HOVER_CORNER_RADIUS_PX: f32 = 3.0;
 
 #[cfg(test)]
 mod tests;

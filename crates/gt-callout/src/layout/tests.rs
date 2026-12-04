@@ -18,11 +18,11 @@ fn point_focus(center: egui::Pos2) -> Rect {
     FocusTarget::Point(center).focus_box()
 }
 
-/// A badge with a label and a cross.
+/// A badge with a label and a dismiss button.
 fn badge_content() -> BadgeContent {
     BadgeContent {
         label_size: Some(egui::vec2(40.0, 12.0)),
-        dismiss_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
+        dismiss_button_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
     }
 }
 
@@ -113,7 +113,7 @@ fn the_badge_stays_inside_the_canvas() {
 #[rstest]
 #[case::labelled_badge(true)]
 #[case::badge_without_a_label(false)]
-fn the_cross_sits_in_the_top_left_corner_of_a_badge(#[case] labelled: bool) {
+fn the_dismiss_button_sits_in_the_top_left_corner_of_a_badge(#[case] labelled: bool) {
     let focus = point_focus(egui::pos2(100.0, 100.0));
     let canvas = BadgeCanvas::new(Rect::from_min_size(
         egui::pos2(0.0, 0.0),
@@ -122,27 +122,27 @@ fn the_cross_sits_in_the_top_left_corner_of_a_badge(#[case] labelled: bool) {
     let label_height = 12.0;
     let content = BadgeContent {
         label_size: labelled.then_some(egui::vec2(40.0, label_height)),
-        dismiss_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
+        dismiss_button_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
     };
 
     let placement = place_badge(focus, content, canvas, &[]);
 
     assert_eq!(
-        placement.dismiss_rect.min.x,
+        placement.dismiss_button.min.x,
         placement.rect.min.x + BADGE_PADDING_PX
     );
     assert_eq!(
-        placement.dismiss_rect.min.y,
+        placement.dismiss_button.min.y,
         placement.rect.min.y + BADGE_PADDING_PX
     );
     if labelled {
         let label_position = placement.label_position(label_height);
         assert_eq!(
             label_position.x,
-            placement.dismiss_rect.max.x + BADGE_LABEL_GAP_PX
+            placement.dismiss_button.max.x + BADGE_LABEL_GAP_PX
         );
         let label_centre = label_position.y + label_height / 2.0;
-        let button_centre = placement.dismiss_rect.center().y;
+        let button_centre = placement.dismiss_button.center().y;
         assert!(same_measure(
             label_centre - button_centre,
             BADGE_CORNER_ROW_PX + (label_height - DISMISS_BUTTON_PX) / 2.0
@@ -150,13 +150,13 @@ fn the_cross_sits_in_the_top_left_corner_of_a_badge(#[case] labelled: bool) {
     } else {
         assert_eq!(
             placement.rect,
-            placement.dismiss_rect.expand(BADGE_PADDING_PX)
+            placement.dismiss_button.expand(BADGE_PADDING_PX)
         );
     }
 }
 
 #[test]
-fn the_cross_of_a_badge_the_canvas_clamped_stays_on_its_plate() {
+fn the_dismiss_button_of_a_badge_the_canvas_clamped_stays_on_its_plate() {
     let focus = point_focus(egui::pos2(100.0, 100.0));
     let canvas = BadgeCanvas::new(Rect::from_min_size(
         egui::pos2(0.0, 0.0),
@@ -165,12 +165,12 @@ fn the_cross_of_a_badge_the_canvas_clamped_stays_on_its_plate() {
 
     let placement = place_badge(focus, badge_content(), canvas, &[]);
 
-    assert!(placement.rect.contains_rect(placement.dismiss_rect));
-    assert!(canvas.rect().contains_rect(placement.dismiss_rect));
+    assert!(placement.rect.contains_rect(placement.dismiss_button));
+    assert!(canvas.rect().contains_rect(placement.dismiss_button));
 }
 
 #[test]
-fn the_badge_of_a_callout_without_a_label_is_a_chip_around_its_cross() {
+fn the_badge_of_a_callout_without_a_label_is_a_chip_around_its_button() {
     let focus = point_focus(egui::pos2(100.0, 100.0));
     let canvas = BadgeCanvas::new(Rect::from_min_size(
         egui::pos2(0.0, 0.0),
@@ -178,7 +178,7 @@ fn the_badge_of_a_callout_without_a_label_is_a_chip_around_its_cross() {
     ));
     let content = BadgeContent {
         label_size: None,
-        dismiss_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
+        dismiss_button_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
     };
 
     let placement = place_badge(focus, content, canvas, &[]);
