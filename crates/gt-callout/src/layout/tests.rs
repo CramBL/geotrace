@@ -113,7 +113,7 @@ fn the_badge_stays_inside_the_canvas() {
 #[rstest]
 #[case::labelled_badge(true)]
 #[case::badge_without_a_label(false)]
-fn the_cross_sits_at_the_end_of_a_labelled_badge(#[case] labelled: bool) {
+fn the_cross_sits_at_the_front_of_a_badge(#[case] labelled: bool) {
     let focus = point_focus(egui::pos2(100.0, 100.0));
     let canvas = BadgeCanvas::new(Rect::from_min_size(
         egui::pos2(0.0, 0.0),
@@ -126,14 +126,33 @@ fn the_cross_sits_at_the_end_of_a_labelled_badge(#[case] labelled: bool) {
 
     let placement = place_badge(focus, content, canvas, &[]);
 
+    assert_eq!(
+        placement.dismiss_rect.min.x,
+        placement.rect.min.x + BADGE_PADDING_PX
+    );
     if labelled {
+        let label_position = placement.label_position(12.0);
         assert_eq!(
-            placement.dismiss_rect.max.x,
-            placement.rect.max.x - BADGE_PADDING_PX
+            label_position.x,
+            placement.dismiss_rect.max.x + BADGE_LABEL_GAP_PX
         );
     } else {
         assert_eq!(placement.dismiss_rect.center(), placement.rect.center());
     }
+}
+
+#[test]
+fn the_cross_of_a_badge_the_canvas_clamped_stays_on_its_plate() {
+    let focus = point_focus(egui::pos2(100.0, 100.0));
+    let canvas = BadgeCanvas::new(Rect::from_min_size(
+        egui::pos2(0.0, 0.0),
+        egui::vec2(30.0, 30.0),
+    ));
+
+    let placement = place_badge(focus, badge_content(), canvas, &[]);
+
+    assert!(placement.rect.contains_rect(placement.dismiss_rect));
+    assert!(canvas.rect().contains_rect(placement.dismiss_rect));
 }
 
 #[test]

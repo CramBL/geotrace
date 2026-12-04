@@ -96,6 +96,16 @@ pub struct BadgePlacement {
     pub dismiss_rect: Rect,
 }
 
+impl BadgePlacement {
+    /// The position of the badge's label, which follows the cross.
+    pub fn label_position(&self, label_height: f32) -> Pos2 {
+        Pos2::new(
+            self.dismiss_rect.max.x + BADGE_LABEL_GAP_PX,
+            self.rect.center().y - label_height / 2.0,
+        )
+    }
+}
+
 /// Places the badge of a callout beside its focus box.
 ///
 /// The badge is tried on the anchors above, below, right and left, in that
@@ -113,9 +123,12 @@ pub fn place_badge(
         let rect = badge_rect(focus, plate, *anchor, canvas);
         canvas.rect().contains_rect(rect) && !covers_an_occupied_area(rect, occupied)
     });
-    let rect = badge_rect(focus, plate, anchor.unwrap_or(BadgeAnchor::Above), canvas);
+    let rect = clamp_into_canvas(
+        badge_rect(focus, plate, anchor.unwrap_or(BadgeAnchor::Above), canvas),
+        canvas.rect(),
+    );
     BadgePlacement {
-        rect: clamp_into_canvas(rect, canvas.rect()),
+        rect,
         dismiss_rect: dismiss_cross_rect(rect, content),
     }
 }
@@ -240,20 +253,13 @@ fn covers_an_occupied_area(rect: Rect, occupied: &[Rect]) -> bool {
     occupied.iter().any(|other| rect.intersects(*other))
 }
 
-/// The cross that dismisses the callout, at the end of a badge with a label
-/// and in the middle of a badge without one.
+/// The cross that dismisses the callout, at the front of the badge.
 fn dismiss_cross_rect(badge: Rect, content: BadgeContent) -> Rect {
     let size = content.dismiss_size;
-    let min = match content.label_size {
-        Some(_) => Pos2::new(
-            badge.max.x - BADGE_PADDING_PX - size.x,
-            badge.center().y - size.y / 2.0,
-        ),
-        None => Pos2::new(
-            badge.center().x - size.x / 2.0,
-            badge.center().y - size.y / 2.0,
-        ),
-    };
+    let min = Pos2::new(
+        badge.min.x + BADGE_PADDING_PX,
+        badge.center().y - size.y / 2.0,
+    );
     Rect::from_min_size(min, size)
 }
 

@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::{Color32, FontId, Galley, Painter, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::layout::{BADGE_PADDING_PX, BadgePlacement, MAX_BADGE_LABEL_PX};
+use crate::layout::{BadgePlacement, MAX_BADGE_LABEL_PX};
 
 /// The label a callout's badge shows.
 #[derive(Debug, Clone, Default)]
@@ -66,17 +66,14 @@ pub fn paint_focus_box(painter: &Painter, rect: Rect, alpha: f32) {
     );
 }
 
-/// Draws the badge of a callout, with its label and its cross.
+/// Draws the badge of a callout, with its cross and its label.
 pub fn paint_badge(painter: &Painter, placement: &BadgePlacement, label: Option<&Arc<Galley>>) {
     painter.rect_filled(placement.rect, BADGE_CORNER_RADIUS_PX, BADGE_FILL);
+    paint_cross(painter, placement.dismiss_rect);
     if let Some(galley) = label {
-        let pos = Pos2::new(
-            placement.rect.min.x + BADGE_PADDING_PX,
-            placement.rect.center().y - galley.size().y / 2.0,
-        );
+        let pos = placement.label_position(galley.size().y);
         painter.galley(pos, galley.clone(), BADGE_TEXT_COLOR);
     }
-    paint_cross(painter, placement.dismiss_rect);
 }
 
 /// Draws the cross that dismisses a callout.
@@ -122,6 +119,7 @@ pub const CROSS_COLOR: Color32 = Color32::WHITE;
 
 /// The width of the cross that dismisses a callout, in pixels.
 pub const CROSS_WIDTH_PX: f32 = 1.5;
+
 
 #[cfg(test)]
 mod tests;
