@@ -286,7 +286,9 @@ impl PlotViewRequest {
         &self.extent
     }
 
-    fn enable_series(&self, state: &mut PlotState) {
+    /// Enables the series the request names on the plot and marks the point
+    /// it points at.
+    pub fn enable_series(&self, state: &mut PlotState) {
         for &metric in &self.metrics {
             state.metric_vis.set(metric, true);
             state.show_advanced_metrics |= metric.is_advanced();

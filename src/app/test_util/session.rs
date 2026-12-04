@@ -9,8 +9,8 @@ use gt_session_bridge::test_util::{TestEndpoint, TestSessionReply};
 use gt_session_bridge::{
     GetQueryResults, GetRecording, GetTrack, ListRecordings, QueryCounts, QueryJobId,
     QueryJobState, QueryMatch, QueryMatchPosition, QueryPageRequest, QueryResultPage,
-    QueryResultRow, QueryResults, QueryText, RecordingDetails, Reply, Request, SessionQueryPhase,
-    SessionRequest, TrackDetails, TrackReference,
+    QueryResultRow, QueryResults, QueryText, RangeTarget, RecordingDetails, Reply, Request,
+    SessionQueryPhase, SessionRequest, ShowOnMap, ShowOnPlot, TrackDetails, TrackReference,
 };
 use gt_test_utils::HarnessInteraction as _;
 use uuid::Uuid;
@@ -191,6 +191,27 @@ pub fn visible_action_notices<'a>(harness: &'a Harness<'_, App>) -> Vec<&'a str>
         })
         .filter(|text| text.starts_with("MCP "))
         .collect()
+}
+
+/// A map request that frames a target and marks it with a callout.
+pub fn show_on_map(target: RangeTarget) -> ShowOnMap {
+    ShowOnMap {
+        target,
+        label: None,
+        move_camera: true,
+        keep_existing: false,
+    }
+}
+
+/// A plot request that frames a target and marks it with a callout.
+pub fn show_on_plot(target: RangeTarget, metrics: Vec<String>) -> ShowOnPlot {
+    ShowOnPlot {
+        target,
+        metrics,
+        label: None,
+        move_camera: true,
+        keep_existing: false,
+    }
 }
 
 pub fn first_track_reference(harness: &mut Harness<'_, App>) -> TrackReference {

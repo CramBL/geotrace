@@ -62,13 +62,11 @@ fn a_map_presentation_marks_a_callout(
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: RangeTarget::Track {
-                    track: reference,
-                    start: Some(start),
-                    end: Some(end),
-                },
-            }),
+            Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+                track: reference,
+                start: Some(start),
+                end: Some(end),
+            })),
         ),
         Reply::MapRangeFramed {
             track: reference,
@@ -77,6 +75,88 @@ fn a_map_presentation_marks_a_callout(
         }
     );
     assert_eq!(super::callouts(&harness, CalloutPane::Map), [expected]);
+}
+
+/// The bounds of the map viewport the last frame drew.
+fn viewport(harness: &Harness<'_, App>) -> (f64, f64, f64, f64) {
+    let bounds = harness.state().map.viewport_geo_bounds().unwrap();
+    (
+        bounds.lat_min,
+        bounds.lat_max,
+        bounds.lon_min,
+        bounds.lon_max,
+    )
+}
+
+#[test]
+fn a_map_callout_without_a_camera_move_keeps_the_viewport() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let reference = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.map_tile_id, true);
+    harness.run_steps(2);
+    let before = viewport(&harness);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(ShowOnMap {
+                target: RangeTarget::Track {
+                    track: reference,
+                    start: Some(0),
+                    end: Some(33),
+                },
+                label: Some("the track".to_owned()),
+                move_camera: false,
+                keep_existing: false,
+            }),
+        ),
+        Reply::CalloutPlaced {
+            pane: CalloutPane::Map,
+        }
+    );
+    harness.run_steps(2);
+    assert_eq!(viewport(&harness), before);
+    assert_eq!(
+        super::callout_labels(&harness, CalloutPane::Map),
+        [Some("the track".to_owned())]
+    );
+}
+
+#[rstest]
+#[case::the_new_callout_replaces_the_earlier_one(false, 1)]
+#[case::the_pane_keeps_both_callouts(true, 2)]
+fn a_map_callout_keeps_the_earlier_one_only_when_the_request_asks(
+    #[case] keep_existing: bool,
+    #[case] expected: usize,
+) {
+    let mut harness = ui_tests::app_with_a_recording();
+    let reference = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.map_tile_id, true);
+    harness.run_steps(2);
+    for (start, end) in [(0, 33), (10, 20)] {
+        assert_eq!(
+            session::execute(
+                &mut harness,
+                Request::ShowOnMap(ShowOnMap {
+                    target: RangeTarget::Track {
+                        track: reference,
+                        start: Some(start),
+                        end: Some(end),
+                    },
+                    label: None,
+                    move_camera: true,
+                    keep_existing,
+                }),
+            ),
+            Reply::MapRangeFramed {
+                track: reference,
+                start,
+                end,
+            }
+        );
+    }
+    assert_eq!(super::callouts(&harness, CalloutPane::Map).len(), expected);
 }
 
 #[test]
@@ -89,13 +169,11 @@ fn dismissing_the_map_presentation_drops_its_callout() {
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: RangeTarget::Track {
-                    track: reference,
-                    start: Some(0),
-                    end: Some(33),
-                },
-            }),
+            Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+                track: reference,
+                start: Some(0),
+                end: Some(33),
+            })),
         ),
         Reply::MapRangeFramed {
             track: reference,
@@ -123,13 +201,11 @@ fn opening_a_point_drops_the_framing_callout_of_the_range() {
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: RangeTarget::Track {
-                    track: reference,
-                    start: Some(0),
-                    end: Some(33),
-                },
-            }),
+            Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+                track: reference,
+                start: Some(0),
+                end: Some(33),
+            })),
         ),
         Reply::MapRangeFramed {
             track: reference,
@@ -161,15 +237,15 @@ fn session_map_rejects_a_data_space_target() {
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: RangeTarget::DataSpace(DataSpaceTarget {
+            Request::ShowOnMap(session::show_on_map(RangeTarget::DataSpace(
+                DataSpaceTarget {
                     track: reference,
                     time: Some(ui_tests::base_time() + TimeDelta::seconds(2)),
                     start: None,
                     end: None,
                     series: None,
-                }),
-            }),
+                }
+            ))),
         ),
         ErrorCode::UnsupportedMapTarget.into()
     );
@@ -189,13 +265,11 @@ fn session_map_frames_a_range_when_the_map_draws() {
 
     let mut reply = session::begin(
         &mut harness,
-        Request::ShowOnMap(ShowOnMap {
-            target: RangeTarget::Track {
-                track: reference,
-                start: Some(0),
-                end: Some(33),
-            },
-        }),
+        Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+            track: reference,
+            start: Some(0),
+            end: Some(33),
+        })),
     );
     harness.step();
     assert_eq!(reply.try_recv().unwrap(), None);
@@ -284,13 +358,11 @@ fn session_map_discards_a_query_match_without_a_status_request(
         track_ordinal: 1,
         match_ordinal: 0,
     };
-    let request = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::QueryMatch {
-            job,
-            query: 1,
-            matched: position,
-        },
-    });
+    let request = Request::ShowOnMap(session::show_on_map(RangeTarget::QueryMatch {
+        job,
+        query: 1,
+        matched: position,
+    }));
     assert_eq!(
         session::execute(&mut harness, request.clone()),
         ErrorCode::QueryNotComplete.into()
@@ -431,13 +503,11 @@ fn session_map_validates_query_match_indices_and_geometry() {
         ),
         (job, 0, position, ErrorCode::NoVisibleMapGeometry),
     ] {
-        let request = Request::ShowOnMap(ShowOnMap {
-            target: RangeTarget::QueryMatch {
-                job,
-                query,
-                matched,
-            },
-        });
+        let request = Request::ShowOnMap(session::show_on_map(RangeTarget::QueryMatch {
+            job,
+            query,
+            matched,
+        }));
         assert_eq!(session::execute(&mut harness, request), error.into());
     }
     assert!(
@@ -458,7 +528,10 @@ fn a_channel_match_frames_the_fixes_the_channel_samples_lie_among() {
     let (track, target) = super::first_channel_match(&mut harness, job);
 
     assert_eq!(
-        session::execute(&mut harness, Request::ShowOnMap(ShowOnMap { target })),
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(session::show_on_map(target))
+        ),
         Reply::MapRangeFramed {
             track,
             start: CHANNEL_MATCH_FIXES.start,
@@ -506,7 +579,10 @@ fn a_channel_match_without_visible_geometry_is_rejected(#[case] rejection: Chann
     let (_, target) = super::first_channel_match(&mut harness, job);
 
     assert_eq!(
-        session::execute(&mut harness, Request::ShowOnMap(ShowOnMap { target })),
+        session::execute(
+            &mut harness,
+            Request::ShowOnMap(session::show_on_map(target))
+        ),
         ErrorCode::NoVisibleMapGeometry.into()
     );
 }
@@ -631,13 +707,11 @@ fn map_double_click_preserves_current_session_pin_ownership(#[case] change_filte
         assert_eq!(
             session::execute(
                 &mut harness,
-                Request::ShowOnMap(ShowOnMap {
-                    target: RangeTarget::Track {
-                        track,
-                        start: Some(30),
-                        end: Some(33),
-                    },
-                }),
+                Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+                    track,
+                    start: Some(30),
+                    end: Some(33),
+                })),
             ),
             Reply::MapRangeFramed {
                 track,
@@ -761,13 +835,11 @@ fn session_map_preserves_a_gui_pin_when_opening_the_same_point() {
             track,
             point: fix.point.as_usize(),
         }),
-        Request::ShowOnMap(ShowOnMap {
-            target: RangeTarget::Track {
-                track,
-                start: Some(30),
-                end: Some(33),
-            },
-        }),
+        Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+            track,
+            start: Some(30),
+            end: Some(33),
+        })),
     ];
     for request in requests {
         let expected = match request {
@@ -934,13 +1006,11 @@ fn session_map_range_keeps_the_query_highlights_solo_restore_available() {
     assert!(matches!(
         session::execute(
             &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: RangeTarget::Track {
-                    track,
-                    start: None,
-                    end: None
-                },
-            }),
+            Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+                track,
+                start: None,
+                end: None
+            })),
         ),
         Reply::MapRangeFramed { .. }
     ));
@@ -973,13 +1043,11 @@ fn session_map_range_keeps_the_query_highlights_solo_restore_available() {
 fn session_map_drops_a_queued_range_when_its_inputs_change() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let request = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::Track {
-            track,
-            start: None,
-            end: None,
-        },
-    });
+    let request = Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+        track,
+        start: None,
+        end: None,
+    }));
     let mut reply = session::begin(&mut harness, request.clone());
     self::exclude_recording_times(&mut harness);
     harness.step();
@@ -1023,7 +1091,7 @@ fn session_map_rejects_ranges_with_highlights_disabled_and_keeps_the_point_reque
             end: Some(3),
         }
     };
-    let request = Request::ShowOnMap(ShowOnMap { target });
+    let request = Request::ShowOnMap(session::show_on_map(target));
     harness
         .state_mut()
         .shared
@@ -1080,13 +1148,11 @@ fn session_map_rejects_ranges_with_highlights_disabled_and_keeps_the_point_reque
 fn session_map_drops_a_queued_range_when_highlights_are_disabled_before_drawing() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let request = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::Track {
-            track,
-            start: Some(0),
-            end: Some(3),
-        },
-    });
+    let request = Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+        track,
+        start: Some(0),
+        end: Some(3),
+    }));
     let before = harness.state().map.viewport_geo_bounds().unwrap();
     let mut reply = session::begin(&mut harness, request);
     harness
@@ -1129,13 +1195,11 @@ fn session_map_drops_a_queued_range_when_highlights_are_disabled_before_drawing(
 fn a_new_map_request_supersedes_the_waiter_and_state_stays_readable() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let earlier = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::Track {
-            track,
-            start: Some(30),
-            end: Some(33),
-        },
-    });
+    let earlier = Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+        track,
+        start: Some(30),
+        end: Some(33),
+    }));
     let mut old_reply = session::begin(&mut harness, earlier);
     let Reply::SessionState { state } = session::execute(&mut harness, Request::GetSessionState)
     else {
@@ -1196,13 +1260,11 @@ enum CompetingMapInput {
 fn later_map_input_preserves_the_range_and_supersedes_a_point(#[case] input: CompetingMapInput) {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let range = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::Track {
-            track,
-            start: Some(30),
-            end: Some(33),
-        },
-    });
+    let range = Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+        track,
+        start: Some(30),
+        end: Some(33),
+    }));
     assert_eq!(
         session::execute(&mut harness, range),
         Reply::MapRangeFramed {
@@ -1294,13 +1356,11 @@ fn later_map_input_preserves_the_range_and_supersedes_a_point(#[case] input: Com
 fn an_unavailable_point_keeps_the_earlier_desktop_reveal(#[case] replace: bool) {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let range = Request::ShowOnMap(ShowOnMap {
-        target: RangeTarget::Track {
-            track,
-            start: Some(30),
-            end: Some(33),
-        },
-    });
+    let range = Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+        track,
+        start: Some(30),
+        end: Some(33),
+    }));
     assert_eq!(
         session::execute(&mut harness, range),
         Reply::MapRangeFramed {
@@ -1390,13 +1450,11 @@ fn dragging_in_the_query_editor_keeps_map_presentations_available() {
 
     let mut reply = session::begin(
         &mut harness,
-        Request::ShowOnMap(ShowOnMap {
-            target: RangeTarget::Track {
-                track,
-                start: Some(30),
-                end: Some(33),
-            },
-        }),
+        Request::ShowOnMap(session::show_on_map(RangeTarget::Track {
+            track,
+            start: Some(30),
+            end: Some(33),
+        })),
     );
     harness
         .input_mut()

@@ -7,7 +7,7 @@ use gt_pending_writes::WriteKind;
 use gt_session_bridge::{
     ApplyProcessing, ErrorCode, GetRecording, GetTrack, OpenPoint, ProcessingSettingKey,
     QueryJobState, RangeTarget, RecordingReference, Reply, Request, SetSetting, SettingInput,
-    SettingKey, SettingSelection, ShowOnMap, ShowOnPlot, TimeRange, TrackReference,
+    SettingKey, SettingSelection, TimeRange, TrackReference,
 };
 use gt_side_panel::{CheckState, TreeState};
 use gt_store::{
@@ -41,9 +41,7 @@ fn applying_processing_rebuilds_tracks_and_expires_old_query_and_view_requests()
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnMap(ShowOnMap {
-                target: target.clone()
-            })
+            Request::ShowOnMap(session::show_on_map(target.clone()))
         ),
         Reply::MapRangeFramed {
             track: old_track,
@@ -66,10 +64,7 @@ fn applying_processing_rebuilds_tracks_and_expires_old_query_and_view_requests()
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnPlot(ShowOnPlot {
-                target,
-                metrics: Vec::new(),
-            }),
+            Request::ShowOnPlot(session::show_on_plot(target, Vec::new())),
         ),
         Reply::PlotFramed {
             track: old_track,

@@ -36,6 +36,16 @@ use uuid::Uuid;
 
 use super::{Bridge, START_DESKTOP, Server, VERSION};
 
+/// A map request that frames a target and marks it with a callout.
+fn show_on_map(target: RangeTarget) -> ShowOnMap {
+    ShowOnMap {
+        target,
+        label: None,
+        move_camera: true,
+        keep_existing: false,
+    }
+}
+
 #[tokio::test]
 async fn status_tools_advertise_and_forward_bounded_waits() {
     let (queued, mut requests) = mpsc::channel(1);
@@ -277,13 +287,11 @@ async fn show_on_map_reports_disabled_query_highlights() {
     let (mut client, worker) = Client::start(Bridge::Fixture(|request| {
         assert_eq!(
             *request,
-            Request::ShowOnMap(ShowOnMap {
-                target: RangeTarget::Track {
-                    track: self::track_reference(),
-                    start: None,
-                    end: None,
-                },
-            })
+            Request::ShowOnMap(show_on_map(RangeTarget::Track {
+                track: self::track_reference(),
+                start: None,
+                end: None,
+            }))
         );
         Ok(Reply::from(ErrorCode::QueryHighlightsDisabled))
     }));
@@ -984,7 +992,9 @@ async fn a_pending_status_finishes_the_original_exchange() {
 #[tokio::test(start_paused = true)]
 async fn a_data_space_plot_target_reaches_the_bridge() {
     let (mut client, worker) = Client::start(Bridge::Fixture(|request| match request {
-        Request::ShowOnPlot(ShowOnPlot { target, metrics }) => {
+        Request::ShowOnPlot(ShowOnPlot {
+            target, metrics, ..
+        }) => {
             assert!(metrics.is_empty());
             assert_eq!(
                 target,
@@ -1337,6 +1347,7 @@ fn inspection_fixture(request: &Request) -> Result<Reply, RequestError> {
                     start: Some(1),
                     end: Some(2),
                 },
+            ..
         }) if *track == self::track_reference() => Ok(Reply::MapRangeFramed {
             track: *track,
             start: 1,
@@ -1364,6 +1375,7 @@ fn inspection_fixture(request: &Request) -> Result<Reply, RequestError> {
                     end: Some(2),
                 },
             metrics,
+            ..
         }) if *track == self::track_reference() && metrics.as_slice() == ["velocity"] => {
             let time = "2026-05-29T18:48:26.125Z"
                 .parse()
@@ -1387,6 +1399,7 @@ fn inspection_fixture(request: &Request) -> Result<Reply, RequestError> {
                             match_ordinal: 3,
                         },
                 },
+            ..
         }) if *job == self::query_job_id() => Ok(Reply::MapRangeFramed {
             track: self::track_reference(),
             start: 1,

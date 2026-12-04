@@ -11,7 +11,7 @@ use gt_session_bridge::{
     QueryJobRequest, QueryJobState, QueryJobStatus, QueryMatch, QueryMatchPosition,
     QueryPageRequest, QueryResultPage, QueryResultSource, QueryResultTime, QueryText,
     QueryValidation, RangeTarget, Reply, Request, SessionRequest, SettingKey, SettingSelection,
-    ShowOnMap, ShowOnPlot, TimeRange, TrackReference,
+    ShowOnPlot, TimeRange, TrackReference,
 };
 use gt_test_utils::fixtures;
 use gt_types::{DataCategory, FileIdx, GpsTime, PointIdx, TrackIdx, TrackRef};
@@ -48,7 +48,12 @@ enum PresentationPane {
 /// recording's fixes.
 const ACCEL_SAMPLE_OFFSET: TimeDelta = TimeDelta::milliseconds(125);
 
-fn callouts(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutTarget> {
+/// The callouts of a pane that the session shows, with their label and their
+/// lifetime.
+fn visible_callouts(
+    harness: &Harness<'_, App>,
+    pane: CalloutPane,
+) -> Vec<(CalloutTarget, Option<String>, CalloutLifetime)> {
     let shared = harness.state().shared.borrow();
     shared
         .callouts
@@ -58,21 +63,34 @@ fn callouts(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutTarget>
             shared.tree.visibility(),
             &shared.filter,
         )
-        .map(|callout| *callout.target())
+        .map(|callout| {
+            (
+                *callout.target(),
+                callout.label().map(str::to_owned),
+                callout.lifetime(),
+            )
+        })
+        .collect()
+}
+
+fn callouts(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutTarget> {
+    visible_callouts(harness, pane)
+        .into_iter()
+        .map(|(target, _, _)| target)
         .collect()
 }
 
 fn callout_lifetimes(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutLifetime> {
-    let shared = harness.state().shared.borrow();
-    shared
-        .callouts
-        .visible(
-            pane,
-            shared.loaded_files.files(),
-            shared.tree.visibility(),
-            &shared.filter,
-        )
-        .map(|callout| callout.lifetime())
+    visible_callouts(harness, pane)
+        .into_iter()
+        .map(|(_, _, lifetime)| lifetime)
+        .collect()
+}
+
+fn callout_labels(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<Option<String>> {
+    visible_callouts(harness, pane)
+        .into_iter()
+        .map(|(_, label, _)| label)
         .collect()
 }
 
@@ -136,11 +154,10 @@ fn releasing_dismiss_keeps_a_replacement_with_the_same_caption(#[case] pane: Pre
             end: Some(24),
         };
         match pane {
-            PresentationPane::Map => Request::ShowOnMap(ShowOnMap { target }),
-            PresentationPane::Plot => Request::ShowOnPlot(ShowOnPlot {
-                target,
-                metrics: Vec::new(),
-            }),
+            PresentationPane::Map => Request::ShowOnMap(session::show_on_map(target)),
+            PresentationPane::Plot => {
+                Request::ShowOnPlot(session::show_on_plot(target, Vec::new()))
+            }
         }
     };
     let opened = match pane {
@@ -979,10 +996,7 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
         query: 0,
         matched: matches[0].position,
     };
-    let frame = ShowOnPlot {
-        target,
-        metrics: Vec::new(),
-    };
+    let frame = session::show_on_plot(target, Vec::new());
     self::assert_channel_plot(&mut harness, &frame, time, matches[0].track);
 
     harness

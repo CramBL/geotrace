@@ -7,7 +7,7 @@ use gt_loaded_files::FileHistory;
 use gt_plot::SeriesValue;
 use gt_session_bridge::{
     DataSpaceTarget, ErrorCode, QueryJobState, QueryMatchPosition, RangeTarget, Reply, Request,
-    ShowOnMap, ShowOnPlot, TimeRange, TrackReference,
+    ShowOnPlot, TimeRange, TrackReference,
 };
 use gt_test_utils::{Queryable as _, fixtures};
 use gt_types::{FileIdx, MetricKind, TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
@@ -59,10 +59,10 @@ fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
         start: Some(0),
         end: Some(5),
     };
-    let request = Request::ShowOnPlot(ShowOnPlot {
+    let request = Request::ShowOnPlot(session::show_on_plot(
         target,
-        metrics: vec!["eph".to_owned(), "util_all".to_owned()],
-    });
+        vec!["eph".to_owned(), "util_all".to_owned()],
+    ));
     assert_eq!(
         session::execute(&mut harness, request),
         Reply::PlotFramed {
@@ -105,10 +105,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
         start: Some(20),
         end: Some(24),
     };
-    let frame = Request::ShowOnPlot(ShowOnPlot {
-        target,
-        metrics: Vec::new(),
-    });
+    let frame = Request::ShowOnPlot(session::show_on_plot(target, Vec::new()));
     let time = ui_tests::base_time();
     let reply = Reply::PlotFramed {
         track,
@@ -132,7 +129,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
         start: Some(40),
         end: Some(45),
     };
-    let map = Request::ShowOnMap(ShowOnMap { target });
+    let map = Request::ShowOnMap(session::show_on_map(target));
     assert_eq!(
         session::execute(&mut harness, map.clone()),
         Reply::MapRangeFramed {
@@ -205,10 +202,7 @@ fn a_query_plot_request_waits_for_a_drawable_pane(#[case] replace_job: bool) {
     harness.set_size(egui::vec2(100.0, 60.0));
     let mut reply = session::begin(
         &mut harness,
-        Request::ShowOnPlot(ShowOnPlot {
-            target,
-            metrics: vec!["eph".to_owned()],
-        }),
+        Request::ShowOnPlot(session::show_on_plot(target, vec!["eph".to_owned()])),
     );
     harness.step();
     assert_eq!(reply.try_recv().unwrap(), None);
@@ -297,10 +291,7 @@ fn hiding_the_plot_clears_its_applied_presentation() {
     assert!(matches!(
         session::execute(
             &mut harness,
-            Request::ShowOnPlot(ShowOnPlot {
-                target,
-                metrics: Vec::new()
-            })
+            Request::ShowOnPlot(session::show_on_plot(target, Vec::new()))
         ),
         Reply::PlotFramed { track: framed, .. } if framed == track
     ));
@@ -541,14 +532,14 @@ fn plot_navigation_supersedes_framing_with_plot_owned_input(#[case] input: Compe
 }
 
 fn request(track: TrackReference, points: Range<usize>, metrics: &[&str]) -> Request {
-    Request::ShowOnPlot(ShowOnPlot {
-        target: RangeTarget::Track {
+    Request::ShowOnPlot(session::show_on_plot(
+        RangeTarget::Track {
             track,
             start: Some(points.start),
             end: Some(points.end),
         },
-        metrics: metrics.iter().map(|metric| (*metric).to_owned()).collect(),
-    })
+        metrics.iter().map(|metric| (*metric).to_owned()).collect(),
+    ))
 }
 
 #[test]
@@ -576,6 +567,109 @@ fn a_plot_presentation_marks_a_callout() {
 }
 
 #[test]
+fn a_plot_callout_without_a_camera_move_keeps_the_viewport() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.plot_tile_id, true);
+    harness.run_steps(2);
+    let before = harness.state().shared.borrow().plot_state.visible_x_range();
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnPlot(ShowOnPlot {
+                target: RangeTarget::Track {
+                    track,
+                    start: Some(1),
+                    end: Some(5),
+                },
+                metrics: Vec::new(),
+                label: Some("the span".to_owned()),
+                move_camera: false,
+                keep_existing: false,
+            }),
+        ),
+        Reply::CalloutPlaced {
+            pane: CalloutPane::Plot,
+        }
+    );
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().shared.borrow().plot_state.visible_x_range(),
+        before
+    );
+    assert_eq!(
+        super::callout_labels(&harness, CalloutPane::Plot),
+        [Some("the span".to_owned())]
+    );
+}
+
+#[test]
+fn a_plot_callout_reveals_the_hidden_plot() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    let app = harness.state_mut();
+    app.tiles_tree.set_visible(app.plot_tile_id, false);
+    assert_eq!(
+        session::execute(
+            &mut harness,
+            Request::ShowOnPlot(ShowOnPlot {
+                target: RangeTarget::Track {
+                    track,
+                    start: Some(1),
+                    end: Some(5),
+                },
+                metrics: Vec::new(),
+                label: None,
+                move_camera: false,
+                keep_existing: false,
+            }),
+        ),
+        Reply::CalloutPlaced {
+            pane: CalloutPane::Plot,
+        }
+    );
+    assert!(harness.state().plot_is_visible());
+}
+
+#[rstest]
+#[case::the_new_callout_replaces_the_earlier_one(false, 1)]
+#[case::the_pane_keeps_both_callouts(true, 2)]
+fn a_plot_callout_keeps_the_earlier_one_only_when_the_request_asks(
+    #[case] keep_existing: bool,
+    #[case] expected: usize,
+) {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    for (start, end) in [(1, 5), (10, 20)] {
+        assert_eq!(
+            session::execute(
+                &mut harness,
+                Request::ShowOnPlot(ShowOnPlot {
+                    target: RangeTarget::Track {
+                        track,
+                        start: Some(start),
+                        end: Some(end),
+                    },
+                    metrics: Vec::new(),
+                    label: None,
+                    move_camera: true,
+                    keep_existing,
+                }),
+            ),
+            Reply::PlotFramed {
+                track,
+                time_range: TimeRange {
+                    start: ui_tests::base_time() + TimeDelta::seconds(start as i64),
+                    end: ui_tests::base_time() + TimeDelta::seconds(end as i64 - 1),
+                },
+            }
+        );
+    }
+    assert_eq!(super::callouts(&harness, CalloutPane::Plot).len(), expected);
+}
+
+#[test]
 fn a_plot_request_requires_plot_metrics_and_visible_times() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
@@ -589,10 +683,10 @@ fn a_plot_request_requires_plot_metrics_and_visible_times() {
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnPlot(ShowOnPlot {
-                target: target.clone(),
-                metrics: vec!["time".to_owned()]
-            }),
+            Request::ShowOnPlot(session::show_on_plot(
+                target.clone(),
+                vec!["time".to_owned()]
+            )),
         ),
         ErrorCode::InvalidPlotMetric.into()
     );
@@ -605,10 +699,7 @@ fn a_plot_request_requires_plot_metrics_and_visible_times() {
     assert_eq!(
         session::execute(
             &mut harness,
-            Request::ShowOnPlot(ShowOnPlot {
-                target,
-                metrics: Vec::new()
-            }),
+            Request::ShowOnPlot(session::show_on_plot(target, Vec::new())),
         ),
         ErrorCode::NoVisiblePlotTime.into()
     );
@@ -678,10 +769,10 @@ fn show_on_plot_enables_and_frames_a_channel_of_the_recording() {
 }
 
 fn data_space_request(target: DataSpaceTarget, metrics: &[&str]) -> Request {
-    Request::ShowOnPlot(ShowOnPlot {
-        target: RangeTarget::DataSpace(target),
-        metrics: metrics.iter().map(|metric| (*metric).to_owned()).collect(),
-    })
+    Request::ShowOnPlot(session::show_on_plot(
+        RangeTarget::DataSpace(target),
+        metrics.iter().map(|metric| (*metric).to_owned()).collect(),
+    ))
 }
 
 #[test]

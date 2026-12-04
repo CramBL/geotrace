@@ -127,6 +127,16 @@ pub struct OpenPoint {
 #[serde(deny_unknown_fields)]
 pub struct ShowOnMap {
     pub target: RangeTarget,
+    /// The label the badge of the callout shows.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether the map moves its camera to the target. The camera moves
+    /// unless the request says otherwise.
+    #[serde(default = "the_camera_moves")]
+    pub move_camera: bool,
+    /// Whether the callouts the map holds stay when the new one is placed.
+    #[serde(default)]
+    pub keep_existing: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -140,6 +150,16 @@ pub struct ShowOnPlot {
     /// the whole channel.
     #[serde(default)]
     pub metrics: Vec<String>,
+    /// The label the badge of the callout shows.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Whether the plot moves its viewport to the target. The viewport moves
+    /// unless the request says otherwise.
+    #[serde(default = "the_camera_moves")]
+    pub move_camera: bool,
+    /// Whether the callouts the plot holds stay when the new one is placed.
+    #[serde(default)]
+    pub keep_existing: bool,
 }
 
 /// A request to place a callout on a pane.
@@ -708,6 +728,12 @@ impl TimeRange {
 pub(crate) fn rfc3339_bound(time: DateTime<Utc>) -> Option<DateTime<Utc>> {
     const RFC3339_YEARS: RangeInclusive<i32> = 0..=9_999;
     RFC3339_YEARS.contains(&time.year()).then_some(time)
+}
+
+/// The camera of a pane moves to the target of a request that does not say
+/// otherwise.
+fn the_camera_moves() -> bool {
+    true
 }
 
 impl Recording {

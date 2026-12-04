@@ -3,22 +3,27 @@ use std::time::Duration;
 use gt_session_bridge::{
     ApplyProcessing, ErrorCode, Inspection, InspectionRequest, OpenPanel, QueryJobId,
     QueryJobState, QueryJobStatus, QueryPreparation, QueryResults, Reply, Request, SessionRequest,
-    TrackTreeState,
+    ShowOnMap, ShowOnPlot, TrackTreeState,
 };
 use gt_side_panel::{CheckState, NodeKey};
 use gt_types::TrackRef;
+use gt_ui_types::CalloutPane;
 use uuid::Uuid;
 
 use super::App;
 use super::mcp_action_notice::McpActionNotice;
 use super::query_run::QueryPhase;
+use super::session_callout::CalloutOptions;
 use super::session_map::MapPresentation;
 use super::session_operations::{INITIAL_OPERATION_WAIT, SessionOperationStatus};
 use super::session_plot::PlotPresentation;
 
 pub(super) enum SessionCommand {
     Completed(Reply),
-    Map(MapPresentation),
+    Map {
+        presentation: MapPresentation,
+        callout: CalloutOptions,
+    },
     Operation {
         status: SessionOperationStatus,
         wait: Duration,
@@ -27,7 +32,10 @@ pub(super) enum SessionCommand {
         session: Uuid,
         args: OpenPanel,
     },
-    Plot(PlotPresentation),
+    Plot {
+        presentation: PlotPresentation,
+        callout: CalloutOptions,
+    },
 }
 
 impl App {
@@ -239,7 +247,10 @@ impl App {
             Request::OpenPanel(args) => return Ok(SessionCommand::Panel { session, args }),
             Request::OpenPoint(args) => {
                 let presentation = self.session_open_point(session, args)?;
-                return Ok(SessionCommand::Map(presentation));
+                return Ok(SessionCommand::Map {
+                    presentation,
+                    callout: CalloutOptions::framing(),
+                });
             }
             Request::OpenQuery(args) => self.open_session_query_draft(args.text),
             Request::OpenSetting(args) => self.open_session_setting(args.key),
@@ -250,16 +261,61 @@ impl App {
                 .set_session_setting(args)
                 .map(|setting| Reply::Setting { setting }),
             Request::SetTrackVisibility(args) => self.set_session_track_visibility(session, &args),
-            Request::ShowOnMap(args) => {
-                let presentation = self.session_show_on_map(session, args)?;
-                return Ok(SessionCommand::Map(presentation));
-            }
-            Request::ShowOnPlot(args) => {
-                let presentation = self.session_show_on_plot(session, args)?;
-                return Ok(SessionCommand::Plot(presentation));
-            }
+            Request::ShowOnMap(args) => return self.session_show_on_map_command(session, args),
+            Request::ShowOnPlot(args) => return self.session_show_on_plot_command(session, args),
         }?;
         Ok(SessionCommand::Completed(reply))
+    }
+
+    /// The command for a request that frames a target on the map.
+    fn session_show_on_map_command(
+        &mut self,
+        session: Uuid,
+        ShowOnMap {
+            target,
+            label,
+            move_camera,
+            keep_existing,
+        }: ShowOnMap,
+    ) -> Result<SessionCommand, ErrorCode> {
+        let presentation = self.session_show_on_map(session, &target)?;
+        let callout = CalloutOptions::of_request(label, keep_existing);
+        if !move_camera {
+            self.place_map_callout(&presentation, &callout);
+            return Ok(SessionCommand::Completed(Reply::CalloutPlaced {
+                pane: CalloutPane::Map,
+            }));
+        }
+        Ok(SessionCommand::Map {
+            presentation,
+            callout,
+        })
+    }
+
+    /// The command for a request that frames a target on the plot.
+    fn session_show_on_plot_command(
+        &mut self,
+        session: Uuid,
+        ShowOnPlot {
+            target,
+            metrics,
+            label,
+            move_camera,
+            keep_existing,
+        }: ShowOnPlot,
+    ) -> Result<SessionCommand, ErrorCode> {
+        let presentation = self.resolve_show_on_plot(session, &target, &metrics)?;
+        let callout = CalloutOptions::of_request(label, keep_existing);
+        if !move_camera {
+            self.place_plot_callout(&presentation, &callout);
+            return Ok(SessionCommand::Completed(Reply::CalloutPlaced {
+                pane: CalloutPane::Plot,
+            }));
+        }
+        Ok(SessionCommand::Plot {
+            presentation,
+            callout,
+        })
     }
 
     fn inspect_session_request(
