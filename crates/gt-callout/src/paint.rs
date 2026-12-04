@@ -81,18 +81,15 @@ pub fn paint_badge(
     }
 }
 
-/// Draws the cross that dismisses a callout.
+/// Draws the cross that dismisses a callout, inside its corner button.
 fn paint_cross(painter: &Painter, rect: Rect, hovered: bool) {
     if hovered {
-        painter.rect_filled(
-            rect.expand(CROSS_HOVER_PADDING_PX),
-            CROSS_HOVER_CORNER_RADIUS_PX,
-            CROSS_HOVER_FILL,
-        );
+        painter.rect_filled(rect, CROSS_HOVER_CORNER_RADIUS_PX, CROSS_HOVER_FILL);
     }
+    let strokes = rect.shrink(CROSS_INSET_PX);
     let stroke = Stroke::new(CROSS_WIDTH_PX, CROSS_COLOR);
-    painter.line_segment([rect.left_top(), rect.right_bottom()], stroke);
-    painter.line_segment([rect.right_top(), rect.left_bottom()], stroke);
+    painter.line_segment([strokes.left_top(), strokes.right_bottom()], stroke);
+    painter.line_segment([strokes.right_top(), strokes.left_bottom()], stroke);
 }
 
 /// The text of a badge's label, shortened to [`MAX_BADGE_LABEL_PX`].
@@ -132,11 +129,11 @@ pub const CROSS_COLOR: Color32 = Color32::WHITE;
 /// The width of the cross that dismisses a callout, in pixels.
 pub const CROSS_WIDTH_PX: f32 = 1.5;
 
-/// The plate behind the cross while the pointer is on it.
-pub const CROSS_HOVER_FILL: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 56);
+/// The room between the cross and the edge of its button, in pixels.
+pub const CROSS_INSET_PX: f32 = 4.0;
 
-/// How far the plate behind the cross reaches past it, in pixels.
-pub const CROSS_HOVER_PADDING_PX: f32 = 2.0;
+/// The plate of the corner button while the pointer is on it.
+pub const CROSS_HOVER_FILL: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 56);
 
 /// The radius of the corners of the plate behind the cross, in pixels.
 pub const CROSS_HOVER_CORNER_RADIUS_PX: f32 = 3.0;

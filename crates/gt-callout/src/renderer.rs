@@ -10,7 +10,7 @@ use gt_ui_types::{
 use rustc_hash::FxHashMap;
 
 use crate::layout::{
-    self, BadgeCanvas, BadgeContent, BadgePlacement, CalloutMotion, DISMISS_CROSS_PX, FocusTarget,
+    self, BadgeCanvas, BadgeContent, BadgePlacement, CalloutMotion, DISMISS_BUTTON_PX, FocusTarget,
 };
 use crate::paint::{self, BADGE_FONT_PX, BADGE_TEXT_COLOR, BadgeLabel};
 
@@ -241,7 +241,7 @@ impl CalloutRenderer {
         let badge = if shows_badge && on_canvas {
             let content = BadgeContent {
                 label_size: label.size(),
-                dismiss_size: Vec2::splat(DISMISS_CROSS_PX),
+                dismiss_size: Vec2::splat(DISMISS_BUTTON_PX),
             };
             let placement = layout::place_badge(
                 focus,

@@ -46,7 +46,7 @@ pub enum BadgeAnchor {
 pub struct BadgeContent {
     /// The size of the label, `None` for a badge without one.
     pub label_size: Option<Vec2>,
-    /// The size of the cross that dismisses the callout.
+    /// The size of the button that holds the cross that dismisses the callout.
     pub dismiss_size: Vec2,
 }
 
@@ -64,7 +64,7 @@ impl BadgeContent {
 
     fn content_height(self) -> f32 {
         match self.label_size {
-            Some(label) => label.y.max(self.dismiss_size.y),
+            Some(label) => label.y + BADGE_CORNER_ROW_PX,
             None => self.dismiss_size.y,
         }
     }
@@ -97,11 +97,11 @@ pub struct BadgePlacement {
 }
 
 impl BadgePlacement {
-    /// The position of the badge's label, which follows the cross.
+    /// The position of the badge's label, which follows the corner button.
     pub fn label_position(&self, label_height: f32) -> Pos2 {
         Pos2::new(
             self.dismiss_rect.max.x + BADGE_LABEL_GAP_PX,
-            self.rect.center().y - label_height / 2.0,
+            self.rect.max.y - BADGE_PADDING_PX - label_height,
         )
     }
 }
@@ -253,12 +253,13 @@ fn covers_an_occupied_area(rect: Rect, occupied: &[Rect]) -> bool {
     occupied.iter().any(|other| rect.intersects(*other))
 }
 
-/// The cross that dismisses the callout, at the front of the badge.
+/// The button that holds the cross that dismisses the callout, in the top
+/// left corner of the badge.
 fn dismiss_cross_rect(badge: Rect, content: BadgeContent) -> Rect {
     let size = content.dismiss_size;
     let min = Pos2::new(
         badge.min.x + BADGE_PADDING_PX,
-        badge.center().y - size.y / 2.0,
+        badge.min.y + BADGE_PADDING_PX,
     );
     Rect::from_min_size(min, size)
 }
@@ -275,14 +276,19 @@ pub const BADGE_GAP_PX: f32 = 6.0;
 /// The room between a badge's edge and its content, in pixels.
 pub const BADGE_PADDING_PX: f32 = 6.0;
 
-/// The room between a badge's label and its cross, in pixels.
+/// The room between a badge's label and its dismiss button, in pixels.
 pub const BADGE_LABEL_GAP_PX: f32 = 4.0;
+
+/// The height that raises the dismiss button of a badge above the middle of
+/// its label, in pixels.
+pub const BADGE_CORNER_ROW_PX: f32 = 6.0;
 
 /// The widest a badge's label gets before it is shortened, in pixels.
 pub const MAX_BADGE_LABEL_PX: f32 = 160.0;
 
-/// The side of the cross that dismisses a callout, in pixels.
-pub const DISMISS_CROSS_PX: f32 = 10.0;
+/// The side of the button that holds the cross that dismisses a callout, in
+/// pixels.
+pub const DISMISS_BUTTON_PX: f32 = 14.0;
 
 /// How long the arrival ping contracts, in seconds.
 pub const PING_DURATION_SECS: f32 = 0.6;

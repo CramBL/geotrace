@@ -1,5 +1,5 @@
 //! The callout the session tools leave on the map, the box that frames the
-//! fix it marks, and the cross that dismisses it.
+//! fix it marks, and the button that dismisses it.
 
 use gt_callout::layout::MIN_FOCUS_BOX_PX;
 use gt_map::test_util::{self, CENTRE_FIX, MapScene};
@@ -149,7 +149,7 @@ fn snapshot_a_callout_on_the_map() {
 }
 
 #[test]
-fn snapshot_the_cross_of_a_callout_under_the_pointer() {
+fn snapshot_the_button_of_a_callout_under_the_pointer() {
     let files = test_util::a_walking_recording();
     let mut map = MapScene::of(files)
         .centred_on_fix(CENTRE_FIX)
@@ -164,17 +164,17 @@ fn snapshot_the_cross_of_a_callout_under_the_pointer() {
         .render();
     map.render_one_more_frame();
 
-    let cross = map
+    let button = map
         .map()
         .and_then(|map| map.callout_dismiss_rects().first().copied())
-        .expect("the callout draws no cross");
-    map.hover_at_and_settle(cross.center());
+        .expect("the callout draws no button");
+    map.hover_at_and_settle(button.center());
 
     map.snapshot("the_cross_of_a_callout_under_the_pointer");
 }
 
 #[test]
-fn a_click_on_the_cross_of_a_callout_dismisses_it_and_pins_nothing() {
+fn a_click_on_the_button_of_a_callout_dismisses_it_and_pins_nothing() {
     let files = test_util::a_walking_recording();
     let mut map = MapScene::of(files)
         .centred_on_fix(CENTRE_FIX)
@@ -188,20 +188,20 @@ fn a_click_on_the_cross_of_a_callout_dismisses_it_and_pins_nothing() {
         .render();
     map.render_one_more_frame();
 
-    let cross = map
+    let button = map
         .map()
         .and_then(|map| map.callout_dismiss_rects().first().copied())
-        .expect("the callout draws no cross");
-    map.click_at(cross.center());
+        .expect("the callout draws no button");
+    map.click_at(button.center());
     map.finish_primary_click();
 
     assert!(
         map.dismissed_callout().is_some(),
-        "the click on the cross dismissed no callout"
+        "the click on the button dismissed no callout"
     );
     assert!(
         map.draw_state().highlight.sticky().is_none(),
-        "the click on the cross pinned a point"
+        "the click on the button pinned a point"
     );
 }
 
@@ -226,22 +226,22 @@ fn a_callout_outside_the_viewport_draws_a_marker_on_the_edge_of_the_map() {
 }
 
 #[test]
-fn a_callout_outside_the_viewport_draws_no_cross() {
+fn a_callout_outside_the_viewport_draws_no_button() {
     let mut map = a_scene_with_a_callout_outside_the_viewport().render();
     map.render_one_more_frame();
 
-    let crosses = map
+    let buttons = map
         .map()
         .map(|map| map.callout_dismiss_rects().to_vec())
         .unwrap_or_default();
     assert!(
-        crosses.is_empty(),
-        "the callout outside the viewport drew a cross: {crosses:?}"
+        buttons.is_empty(),
+        "the callout outside the viewport drew a button: {buttons:?}"
     );
 }
 
 #[test]
-fn a_callout_without_a_badge_draws_its_box_and_no_cross() {
+fn a_callout_without_a_badge_draws_its_box_and_no_button() {
     let files = test_util::a_walking_recording();
     let mut map = MapScene::of(files)
         .centred_on_fix(CENTRE_FIX)
@@ -265,13 +265,13 @@ fn a_callout_without_a_badge_draws_its_box_and_no_cross() {
         }),
         "no square box frames the fix at {centre:?}: {boxes:?}"
     );
-    let crosses = map
+    let buttons = map
         .map()
         .map(|map| map.callout_dismiss_rects().to_vec())
         .unwrap_or_default();
     assert!(
-        crosses.is_empty(),
-        "the callout without a badge drew a cross: {crosses:?}"
+        buttons.is_empty(),
+        "the callout without a badge drew a button: {buttons:?}"
     );
 }
 

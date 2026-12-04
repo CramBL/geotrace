@@ -22,7 +22,7 @@ fn point_focus(center: egui::Pos2) -> Rect {
 fn badge_content() -> BadgeContent {
     BadgeContent {
         label_size: Some(egui::vec2(40.0, 12.0)),
-        dismiss_size: egui::vec2(10.0, 10.0),
+        dismiss_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
     }
 }
 
@@ -113,15 +113,16 @@ fn the_badge_stays_inside_the_canvas() {
 #[rstest]
 #[case::labelled_badge(true)]
 #[case::badge_without_a_label(false)]
-fn the_cross_sits_at_the_front_of_a_badge(#[case] labelled: bool) {
+fn the_cross_sits_in_the_top_left_corner_of_a_badge(#[case] labelled: bool) {
     let focus = point_focus(egui::pos2(100.0, 100.0));
     let canvas = BadgeCanvas::new(Rect::from_min_size(
         egui::pos2(0.0, 0.0),
         egui::vec2(400.0, 400.0),
     ));
+    let label_height = 12.0;
     let content = BadgeContent {
-        label_size: labelled.then_some(egui::vec2(40.0, 12.0)),
-        dismiss_size: egui::vec2(10.0, 10.0),
+        label_size: labelled.then_some(egui::vec2(40.0, label_height)),
+        dismiss_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
     };
 
     let placement = place_badge(focus, content, canvas, &[]);
@@ -130,14 +131,27 @@ fn the_cross_sits_at_the_front_of_a_badge(#[case] labelled: bool) {
         placement.dismiss_rect.min.x,
         placement.rect.min.x + BADGE_PADDING_PX
     );
+    assert_eq!(
+        placement.dismiss_rect.min.y,
+        placement.rect.min.y + BADGE_PADDING_PX
+    );
     if labelled {
-        let label_position = placement.label_position(12.0);
+        let label_position = placement.label_position(label_height);
         assert_eq!(
             label_position.x,
             placement.dismiss_rect.max.x + BADGE_LABEL_GAP_PX
         );
+        let label_centre = label_position.y + label_height / 2.0;
+        let button_centre = placement.dismiss_rect.center().y;
+        assert!(same_measure(
+            label_centre - button_centre,
+            BADGE_CORNER_ROW_PX + (label_height - DISMISS_BUTTON_PX) / 2.0
+        ));
     } else {
-        assert_eq!(placement.dismiss_rect.center(), placement.rect.center());
+        assert_eq!(
+            placement.rect,
+            placement.dismiss_rect.expand(BADGE_PADDING_PX)
+        );
     }
 }
 
@@ -164,13 +178,13 @@ fn the_badge_of_a_callout_without_a_label_is_a_chip_around_its_cross() {
     ));
     let content = BadgeContent {
         label_size: None,
-        dismiss_size: egui::vec2(10.0, 10.0),
+        dismiss_size: egui::vec2(DISMISS_BUTTON_PX, DISMISS_BUTTON_PX),
     };
 
     let placement = place_badge(focus, content, canvas, &[]);
 
-    assert_eq!(placement.rect.width(), 22.0);
-    assert_eq!(placement.rect.height(), 22.0);
+    assert_eq!(placement.rect.width(), 26.0);
+    assert_eq!(placement.rect.height(), 26.0);
 }
 
 #[test]
