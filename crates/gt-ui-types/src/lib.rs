@@ -1,6 +1,7 @@
 pub use arc_identity::{ArcIdentity, WeakArcIdentity};
 pub use callout::{
-    Callout, CalloutId, CalloutLifetime, CalloutPane, CalloutScope, CalloutStore, CalloutTarget,
+    Callout, CalloutBadge, CalloutId, CalloutLifetime, CalloutPane, CalloutScope, CalloutStore,
+    CalloutTarget,
 };
 pub use context_series::{
     ContextLines, GeomagneticContextLines, IndexContextSample, JammingContextSample,

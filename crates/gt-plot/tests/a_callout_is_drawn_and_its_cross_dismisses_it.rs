@@ -7,7 +7,7 @@ use gt_plot::test_util::{self, PlotPosition, PlotSources};
 use gt_plot::{PlotState, SeriesValue};
 use gt_test_utils::HarnessInteraction as _;
 use gt_types::{FileIdx, LoadedFile, MetricKind, TimeRange, TrackIdx, TrackRef};
-use gt_ui_types::{CalloutLifetime, CalloutTarget};
+use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutTarget};
 
 /// The track of the recording the plot draws.
 fn the_track() -> TrackRef {
@@ -49,7 +49,7 @@ fn a_callout_frames_the_value_it_marks_with_a_square_box() {
             track: the_track(),
             series_value: value,
         },
-        None,
+        CalloutBadge::DismissOnly,
         CalloutLifetime::Persistent,
     );
     plot.run();
@@ -77,7 +77,7 @@ fn a_callout_of_a_span_of_times_frames_the_span_it_marks() {
             track: the_track(),
             time: TimeRange::new(test_util::at_second(0), test_util::at_second(5)),
         },
-        None,
+        CalloutBadge::DismissOnly,
         CalloutLifetime::Persistent,
     );
     plot.run();
@@ -110,7 +110,7 @@ fn snapshot_a_callout_on_the_plot() {
             track: the_track(),
             series_value: value,
         },
-        Some(String::from("Velocity 15")),
+        CalloutBadge::WithLabel(String::from("Velocity 15")),
         CalloutLifetime::Persistent,
     );
     plot.without_motion();
@@ -127,7 +127,7 @@ fn a_click_on_the_cross_of_a_callout_dismisses_it() {
             track: the_track(),
             series_value: value,
         },
-        Some(String::from("Velocity 15")),
+        CalloutBadge::WithLabel(String::from("Velocity 15")),
         CalloutLifetime::Persistent,
     );
     plot.run();
@@ -154,7 +154,7 @@ fn a_callout_whose_target_lies_outside_the_plot_draws_nothing() {
                 value: 15.0,
             },
         },
-        Some(String::from("Far away")),
+        CalloutBadge::WithLabel(String::from("Far away")),
         CalloutLifetime::Persistent,
     );
     plot.run();
@@ -190,7 +190,7 @@ fn the_badge_of_a_callout_keeps_clear_of_the_file_legend() {
             track: the_track(),
             series_value: under_the_legend,
         },
-        Some(String::from("Under the legend")),
+        CalloutBadge::WithLabel(String::from("Under the legend")),
         CalloutLifetime::Persistent,
     );
     plot.run();
@@ -211,7 +211,7 @@ fn a_drag_that_starts_on_a_badge_leaves_the_view_where_it_is() {
             track: the_track(),
             series_value: value,
         },
-        Some(String::from("Velocity 15")),
+        CalloutBadge::WithLabel(String::from("Velocity 15")),
         CalloutLifetime::Persistent,
     );
     plot.run();

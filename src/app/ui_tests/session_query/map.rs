@@ -16,7 +16,8 @@ use gt_types::{
     DataCategory, FileIdx, FixRef, Latitude, Longitude, PointIdx, TrackIdx, TrackRef, mercator,
 };
 use gt_ui_types::{
-    CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MatchHighlight, MatchRevealTarget,
+    CalloutBadge, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MatchHighlight,
+    MatchRevealTarget,
 };
 use rstest::rstest;
 use uuid::Uuid;
@@ -117,8 +118,8 @@ fn a_map_callout_without_a_camera_move_keeps_the_viewport() {
     harness.run_steps(2);
     assert_eq!(viewport(&harness), before);
     assert_eq!(
-        super::callout_labels(&harness, CalloutPane::Map),
-        [Some("the track".to_owned())]
+        super::callout_badges(&harness, CalloutPane::Map),
+        [CalloutBadge::WithLabel("the track".to_owned())]
     );
 }
 

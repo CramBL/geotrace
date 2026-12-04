@@ -167,11 +167,33 @@ pub enum CalloutLifetime {
     Transient,
 }
 
+/// What the badge of a callout shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalloutBadge {
+    /// The callout draws its focus box alone, because the pane shows the
+    /// information of its target elsewhere.
+    Absent,
+    /// The badge shows the cross that dismisses the callout alone.
+    DismissOnly,
+    /// The badge shows the label of the callout and the cross that dismisses
+    /// it.
+    WithLabel(String),
+}
+
+impl CalloutBadge {
+    /// The badge of a callout that a request names with a label.
+    ///
+    /// A request without a label gets the badge that shows the cross alone.
+    pub fn of_label(label: Option<String>) -> Self {
+        label.map_or(Self::DismissOnly, Self::WithLabel)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Callout {
     id: CalloutId,
     target: CalloutTarget,
-    label: Option<String>,
+    badge: CalloutBadge,
     lifetime: CalloutLifetime,
 }
 
@@ -179,13 +201,13 @@ impl Callout {
     fn new(
         id: CalloutId,
         target: CalloutTarget,
-        label: Option<String>,
+        badge: CalloutBadge,
         lifetime: CalloutLifetime,
     ) -> Self {
         Self {
             id,
             target,
-            label,
+            badge,
             lifetime,
         }
     }
@@ -198,8 +220,8 @@ impl Callout {
         &self.target
     }
 
-    pub fn label(&self) -> Option<&str> {
-        self.label.as_deref()
+    pub fn badge(&self) -> &CalloutBadge {
+        &self.badge
     }
 
     pub fn lifetime(&self) -> CalloutLifetime {
@@ -221,7 +243,7 @@ impl CalloutStore {
     pub fn add(
         &mut self,
         target: CalloutTarget,
-        label: Option<String>,
+        badge: CalloutBadge,
         lifetime: CalloutLifetime,
     ) -> CalloutId {
         let pane = target.pane();
@@ -229,21 +251,21 @@ impl CalloutStore {
         if lifetime != CalloutLifetime::Persistent {
             list.retain(|callout| callout.lifetime() != lifetime);
         }
-        self.add_keeping_the_others(target, label, lifetime)
+        self.add_keeping_the_others(target, badge, lifetime)
     }
 
     /// Adds a callout and keeps every other callout of its pane.
     pub fn add_keeping_the_others(
         &mut self,
         target: CalloutTarget,
-        label: Option<String>,
+        badge: CalloutBadge,
         lifetime: CalloutLifetime,
     ) -> CalloutId {
         self.last_id += 1;
         let id = CalloutId::new(self.last_id);
         let pane = target.pane();
         self.list_mut(pane)
-            .push(Callout::new(id, target, label, lifetime));
+            .push(Callout::new(id, target, badge, lifetime));
         id
     }
 
@@ -338,8 +360,16 @@ mod tests {
     fn a_callout_lands_in_the_pane_its_target_names() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(plot_point(), None, CalloutLifetime::Persistent);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            plot_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
 
         let map = store
             .visible(CalloutPane::Map, &files, &visibility, &filter)
@@ -357,8 +387,16 @@ mod tests {
     fn the_callouts_of_a_pane_keep_the_order_they_were_added_in() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        let first = store.add(map_point(), None, CalloutLifetime::Persistent);
-        let second = store.add(map_point(), None, CalloutLifetime::Persistent);
+        let first = store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        let second = store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
 
         let map = store
             .visible(CalloutPane::Map, &files, &visibility, &filter)
@@ -373,9 +411,21 @@ mod tests {
     fn a_transient_callout_gives_way_to_the_previous_one() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(map_point(), None, CalloutLifetime::Transient);
-        store.add(map_point(), None, CalloutLifetime::Transient);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Transient,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Transient,
+        );
 
         let map = store
             .visible(CalloutPane::Map, &files, &visibility, &filter)
@@ -393,9 +443,21 @@ mod tests {
     fn a_framing_callout_gives_way_to_the_previous_one() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(map_point(), None, CalloutLifetime::Framing);
-        store.add(map_point(), None, CalloutLifetime::Framing);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Framing,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Framing,
+        );
 
         let map = store
             .visible(CalloutPane::Map, &files, &visibility, &filter)
@@ -413,8 +475,16 @@ mod tests {
     fn dismissing_a_callout_leaves_the_others() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        let dismissed = store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(map_point(), None, CalloutLifetime::Persistent);
+        let dismissed = store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
         store.dismiss(dismissed);
 
         let map = store
@@ -428,8 +498,16 @@ mod tests {
     fn clearing_a_pane_leaves_the_other_pane() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(plot_point(), None, CalloutLifetime::Persistent);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            plot_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
         store.clear(CalloutPane::Map);
 
         assert_eq!(
@@ -450,8 +528,16 @@ mod tests {
     fn clearing_the_framing_callout_leaves_the_other_callouts() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(map_point(), None, CalloutLifetime::Framing);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Framing,
+        );
         store.clear_framing_callout(CalloutPane::Map);
 
         let map = store
@@ -491,7 +577,11 @@ mod tests {
             }
         };
         let mut store = CalloutStore::default();
-        store.add(target, None, CalloutLifetime::Persistent);
+        store.add(
+            target,
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
 
         assert_eq!(
             store
@@ -505,8 +595,16 @@ mod tests {
     fn adding_a_callout_keeps_the_others() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Transient);
-        store.add_keeping_the_others(map_point(), None, CalloutLifetime::Transient);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Transient,
+        );
+        store.add_keeping_the_others(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Transient,
+        );
 
         let map = store
             .visible(CalloutPane::Map, &files, &visibility, &filter)
@@ -518,9 +616,21 @@ mod tests {
     fn clearing_the_pings_leaves_the_framing_callout() {
         let (files, visibility, filter) = fixture();
         let mut store = CalloutStore::default();
-        store.add(map_point(), None, CalloutLifetime::Framing);
-        store.add(map_point(), None, CalloutLifetime::Persistent);
-        store.add(map_point(), None, CalloutLifetime::Transient);
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Framing,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        store.add(
+            map_point(),
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Transient,
+        );
         store.clear_pings(CalloutPane::Map);
 
         let map = store
@@ -539,7 +649,7 @@ mod tests {
                 latitude: Latitude::new(55.0),
                 longitude: Longitude::new(12.0),
             },
-            None,
+            CalloutBadge::DismissOnly,
             CalloutLifetime::Persistent,
         );
 

@@ -11,7 +11,7 @@ use gt_session_bridge::{
 };
 use gt_test_utils::{Queryable as _, fixtures};
 use gt_types::{FileIdx, MetricKind, TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
-use gt_ui_types::{CalloutPane, CalloutTarget};
+use gt_ui_types::{CalloutBadge, CalloutPane, CalloutTarget};
 use rstest::rstest;
 
 use crate::app::test_util::{harness, recordings, session};
@@ -599,8 +599,8 @@ fn a_plot_callout_without_a_camera_move_keeps_the_viewport() {
         before
     );
     assert_eq!(
-        super::callout_labels(&harness, CalloutPane::Plot),
-        [Some("the span".to_owned())]
+        super::callout_badges(&harness, CalloutPane::Plot),
+        [CalloutBadge::WithLabel("the span".to_owned())]
     );
 }
 

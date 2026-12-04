@@ -15,7 +15,7 @@ use gt_session_bridge::{
 };
 use gt_test_utils::fixtures;
 use gt_types::{DataCategory, FileIdx, GpsTime, PointIdx, TrackIdx, TrackRef};
-use gt_ui_types::{CalloutLifetime, CalloutPane, CalloutTarget};
+use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget};
 use rstest::rstest;
 use uuid::Uuid;
 
@@ -53,7 +53,7 @@ const ACCEL_SAMPLE_OFFSET: TimeDelta = TimeDelta::milliseconds(125);
 fn visible_callouts(
     harness: &Harness<'_, App>,
     pane: CalloutPane,
-) -> Vec<(CalloutTarget, Option<String>, CalloutLifetime)> {
+) -> Vec<(CalloutTarget, CalloutBadge, CalloutLifetime)> {
     let shared = harness.state().shared.borrow();
     shared
         .callouts
@@ -66,7 +66,7 @@ fn visible_callouts(
         .map(|callout| {
             (
                 *callout.target(),
-                callout.label().map(str::to_owned),
+                callout.badge().clone(),
                 callout.lifetime(),
             )
         })
@@ -87,10 +87,10 @@ fn callout_lifetimes(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<Callo
         .collect()
 }
 
-fn callout_labels(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<Option<String>> {
+fn callout_badges(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutBadge> {
     visible_callouts(harness, pane)
         .into_iter()
-        .map(|(_, label, _)| label)
+        .map(|(_, badge, _)| badge)
         .collect()
 }
 

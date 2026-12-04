@@ -4,7 +4,9 @@
 use egui::{FontId, Pos2, Rect, Vec2};
 use gt_filter::GlobalFilter;
 use gt_types::LoadedFile;
-use gt_ui_types::{Callout, CalloutId, CalloutPane, CalloutStore, TrackDataVisibility};
+use gt_ui_types::{
+    Callout, CalloutBadge, CalloutId, CalloutPane, CalloutStore, TrackDataVisibility,
+};
 use rustc_hash::FxHashMap;
 
 use crate::layout::{
@@ -89,8 +91,8 @@ pub struct CalloutDrawing {
     pub id: CalloutId,
     /// The box that frames the callout's target.
     pub focus_rect: Rect,
-    /// The badge the callout shows, `None` while its target lies outside the
-    /// canvas of the pane.
+    /// The badge the callout shows, `None` while the callout draws its focus
+    /// box alone or its target lies outside the canvas of the pane.
     pub badge: Option<BadgePlacement>,
     /// The label on the badge.
     pub label: BadgeLabel,
@@ -103,8 +105,8 @@ pub struct CalloutDrawing {
 }
 
 impl CalloutDrawing {
-    /// The cross that dismisses the callout, `None` while the target of the
-    /// callout lies outside the canvas of the pane.
+    /// The cross that dismisses the callout, `None` while the callout draws
+    /// its focus box alone or its target lies outside the canvas of the pane.
     pub fn dismiss_target(&self) -> Option<DismissTarget> {
         let badge = self.badge.as_ref()?;
         Some(DismissTarget {
@@ -223,13 +225,20 @@ impl CalloutRenderer {
             CalloutMotion::Settled => (1.0, None),
             CalloutMotion::Throbbing { alpha } => (alpha, None),
         };
-        let label = BadgeLabel::new(
-            ui.painter(),
-            callout.label(),
-            FontId::proportional(BADGE_FONT_PX),
-            BADGE_TEXT_COLOR,
-        );
-        let badge = if on_canvas {
+        let (label, shows_badge) = match callout.badge() {
+            CalloutBadge::WithLabel(label) => (
+                BadgeLabel::new(
+                    ui.painter(),
+                    Some(label),
+                    FontId::proportional(BADGE_FONT_PX),
+                    BADGE_TEXT_COLOR,
+                ),
+                true,
+            ),
+            CalloutBadge::DismissOnly => (BadgeLabel::default(), true),
+            CalloutBadge::Absent => (BadgeLabel::default(), false),
+        };
+        let badge = if shows_badge && on_canvas {
             let content = BadgeContent {
                 label_size: label.size(),
                 dismiss_size: Vec2::splat(DISMISS_CROSS_PX),
@@ -349,3 +358,6 @@ pub fn show_shortened_label(ui: &egui::Ui, drawings: &[CalloutDrawing], pointer:
 
 /// The id of the tooltip that shows a callout's whole label.
 const CALLOUT_LABEL_TOOLTIP_ID: &str = "callout_label";
+
+#[cfg(test)]
+mod tests;

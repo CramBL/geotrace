@@ -8,7 +8,9 @@ use gt_session_bridge::{
 use gt_types::{
     FixRef, GeoBounds, Latitude, Longitude, PointIdx, TimeRange as LoadedTimeRange, TrackRef,
 };
-use gt_ui_types::{CalloutLifetime, CalloutPane, CalloutStore, CalloutTarget, MapElementRef};
+use gt_ui_types::{
+    CalloutBadge, CalloutLifetime, CalloutPane, CalloutStore, CalloutTarget, MapElementRef,
+};
 use uuid::Uuid;
 
 use super::mcp_action_notice::McpActionNotice;
@@ -18,16 +20,16 @@ use super::{App, SharedAppState};
 /// The options a session request gives for the callout it places in a pane.
 #[derive(Clone)]
 pub(super) struct CalloutOptions {
-    label: Option<String>,
+    badge: CalloutBadge,
     keep_existing: bool,
 }
 
 impl CalloutOptions {
-    /// The label of the callout a request places, and whether the pane keeps
+    /// The badge of the callout a request places, and whether the pane keeps
     /// the callouts it holds.
     pub(super) fn of_request(label: Option<String>, keep_existing: bool) -> Self {
         Self {
-            label,
+            badge: CalloutBadge::of_label(label),
             keep_existing,
         }
     }
@@ -35,7 +37,7 @@ impl CalloutOptions {
     /// The options of a request that frames its target.
     pub(super) fn framing() -> Self {
         Self {
-            label: None,
+            badge: CalloutBadge::DismissOnly,
             keep_existing: false,
         }
     }
@@ -55,12 +57,12 @@ impl CalloutOptions {
             Some(target) if self.keep_existing => {
                 callouts.add_keeping_the_others(
                     target,
-                    self.label.clone(),
+                    self.badge.clone(),
                     CalloutLifetime::Framing,
                 );
             }
             Some(target) => {
-                callouts.add(target, self.label.clone(), CalloutLifetime::Framing);
+                callouts.add(target, self.badge.clone(), CalloutLifetime::Framing);
             }
             None if !self.keep_existing => callouts.clear_framing_callout(pane),
             None => {}
@@ -103,9 +105,11 @@ impl App {
             if !ping.keep_existing.unwrap_or(true) {
                 shared.callouts.clear_pings(pane);
             }
-            shared
-                .callouts
-                .add_keeping_the_others(callout, ping.label, lifetime);
+            shared.callouts.add_keeping_the_others(
+                callout,
+                CalloutBadge::of_label(ping.label),
+                lifetime,
+            );
         }
         if pane == CalloutPane::Plot {
             self.tiles_tree.tiles.set_visible(self.plot_tile_id, true);

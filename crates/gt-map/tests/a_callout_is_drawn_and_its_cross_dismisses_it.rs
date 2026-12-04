@@ -4,7 +4,7 @@
 use gt_callout::layout::MIN_FOCUS_BOX_PX;
 use gt_map::test_util::{self, CENTRE_FIX, MapScene};
 use gt_types::{FileIdx, FixRef, Latitude, LoadedFile, Longitude, PointIdx, TrackIdx, TrackRef};
-use gt_ui_types::{CalloutLifetime, CalloutTarget};
+use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutTarget};
 
 /// The track of the walking recording.
 fn the_track() -> TrackRef {
@@ -37,7 +37,7 @@ fn a_scene_with_a_callout_outside_the_viewport() -> MapScene {
         .draw_state(|state| {
             state.callouts.add(
                 CalloutTarget::MapPoint(the_fix_next_to_the_centre()),
-                None,
+                CalloutBadge::DismissOnly,
                 CalloutLifetime::Persistent,
             );
         })
@@ -51,7 +51,7 @@ fn a_callout_frames_the_fix_it_marks_with_a_square_box() {
         .draw_state(|state| {
             state.callouts.add(
                 CalloutTarget::MapPoint(the_centre_fix()),
-                None,
+                CalloutBadge::DismissOnly,
                 CalloutLifetime::Persistent,
             );
         })
@@ -82,7 +82,7 @@ fn a_callout_of_a_range_of_fixes_frames_a_box_wider_than_it_is_high() {
                     start: CENTRE_FIX,
                     end: CENTRE_FIX + 4,
                 },
-                None,
+                CalloutBadge::DismissOnly,
                 CalloutLifetime::Persistent,
             );
         })
@@ -110,7 +110,7 @@ fn a_callout_of_a_position_frames_the_position_with_a_square_box() {
                     latitude: Latitude::new(latitude),
                     longitude: Longitude::new(longitude),
                 },
-                None,
+                CalloutBadge::DismissOnly,
                 CalloutLifetime::Persistent,
             );
         })
@@ -138,7 +138,7 @@ fn snapshot_a_callout_on_the_map() {
         .draw_state(|state| {
             state.callouts.add(
                 CalloutTarget::MapPoint(the_centre_fix()),
-                Some(String::from("Fix 12")),
+                CalloutBadge::WithLabel(String::from("Fix 12")),
                 CalloutLifetime::Persistent,
             );
         })
@@ -157,7 +157,7 @@ fn snapshot_the_cross_of_a_callout_under_the_pointer() {
         .draw_state(|state| {
             state.callouts.add(
                 CalloutTarget::MapPoint(the_centre_fix()),
-                Some(String::from("Fix 12")),
+                CalloutBadge::WithLabel(String::from("Fix 12")),
                 CalloutLifetime::Persistent,
             );
         })
@@ -181,7 +181,7 @@ fn a_click_on_the_cross_of_a_callout_dismisses_it_and_pins_nothing() {
         .draw_state(|state| {
             state.callouts.add(
                 CalloutTarget::MapPoint(the_centre_fix()),
-                Some(String::from("Fix 12")),
+                CalloutBadge::WithLabel(String::from("Fix 12")),
                 CalloutLifetime::Persistent,
             );
         })
