@@ -34,38 +34,25 @@ impl CalloutOptions {
         }
     }
 
-    /// The options of a request that frames its target.
-    pub(super) fn framing() -> Self {
+    /// The options of the request that pins a point.
+    /// The card of the point shows the information of the point, so the badge of
+    /// the callout is absent.
+    pub(super) fn pinned() -> Self {
         Self {
-            badge: CalloutBadge::DismissOnly,
+            badge: CalloutBadge::Absent,
             keep_existing: false,
         }
     }
 
-    /// Places the callout of the request in the pane.
+    /// Places the callout of the request in the store.
     ///
-    /// The callout an earlier request placed in the pane gives way to the new
-    /// one, unless the request keeps it. A request with no callout to place
-    /// removes the framing callout of the pane.
-    pub(super) fn place(
-        &self,
-        target: Option<CalloutTarget>,
-        pane: CalloutPane,
-        callouts: &mut CalloutStore,
-    ) {
-        match target {
-            Some(target) if self.keep_existing => {
-                callouts.add_keeping_the_others(
-                    target,
-                    self.badge.clone(),
-                    CalloutLifetime::Framing,
-                );
-            }
-            Some(target) => {
-                callouts.add(target, self.badge.clone(), CalloutLifetime::Framing);
-            }
-            None if !self.keep_existing => callouts.clear_framing_callout(pane),
-            None => {}
+    /// The framing callout an earlier request placed for the pane gives way to
+    /// the new one, unless the request keeps it.
+    pub(super) fn place(&self, target: CalloutTarget, callouts: &mut CalloutStore) {
+        if self.keep_existing {
+            callouts.add_keeping_the_others(target, self.badge.clone(), CalloutLifetime::Framing);
+        } else {
+            callouts.add(target, self.badge.clone(), CalloutLifetime::Framing);
         }
     }
 }

@@ -286,3 +286,16 @@ fn a_callout_without_a_badge_draws_its_box_and_no_button() {
         "the callout without a badge drew a button: {buttons:?}"
     );
 }
+
+#[test]
+fn snapshot_a_pinned_point_shows_a_box_without_a_badge() {
+    let mut map = a_scene_with_a_callout(
+        CalloutTarget::MapPoint(the_centre_fix()),
+        CalloutBadge::Absent,
+    )
+    .without_motion()
+    .render();
+    map.render_one_more_frame();
+
+    map.snapshot("a_pinned_point_shows_a_box_without_a_badge");
+}
