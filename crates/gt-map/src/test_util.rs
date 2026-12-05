@@ -34,12 +34,12 @@ use gt_types::{
     MarkerIcon, MercPoint, NavPoint, PointIdx, TimeRange, TrackIdx, TrackRef,
 };
 use gt_ui_types::{
-    DisplayCategory, DisplayMask, DrawLayer, EventMarkerVisibility, GeneratedMarkerVisibility,
-    HighlightScope, LoadedLogId, LogMatch, LogMatchColor, LogMatchGlyph, LogMatchHover,
-    LogMatchLayer, LogMatchSource, LogMatches, MapElementRef, MapEligibility, MapHighlight,
-    MatchRevealTarget, PointWindowFolds, QueryMatches, SkyGlyphVariant, SnappedEdgeInfo,
-    SnappedEdgeSpan, SnappedSegment, SnappedTrackGeometry, SnappedTracks, TrackDataVisibility,
-    TrackRanges, TrackSpaceWeatherWarning, WarningLevelExplanation,
+    CalloutId, CalloutStore, DisplayCategory, DisplayMask, DrawLayer, EventMarkerVisibility,
+    GeneratedMarkerVisibility, HighlightScope, LoadedLogId, LogMatch, LogMatchColor, LogMatchGlyph,
+    LogMatchHover, LogMatchLayer, LogMatchSource, LogMatches, MapElementRef, MapEligibility,
+    MapHighlight, MatchRevealTarget, PointWindowFolds, QueryMatches, SkyGlyphVariant,
+    SnappedEdgeInfo, SnappedEdgeSpan, SnappedSegment, SnappedTrackGeometry, SnappedTracks,
+    TrackDataVisibility, TrackRanges, TrackSpaceWeatherWarning, WarningLevelExplanation,
 };
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
@@ -447,6 +447,9 @@ pub struct DrawState {
     /// The position the camera is held on, `None` while it stays where the
     /// frames so far put it.
     pub center_request: Option<(f64, f64)>,
+
+    /// The callouts the map draws.
+    pub callouts: CalloutStore,
 }
 
 impl Default for DrawState {
@@ -469,6 +472,7 @@ impl Default for DrawState {
             space_weather_warnings: Vec::new(),
             space_weather_levels: Vec::new(),
             center_request: None,
+            callouts: CalloutStore::default(),
         }
     }
 }
@@ -521,6 +525,7 @@ impl DrawState {
             reveal_query_matches: None,
             sticky_pos_override: None,
             presentation_camera: None,
+            callouts: &self.callouts,
         }
     }
 }
@@ -547,6 +552,7 @@ pub struct MapScene {
     clip_rect: Option<egui::Rect>,
     draw: DrawState,
     overlays: Overlays,
+    motion: bool,
 }
 
 impl MapScene {
@@ -562,7 +568,15 @@ impl MapScene {
             clip_rect: None,
             draw: DrawState::default(),
             overlays: Overlays::default(),
+            motion: true,
         }
+    }
+
+    /// Draws the scene without motion, which leaves every animation at the
+    /// state it starts in.
+    pub fn without_motion(mut self) -> Self {
+        self.motion = false;
+        self
     }
 
     /// The base layer the map draws under the recordings.
@@ -696,7 +710,12 @@ impl MapScene {
                  files,
                  visibility,
                  returned_action,
+                 dismissed_callout,
+                 motion,
              }: &mut MapSceneState| {
+                if !*motion {
+                    ui.style_mut().animation_time = 0.0;
+                }
                 if let Some(clip_rect) = *clip_rect {
                     ui.set_clip_rect(ui.clip_rect().intersect(clip_rect));
                 }
@@ -720,6 +739,9 @@ impl MapScene {
                 if returned.action.is_some() {
                     *returned_action = returned.action;
                 }
+                if returned.dismissed_callout.is_some() {
+                    *dismissed_callout = returned.dismissed_callout;
+                }
             },
             MapSceneState {
                 map: None,
@@ -731,6 +753,8 @@ impl MapScene {
                 files: self.files,
                 visibility,
                 returned_action: None,
+                dismissed_callout: None,
+                motion: self.motion,
             },
         );
         RenderedMap { harness }
@@ -749,6 +773,9 @@ pub struct MapSceneState {
     files: Vec<LoadedFile>,
     visibility: TrackDataVisibility,
     returned_action: Option<MapAction>,
+    dismissed_callout: Option<CalloutId>,
+    /// Whether the frames draw with motion.
+    motion: bool,
 }
 
 /// One hover label the map has open, and the screen rect it is drawn in.
@@ -828,6 +855,47 @@ impl RenderedMap {
     /// while no frame has returned one.
     pub fn returned_action(&self) -> Option<MapAction> {
         self.harness.state().returned_action
+    }
+
+    /// The callout the last frame dismissed, which the application removes
+    /// from its store.
+    pub fn dismissed_callout(&self) -> Option<CalloutId> {
+        self.harness.state().dismissed_callout
+    }
+
+    /// The rectangles the last frame stroked, in the frame coordinates.
+    pub fn stroked_rects(&self) -> Vec<egui::Rect> {
+        self.harness
+            .inner
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The triangles the last frame painted with a fill and a line around
+    /// them, with the area they were painted into.
+    pub fn outlined_triangles(&self) -> Vec<(egui::Rect, Vec<egui::Pos2>)> {
+        self.harness
+            .inner
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path)
+                    if path.points.len() == 3
+                        && path.stroke.width > 0.0
+                        && path.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some((clipped.clip_rect, path.points.clone()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The log hexagon the last frame published under the cursor.

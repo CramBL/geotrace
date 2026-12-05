@@ -1,5 +1,6 @@
 use egui::{Key, PointerButton};
-use gt_ui_types::{LogMatchGlyph, PinRevision, PinSelection};
+use gt_callout::renderer::DismissTarget;
+use gt_ui_types::{CalloutId, LogMatchGlyph, PinRevision, PinSelection};
 use walkers::{MapMemory, Position};
 
 use crate::controls::DoubleClickBehavior;
@@ -11,6 +12,7 @@ pub(crate) struct PrimaryMapClick {
 }
 
 pub(crate) enum MapClickGesture {
+    DismissCallout(CalloutId),
     Double {
         position: egui::Pos2,
         restore: ClickSelection,
@@ -25,6 +27,9 @@ pub(crate) struct MapClickContext<'a> {
     pub(crate) double_click: DoubleClickBehavior,
     pub(crate) selection: ClickSelection,
     pub(crate) camera: &'a MapMemory,
+    /// The buttons that dismiss a callout, which take the click before the map
+    /// does.
+    pub(crate) dismiss_targets: &'a [DismissTarget],
 }
 
 pub(crate) struct ClassifiedMapClick {
@@ -140,6 +145,7 @@ impl PrimaryClickState {
             double_click,
             selection,
             camera,
+            dismiss_targets,
         }: MapClickContext<'_>,
     ) -> ClassifiedMapClick {
         if ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -158,6 +164,17 @@ impl PrimaryClickState {
         let position = response
             .interact_pointer_pos()
             .or_else(|| ui.input(|input| input.pointer.interact_pos()));
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(position) = position
+            && let Some(id) =
+                gt_callout::renderer::dismiss_target_at(dismiss_targets.iter().copied(), position)
+        {
+            self.pending = None;
+            return ClassifiedMapClick {
+                gesture: MapClickGesture::DismissCallout(id),
+                confirmed_log: None,
+            };
+        }
         let covered_double_click = pending
             .as_ref()
             .is_some_and(|pending| pending.receives_popup_double_click(ui, response));

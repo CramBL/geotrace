@@ -2950,6 +2950,7 @@ dependencies = [
  "egui-phosphor",
  "egui-wgpu",
  "egui_kittest",
+ "gt-callout",
  "gt-filter",
  "gt-fmt",
  "gt-geo-math",
