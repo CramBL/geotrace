@@ -154,6 +154,13 @@ pub enum CalloutMotion {
         /// How opaque the ping is.
         alpha: f32,
     },
+    /// The arrival ping covering the focus box, fading out over it.
+    Fading {
+        /// The side of the ping's box, in pixels.
+        size: f32,
+        /// How opaque the ping is.
+        alpha: f32,
+    },
     /// The callout at rest.
     Settled,
     /// The pulse that follows the ping.
@@ -166,9 +173,12 @@ pub enum CalloutMotion {
 /// The state of a callout's arrival animation `elapsed_secs` seconds after it
 /// landed.
 ///
-/// The ping contracts onto the focus box over [`PING_DURATION_SECS`], the
-/// focus box pulses for [`THROB_DURATION_SECS`], and the callout rests after
-/// that. A callout drawn with the motion reduced never moves.
+/// A ping that starts larger than the focus box contracts onto it over
+/// [`PING_DURATION_SECS`]. A focus box whose larger side is at least
+/// [`PING_MAX_PX`] pixels is covered by the ping, which fades over it.
+///
+/// The focus box pulses for [`THROB_DURATION_SECS`], and the callout rests
+/// after that. A callout drawn with the motion reduced never moves.
 pub fn motion_after(elapsed_secs: f32, focus: Rect, reduce_motion: bool) -> CalloutMotion {
     if reduce_motion {
         return CalloutMotion::Settled;
@@ -177,6 +187,12 @@ pub fn motion_after(elapsed_secs: f32, focus: Rect, reduce_motion: bool) -> Call
     if elapsed_secs < PING_DURATION_SECS {
         let progress = (elapsed_secs / PING_DURATION_SECS).clamp(0.0, 1.0);
         let start = (focus_size * PING_START_SCALE).clamp(PING_MIN_PX, PING_MAX_PX);
+        if start <= focus_size {
+            return CalloutMotion::Fading {
+                size: focus_size,
+                alpha: 1.0 - progress,
+            };
+        }
         let eased = 1.0 - (1.0 - progress) * (1.0 - progress);
         return CalloutMotion::Contracting {
             size: start + (focus_size - start) * eased,
@@ -196,22 +212,33 @@ pub fn motion_after(elapsed_secs: f32, focus: Rect, reduce_motion: bool) -> Call
 /// The plate of a badge on an anchor, with its cross axis clamped
 /// into the canvas.
 fn badge_rect(focus: Rect, plate: Vec2, anchor: BadgeAnchor, canvas: BadgeCanvas) -> Rect {
-    let gap = BADGE_GAP_PX + BADGE_OUTER_BAND_PX;
     let rect = match anchor {
         BadgeAnchor::Above => Rect::from_center_size(
-            Pos2::new(focus.center().x, focus.top() - gap - plate.y / 2.0),
+            Pos2::new(
+                focus.center().x,
+                focus.top() - BADGE_PLATE_GAP_PX - plate.y / 2.0,
+            ),
             plate,
         ),
         BadgeAnchor::Below => Rect::from_center_size(
-            Pos2::new(focus.center().x, focus.bottom() + gap + plate.y / 2.0),
+            Pos2::new(
+                focus.center().x,
+                focus.bottom() + BADGE_PLATE_GAP_PX + plate.y / 2.0,
+            ),
             plate,
         ),
         BadgeAnchor::Left => Rect::from_center_size(
-            Pos2::new(focus.left() - gap - plate.x / 2.0, focus.center().y),
+            Pos2::new(
+                focus.left() - BADGE_PLATE_GAP_PX - plate.x / 2.0,
+                focus.center().y,
+            ),
             plate,
         ),
         BadgeAnchor::Right => Rect::from_center_size(
-            Pos2::new(focus.right() + gap + plate.x / 2.0, focus.center().y),
+            Pos2::new(
+                focus.right() + BADGE_PLATE_GAP_PX + plate.x / 2.0,
+                focus.center().y,
+            ),
             plate,
         ),
     };
@@ -332,6 +359,10 @@ pub const FOCUS_BOX_PADDING_PX: f32 = 4.0;
 /// The room between a focus box and the bands outside the badge beside it, in
 /// pixels.
 pub const BADGE_GAP_PX: f32 = 6.0;
+
+/// The room between a focus box and the plate of the badge beside it, in
+/// pixels.
+pub const BADGE_PLATE_GAP_PX: f32 = BADGE_GAP_PX + BADGE_OUTER_BAND_PX;
 
 /// The room between a badge's edge and its content, in pixels.
 pub const BADGE_PADDING_PX: f32 = 6.0;
