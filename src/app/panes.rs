@@ -4,7 +4,7 @@ use egui_phosphor::regular::CARET_DOWN as ICON_CARET_DOWN;
 use egui_tiles::{SimplificationOptions, TileId, UiResponse};
 use gt_loaded_files::RecordingNames;
 use gt_map::{MapAction, MapDrawContext, MapFiles, MapPresentationInput, NavMap};
-use gt_plot::PlotViewOutcome;
+use gt_plot::PlotRequestOutcome;
 use gt_session_bridge::ErrorCode;
 use gt_types::{Generation, LoadedFile};
 use gt_ui_types::{HighlightScope, TrackDataVisibility};
@@ -72,6 +72,74 @@ pub(super) struct MainBehavior<'a> {
     /// [`SpaceWeatherWarning`](crate::app::space_weather_warning::SpaceWeatherWarning)
     /// and the levels behind them.
     pub(super) space_weather: gt_map::SpaceWeatherIndicator<'a>,
+}
+
+impl MainBehavior<'_> {
+    /// Draws the plot pane, and applies what the plot did in the frame.
+    fn show_plot_pane(&mut self, ui: &mut egui::Ui) {
+        let s = &mut *self.state;
+        let header_action = self::plot_header(ui, s, self.recording_names);
+        self.toggle_plot_request = matches!(header_action, PlotHeaderAction::Hide);
+        if self.toggle_plot_request {
+            s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
+        }
+        let map_sync_x_range = if s.plot_state.sync_to_map && !self.map.is_camera_transitioning() {
+            self.map.viewport_geo_bounds().and_then(|bounds| {
+                s.map_synced_plot_range.range(
+                    bounds,
+                    s.tree.visibility(),
+                    &s.loaded_files,
+                    tpv_time_range_in_bounds,
+                )
+            })
+        } else {
+            None
+        };
+        let plot_ctx = ui.ctx().clone();
+        let waiting_view = || {
+            if matches!(header_action, PlotHeaderAction::HidePressed) {
+                return None;
+            }
+            let pending = s.pending_session_plot.as_ref()?;
+            if self.checked_plot_visibility != s.tree.visibility_generation() {
+                plot_ctx.request_repaint();
+                return None;
+            }
+            pending.waiting_view()
+        };
+        let outcome = gt_plot::show_track_plot(
+            ui,
+            &s.loaded_files,
+            self.recording_names,
+            s.tree.visibility(),
+            &s.filter,
+            &s.callouts,
+            self.plot_hover_scope,
+            self.map_hover_time,
+            self.match_hover_time_range,
+            map_sync_x_range,
+            self.snap_error,
+            self.jamming_series,
+            self.geomagnetic_series,
+            self.tec_series,
+            gt_plot::ArchiveOverlays {
+                context_lines: self.context_lines,
+                solar_flares: self.solar_flares,
+            },
+            waiting_view,
+            &mut s.plot_state,
+        );
+        if let Some(dismissed) = outcome.dismissed_callout {
+            s.callouts.dismiss(dismissed);
+        }
+        match outcome.request {
+            PlotRequestOutcome::Framed => s.confirm_session_plot(self.toasts),
+            PlotRequestOutcome::Superseded => {
+                s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
+            }
+            PlotRequestOutcome::Unchanged => {}
+        }
+    }
 }
 
 impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
@@ -180,65 +248,7 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                 }
             }
             MainPane::Plot => {
-                let s = &mut *self.state;
-                let header_action = self::plot_header(ui, s, self.recording_names);
-                self.toggle_plot_request = matches!(header_action, PlotHeaderAction::Hide);
-                if self.toggle_plot_request {
-                    s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
-                }
-                let map_sync_x_range =
-                    if s.plot_state.sync_to_map && !self.map.is_camera_transitioning() {
-                        self.map.viewport_geo_bounds().and_then(|bounds| {
-                            s.map_synced_plot_range.range(
-                                bounds,
-                                s.tree.visibility(),
-                                &s.loaded_files,
-                                tpv_time_range_in_bounds,
-                            )
-                        })
-                    } else {
-                        None
-                    };
-                let plot_ctx = ui.ctx().clone();
-                let waiting_view = || {
-                    if matches!(header_action, PlotHeaderAction::HidePressed) {
-                        return None;
-                    }
-                    let pending = s.pending_session_plot.as_ref()?;
-                    if self.checked_plot_visibility != s.tree.visibility_generation() {
-                        plot_ctx.request_repaint();
-                        return None;
-                    }
-                    pending.waiting_view()
-                };
-                let outcome = gt_plot::show_track_plot(
-                    ui,
-                    &s.loaded_files,
-                    self.recording_names,
-                    s.tree.visibility(),
-                    &s.filter,
-                    self.plot_hover_scope,
-                    self.map_hover_time,
-                    self.match_hover_time_range,
-                    map_sync_x_range,
-                    self.snap_error,
-                    self.jamming_series,
-                    self.geomagnetic_series,
-                    self.tec_series,
-                    gt_plot::ArchiveOverlays {
-                        context_lines: self.context_lines,
-                        solar_flares: self.solar_flares,
-                    },
-                    waiting_view,
-                    &mut s.plot_state,
-                );
-                match outcome {
-                    PlotViewOutcome::Framed => s.confirm_session_plot(self.toasts),
-                    PlotViewOutcome::Superseded => {
-                        s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
-                    }
-                    PlotViewOutcome::Unchanged => {}
-                }
+                self.show_plot_pane(ui);
             }
         }
         UiResponse::None

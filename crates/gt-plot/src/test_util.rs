@@ -26,10 +26,13 @@ use gt_loaded_files::RecordingNames;
 use gt_test_utils::{By, HarnessInteraction as _, NodeT as _, Queryable as _, TestHarness};
 use gt_types::{Channel, FileIdx, LoadedFile, NavPoint, TrackIdx, TrackRef};
 use gt_ui_types::{
-    ContextLines, GeomagneticSeries, JammingSeries, SnapErrorSeries, TecSeries, TrackDataVisibility,
+    CalloutStore, ContextLines, GeomagneticSeries, JammingSeries, SnapErrorSeries, TecSeries,
+    TrackDataVisibility,
 };
 
-use crate::plot_widget::{self, ArchiveOverlays, PlotState, PlotViewRequest, TRACK_PLOT_ID_SALT};
+use crate::plot_widget::{
+    self, ArchiveOverlays, PlotFrameOutcome, PlotState, PlotViewRequest, TRACK_PLOT_ID_SALT,
+};
 
 pub fn at_second(offset: i64) -> DateTime<Utc> {
     DateTime::UNIX_EPOCH + TimeDelta::seconds(FIRST_FIX_SECS + offset)
@@ -125,6 +128,12 @@ pub struct DrawnPlotState {
     pub sources: PlotSources,
     pub files: Vec<LoadedFile>,
     pub visibility: TrackDataVisibility,
+    /// The callouts the plot draws.
+    pub callouts: CalloutStore,
+    /// Whether the frames draw with motion.
+    pub motion: bool,
+    /// What the last frame did.
+    pub last_outcome: Option<PlotFrameOutcome>,
 }
 
 /// A harness that has drawn the plot, and the id the plot stored the frame's
@@ -159,15 +168,19 @@ pub fn drawn_plot_in_theme(
         .theme(theme == egui::Theme::Dark)
         .ui_state(
             move |ui, state: &mut DrawnPlotState| {
+                if !state.motion {
+                    ui.style_mut().animation_time = 0.0;
+                }
                 written_plot_id.set(Some(
                     ui.make_persistent_id(egui::IdSalt::new(TRACK_PLOT_ID_SALT)),
                 ));
-                plot_widget::show_track_plot(
+                state.last_outcome = Some(plot_widget::show_track_plot(
                     ui,
                     &state.files,
                     &names,
                     &state.visibility,
                     &state.sources.filter,
+                    &state.callouts,
                     None,
                     None,
                     None,
@@ -182,13 +195,16 @@ pub fn drawn_plot_in_theme(
                     },
                     || state.sources.waiting_view.as_ref(),
                     &mut state.plot,
-                );
+                ));
             },
             DrawnPlotState {
                 plot,
                 sources,
                 files,
                 visibility,
+                callouts: CalloutStore::default(),
+                motion: true,
+                last_outcome: None,
             },
         );
     harness.run();
@@ -214,6 +230,18 @@ impl DrawnPlot {
 
     pub fn sources_mut(&mut self) -> &mut PlotSources {
         &mut self.harness.state_mut().sources
+    }
+
+    /// The callouts the plot draws.
+    pub fn callouts_mut(&mut self) -> &mut CalloutStore {
+        &mut self.harness.state_mut().callouts
+    }
+
+    /// Draw the frames without motion, which leaves every animation at the
+    /// state it starts in.
+    pub fn without_motion(&mut self) {
+        self.harness.state_mut().motion = false;
+        self.run();
     }
 
     pub fn run(&mut self) {
@@ -320,6 +348,37 @@ impl DrawnPlot {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The rectangles the last frame stroked, in paint order.
+    pub fn stroked_rects(&self) -> Vec<egui::Rect> {
+        self.painted_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The button that dismisses the first callout the plot drew.
+    pub fn callout_dismiss_button(&self) -> Option<egui::Rect> {
+        self.state().callout_dismiss_rects().first().copied()
+    }
+
+    /// The badge of the first callout the plot drew.
+    pub fn callout_badge(&self) -> Option<egui::Rect> {
+        self.state().callout_badge_rects().first().copied()
+    }
+
+    /// The area the file legend took on the plot.
+    pub fn file_legend_rect(&self) -> Option<egui::Rect> {
+        self.state().file_legend_rect()
+    }
+
+    /// What the last frame did.
+    pub fn last_outcome(&self) -> Option<PlotFrameOutcome> {
+        self.harness.state().last_outcome
     }
 
     pub fn snapshot(&mut self, name: &str) {
