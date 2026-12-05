@@ -11,9 +11,9 @@ use gt_session_bridge::{
 };
 use gt_types::{DataCategory, FixRef, Generation, Latitude, Longitude, PointIdx, TrackRef};
 use gt_ui_types::{
-    CalloutLifetime, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MapEligibility,
-    MapHighlight, MapPresence, MapPresenceResult, MatchHighlight, MatchRevealTarget, PinRevision,
-    PresentElementRef, QueryMatches,
+    CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef,
+    MapEligibility, MapHighlight, MapPresence, MapPresenceResult, MatchHighlight,
+    MatchRevealTarget, PinRevision, PresentElementRef, QueryMatches,
 };
 use uuid::Uuid;
 
@@ -670,7 +670,8 @@ impl SharedAppState {
         self.highlight = next_highlight;
         self.callouts.clear_framing_callout(CalloutPane::Map);
         if let Some(callout) = presentation.target.callout() {
-            self.callouts.add(callout, None, CalloutLifetime::Framing);
+            self.callouts
+                .add(callout, CalloutBadge::DismissOnly, CalloutLifetime::Framing);
         }
         self.presented_session_map = Some(AppliedMapPresentation { presentation, pin });
         Some(SessionMapDraw {
