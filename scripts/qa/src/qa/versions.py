@@ -140,6 +140,7 @@ _SDK_SPOTS: list[Spot] = [
 _APP_LOCK_CRATES: list[str] = [
     "geotrace",
     "gt-analysis",
+    "gt-callout",
     "gt-egui-mipmap",
     "gt-fetch",
     "gt-filter",

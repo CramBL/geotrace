@@ -40,6 +40,7 @@ members = [
     "crates/external_environmental_data/gt-solar",
     "crates/external_environmental_data/gt-solar-store",
     "crates/gt-analysis",
+    "crates/gt-callout",
     "crates/gt-egui-mipmap",
     "crates/gt-fetch",
     "crates/gt-filter",
