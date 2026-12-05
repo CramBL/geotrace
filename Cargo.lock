@@ -3020,6 +3020,7 @@ dependencies = [
  "egui_plot",
  "geotrace-sdk-units",
  "gt-analysis",
+ "gt-callout",
  "gt-egui-mipmap",
  "gt-filter",
  "gt-flare",

@@ -41,15 +41,26 @@ fn paint_line_style_swatch(ui: &mut egui::Ui, style: LineStyle, color: Color32) 
     response
 }
 
+/// The file legend overlay of a frame.
+pub(super) struct FileLegendOverlay {
+    /// The file the pointer hovers in the legend.
+    pub(super) hovered_file: Option<usize>,
+    /// The area the legend takes on the plot.
+    pub(super) rect: Option<egui::Rect>,
+}
+
 pub(super) fn show_file_legend_overlay(
     ui: &egui::Ui,
     names: &RecordingNames,
     visible_files: &[usize],
     plot_rect: egui::Rect,
     state: &mut PlotState,
-) -> Option<usize> {
+) -> FileLegendOverlay {
     if visible_files.len() < 2 {
-        return None;
+        return FileLegendOverlay {
+            hovered_file: None,
+            rect: None,
+        };
     }
 
     let mut redock_requested = false;
@@ -154,7 +165,10 @@ pub(super) fn show_file_legend_overlay(
         redock_requested,
         drag_response.drag_stopped(),
     );
-    hovered_file
+    FileLegendOverlay {
+        hovered_file,
+        rect: Some(area.response.rect),
+    }
 }
 
 /// Clamps `offset` to the plot's edges, then snaps it to [`LEGEND_DOCK_OFFSET`]

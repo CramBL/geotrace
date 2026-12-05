@@ -10,6 +10,7 @@
 - **MCP:** The `show_on_plot` tool accepts a data-space target, which frames a moment or a span of a track in data coordinates.
 - **MCP:** The `show_on_plot` tool marks the value of a data-space target's series at the moment the target points at, and reports an error when the track has no such series or no samples of it.
 - **Map & Tracks:** The map draws the target a session tool framed as a callout, a square box around the point or the range with a badge that shows the label and a button that dismisses it.
+- **Plots:** The plot draws the target a session tool framed as a callout, a square box around the series value or the span with a badge that shows the label and a button that dismisses it.
 
 ### Changed
 

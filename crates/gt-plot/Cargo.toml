@@ -21,6 +21,7 @@ egui-phosphor.workspace = true
 egui_plot.workspace = true
 geotrace-sdk-units = { path = "../../sdk/rust/geotrace-sdk-units" }
 gt-analysis = { path = "../gt-analysis" }
+gt-callout = { path = "../gt-callout" }
 gt-egui-mipmap = { path = "../gt-egui-mipmap" }
 gt-filter = { path = "../gt-filter" }
 gt-flare = { path = "../external_environmental_data/gt-flare" }
