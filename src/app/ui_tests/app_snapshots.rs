@@ -1279,6 +1279,30 @@ fn snapshot_app_callouts_keep_apart() {
     harness.snapshot_with_color_tolerance("app_callouts_keep_apart");
 }
 
+/// The map with a callout over a stretch of the track, so a reader sees that
+/// a callout marks more than one point.
+#[test]
+fn snapshot_app_callout_over_a_stretch_of_the_track() {
+    let mut harness = demo_trip_over_captured_tiles();
+    let track = the_demo_trip_track(&harness);
+    place_a_callout(
+        &mut harness,
+        CalloutTarget::MapRange {
+            track,
+            start: THE_QUAY_FIX,
+            end: THE_FURTHER_FIX,
+        },
+        "Along the quays",
+    );
+    harness.inner.run_steps(30);
+
+    ui_tests::assert_the_capture_covers_the_map(
+        &mut harness,
+        "app_callout_over_a_stretch_of_the_track",
+    );
+    harness.snapshot_with_color_tolerance("app_callout_over_a_stretch_of_the_track");
+}
+
 // Metal differs from the baseline at two synthetic tile-border pixels.
 const PLOT_TILE_BORDER_PIXEL_BUDGET: usize = 2;
 // The channel plot snapshots also differ at one antialiased track edge pixel.
