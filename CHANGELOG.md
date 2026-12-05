@@ -17,6 +17,7 @@
 ### Changed
 
 - **Interface:** The `show_on_map` tool frames a channel match on the points of its track that lie within the channel's sample times, and the query results frame a channel match on the same points.
+- **MCP:** The `open_point` tool marks the point whose card it opens with a square box on the map, and a contracting ping arrives on the box.
 
 ## 0.20.0 - 2026-11-28
 

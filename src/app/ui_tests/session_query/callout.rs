@@ -1,8 +1,10 @@
 use chrono::TimeDelta;
 use egui_kittest::Harness;
-use gt_session_bridge::{CalloutScope, ClearCallouts, ErrorCode, Ping, PingTarget, Reply, Request};
-use gt_types::{GpsTime, Latitude, Longitude};
-use gt_ui_types::{CalloutLifetime, CalloutPane, CalloutTarget};
+use gt_session_bridge::{
+    CalloutScope, ClearCallouts, ErrorCode, OpenPoint, Ping, PingTarget, Reply, Request,
+};
+use gt_types::{FileIdx, FixRef, GpsTime, Latitude, Longitude, PointIdx, TrackIdx, TrackRef};
+use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget};
 use rstest::rstest;
 
 use crate::app::test_util::session;
@@ -20,6 +22,29 @@ fn ping_of(target: PingTarget) -> Ping {
 
 fn ping(harness: &mut Harness<'_, App>, target: PingTarget) -> Reply {
     session::execute(harness, Request::Ping(ping_of(target)))
+}
+
+#[test]
+fn the_pinned_point_of_an_opened_point_gets_a_callout_without_a_badge() {
+    let mut harness = ui_tests::app_with_a_recording();
+    let track = session::first_track_reference(&mut harness);
+    session::execute(
+        &mut harness,
+        Request::OpenPoint(OpenPoint { track, point: 4 }),
+    );
+    harness.run_steps(2);
+
+    assert_eq!(
+        super::callouts(&harness, CalloutPane::Map),
+        [CalloutTarget::MapPoint(FixRef::new(
+            TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+            PointIdx::new(4),
+        ))]
+    );
+    assert_eq!(
+        super::callout_badges(&harness, CalloutPane::Map),
+        [CalloutBadge::Absent]
+    );
 }
 
 #[test]

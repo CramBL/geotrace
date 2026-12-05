@@ -193,7 +193,7 @@ fn dismissing_the_map_presentation_drops_its_callout() {
 }
 
 #[test]
-fn opening_a_point_drops_the_framing_callout_of_the_range() {
+fn opening_a_point_replaces_the_framing_callout_of_the_range() {
     let mut harness = ui_tests::app_with_a_recording();
     let reference = session::first_track_reference(&mut harness);
     let app = harness.state_mut();
@@ -228,7 +228,13 @@ fn opening_a_point_drops_the_framing_callout_of_the_range() {
             point: 20,
         })
     );
-    assert_eq!(super::callouts(&harness, CalloutPane::Map), []);
+    assert_eq!(
+        super::callouts(&harness, CalloutPane::Map),
+        [CalloutTarget::MapPoint(FixRef::new(
+            TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+            PointIdx::new(20),
+        ))]
+    );
 }
 
 #[test]
