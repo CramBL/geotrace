@@ -899,8 +899,8 @@ pub const QUERY_SYNTAX_COMMENT: ThemedColor = ThemedColor::new(
 pub const PLOT_CANVAS_LIGHT: Color32 = Color32::from_gray(232);
 
 /// The accent of a callout that an agent placed over a pane: the rim of its
-/// plate, the inner line of its focus box, and the button that holds its
-/// cross, until the pointer is on it.
+/// plate, the inner line of its focus box, the fill of the button that holds
+/// its cross, and the ring around that button while the pointer is on it.
 ///
 /// One colour serves both themes, because the accent reads on the dark plate
 /// of the callout and on the panes alike. Its hue keeps its distance from the
@@ -927,6 +927,20 @@ pub const CALLOUT_BUTTON_HOVER: Color32 = Color32::WHITE;
 /// The outer line of the focus box of a callout: the dark line that frames
 /// the accent line.
 pub const CALLOUT_FOCUS_OUTER: Color32 = Color32::BLACK;
+
+/// The black band that separates the accent rim of the badge of a callout
+/// from its white outline.
+///
+/// The band keeps the violet and the white apart, so the two never blend
+/// into one pale edge over the satellite imagery.
+pub const CALLOUT_SEPARATOR: Color32 = Color32::BLACK;
+
+/// The white outline around the badge of a callout, and the ring around the
+/// button that holds its cross while the pointer is off it.
+///
+/// The outline lifts the badge off a dark background, and the black band
+/// inside it keeps the badge apart from a light one.
+pub const CALLOUT_OUTLINE: Color32 = Color32::WHITE;
 
 /// The colour reserved for a log's live filter: the highlight over a matched
 /// term in the viewer's table, and the glyphs its matches draw on the map.
@@ -1290,14 +1304,30 @@ mod tests {
         );
     }
 
-    /// Every colour of a callout has to read against the one it sits on.
+    /// Every colour of a callout has to read against the colour next to it.
     #[test]
-    fn the_callout_colours_are_legible_on_the_plate_of_the_callout() {
+    fn the_callout_colours_are_legible_against_the_colour_beside_them() {
         let mut failures = Vec::new();
         for (name, foreground, background) in [
-            ("accent on plate", CALLOUT_ACCENT, CALLOUT_PLATE),
+            ("accent rim on plate", CALLOUT_ACCENT, CALLOUT_PLATE),
             ("cross on accent", CALLOUT_CROSS, CALLOUT_ACCENT),
             ("label on plate", CALLOUT_TEXT, CALLOUT_PLATE),
+            (
+                "band outline beside separator",
+                CALLOUT_OUTLINE,
+                CALLOUT_SEPARATOR,
+            ),
+            (
+                "accent rim beside separator",
+                CALLOUT_ACCENT,
+                CALLOUT_SEPARATOR,
+            ),
+            ("button ring beside accent", CALLOUT_OUTLINE, CALLOUT_ACCENT),
+            (
+                "accent ring beside hover fill",
+                CALLOUT_ACCENT,
+                CALLOUT_BUTTON_HOVER,
+            ),
         ] {
             let ratio = contrast_ratio(foreground, background);
             if ratio < MIN_CONTRAST {

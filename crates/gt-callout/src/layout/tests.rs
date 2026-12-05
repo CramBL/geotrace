@@ -66,7 +66,10 @@ fn the_badge_sits_above_the_focus_box() {
 
     let placement = place_badge(focus, badge_content(), canvas, &[]);
 
-    assert_eq!(placement.rect.max.y, focus.min.y - BADGE_GAP_PX);
+    assert_eq!(
+        placement.rect.max.y,
+        focus.min.y - BADGE_GAP_PX - BADGE_OUTER_BAND_PX
+    );
     assert_eq!(placement.rect.center().x, focus.center().x);
 }
 
@@ -80,7 +83,10 @@ fn the_badge_moves_below_the_focus_box_when_there_is_no_room_above() {
 
     let placement = place_badge(focus, badge_content(), canvas, &[]);
 
-    assert_eq!(placement.rect.min.y, focus.max.y + BADGE_GAP_PX);
+    assert_eq!(
+        placement.rect.min.y,
+        focus.max.y + BADGE_GAP_PX + BADGE_OUTER_BAND_PX
+    );
 }
 
 #[test]
@@ -98,7 +104,7 @@ fn the_badge_avoids_the_area_that_is_taken() {
 }
 
 #[test]
-fn the_badge_stays_inside_the_canvas() {
+fn the_badge_and_the_bands_outside_its_plate_stay_inside_the_canvas() {
     let focus = point_focus(egui::pos2(10.0, 10.0));
     let canvas = BadgeCanvas::new(Rect::from_min_size(
         egui::pos2(0.0, 0.0),
@@ -107,7 +113,11 @@ fn the_badge_stays_inside_the_canvas() {
 
     let placement = place_badge(focus, badge_content(), canvas, &[]);
 
-    assert_eq!(placement.rect.min.x, 0.0);
+    assert!(
+        canvas
+            .rect()
+            .contains_rect(placement.plate_with_its_bands())
+    );
 }
 
 #[rstest]

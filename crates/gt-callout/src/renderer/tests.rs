@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use egui::{Pos2, RawInput, Rect, Vec2};
 use gt_filter::GlobalFilter;
 use gt_types::{Latitude, Longitude};
@@ -28,6 +30,22 @@ fn a_store_with_a_callout_without_a_badge() -> CalloutStore {
 
 /// The drawing of the callout of a store, drawn in a frame of its own.
 fn the_drawing_of(store: &CalloutStore, frame: CalloutFrame) -> CalloutDrawing {
+    let drawings = the_drawings_of(store, frame, &[the_middle_of_the_canvas()]);
+    drawings
+        .into_iter()
+        .next()
+        .expect("the store holds one callout")
+}
+
+/// The drawings of the callouts of a store, drawn in a frame of its own.
+///
+/// Each callout frames the point of `frames` that its place in the store gives
+/// it.
+fn the_drawings_of(
+    store: &CalloutStore,
+    frame: CalloutFrame,
+    frames: &[Pos2],
+) -> Vec<CalloutDrawing> {
     let visibility = TrackDataVisibility::from_loaded(&[]);
     let filter = GlobalFilter::default();
     let scope = CalloutScope {
@@ -39,16 +57,37 @@ fn the_drawing_of(store: &CalloutStore, frame: CalloutFrame) -> CalloutDrawing {
     };
     let mut renderer = CalloutRenderer::default();
     let mut drawings = Vec::new();
+    let framed = Cell::new(0);
     let mut output = egui::Context::default().run_ui(RawInput::default(), |ui| {
         drawings = renderer.layout(ui, scope, frame, &[], |_| {
-            Some(FocusTarget::Point(Pos2::new(200.0, 200.0)))
+            let point = frames.get(framed.get()).copied();
+            framed.set(framed.get() + 1);
+            Some(FocusTarget::Point(point?))
         });
     });
     output.textures_delta.clear();
     drawings
-        .into_iter()
-        .next()
-        .expect("the store holds one callout")
+}
+
+/// The middle of the canvas.
+fn the_middle_of_the_canvas() -> Pos2 {
+    Pos2::new(200.0, 200.0)
+}
+
+/// A store with two callouts that frame two points.
+fn a_store_with_two_callouts() -> CalloutStore {
+    let mut store = CalloutStore::default();
+    for longitude in [0.0, 1.0] {
+        store.add_keeping_the_others(
+            CalloutTarget::MapPosition {
+                latitude: Latitude::new(0.0),
+                longitude: Longitude::new(longitude),
+            },
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+    }
+    store
 }
 
 #[test]
@@ -76,5 +115,32 @@ fn a_callout_without_a_badge_arrives_with_a_ping() {
         "the ping does not contract onto the box: {:?} and {:?}",
         ping.rect,
         drawing.focus_rect
+    );
+}
+
+#[test]
+fn the_bands_of_a_badge_keep_the_next_badge_clear_of_it() {
+    let store = a_store_with_two_callouts();
+    let frame = CalloutFrame {
+        canvas_rect: the_canvas(),
+        now: 0.0,
+        reduce_motion: false,
+        view_moving: false,
+        outside: OutsideTarget::Omitted,
+    };
+    let frames = [Pos2::new(185.0, 200.0), Pos2::new(215.0, 200.0)];
+
+    let drawings = the_drawings_of(&store, frame, &frames);
+
+    let mut badges = drawings.iter().filter_map(|drawing| drawing.badge.as_ref());
+    let first = badges.next().expect("the first callout drew no badge");
+    let second = badges.next().expect("the second callout drew no badge");
+    assert!(
+        !second
+            .plate_with_its_bands()
+            .intersects(first.plate_with_its_bands()),
+        "the bands of the second badge cross the bands of the first: {:?} and {:?}",
+        second.plate_with_its_bands(),
+        first.plate_with_its_bands()
     );
 }

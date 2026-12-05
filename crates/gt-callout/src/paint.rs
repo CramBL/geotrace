@@ -5,10 +5,11 @@ use std::sync::Arc;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Galley, Painter, Rect, Shape, Stroke, StrokeKind, Vec2};
 use gt_ui_theme::{
-    CALLOUT_ACCENT, CALLOUT_BUTTON_HOVER, CALLOUT_CROSS, CALLOUT_FOCUS_OUTER, CALLOUT_PLATE,
-    CALLOUT_TEXT,
+    CALLOUT_ACCENT, CALLOUT_BUTTON_HOVER, CALLOUT_CROSS, CALLOUT_FOCUS_OUTER, CALLOUT_OUTLINE,
+    CALLOUT_PLATE, CALLOUT_SEPARATOR, CALLOUT_TEXT,
 };
 
+use crate::band::{BADGE_ACCENT_RIM_WIDTH_PX, BADGE_OUTLINE_WIDTH_PX, BADGE_SEPARATOR_WIDTH_PX};
 use crate::layout::{BadgePlacement, MAX_BADGE_LABEL_PX};
 
 /// The label a callout's badge shows.
@@ -70,7 +71,8 @@ pub fn paint_focus_box(painter: &Painter, rect: Rect, alpha: f32) {
     );
 }
 
-/// Draws the badge of a callout, with its dismiss button and its label.
+/// Draws the badge of a callout, with the bands around its plate, its dismiss
+/// button and its label.
 pub fn paint_badge(
     painter: &Painter,
     placement: &BadgePlacement,
@@ -84,8 +86,20 @@ pub fn paint_badge(
     painter.rect_stroke(
         placement.rect,
         BADGE_CORNER_RADIUS_PX,
-        Stroke::new(BADGE_RIM_WIDTH_PX, CALLOUT_ACCENT),
+        Stroke::new(BADGE_ACCENT_RIM_WIDTH_PX, CALLOUT_ACCENT),
         StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        placement.rect,
+        BADGE_CORNER_RADIUS_PX,
+        Stroke::new(BADGE_SEPARATOR_WIDTH_PX, CALLOUT_SEPARATOR),
+        StrokeKind::Outside,
+    );
+    painter.rect_stroke(
+        placement.rect.expand(BADGE_SEPARATOR_WIDTH_PX),
+        BADGE_CORNER_RADIUS_PX + BADGE_SEPARATOR_WIDTH_PX,
+        Stroke::new(BADGE_OUTLINE_WIDTH_PX, CALLOUT_OUTLINE),
+        StrokeKind::Outside,
     );
     paint_dismiss_button(painter, placement.dismiss_button, button_hovered);
     if let Some(galley) = label {
@@ -96,11 +110,19 @@ pub fn paint_badge(
 
 /// Draws the button that holds the cross that dismisses a callout.
 fn paint_dismiss_button(painter: &Painter, rect: Rect, hovered: bool) {
-    let fill = if hovered {
-        CALLOUT_BUTTON_HOVER
+    // The ring around the button has the colour the fill does not use, so the
+    // ring reads against the fill in either state.
+    let (fill, ring) = if hovered {
+        (CALLOUT_BUTTON_HOVER, CALLOUT_ACCENT)
     } else {
-        CALLOUT_ACCENT
+        (CALLOUT_ACCENT, CALLOUT_OUTLINE)
     };
+    painter.rect_stroke(
+        rect,
+        CROSS_CORNER_RADIUS_PX,
+        Stroke::new(BUTTON_RING_WIDTH_PX, ring),
+        StrokeKind::Outside,
+    );
     painter.rect_filled(rect, CROSS_CORNER_RADIUS_PX, fill);
     let strokes = rect.shrink(CROSS_INSET_PX);
     let stroke = Stroke::new(CROSS_WIDTH_PX, CALLOUT_CROSS);
@@ -127,9 +149,6 @@ pub const BADGE_CORNER_RADIUS_PX: f32 = 8.0;
 /// The size of the text on a badge, in pixels.
 pub const BADGE_FONT_PX: f32 = 13.0;
 
-/// The width of the accent rim around a badge's plate, in pixels.
-pub const BADGE_RIM_WIDTH_PX: f32 = 2.0;
-
 /// The shadow under the plate of a badge.
 const BADGE_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
     offset: [0, 2],
@@ -140,6 +159,9 @@ const BADGE_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
 
 /// The radius of the corners of the button that holds the cross, in pixels.
 pub const CROSS_CORNER_RADIUS_PX: f32 = 4.0;
+
+/// The width of the ring around the button that holds the cross, in pixels.
+pub const BUTTON_RING_WIDTH_PX: f32 = 1.5;
 
 /// The width of the cross that dismisses a callout, in pixels.
 pub const CROSS_WIDTH_PX: f32 = 1.5;

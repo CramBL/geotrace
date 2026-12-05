@@ -253,7 +253,7 @@ impl CalloutRenderer {
                 BadgeCanvas::new(frame.canvas_rect),
                 occupied,
             );
-            occupied.push(placement.rect);
+            occupied.push(placement.plate_with_its_bands());
             Some(placement)
         } else {
             None

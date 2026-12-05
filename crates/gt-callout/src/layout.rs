@@ -2,6 +2,8 @@
 
 use egui::{Pos2, Rect, Vec2};
 
+use crate::band::BADGE_OUTER_BAND_PX;
+
 /// The target a callout frames, in the pane's screen coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FocusTarget {
@@ -97,6 +99,11 @@ pub struct BadgePlacement {
 }
 
 impl BadgePlacement {
+    /// The plate of the badge with the bands that draw outside the plate.
+    pub fn plate_with_its_bands(&self) -> Rect {
+        self.rect.expand(BADGE_OUTER_BAND_PX)
+    }
+
     /// The position of the badge's label, which follows the corner button and
     /// sits below it.
     pub fn label_position(&self, label_height: f32) -> Pos2 {
@@ -110,9 +117,11 @@ impl BadgePlacement {
 /// Places the badge of a callout beside its focus box.
 ///
 /// The badge is tried on the anchors above, below, right and left, in that
-/// order, and takes the first whose plate fits inside the canvas without
-/// covering one of the areas in `occupied`. A badge that fits nowhere takes
-/// the anchor above, clamped into the canvas.
+/// order, and takes the first whose plate and the bands outside it fit inside
+/// the canvas without covering one of the areas in `occupied`. Each area in
+/// `occupied` is a region a badge and the bands outside its plate must keep
+/// clear. A badge that fits nowhere takes the anchor above, clamped into the
+/// canvas.
 pub fn place_badge(
     focus: Rect,
     content: BadgeContent,
@@ -122,7 +131,8 @@ pub fn place_badge(
     let plate = content.plate_size();
     let anchor = BADGE_ANCHOR_ORDER.into_iter().find(|anchor| {
         let rect = badge_rect(focus, plate, *anchor, canvas);
-        canvas.rect().contains_rect(rect) && !covers_an_occupied_area(rect, occupied)
+        let framed = rect.expand(BADGE_OUTER_BAND_PX);
+        canvas.rect().contains_rect(framed) && !covers_an_occupied_area(framed, occupied)
     });
     let rect = clamp_into_canvas(
         badge_rect(focus, plate, anchor.unwrap_or(BadgeAnchor::Above), canvas),
@@ -186,30 +196,22 @@ pub fn motion_after(elapsed_secs: f32, focus: Rect, reduce_motion: bool) -> Call
 /// The plate of a badge on an anchor, with its cross axis clamped
 /// into the canvas.
 fn badge_rect(focus: Rect, plate: Vec2, anchor: BadgeAnchor, canvas: BadgeCanvas) -> Rect {
+    let gap = BADGE_GAP_PX + BADGE_OUTER_BAND_PX;
     let rect = match anchor {
         BadgeAnchor::Above => Rect::from_center_size(
-            Pos2::new(focus.center().x, focus.top() - BADGE_GAP_PX - plate.y / 2.0),
+            Pos2::new(focus.center().x, focus.top() - gap - plate.y / 2.0),
             plate,
         ),
         BadgeAnchor::Below => Rect::from_center_size(
-            Pos2::new(
-                focus.center().x,
-                focus.bottom() + BADGE_GAP_PX + plate.y / 2.0,
-            ),
+            Pos2::new(focus.center().x, focus.bottom() + gap + plate.y / 2.0),
             plate,
         ),
         BadgeAnchor::Left => Rect::from_center_size(
-            Pos2::new(
-                focus.left() - BADGE_GAP_PX - plate.x / 2.0,
-                focus.center().y,
-            ),
+            Pos2::new(focus.left() - gap - plate.x / 2.0, focus.center().y),
             plate,
         ),
         BadgeAnchor::Right => Rect::from_center_size(
-            Pos2::new(
-                focus.right() + BADGE_GAP_PX + plate.x / 2.0,
-                focus.center().y,
-            ),
+            Pos2::new(focus.right() + gap + plate.x / 2.0, focus.center().y),
             plate,
         ),
     };
@@ -221,16 +223,22 @@ fn badge_rect(focus: Rect, plate: Vec2, anchor: BadgeAnchor, canvas: BadgeCanvas
 fn clamp_cross_axis(rect: Rect, anchor: BadgeAnchor, canvas: Rect) -> Rect {
     match anchor {
         BadgeAnchor::Above | BadgeAnchor::Below => {
-            let left = rect.min.x.clamp(
-                canvas.min.x,
-                (canvas.max.x - rect.width()).max(canvas.min.x),
+            let left = clamp_axis(
+                AxisSpan {
+                    start: rect.min.x,
+                    size: rect.width(),
+                },
+                AxisRoom::horizontal(canvas),
             );
             Rect::from_min_size(Pos2::new(left, rect.min.y), rect.size())
         }
         BadgeAnchor::Left | BadgeAnchor::Right => {
-            let top = rect.min.y.clamp(
-                canvas.min.y,
-                (canvas.max.y - rect.height()).max(canvas.min.y),
+            let top = clamp_axis(
+                AxisSpan {
+                    start: rect.min.y,
+                    size: rect.height(),
+                },
+                AxisRoom::vertical(canvas),
             );
             Rect::from_min_size(Pos2::new(rect.min.x, top), rect.size())
         }
@@ -239,15 +247,65 @@ fn clamp_cross_axis(rect: Rect, anchor: BadgeAnchor, canvas: Rect) -> Rect {
 
 /// Clamps a badge into the canvas on both axes.
 fn clamp_into_canvas(rect: Rect, canvas: Rect) -> Rect {
-    let left = rect.min.x.clamp(
-        canvas.min.x,
-        (canvas.max.x - rect.width()).max(canvas.min.x),
+    let left = clamp_axis(
+        AxisSpan {
+            start: rect.min.x,
+            size: rect.width(),
+        },
+        AxisRoom::horizontal(canvas),
     );
-    let top = rect.min.y.clamp(
-        canvas.min.y,
-        (canvas.max.y - rect.height()).max(canvas.min.y),
+    let top = clamp_axis(
+        AxisSpan {
+            start: rect.min.y,
+            size: rect.height(),
+        },
+        AxisRoom::vertical(canvas),
     );
     Rect::from_min_size(Pos2::new(left, top), rect.size())
+}
+
+/// Clamps the start of a badge into the room of the canvas, so that the badge
+/// and the bands outside it stay inside it.
+fn clamp_axis(span: AxisSpan, room: AxisRoom) -> f32 {
+    let lowest = room.low + BADGE_OUTER_BAND_PX;
+    let highest = (room.high - BADGE_OUTER_BAND_PX - span.size).max(lowest);
+    span.start.clamp(lowest, highest)
+}
+
+/// The place a badge of a size starts at, on one axis of the canvas.
+#[derive(Debug, Clone, Copy)]
+struct AxisSpan {
+    /// The position of the badge on the axis.
+    start: f32,
+    /// How long the badge is on the axis.
+    size: f32,
+}
+
+/// The room on one axis of the canvas that a badge has to sit in.
+#[derive(Debug, Clone, Copy)]
+struct AxisRoom {
+    /// The lower edge of the canvas on this axis.
+    low: f32,
+    /// The higher edge of the canvas on this axis.
+    high: f32,
+}
+
+impl AxisRoom {
+    /// The room on the horizontal axis of a canvas.
+    fn horizontal(canvas: Rect) -> Self {
+        Self {
+            low: canvas.min.x,
+            high: canvas.max.x,
+        }
+    }
+
+    /// The room on the vertical axis of a canvas.
+    fn vertical(canvas: Rect) -> Self {
+        Self {
+            low: canvas.min.y,
+            high: canvas.max.y,
+        }
+    }
 }
 
 fn covers_an_occupied_area(rect: Rect, occupied: &[Rect]) -> bool {
@@ -271,7 +329,8 @@ pub const MIN_FOCUS_BOX_PX: f32 = 24.0;
 /// The room between a focus box and the target it frames, in pixels.
 pub const FOCUS_BOX_PADDING_PX: f32 = 4.0;
 
-/// The room between a focus box and the badge beside it, in pixels.
+/// The room between a focus box and the bands outside the badge beside it, in
+/// pixels.
 pub const BADGE_GAP_PX: f32 = 6.0;
 
 /// The room between a badge's edge and its content, in pixels.
