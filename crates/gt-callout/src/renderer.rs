@@ -219,13 +219,13 @@ impl CalloutRenderer {
         let id = callout.id();
         let motion = self.motion_of(id, focus, frame);
         let (alpha, ping) = match motion {
-            CalloutMotion::Contracting { size, alpha } => (
-                1.0,
-                Some(Ping {
+            CalloutMotion::Contracting { size, alpha } | CalloutMotion::Fading { size, alpha } => {
+                let ping = Ping {
                     rect: Rect::from_center_size(focus.center(), Vec2::splat(size)),
                     alpha,
-                }),
-            ),
+                };
+                (1.0, Some(ping))
+            }
             CalloutMotion::Settled => (1.0, None),
             CalloutMotion::Throbbing { alpha } => (alpha, None),
         };

@@ -226,14 +226,27 @@ fn the_ping_contracts_onto_the_focus_box() {
     assert!(middle_alpha > 0.9);
 }
 
-#[test]
-fn the_ping_of_a_large_focus_box_stays_within_its_largest_size() {
-    let motion = motion_after(0.0, focus_box_of(400.0), false);
+#[rstest]
+#[case::at_the_largest_start(PING_MAX_PX)]
+#[case::above_the_largest_start(PING_MAX_PX * 2.0)]
+fn the_ping_of_a_focus_box_at_least_as_large_as_the_largest_start_fades_over_the_box(
+    #[case] side: f32,
+) {
+    let focus = focus_box_of(side);
 
-    let CalloutMotion::Contracting { size, .. } = motion else {
-        panic!("the ping starts contracting");
+    let CalloutMotion::Fading { size, alpha } = motion_after(0.0, focus, false) else {
+        panic!("the ping of a large focus box fades over it");
     };
-    assert!(same_measure(size, PING_MAX_PX));
+    let CalloutMotion::Fading {
+        alpha: later_alpha, ..
+    } = motion_after(PING_DURATION_SECS / 2.0, focus, false)
+    else {
+        panic!("the ping of a large focus box fades over it");
+    };
+
+    assert!(same_measure(size, side));
+    assert!(alpha > 0.0);
+    assert!(later_alpha < alpha);
 }
 
 #[rstest]
