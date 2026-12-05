@@ -12,7 +12,7 @@ use gt_session_bridge::{
     TimeRange, TrackReference,
 };
 use gt_types::{Generation, GpsTime, MetricKind, TimeRange as LoadedTimeRange, TrackRef};
-use gt_ui_types::{CalloutLifetime, CalloutPane, CalloutTarget};
+use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget};
 use uuid::Uuid;
 
 use super::mcp_action_notice::McpActionNotice;
@@ -397,7 +397,8 @@ impl SharedAppState {
                     ),
                 },
             };
-            self.callouts.add(callout, None, CalloutLifetime::Framing);
+            self.callouts
+                .add(callout, CalloutBadge::DismissOnly, CalloutLifetime::Framing);
             let reply = Reply::PlotFramed {
                 track: presentation.track,
                 time_range: presentation.time_range,
