@@ -866,13 +866,24 @@ impl RenderedMap {
 
     /// The rectangles the last frame stroked, in the frame coordinates.
     pub fn stroked_rects(&self) -> Vec<egui::Rect> {
+        self.stroked_rects_with_their_strokes()
+            .into_iter()
+            .map(|(rect, _, _)| rect)
+            .collect()
+    }
+
+    /// The rectangles the last frame stroked, with the width and the colour
+    /// of each stroke.
+    pub fn stroked_rects_with_their_strokes(&self) -> Vec<(egui::Rect, f32, egui::Color32)> {
         self.harness
             .inner
             .output()
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.rect),
+                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+                    Some((rect.rect, rect.stroke.width, rect.stroke.color))
+                }
                 _ => None,
             })
             .collect()

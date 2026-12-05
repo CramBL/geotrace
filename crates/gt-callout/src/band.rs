@@ -2,7 +2,7 @@
 //! the room the bands outside the plate take.
 
 /// The width of the accent rim around the plate of a badge, in pixels.
-pub(crate) const BADGE_ACCENT_RIM_WIDTH_PX: f32 = 2.0;
+pub const BADGE_ACCENT_RIM_WIDTH_PX: f32 = 2.0;
 
 /// The width of the black band between the accent rim of a badge and its
 /// white outline, in pixels.
