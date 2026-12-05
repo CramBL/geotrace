@@ -424,8 +424,13 @@ pub fn query_halo_color(index: usize, stale: bool) -> Color32 {
 /// the halo colour of the query that matched, or the theme's text colour for a
 /// query without a halo.
 pub fn query_value_bar_color(color: Color32) -> Color32 {
+    with_alpha(color, QUERY_VALUE_BAR_ALPHA)
+}
+
+/// A colour at a given opacity, without the alpha the colour came with.
+pub fn with_alpha(color: Color32, alpha: u8) -> Color32 {
     let [red, green, blue, _] = color.to_srgba_unmultiplied();
-    Color32::from_rgba_unmultiplied(red, green, blue, QUERY_VALUE_BAR_ALPHA)
+    Color32::from_rgba_unmultiplied(red, green, blue, alpha)
 }
 
 /// The identifier syntax colour for the `dark_mode` theme. Pass
@@ -893,6 +898,50 @@ pub const QUERY_SYNTAX_COMMENT: ThemedColor = ThemedColor::new(
 /// background.
 pub const PLOT_CANVAS_LIGHT: Color32 = Color32::from_gray(232);
 
+/// The accent of a callout that an agent placed over a pane: the rim of its
+/// plate, the inner line of its focus box, the fill of the button that holds
+/// its cross, and the ring around that button while the pointer is on it.
+///
+/// One colour serves both themes, because the accent reads on the dark plate
+/// of the callout and on the panes alike. Its hue keeps its distance from the
+/// track colours, the query halos and the semantic foregrounds, which the map
+/// pane draws around a callout.
+pub const CALLOUT_ACCENT: Color32 = Color32::from_rgb(125, 60, 255);
+
+/// The plate under the label and the dismiss button of a callout.
+///
+/// The plate is dark on both themes. A dark plate with an accent rim and a
+/// drop shadow keeps the callout apart from the graphics of the recorded data
+/// around it.
+pub const CALLOUT_PLATE: Color32 = Color32::from_rgba_unmultiplied_const(8, 12, 16, 235);
+
+/// The text on the plate of a callout.
+pub const CALLOUT_TEXT: Color32 = Color32::WHITE;
+
+/// The cross on the dismiss button of a callout.
+pub const CALLOUT_CROSS: Color32 = Color32::from_rgb(8, 12, 16);
+
+/// The fill of the dismiss button of a callout while the pointer is on it.
+pub const CALLOUT_BUTTON_HOVER: Color32 = Color32::WHITE;
+
+/// The outer line of the focus box of a callout: the dark line that frames
+/// the accent line.
+pub const CALLOUT_FOCUS_OUTER: Color32 = Color32::BLACK;
+
+/// The black band that separates the accent rim of the badge of a callout
+/// from its white outline.
+///
+/// The band keeps the violet and the white apart, so the two never blend
+/// into one pale edge over the satellite imagery.
+pub const CALLOUT_SEPARATOR: Color32 = Color32::BLACK;
+
+/// The white outline around the badge of a callout, and the ring around the
+/// button that holds its cross while the pointer is off it.
+///
+/// The outline lifts the badge off a dark background, and the black band
+/// inside it keeps the badge apart from a light one.
+pub const CALLOUT_OUTLINE: Color32 = Color32::WHITE;
+
 /// The colour reserved for a log's live filter: the highlight over a matched
 /// term in the viewer's table, and the glyphs its matches draw on the map.
 ///
@@ -1115,6 +1164,27 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    /// The hue of a colour in degrees, `None` when the colour is grey. The hue
+    /// comes from egui's linear light, not from the gamma encoded colour the
+    /// screen shows.
+    fn hue_of(color: Color32) -> Option<f32> {
+        let hsva = egui::ecolor::Hsva::from(color);
+        if hsva.s <= 0.0 {
+            return None;
+        }
+        Some(hsva.h * 360.0)
+    }
+
+    /// The angle between the hues of two colours in degrees, `None` when one
+    /// of them is grey.
+    fn hue_distance_degrees(first: Color32, second: Color32) -> Option<f32> {
+        let (Some(first), Some(second)) = (hue_of(first), hue_of(second)) else {
+            return None;
+        };
+        let difference = (first - second).abs();
+        Some(difference.min(360.0 - difference))
+    }
+
     /// Every themed foreground the test checks: the standalone registry plus
     /// the enum-driven palettes, gathered via `strum` iteration so a newly
     /// added tier is contrast-checked without touching this test.
@@ -1234,6 +1304,69 @@ mod tests {
         );
     }
 
+    /// Every colour of a callout has to read against the colour next to it.
+    #[test]
+    fn the_callout_colours_are_legible_against_the_colour_beside_them() {
+        let mut failures = Vec::new();
+        for (name, foreground, background) in [
+            ("accent rim on plate", CALLOUT_ACCENT, CALLOUT_PLATE),
+            ("cross on accent", CALLOUT_CROSS, CALLOUT_ACCENT),
+            ("label on plate", CALLOUT_TEXT, CALLOUT_PLATE),
+            (
+                "band outline beside separator",
+                CALLOUT_OUTLINE,
+                CALLOUT_SEPARATOR,
+            ),
+            (
+                "accent rim beside separator",
+                CALLOUT_ACCENT,
+                CALLOUT_SEPARATOR,
+            ),
+            ("button ring beside accent", CALLOUT_OUTLINE, CALLOUT_ACCENT),
+            (
+                "accent ring beside hover fill",
+                CALLOUT_ACCENT,
+                CALLOUT_BUTTON_HOVER,
+            ),
+        ] {
+            let ratio = contrast_ratio(foreground, background);
+            if ratio < MIN_CONTRAST {
+                failures.push(format!("{name}: {ratio:.2} < {MIN_CONTRAST}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "illegible callout colours:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    /// The accent of a callout draws over the map beside the track lines, the
+    /// query halos and the semantic foregrounds, so its hue keeps a distance
+    /// from their hues. The purples of the metric lines of the plot pane sit
+    /// closer to it, and the plate of the badge sets the callout apart from
+    /// them.
+    #[test]
+    fn the_callout_accent_sits_apart_from_the_track_halo_and_semantic_foreground_hues() {
+        let mut failures = Vec::new();
+        for color in TRACK_COLORS.iter().copied().chain(QUERY_MATCH_HALOS).chain(
+            THEMED_FOREGROUNDS
+                .iter()
+                .flat_map(|(_, color)| [color.dark(), color.light()]),
+        ) {
+            if let Some(distance) = hue_distance_degrees(CALLOUT_ACCENT, color)
+                && distance < MIN_ACCENT_HUE_DISTANCE_DEGREES
+            {
+                failures.push(format!("{color:?}: {distance:.0} degrees"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "the accent of a callout sits too close to the hue of a track colour, a query halo or a semantic foreground:\n{}",
+            failures.join("\n")
+        );
+    }
+
     /// The sixth layer chip of a session takes a slot past the palette, and
     /// draws in the first colour again.
     #[test]
@@ -1327,4 +1460,10 @@ mod tests {
     /// graphical status indicators, so the WCAG 1.4.11 non-text /
     /// large-bold-text threshold of 3.0 is the right bar.
     const MIN_CONTRAST: f64 = 3.0;
+
+    /// The angle the hue of the accent of a callout keeps from the hues of the
+    /// track colours, the query halos and the semantic foregrounds. The light
+    /// variant of the estimated navigation foreground is the closest of them,
+    /// at 16 degrees.
+    const MIN_ACCENT_HUE_DISTANCE_DEGREES: f32 = 15.0;
 }
