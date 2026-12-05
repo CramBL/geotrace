@@ -4,8 +4,10 @@ use gt_test_utils::{
     CROSS_BACKEND_COLOR_TOLERANCE, DEMO_BYTES, GOLD_BYTES, SyntheticGtdSpec, TestHarness,
     recording_fixtures,
 };
-use gt_types::{FileIdx, TrackIdx, TrackRef};
-use gt_ui_types::{MapElementRef, MapEligibility};
+use gt_types::{FileIdx, FixRef, MetricKind, PointIdx, TrackIdx, TrackRef};
+use gt_ui_types::{
+    CalloutBadge, CalloutLifetime, CalloutTarget, MapElementRef, MapEligibility, SeriesValue,
+};
 use strum::IntoEnumIterator as _;
 
 use crate::app::App;
@@ -250,25 +252,8 @@ fn snapshot_app_sahara_tracks() {
 /// fix-quality colors. This is the screenshot embedded in README.md.
 #[test]
 fn snapshot_app_demo_trip() {
-    let (mut harness, _config_path) = TestHarness::builder()
-        .size(egui::vec2(1280.0, 800.0))
-        .eframe(test_util::harness::build_app_on_captured_tiles);
-    harness.inner.step();
-
-    test_util::harness::drop_file_and_wait_for_load(
-        &mut harness.inner,
-        TestDroppedFile::bytes(DEMO_BYTES, "demo_trip.gtd"),
-    );
-
-    {
-        let mut state = harness.inner.state().shared.borrow_mut();
-        state.zoom_to_visible_request = true;
-    }
-
+    let mut harness = demo_trip_over_captured_tiles();
     harness.inner.hover_at(egui::Pos2 { x: 480., y: 200. });
-
-    // The app repaints continuously (map + background jobs). Run many frames
-    // so the map zoom and plot layout converge before we snapshot.
     harness.inner.run_steps(60);
 
     ui_tests::assert_the_capture_covers_the_map(&mut harness, "app_demo_trip");
@@ -1156,6 +1141,142 @@ fn snapshot_recording_details_dialog() {
         });
     harness.run();
     harness.snapshot_with_color_tolerance("recording_details_dialog");
+}
+
+/// The fix the demo trip runs along the quays on.
+const THE_QUAY_FIX: usize = 58;
+
+/// The fix three along, where the ride turns.
+const THE_TURN_FIX: usize = 61;
+
+/// The fix further along the ride.
+const THE_FURTHER_FIX: usize = 100;
+
+/// The app with the demo trip over the captured satellite tiles, framed on the
+/// track it recorded.
+///
+/// The app repaints continuously (map + background jobs), so the helper runs
+/// many frames for the map zoom and the plot layout to settle.
+fn demo_trip_over_captured_tiles() -> TestHarness<'static, App> {
+    let (mut harness, _config_path) = TestHarness::builder()
+        .size(egui::vec2(1280.0, 800.0))
+        .eframe(test_util::harness::build_app_on_captured_tiles);
+    harness.inner.step();
+
+    test_util::harness::drop_file_and_wait_for_load(
+        &mut harness.inner,
+        TestDroppedFile::bytes(DEMO_BYTES, "demo_trip.gtd"),
+    );
+
+    {
+        let mut state = harness.inner.state_mut().shared.borrow_mut();
+        state.zoom_to_visible_request = true;
+    }
+    harness.inner.run_steps(60);
+    harness
+}
+
+/// The one track of the demo trip.
+fn the_demo_trip_track(harness: &TestHarness<'_, App>) -> TrackRef {
+    let shared = harness.state().shared.borrow();
+    let files = shared.loaded_files.files();
+    let file = files.first().expect("the demo trip is loaded");
+    assert_eq!(file.tracks.len(), 1, "the demo trip holds one track");
+    TrackRef::new(FileIdx::new(0), TrackIdx::new(0))
+}
+
+/// The value of the largest magnitude a metric of the demo trip reaches, with
+/// the moment it takes it.
+fn the_largest_magnitude_of(
+    harness: &TestHarness<'_, App>,
+    track: TrackRef,
+    kind: MetricKind,
+) -> SeriesValue {
+    let shared = harness.state().shared.borrow();
+    let files = shared.loaded_files.files();
+    let loaded = track.resolve(files).expect("the demo trip holds the track");
+    loaded
+        .points
+        .iter()
+        .filter_map(|point| {
+            shared
+                .plot_state
+                .resolve_metric_value(track, kind, point.tpv.time().utc())
+        })
+        .max_by(|first, second| first.value.abs().total_cmp(&second.value.abs()))
+        .expect("the demo trip carries the metric")
+}
+
+/// Places a callout on a pane, with the label its badge shows.
+fn place_a_callout(harness: &mut TestHarness<'_, App>, target: CalloutTarget, label: &str) {
+    let mut shared = harness.inner.state_mut().shared.borrow_mut();
+    shared.callouts.add(
+        target,
+        CalloutBadge::WithLabel(label.to_owned()),
+        CalloutLifetime::Persistent,
+    );
+}
+
+/// The map over the satellite background with a callout on the track, so a
+/// reader sees how the focus box and the badge read over imagery.
+#[test]
+fn snapshot_app_callout_on_the_map() {
+    let mut harness = demo_trip_over_captured_tiles();
+    let track = the_demo_trip_track(&harness);
+    place_a_callout(
+        &mut harness,
+        CalloutTarget::MapPoint(FixRef::new(track, PointIdx::new(THE_QUAY_FIX))),
+        "Quay",
+    );
+    harness.inner.run_steps(30);
+
+    ui_tests::assert_the_capture_covers_the_map(&mut harness, "app_callout_on_the_map");
+    harness.snapshot_with_color_tolerance("app_callout_on_the_map");
+}
+
+/// The plot with a callout on the peak of the velocity curve, so a reader sees
+/// the box around a feature of a line and not around a flat stretch.
+#[test]
+fn snapshot_app_callout_on_the_plot() {
+    let mut harness = demo_trip_over_captured_tiles();
+    let track = the_demo_trip_track(&harness);
+    let peak = the_largest_magnitude_of(&harness, track, MetricKind::Velocity);
+    place_a_callout(
+        &mut harness,
+        CalloutTarget::PlotPoint {
+            track,
+            series_value: peak,
+        },
+        "Fastest point",
+    );
+    harness.inner.run_steps(30);
+
+    ui_tests::assert_the_capture_covers_the_map(&mut harness, "app_callout_on_the_plot");
+    harness.snapshot_with_color_tolerance("app_callout_on_the_plot");
+}
+
+/// The map with three callouts at once, two of them three fixes apart.
+/// The placement gives way to the badge already placed, so the two badges
+/// stand apart.
+#[test]
+fn snapshot_app_callouts_keep_apart() {
+    let mut harness = demo_trip_over_captured_tiles();
+    let track = the_demo_trip_track(&harness);
+    for (point, label) in [
+        (THE_QUAY_FIX, "Quay"),
+        (THE_TURN_FIX, "Turn"),
+        (THE_FURTHER_FIX, "Further on"),
+    ] {
+        place_a_callout(
+            &mut harness,
+            CalloutTarget::MapPoint(FixRef::new(track, PointIdx::new(point))),
+            label,
+        );
+    }
+    harness.inner.run_steps(30);
+
+    ui_tests::assert_the_capture_covers_the_map(&mut harness, "app_callouts_keep_apart");
+    harness.snapshot_with_color_tolerance("app_callouts_keep_apart");
 }
 
 // Metal differs from the baseline at two synthetic tile-border pixels.
