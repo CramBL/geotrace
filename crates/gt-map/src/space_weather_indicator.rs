@@ -45,7 +45,7 @@ pub(crate) fn show_space_weather_warning(
     state: &mut SpaceWeatherIndicatorState,
     indicator: SpaceWeatherIndicator<'_>,
 ) -> Option<ReferenceDocument> {
-    let glyph = Area::new(Id::unique("map_space_weather_warning"))
+    let glyph = Area::new(Id::unique(SPACE_WEATHER_WARNING_AREA_ID))
         .fixed_pos(egui::pos2(
             map_rect.right() - CORNER_INSET_PX,
             map_rect.top() + CORNER_INSET_PX,
@@ -64,7 +64,7 @@ pub(crate) fn show_space_weather_warning(
     }
 
     let glyph_rect = glyph.response.rect;
-    let popup = Area::new(Id::unique("map_space_weather_details"))
+    let popup = Area::new(Id::unique(SPACE_WEATHER_DETAILS_AREA_ID))
         .fixed_pos(egui::pos2(
             glyph_rect.right(),
             glyph_rect.bottom() + ui.style().spacing.item_spacing.y,
@@ -211,6 +211,12 @@ fn levels_ui(ui: &mut Ui, levels: &[WarningLevelExplanation]) -> Option<Referenc
 /// Inset from the map's top-right corner, matching the layer picker's inset
 /// from the bottom-right one.
 const CORNER_INSET_PX: f32 = 8.0;
+
+/// The area of the environment warning indicator in the corner of the map.
+pub(crate) const SPACE_WEATHER_WARNING_AREA_ID: &str = "map_space_weather_warning";
+
+/// The area of the environment warning indicator's details.
+pub(crate) const SPACE_WEATHER_DETAILS_AREA_ID: &str = "map_space_weather_details";
 
 const IDLE_HOVER_TEXT: &str = "No environment warnings. Warnings appear here when archived \
                                interference, geomagnetic, solar flare or TEC deviation data \

@@ -27,7 +27,7 @@ use crate::track_endpoint_renderer::DrawnTrackEnds;
 use crate::transform::{MapScale, MercTransform};
 
 /// Geographic bounding box of the currently visible map viewport.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportBounds {
     pub lat_min: f64,
     pub lat_max: f64,
