@@ -228,6 +228,35 @@ impl DrawnPlot {
         &mut self.harness.state_mut().plot
     }
 
+    /// The middle of the range of times the plot shows, in seconds since the
+    /// Unix epoch.
+    pub fn middle_of_the_visible_x_range(&self) -> f64 {
+        let range = self
+            .state()
+            .visible_x_range()
+            .expect("the plot shows a range");
+        0.5 * (*range.start() + *range.end())
+    }
+
+    /// The distance between the middle of the range of times the plot shows
+    /// and the middle of `range`, in seconds since the Unix epoch.
+    pub fn distance_from_the_view_to_the_range(&self, range: &RangeInclusive<f64>) -> f64 {
+        let middle_of_the_range = 0.5 * (*range.start() + *range.end());
+        (self.middle_of_the_visible_x_range() - middle_of_the_range).abs()
+    }
+
+    /// Moves the map to `range`, draws a frame, and returns the distance
+    /// between the middle of the range of times the plot shows and the
+    /// middle of `range`, in seconds since the Unix epoch.
+    pub fn distance_from_the_view_after_the_map_moved_to(
+        &mut self,
+        range: &RangeInclusive<f64>,
+    ) -> f64 {
+        self.sources_mut().map_sync_x_range = Some((*range.start(), *range.end()));
+        self.harness.inner.step();
+        self.distance_from_the_view_to_the_range(range)
+    }
+
     pub fn sources_mut(&mut self) -> &mut PlotSources {
         &mut self.harness.state_mut().sources
     }
