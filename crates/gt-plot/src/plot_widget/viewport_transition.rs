@@ -95,12 +95,19 @@ pub(super) struct ViewportFrame {
     pub(super) y: Option<AxisBounds>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TargetSource {
+    MapRange,
+    ViewRequest,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ViewportTransitionRequest {
     pub(super) start_x: Option<AxisBounds>,
     pub(super) start_y: Option<AxisBounds>,
     pub(super) target_x: AxisBounds,
     pub(super) target_y: Option<AxisBounds>,
+    pub(super) target_source: TargetSource,
     pub(super) now: f64,
     pub(super) reduce_motion: bool,
 }
@@ -181,13 +188,15 @@ impl ViewportTransitionState {
             .flatten();
         let y_locked = self.is_y_manually_locked(auto_bounds_y, current_y);
         let target = if let Some((range, scope)) = view {
-            AxisBounds::from_range(&range).map(|target_x| (target_x, scope))
+            AxisBounds::from_range(&range)
+                .map(|target_x| (target_x, scope, TargetSource::ViewRequest))
         } else if let Some(range) = map_x_range {
-            AxisBounds::from_range(&range).map(|target_x| (target_x, TargetYScope::AllVisible))
+            AxisBounds::from_range(&range)
+                .map(|target_x| (target_x, TargetYScope::AllVisible, TargetSource::MapRange))
         } else {
             None
         };
-        let Some((target_x, scope)) = target else {
+        let Some((target_x, scope, target_source)) = target else {
             return (self.tick(now, reduce_motion), false);
         };
         let compute_y =
@@ -200,6 +209,7 @@ impl ViewportTransitionState {
             start_y: current_y,
             target_x,
             target_y,
+            target_source,
             now,
             reduce_motion,
         });
@@ -213,6 +223,7 @@ impl ViewportTransitionState {
             start_y,
             target_x,
             target_y,
+            target_source,
             now,
             reduce_motion,
         }: ViewportTransitionRequest,
@@ -223,10 +234,18 @@ impl ViewportTransitionState {
                 y: target_y,
             });
         };
-        if let Some(active) = self.active
-            && active.matches_target(target_x, target_y)
-        {
-            return self.tick(now, false);
+        if let Some(active) = self.active {
+            if active.matches_target(target_x, target_y) {
+                return self.tick(now, false);
+            }
+            // A running transition follows the range of the map while that
+            // range moves.
+            if active.target_source == TargetSource::MapRange
+                && target_source == TargetSource::MapRange
+            {
+                let active = active.aimed_at(target_x, target_y);
+                return self.running_frame(active, now);
+            }
         }
         let y_already_at_target =
             target_y.is_none_or(|target| start_y.is_some_and(|start| start.approx_eq(target)));
@@ -241,6 +260,7 @@ impl ViewportTransitionState {
             start_y,
             target_x,
             target_y,
+            target_source,
             now,
         });
         let initial = active.sample(0.0);
@@ -256,16 +276,10 @@ impl ViewportTransitionState {
         let Some(active) = self.active else {
             return TickOutcome::Idle;
         };
-        let elapsed = (now - active.start_time).max(0.0);
-        if reduce_motion || elapsed >= active.duration {
+        if reduce_motion || active.has_finished(now) {
             return self.snap(active.target_frame());
         }
-        let progress = (elapsed / active.duration).clamp(0.0, 1.0);
-        let frame = active.sample(progress);
-        if let Some(y) = frame.y {
-            self.last_applied_y = Some(y);
-        }
-        TickOutcome::Running(frame)
+        self.running_frame(active, now)
     }
 
     pub(super) fn take_settled(&mut self) -> bool {
@@ -300,6 +314,15 @@ impl ViewportTransitionState {
         }
         TickOutcome::Settled(frame)
     }
+
+    fn running_frame(&mut self, active: ActiveTransition, now: f64) -> TickOutcome {
+        let frame = active.sample(active.progress(now));
+        if let Some(y) = frame.y {
+            self.last_applied_y = Some(y);
+        }
+        self.active = Some(active);
+        TickOutcome::Running(frame)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -308,6 +331,7 @@ struct ActiveTransitionSpec {
     start_y: Option<AxisBounds>,
     target_x: AxisBounds,
     target_y: Option<AxisBounds>,
+    target_source: TargetSource,
     now: f64,
 }
 
@@ -317,6 +341,7 @@ struct ActiveTransition {
     target_x: AxisBounds,
     start_y: Option<AxisBounds>,
     target_y: Option<AxisBounds>,
+    target_source: TargetSource,
     arc_ln_boost: f64,
     start_time: f64,
     duration: f64,
@@ -329,6 +354,7 @@ impl ActiveTransition {
             start_y,
             target_x,
             target_y,
+            target_source,
             now,
         }: ActiveTransitionSpec,
     ) -> Self {
@@ -353,6 +379,7 @@ impl ActiveTransition {
             target_x,
             start_y,
             target_y,
+            target_source,
             arc_ln_boost,
             start_time: now,
             duration,
@@ -364,6 +391,26 @@ impl ActiveTransition {
             x: self.target_x,
             y: self.target_y,
         }
+    }
+
+    /// A copy of the transition that aims at a range of the map that moved,
+    /// keeping the base bounds, the arc of the span, the duration and the
+    /// moment the movement started.
+    fn aimed_at(self, target_x: AxisBounds, target_y: Option<AxisBounds>) -> Self {
+        Self {
+            target_x,
+            target_y,
+            ..self
+        }
+    }
+
+    fn progress(self, now: f64) -> f64 {
+        let elapsed = (now - self.start_time).max(0.0);
+        (elapsed / self.duration).clamp(0.0, 1.0)
+    }
+
+    fn has_finished(self, now: f64) -> bool {
+        self.progress(now) >= 1.0
     }
 
     fn matches_target(self, target_x: AxisBounds, target_y: Option<AxisBounds>) -> bool {
@@ -685,6 +732,7 @@ mod tests {
             start_y: None,
             target_x: target,
             target_y: None,
+            target_source: TargetSource::MapRange,
             now: 0.0,
         });
 
@@ -711,6 +759,7 @@ mod tests {
             start_y: None,
             target_x: target,
             target_y: None,
+            target_source: TargetSource::MapRange,
             now: 0.0,
         });
 
@@ -735,6 +784,7 @@ mod tests {
                 max: 11.0,
             },
             target_y: None,
+            target_source: TargetSource::MapRange,
             now: 0.0,
         });
         let large = ActiveTransition::new(ActiveTransitionSpec {
@@ -748,6 +798,7 @@ mod tests {
                 max: 1010.0,
             },
             target_y: None,
+            target_source: TargetSource::MapRange,
             now: 0.0,
         });
 
@@ -779,6 +830,7 @@ mod tests {
             }),
             target_x,
             target_y,
+            target_source: TargetSource::MapRange,
             now: 1.0,
             reduce_motion: true,
         });
@@ -815,6 +867,7 @@ mod tests {
                 min: 0.0,
                 max: 10.0,
             }),
+            target_source: TargetSource::MapRange,
             now: 0.0,
             reduce_motion: false,
         });
@@ -843,6 +896,7 @@ mod tests {
                 max: 10.0,
             },
             target_y: Some(target_y),
+            target_source: TargetSource::MapRange,
             now: 0.0,
             reduce_motion: true,
         });
