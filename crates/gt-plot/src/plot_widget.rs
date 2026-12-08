@@ -733,9 +733,9 @@ pub fn show_track_plot<'view>(
     // shaded band beneath the series so the match shows in metric context.
     match_hover_time_range: Option<(DateTime<Utc>, DateTime<Utc>)>,
     // When map→plot sync is enabled, this carries the Unix-second x range
-    // computed from TPV points visible in the current map viewport.
-    // The plot will pan/zoom to this range the first frame it changes.
-    map_sync_x_range: Option<(f64, f64)>,
+    // of the fixes the map drew. The plot takes the range as its x bounds
+    // whenever it changes.
+    map_sync_x_range: Option<RangeInclusive<f64>>,
     // Snap error per track, resolved by the app from completed snap runs
     // (see `gt_ui_types::SnapErrorSeries`).
     snap_error: &SnapErrorSeries,
@@ -924,13 +924,19 @@ pub fn show_track_plot<'view>(
         })
         .or(hover_scope);
 
+    // The plot takes the map's range with its ends in order. A range whose
+    // ends arrive swapped spans the times between them.
+    let map_sync_x_range = map_sync_x_range.map(|range| {
+        let (first, second) = (*range.start(), *range.end());
+        first.min(second)..=first.max(second)
+    });
     // Encode the incoming map sync range as bit patterns so we can compare
     // without float equality warnings.
-    let map_x_key = map_sync_x_range.map(|(a, b)| (a.to_bits(), b.to_bits()));
+    let map_x_key = map_sync_x_range
+        .as_ref()
+        .map(|range| (range.start().to_bits(), range.end().to_bits()));
     let need_map_sync = map_x_key.is_some_and(|k| state.applied_map_x_range != Some(k));
-    let map_x_range = map_sync_x_range
-        .filter(|_| need_map_sync)
-        .map(|(start, end)| start..=end);
+    let map_x_range = map_sync_x_range.filter(|_| need_map_sync);
     let had_previous_frame = state.last_visible_x_range.is_some();
     let now = ui.input(|input| input.time);
     let reduce_motion = ui.style().animation_time <= 0.0;

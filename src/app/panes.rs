@@ -85,7 +85,7 @@ impl MainBehavior<'_> {
         }
         let map_sync_x_range = if s.plot_state.sync_to_map && !self.map.is_camera_transitioning() {
             s.map_drawn_time_range
-                .map(|range| (range.start.timestamp() as f64, range.end.timestamp() as f64))
+                .map(|range| range.start.timestamp() as f64..=range.end.timestamp() as f64)
         } else {
             None
         };
