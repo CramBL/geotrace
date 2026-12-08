@@ -1,6 +1,7 @@
 //! The view of the plot follows a map range that moves on every frame, it
 //! settles once the range holds, and a view request that lands during a
-//! transition starts a transition of its own.
+//! transition starts a transition of its own. A map range whose ends arrive
+//! swapped spans the same times, and the view follows it as well.
 
 use std::ops::RangeInclusive;
 
@@ -132,5 +133,32 @@ fn a_view_request_that_lands_during_a_transition_starts_its_own_transition() {
     assert!(
         plot.distance_from_the_view_to_the_range(&request_range) < distance_before_the_request,
         "the view of the plot did not move toward the range of the request"
+    );
+}
+
+/// The plot takes the map's range with its ends in order, so a range that
+/// arrives with its ends swapped still moves the view to the times it spans.
+#[test]
+fn the_view_follows_a_map_range_whose_ends_arrive_swapped() {
+    let mut plot = a_plot_of_one_recording_with_the_motion_on();
+    let range = a_map_range(30..=36);
+    plot.sources_mut().map_sync_x_range = Some((*range.end(), *range.start()));
+    plot.harness.inner.step();
+
+    let mut settled = false;
+    for _ in 0..30 {
+        plot.harness.inner.step();
+        settled |= plot.state_mut().take_viewport_settled();
+    }
+
+    assert!(settled, "the view of the plot never settled");
+    let shown = plot
+        .state()
+        .visible_x_range()
+        .expect("the plot shows a range");
+    assert!(
+        (*shown.start() - *range.start()).abs() < SETTLED_TOLERANCE_SECS
+            && (*shown.end() - *range.end()).abs() < SETTLED_TOLERANCE_SECS,
+        "the view of the plot settled at {shown:?} while the map held {range:?}"
     );
 }
