@@ -534,6 +534,13 @@ impl PlotState {
         self.last_visible_x_range.clone()
     }
 
+    /// The x range in Unix seconds the plot took from the map, which is the
+    /// range of the fixes the map drew. [`None`] while the map has no range.
+    pub fn applied_map_x_range(&self) -> Option<RangeInclusive<f64>> {
+        self.applied_map_x_range
+            .map(|(start, end)| f64::from_bits(start)..=f64::from_bits(end))
+    }
+
     pub fn visible_y_range(&self) -> Option<RangeInclusive<f64>> {
         self.last_visible_y_range.clone()
     }

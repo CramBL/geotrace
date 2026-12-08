@@ -19,6 +19,7 @@
 - **Interface:** The `show_on_map` tool frames a channel match on the points of its track that lie within the channel's sample times, and the query results frame a channel match on the same points.
 - **MCP:** The `open_point` tool marks the point whose card it opens with a square box on the map, and a contracting ping arrives on the box.
 - **Plots:** The view of the plot animates as it follows the range of the map while the map moves, and settles on the range once the map stops.
+- **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
 
 ## 0.20.0 - 2026-11-28
 

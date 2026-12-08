@@ -640,6 +640,10 @@ fn the_plot_cursor_over_fixes_the_map_leaves_out_highlights_nothing(
 #[test]
 fn the_plot_cursor_over_a_hidden_stretch_selects_the_nearest_present_fix() {
     let mut harness = ui_tests::app_with_query_window_open();
+    // The cursor reaches the hidden stretch only where the plot does not
+    // follow the map, because the plot follows the range of the fixes the
+    // map draws and the query takes the hidden stretch off the map.
+    harness.state().shared.borrow_mut().plot_state.sync_to_map = false;
     ui_tests::run_query(&mut harness, "points | where lat > 51.506 deg | hide");
     harness.state_mut().query_window.open = false;
     harness.run_steps(3);
