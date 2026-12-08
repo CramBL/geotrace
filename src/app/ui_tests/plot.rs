@@ -18,8 +18,8 @@ use crate::app::test_util;
 use crate::app::test_util::harness::TestDroppedFile;
 use crate::app::ui_tests;
 
-/// With Sync to map off, no frame scans the loaded fixes for a range: the plot
-/// takes a range from the map viewport only while the toggle is on.
+/// The map reports the time range of the fixes it drew, and the plot takes
+/// that range as the range it follows while Sync to map is on.
 #[rstest]
 #[case::synced_to_the_map(true)]
 #[case::not_synced_to_the_map(false)]
@@ -33,15 +33,41 @@ fn the_plot_takes_a_range_from_the_map_only_while_sync_to_map_is_on(#[case] sync
         &mut harness,
         TestDroppedFile::bytes(recording_fixtures::minimal_gtd_bytes(), "test.gtd"),
     );
-    harness.run_steps(3);
+    settle_the_camera(&mut harness);
 
-    let scanned = harness
-        .state()
-        .shared
-        .borrow()
-        .map_synced_plot_range
-        .scanned_range();
-    assert_eq!(scanned.is_some(), sync_to_map, "scanned range {scanned:?}");
+    let shared = harness.state().shared.borrow();
+    let range = shared
+        .map_drawn_time_range
+        .expect("the map reported the range of the fixes it drew");
+    let applied = shared.plot_state.applied_map_x_range();
+    if sync_to_map {
+        assert_eq!(
+            applied,
+            Some(range.start.timestamp() as f64..=range.end.timestamp() as f64)
+        );
+    } else {
+        assert_eq!(applied, None);
+    }
+}
+
+/// The frames the camera gets to stop moving.
+const MAX_SETTLE_FRAMES: u32 = 30;
+
+/// Runs the frames the camera needs to settle.
+fn step_until_the_camera_settles(harness: &mut Harness<App>) {
+    for _ in 0..MAX_SETTLE_FRAMES {
+        harness.step();
+        if !harness.state().map.is_camera_transitioning() {
+            break;
+        }
+    }
+}
+
+/// Runs the frames the camera needs to settle, and two more frames for the
+/// map to report the fixes it drew and the plot to take them.
+fn settle_the_camera(harness: &mut Harness<App>) {
+    step_until_the_camera_settles(harness);
+    harness.run_steps(2);
 }
 
 #[test]
@@ -56,14 +82,22 @@ fn sync_to_map_pauses_during_camera_transition_and_syncs_after_settling() {
         &mut harness,
         TestDroppedFile::bytes(recording_fixtures::minimal_gtd_bytes(), "test.gtd"),
     );
-    harness.run_steps(3);
+    settle_the_camera(&mut harness);
     let initial_range = harness
         .state()
         .shared
         .borrow()
-        .map_synced_plot_range
-        .scanned_range()
-        .expect("initial synced range");
+        .map_drawn_time_range
+        .expect("the map reported the range of the fixes it drew");
+    let framed = harness
+        .state()
+        .map
+        .viewport_geo_bounds()
+        .expect("the map framed the recording");
+    let centre = (
+        (framed.lat_min + framed.lat_max) / 2.0,
+        (framed.lon_min + framed.lon_max) / 2.0,
+    );
 
     harness
         .ctx
@@ -71,32 +105,49 @@ fn sync_to_map_pauses_during_camera_transition_and_syncs_after_settling() {
     harness.state().shared.borrow_mut().map_center_request = Some((0.0, 0.0));
     harness.run_steps(2);
     assert!(harness.state().map.is_camera_transitioning());
+    // The camera moves, so the plot drops the range it took from the map.
     assert_eq!(
         harness
             .state()
             .shared
             .borrow()
-            .map_synced_plot_range
-            .scanned_range(),
-        Some(initial_range)
+            .plot_state
+            .applied_map_x_range(),
+        None
     );
 
-    for _ in 0..30 {
-        harness.step();
-        if !harness.state().map.is_camera_transitioning() {
-            break;
-        }
-    }
+    step_until_the_camera_settles(&mut harness);
     assert!(!harness.state().map.is_camera_transitioning());
     harness.step();
+    // The camera settled where the recording is not, so the map has no fix
+    // in view.
+    assert_eq!(harness.state().shared.borrow().map_drawn_time_range, None);
     assert_eq!(
         harness
             .state()
             .shared
             .borrow()
-            .map_synced_plot_range
-            .scanned_range(),
+            .plot_state
+            .applied_map_x_range(),
         None
+    );
+
+    // The camera returns to the recording, and the plot takes the range of
+    // the fixes the map draws there.
+    harness.state().shared.borrow_mut().map_center_request = Some(centre);
+    settle_the_camera(&mut harness);
+    assert_eq!(
+        harness.state().shared.borrow().map_drawn_time_range,
+        Some(initial_range)
+    );
+    assert_eq!(
+        harness
+            .state()
+            .shared
+            .borrow()
+            .plot_state
+            .applied_map_x_range(),
+        Some(initial_range.start.timestamp() as f64..=initial_range.end.timestamp() as f64)
     );
 }
 

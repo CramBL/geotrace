@@ -140,8 +140,10 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
     );
     harness.run_steps(3);
     let shared = harness.state().shared.borrow();
-    let (start, end) = shared.map_synced_plot_range.scanned_range().unwrap();
-    let map_range = start..=end;
+    let range = shared
+        .map_drawn_time_range
+        .expect("the map reported the range of the fixes it drew");
+    let map_range = range.start.timestamp() as f64..=range.end.timestamp() as f64;
     assert_ne!(map_range, framed);
     assert_eq!(shared.plot_state.visible_x_range(), Some(map_range.clone()));
     assert!(shared.plot_state.sync_to_map);
@@ -154,7 +156,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
     harness.run_steps(3);
     {
         let shared = harness.state().shared.borrow();
-        assert_eq!(shared.map_synced_plot_range.scanned_range(), None);
+        assert_eq!(shared.map_drawn_time_range, None);
         assert_eq!(shared.plot_state.visible_x_range(), Some(framed));
     }
 
@@ -168,10 +170,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
     );
     harness.run_steps(3);
     let shared = harness.state().shared.borrow();
-    assert_eq!(
-        shared.map_synced_plot_range.scanned_range(),
-        Some((start, end))
-    );
+    assert_eq!(shared.map_drawn_time_range, Some(range));
     assert_eq!(shared.plot_state.visible_x_range(), Some(map_range));
 }
 

@@ -6,7 +6,7 @@ use gt_loaded_files::RecordingNames;
 use gt_map::{MapAction, MapDrawContext, MapFiles, MapPresentationInput, NavMap};
 use gt_plot::PlotRequestOutcome;
 use gt_session_bridge::ErrorCode;
-use gt_types::{Generation, LoadedFile};
+use gt_types::Generation;
 use gt_ui_types::{HighlightScope, TrackDataVisibility};
 
 use super::SharedAppState;
@@ -84,14 +84,8 @@ impl MainBehavior<'_> {
             s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
         }
         let map_sync_x_range = if s.plot_state.sync_to_map && !self.map.is_camera_transitioning() {
-            self.map.viewport_geo_bounds().and_then(|bounds| {
-                s.map_synced_plot_range.range(
-                    bounds,
-                    s.tree.visibility(),
-                    &s.loaded_files,
-                    tpv_time_range_in_bounds,
-                )
-            })
+            s.map_drawn_time_range
+                .map(|range| (range.start.timestamp() as f64, range.end.timestamp() as f64))
         } else {
             None
         };
@@ -219,6 +213,7 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                 if let Some(dismissed) = frame.dismissed_callout {
                     s.callouts.dismiss(dismissed);
                 }
+                s.map_drawn_time_range = frame.drawn_time_range;
                 if let Some(action) = frame.action {
                     match action {
                         MapAction::ShowOnlyTrack(track) => {
@@ -353,59 +348,3 @@ fn map_presentation_controls(
 }
 
 const MAP_PRESENTATION_MAX_WIDTH: f32 = 370.0;
-
-/// Find the Unix-second time range of TPV points that lie within `bounds`,
-/// considering only files/tracks currently enabled in `visibility`.
-///
-/// Returns `None` when no visible TPV points fall in the viewport.
-fn tpv_time_range_in_bounds(
-    files: &[LoadedFile],
-    visibility: &TrackDataVisibility,
-    bounds: gt_map::ViewportBounds,
-) -> Option<(f64, f64)> {
-    let mut t_min = f64::INFINITY;
-    let mut t_max = f64::NEG_INFINITY;
-
-    for (fi, file) in files.iter().enumerate() {
-        let Some(fv) = visibility.files.get(fi) else {
-            continue;
-        };
-        if !fv.enabled {
-            continue;
-        }
-        for (ti, track) in file.tracks.iter().enumerate() {
-            let Some(tv) = fv.tracks.get(ti) else {
-                continue;
-            };
-            if !tv.enabled {
-                continue;
-            }
-            // A track with no geometry is drawn nowhere, so no map area
-            // covers any of its fixes.
-            let Some(placed) = track.placed_points() else {
-                continue;
-            };
-            for point in placed.iter() {
-                let (latitude, longitude) = point.resolved_position();
-                let lat = latitude.as_degrees();
-                let lon = longitude.as_degrees();
-                if lat < bounds.lat_min
-                    || lat > bounds.lat_max
-                    || lon < bounds.lon_min
-                    || lon > bounds.lon_max
-                {
-                    continue;
-                }
-                let t = point.fix.tpv.time().utc().timestamp() as f64;
-                t_min = t_min.min(t);
-                t_max = t_max.max(t);
-            }
-        }
-    }
-
-    if t_min.is_finite() && t_max.is_finite() {
-        Some((t_min, t_max))
-    } else {
-        None
-    }
-}
