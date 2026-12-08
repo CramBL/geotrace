@@ -18,7 +18,8 @@ use gt_jam::day_selection::{DaySelection, EmptyReason};
 use gt_loaded_files::{LoadedFilesView, RecordingNames};
 use gt_track_builder::SpatialIndex;
 use gt_types::{
-    DataCategory, FileIdx, GeoBounds, Latitude, LoadedFile, Longitude, SpatialPoint, TrackRef,
+    DataCategory, FileIdx, GeoBounds, Latitude, LoadedFile, Longitude, SpatialPoint, TimeRange,
+    TrackRef,
 };
 use gt_ui_types::log_matches::LogMatchScope;
 use gt_ui_types::reference::ReferenceDocument;
@@ -139,6 +140,9 @@ pub struct MapFrameOutcome {
     pub interaction: MapFrameInteraction,
     /// The callout whose dismiss button the pointer clicked.
     pub dismissed_callout: Option<CalloutId>,
+    /// The time range of the fixes the frame drew, which the application
+    /// takes as the range the plot follows.
+    pub drawn_time_range: Option<TimeRange>,
 }
 
 #[derive(Clone, Copy)]
@@ -858,7 +862,8 @@ impl NavMap {
         let plan = self.collect_viewport_points(ui.max_rect(), map_center, &ctx);
         let highlight = ctx.highlight.resolve(plan.presence());
         let animation = self.tick_animations(ui, &ctx, &highlight, now);
-        let map_response = self.show_map(ui, &ctx, &plan, &highlight, animation, popups);
+        let (map_response, drawn_time_range) =
+            self.show_map(ui, &ctx, &plan, &highlight, animation, popups);
         if self.camera_transition.is_active()
             && MapCameraSnapshot::of(&self.map_memory) != camera_before_input
         {
@@ -1008,6 +1013,7 @@ impl NavMap {
             action,
             interaction,
             dismissed_callout,
+            drawn_time_range,
         }
     }
 
@@ -1362,7 +1368,8 @@ impl NavMap {
         highlight: &ResolvedMapHighlight<'_>,
         animation: FrameAnimation,
         popups: OpenPopups,
-    ) -> egui::Response {
+    ) -> (egui::Response, Option<TimeRange>) {
+        let mut drawn_time_range: Option<TimeRange> = None;
         let press_on_a_dismiss_button = self.press_started_on_a_dismiss_button(ui);
         let panning = !press_on_a_dismiss_button;
         let use_mapbox_tiles = self.layer == MapLayer::Satellite && self.mapbox_tiles.is_some();
@@ -1433,6 +1440,7 @@ impl NavMap {
                 .sat_label_scratch(&mut self.sat_label_scratch)
                 .sky_glyph_scratch(&mut self.sky_glyph_scratch)
                 .endpoint_flags(&mut self.endpoint_flags)
+                .drawn_time_range(&mut drawn_time_range)
                 .build(),
         );
         if ctx.display_mask.is_visible(DisplayCategory::SnappedTracks)
@@ -1488,7 +1496,8 @@ impl NavMap {
                 self.icon_meshes.as_ref(),
             ));
         }
-        ui.add(map)
+        let response = ui.add(map);
+        (response, drawn_time_range)
     }
 
     /// The transform that projects the map's points onto the screen.

@@ -6,10 +6,13 @@
 //! selection, time filter, projection, culling) is computed once per track
 //! and shared by both line layers through [`LinePointKey`].
 
+use chrono::{DateTime, Utc};
 use egui::epaint::TessellationOptions;
 use egui::{Color32, InputState, Response, Stroke, Ui};
 use gt_filter::GlobalFilter;
-use gt_types::{FileIdx, LoadedFile, LoadedTrack, PointIdx, TrackIdx, TrackRef};
+use gt_types::{
+    FileIdx, LoadedFile, LoadedTrack, PointIdx, SatelliteQueryScope, TimeRange, TrackIdx, TrackRef,
+};
 use gt_ui_types::{
     DrawLayerMask, QueryMatches, ResolvedMapHighlight, SkyGlyphVariant, TrackMatchView,
 };
@@ -201,6 +204,9 @@ pub(crate) struct TrackLayers<'a, 'p> {
     /// highlight, filled per track and painted as one clustered batch at the
     /// end of the phase.
     endpoint_flags: &'a mut PendingEndpointFlags,
+    /// The time range of the fixes the frame drew, which the application
+    /// takes as the range the plot follows.
+    drawn_time_range: &'a mut Option<TimeRange>,
 }
 
 impl Plugin for TrackLayers<'_, '_> {
@@ -226,7 +232,10 @@ impl Plugin for TrackLayers<'_, '_> {
             pixels_per_point: ui.ctx().pixels_per_point(),
             tessellation_options: ui.ctx().tessellation_options(|options| *options),
         };
-        let geometries = self.prepare_track_geometries(viewport, &style, &transform);
+        let mut drawn_time_range: Option<TimeRange> = None;
+        let geometries =
+            self.prepare_track_geometries(viewport, &style, &transform, &mut drawn_time_range);
+        *self.drawn_time_range = drawn_time_range;
         self.select_sat_labels(&geometries, max_rect, &transform, map_memory.zoom());
         self.select_sky_glyphs(&geometries, max_rect, &transform, map_memory.zoom());
 
@@ -296,9 +305,11 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
         }: TrackViewport,
         style: &TpvDrawStyle,
         transform: &MercTransform,
+        drawn_time_range: &mut Option<TimeRange>,
     ) -> Vec<TrackGeometry<'a>> {
         let cull_rect = layout.expand(CULL_MARGIN_PX);
         let cull = GeometryCull::new(transform, cull_rect, self.filter);
+        let sky_glyph_geometry = self.sky_glyph_variant.required_geometry();
         let halo = HaloStyle::new(style, 0.0);
         let halo_cell_size = halo.ring_radius;
         let mut halo_clip =
@@ -364,9 +375,10 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
                     entry.fade(),
                     Some(TrackIconFade::PerFix | TrackIconFade::AllHidden)
                 );
-                if !paint_trackline
-                    && !paint_quality
-                    && !paint_icons
+                // The map draws a fix as the track's line, its quality line or
+                // its icon.
+                let draws_fixes = paint_trackline || paint_quality || paint_icons;
+                if !draws_fixes
                     && !entry.sat_labels()
                     && !entry.sky_glyphs()
                     && !query_highlights_present
@@ -421,8 +433,22 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
                             }),
                     })
                     .collect();
+                let mut earliest: Option<DateTime<Utc>> = None;
+                let mut latest: Option<DateTime<Utc>> = None;
                 let pts = walk.map(|(pi, p)| {
                     let screen_pos = transform.to_screen(p.merc());
+                    let available = prepared.fix_is_available(PointIdx::new(pi));
+                    let draws_the_fix = draws_fixes
+                        || (entry.sat_labels()
+                            && p.fix
+                                .resolved_used_count(SatelliteQueryScope::Global)
+                                .is_some())
+                        || (entry.sky_glyphs() && p.fix.supports_sky_geometry(sky_glyph_geometry));
+                    if draws_the_fix && available && layout.contains(screen_pos) {
+                        let time = p.fix.tpv.time().utc();
+                        earliest = Some(earliest.map_or(time, |earliest| earliest.min(time)));
+                        latest = Some(latest.map_or(time, |latest| latest.max(time)));
+                    }
                     let bucket = match fade {
                         None | Some(TrackIconFade::AllVisible) => 0,
                         Some(fade) => tpv_renderer::line_alpha_bucket(
@@ -441,11 +467,16 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
                         quality: tpv_renderer::tpv_point_color(p.fix),
                         bucket,
                         matched: query_view.draw_mask(pi),
-                        hidden: !prepared.fix_is_available(PointIdx::new(pi)),
+                        hidden: !available,
                     };
                     (key, screen_pos)
                 });
                 let path = polyline::visible_path(pts, cull_rect);
+                if let (Some(start), Some(end)) = (earliest, latest) {
+                    let range = TimeRange::new(start, end);
+                    *drawn_time_range =
+                        Some(drawn_time_range.map_or(range, |drawn| drawn.union(range)));
+                }
                 geometries.push(TrackGeometry {
                     fi,
                     ti,
@@ -966,7 +997,7 @@ mod tests {
     use gt_types::fixtures::FixKind;
     use gt_types::{
         GpsTime, Latitude, LoadedTrack, Longitude, NavPoint, PositionProvenance, RecordedLatitude,
-        RecordedLongitude, SolutionState, TimePositionVelocity,
+        RecordedLongitude, SolutionState, TimePositionVelocity, TimeRange,
     };
     use gt_ui_types::{
         DisplayCategory, DisplayMask, DrawLayerMask, MapHighlight, QueryMatches, SkyGlyphVariant,
@@ -1524,6 +1555,7 @@ mod tests {
         let mut sat_label_scratch = LabelSelection::default();
         let mut sky_glyph_scratch = GlyphSelection::default();
         let mut endpoint_flags = PendingEndpointFlags::default();
+        let mut reported_time_range: Option<TimeRange> = None;
         let highlight = MapHighlight::default();
         let resolved_highlight = highlight.resolve(plan.presence());
         let layers = TrackLayers::builder()
@@ -1541,10 +1573,16 @@ mod tests {
             .sat_label_scratch(&mut sat_label_scratch)
             .sky_glyph_scratch(&mut sky_glyph_scratch)
             .endpoint_flags(&mut endpoint_flags)
+            .drawn_time_range(&mut reported_time_range)
             .build();
         let style = tpv_renderer::frame_style(15.0);
-        let geometries =
-            layers.prepare_track_geometries(TrackViewport::unclipped(MAP_RECT), &style, &transform);
+        let mut drawn_time_range: Option<TimeRange> = None;
+        let geometries = layers.prepare_track_geometries(
+            TrackViewport::unclipped(MAP_RECT),
+            &style,
+            &transform,
+            &mut drawn_time_range,
+        );
         assert_eq!(geometries.len(), 1);
         let geo = &geometries[0];
 
@@ -1663,6 +1701,7 @@ mod tests {
         let mut sat_label_scratch = LabelSelection::default();
         let mut sky_glyph_scratch = GlyphSelection::default();
         let mut endpoint_flags = PendingEndpointFlags::default();
+        let mut reported_time_range: Option<TimeRange> = None;
         let highlight = MapHighlight::default();
         let resolved_highlight = highlight.resolve(plan.presence());
         let mut layers = TrackLayers::builder()
@@ -1680,10 +1719,16 @@ mod tests {
             .sat_label_scratch(&mut sat_label_scratch)
             .sky_glyph_scratch(&mut sky_glyph_scratch)
             .endpoint_flags(&mut endpoint_flags)
+            .drawn_time_range(&mut reported_time_range)
             .build();
         let style = tpv_renderer::frame_style(15.0);
-        let geometries =
-            layers.prepare_track_geometries(TrackViewport::unclipped(MAP_RECT), &style, &transform);
+        let mut drawn_time_range: Option<TimeRange> = None;
+        let geometries = layers.prepare_track_geometries(
+            TrackViewport::unclipped(MAP_RECT),
+            &style,
+            &transform,
+            &mut drawn_time_range,
+        );
         layers.select_sat_labels(&geometries, MAP_RECT, &transform, 15.0);
         let selected = layers
             .sat_label_scratch
@@ -1701,6 +1746,7 @@ mod tests {
         let mut sat_label_scratch = LabelSelection::default();
         let mut sky_glyph_scratch = GlyphSelection::default();
         let mut endpoint_flags = PendingEndpointFlags::default();
+        let mut reported_time_range: Option<TimeRange> = None;
         let resolved_highlight = highlight.resolve(plan_no_ghost.presence());
         let mut layers_no_ghost = TrackLayers::builder()
             .files(&files)
@@ -1717,11 +1763,14 @@ mod tests {
             .sat_label_scratch(&mut sat_label_scratch)
             .sky_glyph_scratch(&mut sky_glyph_scratch)
             .endpoint_flags(&mut endpoint_flags)
+            .drawn_time_range(&mut reported_time_range)
             .build();
+        let mut drawn_time_range: Option<TimeRange> = None;
         let geometries_no_ghost = layers_no_ghost.prepare_track_geometries(
             TrackViewport::unclipped(MAP_RECT),
             &style,
             &transform,
+            &mut drawn_time_range,
         );
         layers_no_ghost.select_sat_labels(&geometries_no_ghost, MAP_RECT, &transform, 15.0);
         let selected_no_ghost = layers_no_ghost
