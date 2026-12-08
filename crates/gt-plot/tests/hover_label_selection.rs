@@ -647,10 +647,9 @@ fn metric_segment_hover_respects_the_viewport_and_active_time_window(#[case] act
             plot.state().hovered_metric_fix,
             Some(FixRef::new(test_util::track0(), PointIdx::new(0)))
         );
-        plot.sources_mut().map_sync_x_range = Some((
-            test_util::at_second(2).timestamp() as f64,
-            test_util::at_second(8).timestamp() as f64,
-        ));
+        plot.sources_mut().map_sync_x_range = Some(
+            test_util::at_second(2).timestamp() as f64..=test_util::at_second(8).timestamp() as f64,
+        );
         plot.run();
         plot.hover(plot.screen_position(PlotPosition {
             offset_secs: 3.0,

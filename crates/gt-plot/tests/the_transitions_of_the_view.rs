@@ -1,13 +1,14 @@
 //! The view of the plot follows a map range that moves on every frame, it
 //! settles once the range holds, and a view request that lands during a
 //! transition starts a transition of its own. A map range whose ends arrive
-//! swapped spans the same times, and the view follows it as well.
+//! swapped spans the times between them, and the view follows it.
 
 use std::ops::RangeInclusive;
 
 use gt_plot::test_util::{self, DrawnPlot, PlotSources};
 use gt_plot::{PlotState, PlotViewRequest};
 use gt_types::MetricKind;
+use rstest::rstest;
 
 /// The animation time of the frames of the test, above zero so that the
 /// plot animates.
@@ -76,11 +77,20 @@ fn the_view_follows_a_map_range_that_moves_on_every_frame() {
     );
 }
 
-#[test]
-fn the_view_settles_when_the_map_range_holds() {
+/// The view of the plot follows the map's range, in whatever order the
+/// range's ends arrive in, and settles on it once the range holds.
+#[rstest]
+#[case::the_range_in_order(false)]
+#[case::the_range_with_swapped_ends(true)]
+fn the_view_follows_the_map_range(#[case] swap_the_ends: bool) {
     let mut plot = a_plot_of_one_recording_with_the_motion_on();
     let range = a_map_range(30..=36);
-    plot.sources_mut().map_sync_x_range = Some((*range.start(), *range.end()));
+    let handed_over = if swap_the_ends {
+        *range.end()..=*range.start()
+    } else {
+        range.clone()
+    };
+    plot.sources_mut().map_sync_x_range = Some(handed_over);
     plot.harness.inner.step();
 
     let mut settled = false;
@@ -106,7 +116,7 @@ fn a_view_request_that_lands_during_a_transition_starts_its_own_transition() {
     let mut plot = a_plot_of_one_recording_with_the_motion_on();
 
     let map_range = a_map_range(60..=66);
-    plot.sources_mut().map_sync_x_range = Some((*map_range.start(), *map_range.end()));
+    plot.sources_mut().map_sync_x_range = Some(map_range.clone());
     plot.harness.inner.step();
     plot.harness.inner.step();
 
@@ -133,32 +143,5 @@ fn a_view_request_that_lands_during_a_transition_starts_its_own_transition() {
     assert!(
         plot.distance_from_the_view_to_the_range(&request_range) < distance_before_the_request,
         "the view of the plot did not move toward the range of the request"
-    );
-}
-
-/// The plot takes the map's range with its ends in order, so a range that
-/// arrives with its ends swapped still moves the view to the times it spans.
-#[test]
-fn the_view_follows_a_map_range_whose_ends_arrive_swapped() {
-    let mut plot = a_plot_of_one_recording_with_the_motion_on();
-    let range = a_map_range(30..=36);
-    plot.sources_mut().map_sync_x_range = Some((*range.end(), *range.start()));
-    plot.harness.inner.step();
-
-    let mut settled = false;
-    for _ in 0..30 {
-        plot.harness.inner.step();
-        settled |= plot.state_mut().take_viewport_settled();
-    }
-
-    assert!(settled, "the view of the plot never settled");
-    let shown = plot
-        .state()
-        .visible_x_range()
-        .expect("the plot shows a range");
-    assert!(
-        (*shown.start() - *range.start()).abs() < SETTLED_TOLERANCE_SECS
-            && (*shown.end() - *range.end()).abs() < SETTLED_TOLERANCE_SECS,
-        "the view of the plot settled at {shown:?} while the map held {range:?}"
     );
 }

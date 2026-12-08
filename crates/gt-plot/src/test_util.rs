@@ -97,7 +97,7 @@ pub struct PlotSources {
     pub solar_flares: Vec<MarkedFlare>,
     /// The x bounds map-to-plot sync pins the view to, in seconds since the
     /// Unix epoch. A pinned view no longer re-fits to the data.
-    pub map_sync_x_range: Option<(f64, f64)>,
+    pub map_sync_x_range: Option<RangeInclusive<f64>>,
     /// The view request the plot applies on its next frame, the way the app
     /// passes a pending request to the plot. The plot frames the request and
     /// marks the target it carries.
@@ -108,7 +108,7 @@ impl PlotSources {
     /// The x bounds of a view pinned to `view`, in seconds from the first fix.
     pub fn pinned_to_map_view(mut self, view: RangeInclusive<i64>) -> Self {
         let seconds = |offset: i64| at_second(offset).timestamp() as f64;
-        self.map_sync_x_range = Some((seconds(*view.start()), seconds(*view.end())));
+        self.map_sync_x_range = Some(seconds(*view.start())..=seconds(*view.end()));
         self
     }
 }
@@ -184,7 +184,7 @@ pub fn drawn_plot_in_theme(
                     None,
                     None,
                     None,
-                    state.sources.map_sync_x_range,
+                    state.sources.map_sync_x_range.clone(),
                     &state.sources.snap_error,
                     &state.sources.jamming,
                     &state.sources.geomagnetic,
@@ -252,7 +252,7 @@ impl DrawnPlot {
         &mut self,
         range: &RangeInclusive<f64>,
     ) -> f64 {
-        self.sources_mut().map_sync_x_range = Some((*range.start(), *range.end()));
+        self.sources_mut().map_sync_x_range = Some(range.clone());
         self.harness.inner.step();
         self.distance_from_the_view_to_the_range(range)
     }
