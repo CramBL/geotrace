@@ -27,11 +27,15 @@ use gt_logfile::{LogText, ParsedLog};
 use gt_test_utils::{
     By, HarnessInteraction as _, NodeT as _, Queryable as _, TestHarness, TestHarnessBuilder,
 };
+use gt_types::satellites::{Constellation, Prn, SatSample, Satellite, Satellites};
 use gt_types::{
     CustomMarker, CustomMarkerIdx, CustomMarkerRef, DataCategory, EventMarker, EventMarkerIdx,
     EventMarkerRef, FileIdx, FileSource, FixRef, GeneratedMarker, GeneratedMarkerIdx,
     GeneratedMarkerKind, GeneratedMarkerRef, Latitude, LoadedFile, LoadedTrack, Longitude,
-    MarkerIcon, MercPoint, NavPoint, PointIdx, TimeRange, TrackIdx, TrackRef,
+    MarkerIcon, MercPoint, NavPoint, PointIdx, SatelliteCoverage, SatelliteEvidence,
+    SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
+    SatelliteReportMetadata, SatelliteScope, SatelliteUsage, SatelliteUsageReport, TimeRange,
+    TrackIdx, TrackRef,
 };
 use gt_ui_types::{
     CalloutId, CalloutStore, DisplayCategory, DisplayMask, DrawLayer, EventMarkerVisibility,
@@ -117,27 +121,121 @@ pub fn a_run_drawing(track: TrackRef, points: Range<usize>) -> QueryMatches {
 }
 
 /// A fix `index` steps east of the map's default centre, recorded `index`
-/// minutes after the epoch.
-fn fix_at(index: usize, step_degrees: f64) -> NavPoint {
+/// minutes after the epoch, carrying `satellites`.
+fn fix_at(index: usize, step_degrees: f64, satellites: Option<Satellites>) -> NavPoint {
     let time = epoch() + Duration::minutes(index as i64);
     let tpv = gt_types::TimePositionVelocity::builder()
         .time(gt_types::GpsTime::from_utc(time))
         .lat(Latitude::new(CENTER_LAT))
         .lon(Longitude::new(CENTER_LON + index as f64 * step_degrees))
         .build();
-    NavPoint::new(tpv, None)
+    NavPoint::new(tpv, satellites)
+}
+
+/// A satellite report with two satellites in the fix, each with an azimuth
+/// and an elevation, which is the geometry a sky glyph draws.
+fn a_satellite_report(index: usize) -> Satellites {
+    let time = epoch() + Duration::minutes(index as i64);
+    Satellites::new(
+        Some(gt_types::GpsTime::from_utc(time)),
+        None,
+        vec![
+            Satellite::new(
+                Constellation::Gps,
+                1,
+                Some(45.0),
+                Some(90.0),
+                Some(30.0),
+                true,
+            ),
+            Satellite::new(
+                Constellation::Galileo,
+                2,
+                Some(20.0),
+                Some(200.0),
+                Some(25.0),
+                true,
+            ),
+        ],
+    )
+}
+
+/// The satellite evidence of the fix at `index`: a global usage report and an
+/// observation report, without the legacy combined report a version 2
+/// recording carries beside it.
+fn a_satellite_evidence(index: usize) -> SatelliteEvidence {
+    let time = gt_types::GpsTime::from_utc(epoch() + Duration::minutes(index as i64));
+    let metadata = SatelliteReportMetadata {
+        gps_time: Some(time),
+        sys_time: None,
+        normalized_time: time,
+        input_order: 0,
+        scope: SatelliteScope::Global,
+        coverage: SatelliteCoverage::Complete,
+        reported_count: None,
+    };
+    let identity = SatelliteIdentity {
+        constellation: Constellation::Gps,
+        prn: Prn::new(1),
+    };
+    SatelliteEvidence {
+        usage: vec![SatelliteUsageReport {
+            metadata,
+            satellites: vec![SatelliteUsage {
+                identity,
+                membership: SatelliteMembership::Used,
+            }],
+        }],
+        observations: vec![SatelliteObservationReport {
+            metadata,
+            satellites: vec![SatelliteObservation {
+                identity,
+                measurements: SatSample {
+                    elevation: Some(45.0),
+                    azimuth: Some(90.0),
+                    snr: None,
+                },
+            }],
+        }],
+    }
 }
 
 /// One file over one track of `count` fixes, a minute apart, walking east in
 /// steps of `step_degrees`.
 pub fn a_recording_of(count: usize, step_degrees: f64) -> Vec<LoadedFile> {
-    a_recording_over((0..count).map(|i| fix_at(i, step_degrees)).collect())
+    a_recording_over((0..count).map(|i| fix_at(i, step_degrees, None)).collect())
 }
 
 /// One file over one track of [`WALKING_FIX_COUNT`] fixes, a minute apart,
 /// walking east in steps of [`WALKING_STEP_DEGREES`].
 pub fn a_walking_recording() -> Vec<LoadedFile> {
     a_recording_of(WALKING_FIX_COUNT, WALKING_STEP_DEGREES)
+}
+
+/// One file over one track of [`WALKING_FIX_COUNT`] fixes, a minute apart,
+/// walking east in steps of [`WALKING_STEP_DEGREES`], each fix carrying a
+/// satellite report with the geometry a sky glyph needs.
+pub fn a_walking_recording_with_satellite_reports() -> Vec<LoadedFile> {
+    a_recording_over(
+        (0..WALKING_FIX_COUNT)
+            .map(|i| fix_at(i, WALKING_STEP_DEGREES, Some(a_satellite_report(i))))
+            .collect(),
+    )
+}
+
+/// One file over one track of [`WALKING_FIX_COUNT`] fixes, a minute apart,
+/// walking east in steps of [`WALKING_STEP_DEGREES`], each fix carrying the
+/// satellite evidence alone, without the legacy combined report.
+pub fn a_walking_recording_with_satellite_evidence() -> Vec<LoadedFile> {
+    a_recording_over(
+        (0..WALKING_FIX_COUNT)
+            .map(|i| {
+                let mut fix = fix_at(i, WALKING_STEP_DEGREES, None);
+                fix.satellite_evidence = a_satellite_evidence(i);
+                fix
+            })
+            .collect(),
+    )
 }
 
 /// One file over one track of four sides of `per_side` fixes, a minute apart,
@@ -712,6 +810,7 @@ impl MapScene {
                  visibility,
                  returned_action,
                  dismissed_callout,
+                 drawn_time_range,
                  motion,
              }: &mut MapSceneState| {
                 if !*motion {
@@ -743,6 +842,7 @@ impl MapScene {
                 if returned.dismissed_callout.is_some() {
                     *dismissed_callout = returned.dismissed_callout;
                 }
+                *drawn_time_range = returned.drawn_time_range;
             },
             MapSceneState {
                 map: None,
@@ -755,6 +855,7 @@ impl MapScene {
                 visibility,
                 returned_action: None,
                 dismissed_callout: None,
+                drawn_time_range: None,
                 motion: self.motion,
             },
         );
@@ -775,6 +876,7 @@ pub struct MapSceneState {
     visibility: TrackDataVisibility,
     returned_action: Option<MapAction>,
     dismissed_callout: Option<CalloutId>,
+    drawn_time_range: Option<TimeRange>,
     /// Whether the frames draw with motion.
     motion: bool,
 }
@@ -862,6 +964,12 @@ impl RenderedMap {
     /// from its store.
     pub fn dismissed_callout(&self) -> Option<CalloutId> {
         self.harness.state().dismissed_callout
+    }
+
+    /// The time range of the fixes the last frame drew, which the
+    /// application takes as the range the plot follows.
+    pub fn drawn_time_range(&self) -> Option<TimeRange> {
+        self.harness.state().drawn_time_range
     }
 
     /// The rectangles the last frame stroked, in the frame coordinates.
