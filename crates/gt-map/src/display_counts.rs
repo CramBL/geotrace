@@ -425,11 +425,11 @@ mod tests {
             }],
             event_markers: vec![EventMarker::new(
                 t(3),
+                None,
                 "Lap/Start".to_string(),
                 None,
                 lat,
                 lon,
-                None,
             )],
             channels: Vec::new(),
         };

@@ -480,11 +480,11 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
         }],
         event_markers: vec![EventMarker::new(
             first_fix,
+            None,
             "Lap/Start".to_owned(),
             Some("Lap start point".to_owned()),
             latitude,
             longitude,
-            None,
         )],
         ..gt_test_utils::loaded_track_with_points(points)
     };
@@ -1303,11 +1303,11 @@ pub fn with_an_event_marker_on_a_fix(files: Vec<LoadedFile>, fix_index: usize) -
     with_a_marker_on_a_fix(files, fix_index, |track, time, lat, lon| {
         track.event_markers.push(EventMarker::new(
             time,
+            None,
             EVENT_MARKER_ON_A_FIX_PATH.to_owned(),
             None,
             lat,
             lon,
-            None,
         ));
     })
 }
