@@ -844,6 +844,7 @@ fn convert_channel(sdk: &geotrace_sdk::Channel) -> Channel {
         description: sdk.description().map(str::to_owned),
         components: sdk.components().to_vec(),
         times: sdk.times().to_vec(),
+        boot_times: sdk.boot_times().to_vec(),
         values: sdk.values().to_vec(),
     }
 }
@@ -859,6 +860,7 @@ fn convert_event_marker(m: &EventMarkerPoint) -> Result<EventMarker, DroppedMark
             m.annotation.clone(),
             lat,
             lon,
+            m.boot_time,
         )),
         (Err(out_of_range), _) | (Ok(_), Err(out_of_range)) => Err(DroppedMarker {
             label: m.variant_path.clone(),
