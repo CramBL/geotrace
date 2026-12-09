@@ -106,11 +106,11 @@ mod tests {
             )],
             vec![EventMarker::new(
                 test_util::time_at_second(0),
+                None,
                 "power/boot".to_owned(),
                 None,
                 lat,
                 lon,
-                None,
             )],
             vec![],
             &[],

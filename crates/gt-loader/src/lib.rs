@@ -856,11 +856,11 @@ fn convert_event_marker(m: &EventMarkerPoint) -> Result<EventMarker, DroppedMark
     ) {
         (Ok(lat), Ok(lon)) => Ok(EventMarker::new(
             m.sys_time,
+            m.boot_time,
             m.variant_path.clone(),
             m.annotation.clone(),
             lat,
             lon,
-            m.boot_time,
         )),
         (Err(out_of_range), _) | (Ok(_), Err(out_of_range)) => Err(DroppedMarker {
             label: m.variant_path.clone(),

@@ -54,11 +54,11 @@ pub fn one_track_file() -> Vec<LoadedFile> {
         .collect();
     let event_marker = EventMarker::new(
         start() + TimeDelta::seconds(1),
+        None,
         EVENT_MARKER_PATH.to_owned(),
         None,
         Latitude::new(55.0),
         Longitude::new(12.0),
-        None,
     );
     vec![gt_track_builder::build_loaded_file(
         "scope.gtd".to_owned(),

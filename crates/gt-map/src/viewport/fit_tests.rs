@@ -38,11 +38,11 @@ impl Policy {
         )];
         track.event_markers = vec![EventMarker::new(
             time,
+            None,
             "power/boot".to_owned(),
             None,
             Latitude::new(55.0),
             Longitude::new(100.0),
-            None,
         )];
         Self {
             visibility: TrackDataVisibility::from_loaded(&files),

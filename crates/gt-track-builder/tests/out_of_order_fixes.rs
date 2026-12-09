@@ -52,11 +52,11 @@ fn event_marker_at_an_out_of_order_fix_time_is_assigned_to_its_track() {
     ];
     let marker = EventMarker::new(
         DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(SECOND_FIX_MILLIS),
+        None,
         "power/boot".to_owned(),
         None,
         Latitude::new(55.0),
         Longitude::new(12.0),
-        None,
     );
 
     let file = build(&points, vec![marker]);

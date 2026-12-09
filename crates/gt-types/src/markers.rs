@@ -250,19 +250,19 @@ pub struct EventMarker {
 impl EventMarker {
     pub fn new(
         time: DateTime<Utc>,
+        boot_time: Option<BootTime>,
         variant_path: String,
         annotation: Option<String>,
         lat: Latitude,
         lon: Longitude,
-        boot_time: Option<BootTime>,
     ) -> Self {
         Self {
             time,
+            boot_time,
             variant_path,
             annotation,
             lat,
             lon,
-            boot_time,
             resolved_position: ResolvedPosition::measured(lat, lon),
         }
     }
