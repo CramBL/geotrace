@@ -21,7 +21,7 @@ nav_file.write_to_file("track.gtd")?;
 
 ## Boot timestamps
 
-Use `.boot_time(BootTime::from_micros(reading_us)?)` for a boot-clock reading paired with the host timestamp.
+Use `.boot_time(BootTime::from_micros(reading_us)?)` for a boot-clock reading paired with the host timestamp of a fix or an event marker.
 Omission means absent, and zero is valid.
 `BootTime::as_micros` preserves the exact integer value.
 The producer determines the clock's origin and suspend behavior.

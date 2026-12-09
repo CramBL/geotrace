@@ -410,6 +410,7 @@ pub fn reencode_dropping_ranges(
         let marker = SdkEventMarker::builder()
             .variant_path(event.variant_path.clone())
             .sys_time(event.sys_time)
+            .maybe_boot_time(event.boot_time)
             .maybe_annotation(event.annotation.clone())
             .build()?;
         recorder.add_event_marker(marker);
@@ -1970,35 +1971,57 @@ mod tests {
     /// marker is left out and a load warning lists which one and why.
     #[test]
     fn a_marker_outside_the_coordinate_range_is_dropped_and_named() {
-        let marker = SdkMarker {
-            annotation: Annotation::builder()
-                .time(base())
-                .label("launch")
-                .build()
-                .unwrap(),
-            lat: Angle::degrees(91.0),
-            lon: Angle::degrees(12.0),
-        };
-        let event_marker = EventMarkerPoint {
-            variant_path: "power/boot".to_owned(),
-            sys_time: base(),
-            lat: Angle::degrees(55.0),
-            lon: Angle::degrees(-181.0),
-            annotation: None,
-        };
+        let recording = recording_with_markers_out_of_range();
+        let nav_file = NavFile::read(recording.as_slice()).expect("read back");
+        let marker = &nav_file.markers()[0];
+        let event_marker = &nav_file.event_markers()[0];
 
         assert_eq!(
-            convert_marker(&marker, &mut Vec::new())
+            convert_marker(marker, &mut Vec::new())
                 .expect_err("latitude 91 is out of range")
                 .to_string(),
             "\"launch\": latitude 91 is outside -90..90"
         );
         assert_eq!(
-            convert_event_marker(&event_marker)
+            convert_event_marker(event_marker)
                 .expect_err("longitude -181 is out of range")
                 .to_string(),
             "\"power/boot\": longitude -181 is outside -180..180"
         );
+    }
+
+    /// A recording whose first fix carries a latitude of 91° and whose
+    /// second fix carries a longitude of -181°, with an annotation at the
+    /// first fix and an event marker at the second.
+    fn recording_with_markers_out_of_range() -> Vec<u8> {
+        let fix_at = |time: DateTime<Utc>, lat: f64, lon: f64| {
+            NavFix::builder()
+                .time(NavFixTime::Receiver(time))
+                .lat(Angle::degrees(lat))
+                .lon(Angle::degrees(lon))
+                .build()
+        };
+        let (first, second) = (base(), base() + Duration::seconds(1));
+        let mut recorder = NavFileBuilder::new().open();
+        recorder.add_nav_fix(fix_at(first, 91.0, 12.0));
+        recorder.add_nav_fix(fix_at(second, 55.0, -181.0));
+        recorder.add_annotation(
+            Annotation::builder()
+                .time(first)
+                .label("launch")
+                .build()
+                .unwrap(),
+        );
+        recorder.add_event_marker(
+            SdkEventMarker::builder()
+                .variant_path("power/boot")
+                .sys_time(second)
+                .build()
+                .unwrap(),
+        );
+        let mut bytes = Vec::new();
+        recorder.finish().unwrap().write(&mut bytes).unwrap();
+        bytes
     }
 
     /// Ten fixes a second apart along the equator at longitudes 0 to 9, with

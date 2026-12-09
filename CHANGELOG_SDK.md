@@ -13,12 +13,19 @@ the app).
 - Navigation and independent polling examples in Rust, C, C++ and Python.
 - Rust, C, C++ and Python support optional navigation state, method, dimension, used-satellite count, dilution of precision and coordinate origin.
 - Rust, C, C++ and Python producers and readers support independent satellite usage and observation reports with preserved timestamps.
+- Rust event markers support optional boot-clock readings.
+- Rust `EventTime` has a `sys_time` field and an optional `boot_time` field, and is built with `EventTime::builder()`.
 
 ### Changed
 
 - Multiple satellite reports can associate with one fix.
 - New recordings use GTD version 3, and readers accept versions 1, 2 and 3.
+- The Rust `EventMarkerPoint` struct has a new `boot_time` field.
 - **Breaking:** External Rust callers construct `NavFix` through `NavFix::builder()`.
+- **Breaking:** External Rust callers pass the time of a typed event to `NavRecorder::add_event` and `NavRecorder::add_event_with_note` as a host timestamp or as an `EventTime` built with `EventTime::builder()`.
+- **Breaking:** External Rust callers cannot construct the `Marker` and `EventMarkerPoint` structs.
+- **Breaking:** External Rust callers match the `Error` enum with a wildcard arm, and its `InvalidDatasetShape` variant holds the group path as a `String`.
+- The C SDK reports an error variant a later Rust SDK release adds as `GTD_ERR_PARSE`, and the Python SDK raises a value error for that variant.
 
 ### Fixed
 

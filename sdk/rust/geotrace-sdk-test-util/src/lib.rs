@@ -8,7 +8,9 @@ use geotrace_sdk::{
     MarkerLabelField, NavFile, NavFileBuilder, NavFix, NavFixTime, NavRecorder, Satellite,
     SatelliteReport, Utc, VariantPathField,
 };
-use hdf5_pure::{AttrValue, FileBuilder};
+use hdf5_pure::{
+    AttrValue, Datatype, DatatypeByteOrder, FileBuilder, FixedPointType, GroupBuilder,
+};
 
 /// The contents of a `.gtd` file beyond its one nav fix: root attributes, one
 /// marker per label row, one event marker per row, one style per row.
@@ -222,6 +224,53 @@ pub fn fixture_path(relative_path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tests/fixtures")
         .join(relative_path)
+}
+
+/// A `boot_time_us` dataset written with a chosen element count, shape and
+/// stored type.
+pub struct BootColumnFixture {
+    /// The element values, in the order the dataset holds them.
+    pub values: Vec<u64>,
+    /// The shape the dataset declares.
+    pub shape: Vec<u64>,
+    /// Whether the elements are stored as a signed integer.
+    pub signed: bool,
+    /// The byte order the elements are stored in.
+    pub byte_order: DatatypeByteOrder,
+}
+
+impl Default for BootColumnFixture {
+    fn default() -> Self {
+        Self {
+            values: vec![0],
+            shape: vec![1],
+            signed: false,
+            byte_order: DatatypeByteOrder::LittleEndian,
+        }
+    }
+}
+
+impl BootColumnFixture {
+    /// Write the column into `group`.
+    pub fn write_into(&self, group: &mut GroupBuilder) -> Result<(), hdf5_pure::Error> {
+        let bytes: Vec<u8> = self
+            .values
+            .iter()
+            .flat_map(|value| match self.byte_order {
+                DatatypeByteOrder::BigEndian => value.to_be_bytes(),
+                _ => value.to_le_bytes(),
+            })
+            .collect();
+        group
+            .create_dataset("boot_time_us")
+            .with_raw_data(
+                Datatype::FixedPoint(FixedPointType::new(8, self.byte_order, self.signed, 0, 64)?),
+                bytes,
+                self.values.len() as u64,
+            )
+            .with_shape(&self.shape);
+        Ok(())
+    }
 }
 
 /// A [`FileBuilder`] with a `nav_points` group of zero rows and no root

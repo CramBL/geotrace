@@ -362,6 +362,7 @@ impl Display for UnplacedRecordCounts {
 
 /// Errors that can occur when reading or writing a `.gtd` file.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// A required satellite column is absent.
     #[error("{group}/{dataset}: required satellite column is missing")]
@@ -431,6 +432,20 @@ pub enum Error {
         actual: String,
     },
 
+    /// A column of an event marker or channel group has an unsupported stored
+    /// numeric representation.
+    #[error("{group}/{dataset}: expected datatype {expected}, found {actual}")]
+    InvalidColumnType {
+        /// Path of the group holding the column, as the file holds it.
+        group: String,
+        /// Column within the group.
+        dataset: &'static str,
+        /// Required numeric representation.
+        expected: String,
+        /// Stored numeric representation.
+        actual: String,
+    },
+
     /// A navigation enum or presence byte has an undefined value.
     #[error("nav_points/{dataset}: record {record} has invalid tag {code}")]
     InvalidNavigationTag {
@@ -445,8 +460,8 @@ pub enum Error {
     /// A column's stored dimensions differ from its required shape.
     #[error("{group}/{dataset}: expected shape {expected:?}, found {actual:?}")]
     InvalidDatasetShape {
-        /// Group containing the column.
-        group: &'static str,
+        /// Path of the group containing the column, as the file holds it.
+        group: String,
         /// Column within the group.
         dataset: &'static str,
         /// Required dimensions.

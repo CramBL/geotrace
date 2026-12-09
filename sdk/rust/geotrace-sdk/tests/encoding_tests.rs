@@ -840,7 +840,7 @@ fn navigation_columns_require_one_dimension(
     .to_bytes()?;
     let error = NavFile::read(bytes.as_slice()).unwrap_err();
     assert!(
-        matches!(error, Error::InvalidDatasetShape { group: "nav_points", dataset: field, expected, actual } if field == dataset && expected == [1] && actual == [1,1])
+        matches!(error, Error::InvalidDatasetShape { group, dataset: field, expected, actual } if group == "nav_points" && field == dataset && expected == [1] && actual == [1,1])
     );
     Ok(())
 }
@@ -857,7 +857,7 @@ fn navigation_columns_require_the_navigation_row_count() -> Result<(), Box<dyn s
     .to_bytes()?;
     let error = NavFile::read(bytes.as_slice()).unwrap_err();
     assert!(
-        matches!(error, Error::InvalidDatasetShape { group: "nav_points", dataset: "state", expected, actual } if expected == [1] && actual == [2])
+        matches!(error, Error::InvalidDatasetShape { group, dataset: "state", expected, actual } if group == "nav_points" && expected == [1] && actual == [2])
     );
     Ok(())
 }

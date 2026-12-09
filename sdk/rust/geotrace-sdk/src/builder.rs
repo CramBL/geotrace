@@ -17,8 +17,8 @@ use crate::types::{
 };
 use crate::variant_path::EventKind;
 use crate::{
-    Angle, PositionProvenance, SatelliteEvidence, SatelliteObservation, SatelliteObservationReport,
-    SatelliteUsageReport,
+    Angle, BootTime, EventTime, PositionProvenance, SatelliteEvidence, SatelliteObservation,
+    SatelliteObservationReport, SatelliteUsageReport,
 };
 
 use self::satellite_association::InternalSatReport;
@@ -236,7 +236,7 @@ pub struct NavRecorder {
     fixes: Vec<NavFix>,
     satellite_reports: Vec<InternalSatReport>,
     annotations: Vec<Annotation>,
-    pending_event_markers: Vec<(String, chrono::DateTime<chrono::Utc>, Option<String>)>,
+    pending_event_markers: Vec<PendingEventMarker>,
     event_marker_styles_by_variant_path: BTreeMap<String, EventMarkerStyle>,
     channels: Vec<Channel>,
     bundled_logs: Vec<BundledLog>,
@@ -367,10 +367,15 @@ impl NavRecorder {
     ///
     /// The variant path was already validated by `EventMarker::builder().build()`,
     /// so this method is infallible.
+    /// The marker carries its own optional boot-clock reading.
     pub fn add_event_marker(&mut self, marker: impl Into<EventMarker>) -> &mut Self {
         let marker = marker.into();
-        self.pending_event_markers
-            .push((marker.variant_path, marker.sys_time, marker.annotation));
+        self.pending_event_markers.push(PendingEventMarker {
+            variant_path: marker.variant_path,
+            sys_time: marker.sys_time,
+            boot_time: marker.boot_time,
+            annotation: marker.annotation,
+        });
         self
     }
 
@@ -399,15 +404,15 @@ impl NavRecorder {
     /// [`EventMarker::builder`] rejects. In strict mode [`finish`](Self::finish) then fails with
     /// [`BuildError::InvalidEventMarkerVariantPath`]. In lenient mode this call logs an error
     /// with the path and the rule it breaks.
-    pub fn add_event(
-        &mut self,
-        event: &impl EventKind,
-        sys_time: impl Into<chrono::DateTime<chrono::Utc>>,
-    ) -> &mut Self {
+    ///
+    /// `time` is the event's time. Pass a host timestamp, or an [`EventTime`] that
+    /// pairs the host timestamp with a boot-clock reading.
+    pub fn add_event(&mut self, event: &impl EventKind, time: impl Into<EventTime>) -> &mut Self {
         let Some(path) = event.variant_path() else {
             return self;
         };
-        self.add_typed_event_marker(path, event, sys_time.into(), event.event_note());
+        let time = time.into();
+        self.add_typed_event_marker(path, event, time, event.event_note());
         self
     }
 
@@ -418,13 +423,14 @@ impl NavRecorder {
     pub fn add_event_with_note(
         &mut self,
         event: &impl EventKind,
-        sys_time: impl Into<chrono::DateTime<chrono::Utc>>,
+        time: impl Into<EventTime>,
         note: impl Into<String>,
     ) -> &mut Self {
         let Some(path) = event.variant_path() else {
             return self;
         };
-        self.add_typed_event_marker(path, event, sys_time.into(), Some(note.into()));
+        let time = time.into();
+        self.add_typed_event_marker(path, event, time, Some(note.into()));
         self
     }
 
@@ -432,12 +438,12 @@ impl NavRecorder {
         &mut self,
         path: String,
         event: &impl EventKind,
-        sys_time: DateTime<Utc>,
+        time: EventTime,
         annotation: Option<String>,
     ) {
         if let Err(rejection) = error::validate_variant_path(&path) {
             if self.continue_on_error {
-                log::error!("Event marker at {sys_time} dropped: {rejection:#}");
+                log::error!("Event marker at {} dropped: {rejection:#}", time.sys_time);
             } else {
                 self.first_event_variant_path_rejection
                     .get_or_insert(rejection);
@@ -445,8 +451,12 @@ impl NavRecorder {
             return;
         }
         self.register_derived_icon_for_unstyled_path(&path, event);
-        self.pending_event_markers
-            .push((path, sys_time, annotation));
+        self.pending_event_markers.push(PendingEventMarker {
+            variant_path: path,
+            sys_time: time.sys_time,
+            boot_time: time.boot_time,
+            annotation,
+        });
     }
 
     fn register_derived_icon_for_unstyled_path(&mut self, path: &str, event: &impl EventKind) {
@@ -800,6 +810,15 @@ fn interpolate_annotations(
     (resolved, out_of_range)
 }
 
+/// An event marker before the builder interpolates its position from the nav
+/// fixes.
+struct PendingEventMarker {
+    variant_path: String,
+    sys_time: DateTime<Utc>,
+    boot_time: Option<BootTime>,
+    annotation: Option<String>,
+}
+
 /// The event markers [`interpolate_event_markers`] placed, and a count of the
 /// markers it left unplaced. `outside_the_fix_time_range` is 0 in lenient mode.
 struct PlacedEventMarkers {
@@ -815,7 +834,7 @@ struct PlacedEventMarkers {
 /// counted in `outside_the_fix_time_range` and left out of `markers`.
 fn interpolate_event_markers(
     points: &[InternalPoint],
-    pending: Vec<(String, DateTime<Utc>, Option<String>)>,
+    pending: Vec<PendingEventMarker>,
     lenient: bool,
 ) -> PlacedEventMarkers {
     let timeline = FixTimeline::from_fixes(points.iter().map(|p| &p.fix));
@@ -823,7 +842,13 @@ fn interpolate_event_markers(
     let mut markers = Vec::new();
     let mut outside_the_fix_time_range = 0;
 
-    for (variant_path, sys_time, annotation) in pending {
+    for PendingEventMarker {
+        variant_path,
+        sys_time,
+        boot_time,
+        annotation,
+    } in pending
+    {
         let position = timeline.place(sys_time).resolved_position(
             lenient,
             format_args!("Event marker {variant_path:?} at {sys_time}"),
@@ -833,6 +858,7 @@ fn interpolate_event_markers(
             Some(position) => markers.push(EventMarkerPoint {
                 variant_path,
                 sys_time,
+                boot_time,
                 lat: position.lat,
                 lon: position.lon,
                 annotation,

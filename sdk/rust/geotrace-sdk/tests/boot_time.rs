@@ -7,7 +7,7 @@ use geotrace_sdk::{
     Angle, BootTime, BootTimeError, Duration, Error, NavFile, NavFileBuilder, NavFix, NavFixTime,
 };
 use geotrace_sdk_test_util as test_util;
-use hdf5_pure::{AttrValue, Datatype, DatatypeByteOrder, File, FileBuilder, FixedPointType};
+use hdf5_pure::{AttrValue, DatatypeByteOrder, File, FileBuilder};
 use proptest::prelude::*;
 use rstest::rstest;
 
@@ -121,56 +121,22 @@ fn older_recordings_have_absent_boot_readings(
     Ok(())
 }
 
-struct BootColumnFixture {
-    version: &'static str,
-    values: Vec<u64>,
-    shape: Vec<u64>,
-    signed: bool,
-    byte_order: DatatypeByteOrder,
-}
-
-impl Default for BootColumnFixture {
-    fn default() -> Self {
-        Self {
-            version: "2",
-            values: vec![0],
-            shape: vec![1],
-            signed: false,
-            byte_order: DatatypeByteOrder::LittleEndian,
-        }
+/// A file of one nav fix whose boot column holds `fixture`.
+fn file_with_a_boot_column(
+    fixture: &test_util::BootColumnFixture,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut file = FileBuilder::new();
+    file.set_attr("geotrace_version", AttrValue::String("2".into()));
+    let mut group = file.create_group("nav_points");
+    group
+        .create_dataset("time")
+        .with_i64_data(&[test_util::base().timestamp_micros()]);
+    for name in ["lat", "lon", "heading", "speed_mps"] {
+        group.create_dataset(name).with_f64_data(&[0.0]);
     }
-}
-
-impl BootColumnFixture {
-    fn to_bytes(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let mut file = FileBuilder::new();
-        file.set_attr("geotrace_version", AttrValue::String(self.version.into()));
-        let mut group = file.create_group("nav_points");
-        group
-            .create_dataset("time")
-            .with_i64_data(&[test_util::base().timestamp_micros()]);
-        for name in ["lat", "lon", "heading", "speed_mps"] {
-            group.create_dataset(name).with_f64_data(&[0.0]);
-        }
-        let bytes: Vec<u8> = self
-            .values
-            .iter()
-            .flat_map(|value| match self.byte_order {
-                DatatypeByteOrder::BigEndian => value.to_be_bytes(),
-                _ => value.to_le_bytes(),
-            })
-            .collect();
-        group
-            .create_dataset("boot_time_us")
-            .with_raw_data(
-                Datatype::FixedPoint(FixedPointType::new(8, self.byte_order, self.signed, 0, 64)?),
-                bytes,
-                self.values.len() as u64,
-            )
-            .with_shape(&self.shape);
-        file.add_group(group.finish());
-        Ok(file.finish()?)
-    }
+    fixture.write_into(&mut group)?;
+    file.add_group(group.finish());
+    Ok(file.finish()?)
 }
 
 #[rstest]
@@ -179,12 +145,11 @@ impl BootColumnFixture {
 fn decoder_accepts_unsigned_64_bit_boot_time(
     #[case] byte_order: DatatypeByteOrder,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = BootColumnFixture {
+    let bytes = file_with_a_boot_column(&test_util::BootColumnFixture {
         values: vec![u64::MAX - 1],
         byte_order,
         ..Default::default()
-    }
-    .to_bytes()?;
+    })?;
     let file = NavFile::read(bytes.as_slice())?;
     assert_eq!(
         file.nav_points()[0].fix.boot_time.map(BootTime::as_micros),
@@ -194,26 +159,25 @@ fn decoder_accepts_unsigned_64_bit_boot_time(
 }
 
 #[rstest]
-#[case::rank(BootColumnFixture { shape: vec![1, 1], ..Default::default() })]
-#[case::length(BootColumnFixture { shape: vec![2], values: vec![0, 1], ..Default::default() })]
+#[case::rank(test_util::BootColumnFixture { shape: vec![1, 1], ..Default::default() })]
+#[case::length(test_util::BootColumnFixture { shape: vec![2], values: vec![0, 1], ..Default::default() })]
 fn malformed_boot_column_shape_has_context(
-    #[case] fixture: BootColumnFixture,
+    #[case] fixture: test_util::BootColumnFixture,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = fixture.to_bytes()?;
+    let bytes = file_with_a_boot_column(&fixture)?;
     let error = NavFile::read(bytes.as_slice()).unwrap_err();
     assert!(
-        matches!(error, Error::InvalidDatasetShape { group: "nav_points", dataset: "boot_time_us", expected, actual } if expected == vec![1] && actual == fixture.shape)
+        matches!(error, Error::InvalidDatasetShape { group, dataset: "boot_time_us", expected, actual } if group == "nav_points" && expected == vec![1] && actual == fixture.shape)
     );
     Ok(())
 }
 
 #[test]
 fn signed_boot_column_is_rejected_with_context() -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = BootColumnFixture {
+    let bytes = file_with_a_boot_column(&test_util::BootColumnFixture {
         signed: true,
         ..Default::default()
-    }
-    .to_bytes()?;
+    })?;
     let error = NavFile::read(bytes.as_slice()).unwrap_err();
     assert!(matches!(
         error,

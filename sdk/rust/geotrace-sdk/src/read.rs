@@ -3,7 +3,9 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use geotrace_sdk_units::{ChannelUnit, snr};
-use hdf5_pure::{AttrValue, Datatype, DatatypeByteOrder, FixedPointType, FloatingPointType};
+use hdf5_pure::{
+    AttrValue, Dataset, Datatype, DatatypeByteOrder, FixedPointType, FloatingPointType,
+};
 use strum::IntoEnumIterator as _;
 
 use crate::builder::ABSENT_TIMESTAMP_MICROS;
@@ -155,6 +157,37 @@ fn string_array_attr(attrs: &HashMap<String, AttrValue>, key: &str) -> Option<Ve
         .map(<[String]>::to_vec)
 }
 
+/// Read the boot readings of a group that stores one reading per row.
+fn read_boot_times(
+    group: &SizeCheckedGroup,
+    context: &ColumnContext,
+    rows: usize,
+) -> Result<Vec<Option<BootTime>>, Error> {
+    let Some(column) =
+        group.optional_typed_column(context, "boot_time_us", rows, &BOOT_TIME_DATATYPE)?
+    else {
+        return Ok(vec![None; rows]);
+    };
+    Ok(column
+        .read_u64()?
+        .into_iter()
+        .map(|value| BootTime::from_micros(value).ok())
+        .collect())
+}
+
+/// A navigation column the reader requires, with the error its absence
+/// produces.
+fn navigation_column(
+    group: &SizeCheckedGroup,
+    dataset: &'static str,
+    rows: usize,
+    expected_datatype: &Datatype,
+) -> Result<Dataset, Error> {
+    group
+        .optional_typed_column(&ColumnContext::Navigation, dataset, rows, expected_datatype)?
+        .ok_or(Error::MissingNavigationColumn { dataset })
+}
+
 fn read_nav_points(file: &SizeCheckedFile, version: u32) -> Result<Vec<NavPoint>, Error> {
     let grp = file.group("nav_points")?;
 
@@ -262,18 +295,9 @@ fn read_nav_points(file: &SizeCheckedFile, version: u32) -> Result<Vec<NavPoint>
         )
         .collect::<Result<Vec<NavPoint>, Error>>()?;
 
-    if grp.optional_dataset("boot_time_us")?.is_some() {
-        let values = grp
-            .typed_column(
-                ColumnContext::Navigation,
-                "boot_time_us",
-                nav_points.len(),
-                &BOOT_TIME_DATATYPE,
-            )?
-            .read_u64()?;
-        for (point, value) in nav_points.iter_mut().zip(values) {
-            point.fix.boot_time = BootTime::from_micros(value).ok();
-        }
+    let boot_times = read_boot_times(&grp, &ColumnContext::Navigation, nav_points.len())?;
+    for (point, boot_time) in nav_points.iter_mut().zip(boot_times) {
+        point.fix.boot_time = boot_time;
     }
     if version == 3 {
         read_navigation_metadata(&grp, &mut nav_points)?;
@@ -285,66 +309,45 @@ fn read_navigation_metadata(
     group: &SizeCheckedGroup,
     points: &mut [NavPoint],
 ) -> Result<(), Error> {
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "state",
-            points.len(),
-            &NAVIGATION_TAG_DATATYPE,
-        )?
-        .read_u8()?;
+    let values =
+        navigation_column(group, "state", points.len(), &NAVIGATION_TAG_DATATYPE)?.read_u8()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.state = SolutionState::from_optional_wire_code(code, record)?;
     }
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "method",
-            points.len(),
-            &NAVIGATION_TAG_DATATYPE,
-        )?
-        .read_u8()?;
+    let values =
+        navigation_column(group, "method", points.len(), &NAVIGATION_TAG_DATATYPE)?.read_u8()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.method = SolutionMethod::from_optional_wire_code(code, record)?;
     }
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "dimension",
-            points.len(),
-            &NAVIGATION_TAG_DATATYPE,
-        )?
-        .read_u8()?;
+    let values =
+        navigation_column(group, "dimension", points.len(), &NAVIGATION_TAG_DATATYPE)?.read_u8()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.dimension = SolutionDimension::from_optional_wire_code(code, record)?;
     }
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "position_provenance",
-            points.len(),
-            &NAVIGATION_TAG_DATATYPE,
-        )?
-        .read_u8()?;
+    let values = navigation_column(
+        group,
+        "position_provenance",
+        points.len(),
+        &NAVIGATION_TAG_DATATYPE,
+    )?
+    .read_u8()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.position_provenance = PositionProvenance::from_optional_wire_code(code, record)?;
     }
-    let counts = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "used_count",
-            points.len(),
-            &NAVIGATION_COUNT_DATATYPE,
-        )?
-        .read_u32()?;
-    let presence = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "used_count_present",
-            points.len(),
-            &NAVIGATION_TAG_DATATYPE,
-        )?
-        .read_u8()?;
+    let counts = navigation_column(
+        group,
+        "used_count",
+        points.len(),
+        &NAVIGATION_COUNT_DATATYPE,
+    )?
+    .read_u32()?;
+    let presence = navigation_column(
+        group,
+        "used_count_present",
+        points.len(),
+        &NAVIGATION_TAG_DATATYPE,
+    )?
+    .read_u8()?;
     for (record, ((point, count), present)) in
         points.iter_mut().zip(counts).zip(presence).enumerate()
     {
@@ -360,36 +363,18 @@ fn read_navigation_metadata(
             }
         };
     }
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "hdop",
-            points.len(),
-            &NAVIGATION_DOP_DATATYPE,
-        )?
-        .read_f64()?;
+    let values =
+        navigation_column(group, "hdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read_f64()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.hdop = (!value.is_nan()).then_some(value);
     }
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "vdop",
-            points.len(),
-            &NAVIGATION_DOP_DATATYPE,
-        )?
-        .read_f64()?;
+    let values =
+        navigation_column(group, "vdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read_f64()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.vdop = (!value.is_nan()).then_some(value);
     }
-    let values = group
-        .typed_column(
-            ColumnContext::Navigation,
-            "pdop",
-            points.len(),
-            &NAVIGATION_DOP_DATATYPE,
-        )?
-        .read_f64()?;
+    let values =
+        navigation_column(group, "pdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read_f64()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.pdop = (!value.is_nan()).then_some(value);
     }
@@ -612,6 +597,7 @@ fn read_markers(file: &SizeCheckedFile) -> Result<Vec<Marker>, Error> {
 struct EventMarkerRow<'a> {
     record: usize,
     sys_time_us: u64,
+    boot_time: Option<BootTime>,
     lat_deg: f64,
     lon_deg: f64,
     variant_path_row: &'a [u8],
@@ -657,6 +643,7 @@ impl EventMarkerRow<'_> {
         Ok(EventMarkerPoint {
             variant_path,
             sys_time,
+            boot_time: self.boot_time,
             lat: Angle::degrees(self.lat_deg),
             lon: Angle::degrees(self.lon_deg),
             annotation: annotation.into_string_unless_empty(),
@@ -681,11 +668,14 @@ fn read_event_markers(file: &SizeCheckedFile) -> Result<Vec<EventMarkerPoint>, E
     check_len("event_markers", "variant_path", n * 256, vp_flat.len())?;
     check_len("event_markers", "annotation", n * 512, ann_flat.len())?;
 
+    let boot_times = read_boot_times(&grp, &ColumnContext::EventMarker, n)?;
+
     let mut markers = Vec::with_capacity(n);
-    for (record, ((((sys_time_us, lat_deg), lon_deg), vp_row), ann_row)) in sys_times
+    for (record, (((((sys_time_us, lat_deg), lon_deg), boot_time), vp_row), ann_row)) in sys_times
         .iter()
         .zip(lats.iter())
         .zip(lons.iter())
+        .zip(boot_times.iter())
         .zip(vp_flat.chunks(256))
         .zip(ann_flat.chunks(512))
         .enumerate()
@@ -694,6 +684,7 @@ fn read_event_markers(file: &SizeCheckedFile) -> Result<Vec<EventMarkerPoint>, E
             EventMarkerRow {
                 record,
                 sys_time_us: *sys_time_us,
+                boot_time: *boot_time,
                 lat_deg: *lat_deg,
                 lon_deg: *lon_deg,
                 variant_path_row: vp_row,
@@ -823,6 +814,8 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
             })
             .collect::<Result<Vec<DateTime<Utc>>, Error>>()?;
 
+        let boot_times = read_boot_times(&grp, &ColumnContext::Channel(name.clone()), times.len())?;
+
         channels.push(Channel {
             name,
             unit: string_attr(&attrs, "unit").map(ChannelUnit::from_file_label),
@@ -830,6 +823,7 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
             description: string_attr(&attrs, "description"),
             components,
             times,
+            boot_times,
             values,
         });
     }

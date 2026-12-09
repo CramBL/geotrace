@@ -64,14 +64,14 @@ impl Columns {
             .shape()?;
         let rows = match shape.as_slice() {
             [rows] => usize::try_from(*rows).map_err(|_error| Error::InvalidDatasetShape {
-                group: name,
+                group: name.to_owned(),
                 dataset: index,
                 expected: vec![0],
                 actual: shape.clone(),
             })?,
             _ => {
                 return Err(Error::InvalidDatasetShape {
-                    group: name,
+                    group: name.to_owned(),
                     dataset: index,
                     expected: vec![shape.first().copied().unwrap_or(0)],
                     actual: shape,
@@ -82,12 +82,17 @@ impl Columns {
     }
 
     fn column(&self, name: &'static str, kind: NumericType) -> Result<Dataset, Error> {
-        self.group.typed_column(
-            ColumnContext::Satellite(self.name),
-            name,
-            self.rows,
-            &kind.datatype(),
-        )
+        self.group
+            .optional_typed_column(
+                &ColumnContext::Satellite(self.name),
+                name,
+                self.rows,
+                &kind.datatype(),
+            )?
+            .ok_or(Error::MissingSatelliteColumn {
+                group: self.name,
+                dataset: name,
+            })
     }
 
     fn invalid_tag(&self, dataset: &'static str, record: usize, code: u32) -> Error {

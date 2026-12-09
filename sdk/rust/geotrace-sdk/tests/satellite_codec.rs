@@ -398,7 +398,7 @@ fn satellite_columns_require_one_dimensional_shapes(
     .bytes()?;
     let error = NavFile::read(bytes.as_slice()).unwrap_err();
     assert!(
-        matches!(error, Error::InvalidDatasetShape { group: actual_group, dataset: actual_dataset, actual, .. } if (actual_group, actual_dataset) == (group, dataset) && actual == shape)
+        matches!(&error, Error::InvalidDatasetShape { group: actual_group, dataset: actual_dataset, actual, .. } if actual_group == group && *actual_dataset == dataset && actual.as_slice() == shape)
     );
     Ok(())
 }
@@ -455,7 +455,7 @@ fn mismatched_column_lengths_identify_the_field(
     .bytes()?;
     let error = NavFile::read(bytes.as_slice()).unwrap_err();
     assert!(
-        matches!(error, Error::InvalidDatasetShape { group: actual_group, dataset: actual_dataset, .. } if (actual_group, actual_dataset) == (group, dataset)),
+        matches!(&error, Error::InvalidDatasetShape { group: actual_group, dataset: actual_dataset, .. } if actual_group == group && *actual_dataset == dataset),
         "{error}"
     );
     Ok(())

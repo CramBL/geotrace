@@ -61,6 +61,9 @@ Zero, repeated readings and backward steps are valid recorded values.
 Omitted boot readings and SDK-generated fixes have `None`.
 Receiver-only fixes can retain a boot reading.
 
+Set the boot reading with `EventMarker::builder().boot_time(BootTime::from_micros(reading_us)?)` when the producer recorded an elapsed boot-clock reading alongside an event marker.
+`NavRecorder::add_event` and `NavRecorder::add_event_with_note` take the time of a typed event as a host timestamp, or as an `EventTime` built with `EventTime::builder()` that pairs the host timestamp with a boot-clock reading.
+
 The producer determines the clock's origin and suspend behavior.
 The `boot_timestamps` example simulates Linux `CLOCK_BOOTTIME`, which includes suspend time.
 Linux `CLOCK_MONOTONIC` excludes suspend time.
@@ -81,11 +84,12 @@ A receiver-only fix has no system/boot delta.
 Debug time repair changes system and receiver timestamps while preserving raw boot readings.
 
 The optional version 3 dataset `/nav_points/boot_time_us` contains one unsigned 64-bit integer per navigation point.
-Its units attribute is `microseconds since boot`, and an absent element is `u64::MAX`.
-Writers omit the column when every reading is absent.
+The optional dataset `/event_markers/boot_time_us` contains one unsigned 64-bit integer per event marker.
+These columns have the units attribute `microseconds since boot`, and an absent element is `u64::MAX`.
+Writers omit a column when every reading it holds is absent.
 Readers interpret a missing column as absent readings.
-The decoder requires a one-dimensional column with the exact navigation-point count and unsigned 64-bit type.
-Earlier version 3 readers ignore the additional dataset.
+The decoder requires a one-dimensional column with the exact row count and unsigned 64-bit type.
+Earlier version 3 readers ignore the additional datasets.
 An older SDK that reconstructs and rewrites a recording can drop boot readings.
 New readers continue accepting versions 1, 2 and 3.
 

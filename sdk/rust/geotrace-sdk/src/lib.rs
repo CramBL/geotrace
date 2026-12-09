@@ -51,7 +51,7 @@ pub use satellite_evidence::{
 };
 pub use types::{
     Annotation, AnnotationIcon, Channel, Constellation, DebugTimeRepair, EventMarker,
-    EventMarkerColor, EventMarkerIconChoice, EventMarkerPoint, EventMarkerStyle, Marker,
+    EventMarkerColor, EventMarkerIconChoice, EventMarkerPoint, EventMarkerStyle, EventTime, Marker,
     MarkerIcon, Meta, NavFile, NavFileOpenMode, NavFix, NavFixTime, NavPoint,
     RecordedFixTimestamps, Satellite, SatelliteReport, TravelMode,
 };

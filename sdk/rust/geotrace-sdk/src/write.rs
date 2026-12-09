@@ -1,5 +1,5 @@
 use chrono::SecondsFormat;
-use hdf5_pure::{AttrValue, DeflateLevel, FileBuilder};
+use hdf5_pure::{AttrValue, DeflateLevel, FileBuilder, GroupBuilder};
 
 use crate::BootTime;
 use crate::builder;
@@ -132,6 +132,14 @@ fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder) {
             .with_chunks(&[chunk])
             .with_shuffle()
             .with_deflate(DeflateLevel::Six);
+        if channel.boot_times.iter().any(Option::is_some) {
+            let boot_times: Vec<u64> = channel
+                .boot_times
+                .iter()
+                .map(|reading| reading.map_or(BootTime::ABSENT_MICROS, BootTime::as_micros))
+                .collect();
+            write_boot_times(&mut grp, &boot_times, chunk);
+        }
         // A scalar channel is a 1-D `[n]` dataset. A vector channel is a 2-D
         // `[n, k]` dataset, so the components stay clock-locked in one column each.
         let value = grp.create_dataset("value").with_f64_data(&channel.values);
@@ -170,6 +178,22 @@ fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder) {
         root.add_group(grp.finish());
     }
     fb.add_group(root.finish());
+}
+
+/// Write the boot-clock readings of a group that stores one reading per row.
+fn write_boot_times(group: &mut GroupBuilder, values: &[u64], chunk: u64) {
+    group
+        .create_dataset("boot_time_us")
+        .with_u64_data(values)
+        .with_shape(&[values.len() as u64])
+        .set_attr("units", AttrValue::String(BOOT_TIME_UNITS.to_owned()))
+        .set_attr(
+            "absent_sentinel",
+            AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
+        )
+        .with_chunks(&[chunk])
+        .with_shuffle()
+        .with_deflate(DeflateLevel::Six);
 }
 
 fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> {
@@ -234,17 +258,10 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
                 point
                     .fix
                     .boot_time
-                    .map_or(ABSENT_BOOT_TIME_MICROS, BootTime::as_micros)
+                    .map_or(BootTime::ABSENT_MICROS, BootTime::as_micros)
             })
             .collect();
-        grp.create_dataset("boot_time_us")
-            .with_u64_data(&boot_times)
-            .with_shape(&[n as u64])
-            .set_attr("units", AttrValue::String("microseconds since boot".into()))
-            .set_attr("absent_sentinel", AttrValue::String("u64::MAX".into()))
-            .with_chunks(&[chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
+        write_boot_times(&mut grp, &boot_times, chunk);
     }
 
     grp.create_dataset("time")
@@ -264,7 +281,10 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             "units",
             AttrValue::String(MICROS_SINCE_EPOCH_UNITS.to_owned()),
         )
-        .set_attr("absent_sentinel", AttrValue::String("u64::MAX".into()))
+        .set_attr(
+            "absent_sentinel",
+            AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
+        )
         .with_chunks(&[chunk])
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
@@ -275,7 +295,10 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             "units",
             AttrValue::String(MICROS_SINCE_EPOCH_UNITS.to_owned()),
         )
-        .set_attr("absent_sentinel", AttrValue::String("u64::MAX".into()))
+        .set_attr(
+            "absent_sentinel",
+            AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
+        )
         .with_chunks(&[chunk])
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
@@ -510,6 +533,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
     if !em.is_empty() {
         let n = em.len();
         let mut sys_times: Vec<u64> = Vec::with_capacity(n);
+        let mut boot_times: Vec<u64> = Vec::with_capacity(n);
         let mut lats: Vec<f64> = Vec::with_capacity(n);
         let mut lons: Vec<f64> = Vec::with_capacity(n);
         let mut vp_flat: Vec<u8> = Vec::with_capacity(n * 256);
@@ -524,6 +548,10 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 },
                 record,
             )?);
+            boot_times.push(
+                m.boot_time
+                    .map_or(BootTime::ABSENT_MICROS, BootTime::as_micros),
+            );
             lats.push(m.lat.as_degrees());
             lons.push(m.lon.as_degrees());
 
@@ -549,6 +577,9 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
         let ann_row_chunk = (CHUNK_SIZE / 512).max(1);
 
         let mut grp = fb.create_group("event_markers");
+        if em.iter().any(|marker| marker.boot_time.is_some()) {
+            write_boot_times(&mut grp, &boot_times, n_chunk);
+        }
         grp.create_dataset("sys_time_us")
             .with_u64_data(&sys_times)
             .with_shape(&[n as u64])
@@ -556,7 +587,10 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 "units",
                 AttrValue::String(MICROS_SINCE_EPOCH_UNITS.to_owned()),
             )
-            .set_attr("absent_sentinel", AttrValue::String("u64::MAX".into()))
+            .set_attr(
+                "absent_sentinel",
+                AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
+            )
             .with_chunks(&[n_chunk])
             .with_shuffle()
             .with_deflate(DeflateLevel::Six);
@@ -681,12 +715,17 @@ const CHUNK_SIZE: u64 = 8_192;
 /// The `units` attribute value shared by every microsecond timestamp dataset.
 const MICROS_SINCE_EPOCH_UNITS: &str = "microseconds since 1970-01-01T00:00:00Z";
 
+/// The `units` attribute value shared by every boot-clock reading dataset.
+const BOOT_TIME_UNITS: &str = "microseconds since boot";
+
+/// The `absent_sentinel` attribute value of every dataset that encodes an
+/// absent reading as `u64::MAX`.
+const ABSENT_SENTINEL_LABEL: &str = "u64::MAX";
+
 pub(crate) const DEBUG_TIME_REPAIR_BACKWARD_JUMP_THRESHOLD_US_ATTR: &str =
     "debug_time_repair_backward_jump_threshold_us";
 pub(crate) const APPLIED_DEBUG_TIME_REPAIR_BACKWARD_JUMP_THRESHOLD_US_ATTR: &str =
     "applied_debug_time_repair_backward_jump_threshold_us";
-
-const ABSENT_BOOT_TIME_MICROS: u64 = u64::MAX;
 
 #[cfg(test)]
 mod tests {

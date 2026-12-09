@@ -98,22 +98,35 @@ impl SizeCheckedGroup {
             .transpose()
     }
 
-    pub(crate) fn typed_column(
+    /// Open the named column when the group holds one, checking its shape and
+    /// its stored numeric representation.
+    pub(crate) fn optional_typed_column(
         &self,
-        context: ColumnContext,
+        context: &ColumnContext,
         dataset: &'static str,
         rows: usize,
         expected_datatype: &Datatype,
+    ) -> Result<Option<Dataset>, Error> {
+        let Some(column) = self.optional_dataset(dataset)? else {
+            return Ok(None);
+        };
+        self.check_typed_column(context, dataset, column, rows, expected_datatype)
+            .map(Some)
+    }
+
+    fn check_typed_column(
+        &self,
+        context: &ColumnContext,
+        dataset: &'static str,
+        column: Dataset,
+        rows: usize,
+        expected_datatype: &Datatype,
     ) -> Result<Dataset, Error> {
-        let column = self.optional_dataset(dataset)?.ok_or(match context {
-            ColumnContext::Navigation => Error::MissingNavigationColumn { dataset },
-            ColumnContext::Satellite(group) => Error::MissingSatelliteColumn { group, dataset },
-        })?;
         let actual = column.shape()?;
         let expected = vec![rows as u64];
         if actual != expected {
             return Err(Error::InvalidDatasetShape {
-                group: context.group_name(),
+                group: context.group_path(),
                 dataset,
                 expected,
                 actual,
@@ -141,19 +154,7 @@ impl SizeCheckedGroup {
         if !matches_datatype {
             let expected = format!("{expected_datatype:?}");
             let actual = format!("{datatype:?}");
-            return Err(match context {
-                ColumnContext::Navigation => Error::InvalidNavigationColumnType {
-                    dataset,
-                    expected,
-                    actual,
-                },
-                ColumnContext::Satellite(group) => Error::InvalidSatelliteColumnType {
-                    group,
-                    dataset,
-                    expected,
-                    actual,
-                },
-            });
+            return Err(context.invalid_column_type(dataset, expected, actual));
         }
         Ok(column)
     }
@@ -184,17 +185,50 @@ impl SizeCheckedGroup {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum ColumnContext {
     Navigation,
     Satellite(&'static str),
+    EventMarker,
+    Channel(String),
 }
 
 impl ColumnContext {
-    fn group_name(self) -> &'static str {
+    /// The path of the group, as the file holds it.
+    fn group_path(&self) -> String {
         match self {
-            Self::Navigation => "nav_points",
-            Self::Satellite(group) => group,
+            Self::Navigation => "nav_points".to_owned(),
+            Self::Satellite(group) => (*group).to_owned(),
+            Self::EventMarker => "event_markers".to_owned(),
+            Self::Channel(name) => format!("channels/{name}"),
+        }
+    }
+
+    /// The error for a column whose stored numeric representation is not the
+    /// required one.
+    fn invalid_column_type(
+        &self,
+        dataset: &'static str,
+        expected: String,
+        actual: String,
+    ) -> Error {
+        match self {
+            Self::Navigation => Error::InvalidNavigationColumnType {
+                dataset,
+                expected,
+                actual,
+            },
+            Self::Satellite(group) => Error::InvalidSatelliteColumnType {
+                group,
+                dataset,
+                expected,
+                actual,
+            },
+            Self::EventMarker | Self::Channel(_) => Error::InvalidColumnType {
+                group: self.group_path(),
+                dataset,
+                expected,
+                actual,
+            },
         }
     }
 }
