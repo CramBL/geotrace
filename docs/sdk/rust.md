@@ -61,7 +61,7 @@ Zero, repeated readings and backward steps are valid recorded values.
 Omitted boot readings and SDK-generated fixes have `None`.
 Receiver-only fixes can retain a boot reading.
 
-Set the boot reading with `EventMarker::builder().boot_time(BootTime::from_micros(reading_us)?)` when the producer recorded an elapsed boot-clock reading alongside an event marker.
+`EventMarker::builder().boot_time(reading)` records a boot-clock reading with an event marker, and `Channel::builder().boot_times(readings)` records one reading per channel sample.
 `NavRecorder::add_event` and `NavRecorder::add_event_with_note` take the time of a typed event as a host timestamp, or as an `EventTime` built with `EventTime::builder()` that pairs the host timestamp with a boot-clock reading.
 
 The producer determines the clock's origin and suspend behavior.
@@ -84,8 +84,8 @@ A receiver-only fix has no system/boot delta.
 Debug time repair changes system and receiver timestamps while preserving raw boot readings.
 
 The optional version 3 dataset `/nav_points/boot_time_us` contains one unsigned 64-bit integer per navigation point.
-The optional dataset `/event_markers/boot_time_us` contains one unsigned 64-bit integer per event marker.
-These columns have the units attribute `microseconds since boot`, and an absent element is `u64::MAX`.
+The optional datasets `/event_markers/boot_time_us` and `/channels/<name>/boot_time_us` contain one unsigned 64-bit integer per event marker and per channel sample.
+Each of these columns has the units attribute `microseconds since boot`, and an absent element is `u64::MAX`.
 Writers omit a column when every reading it holds is absent.
 Readers interpret a missing column as absent readings.
 The decoder requires a one-dimensional column with the exact row count and unsigned 64-bit type.

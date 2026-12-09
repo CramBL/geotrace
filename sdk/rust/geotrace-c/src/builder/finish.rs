@@ -30,6 +30,10 @@ use crate::error::{self, GtdStatus};
 /// @return `GTD_ERR_INVALID_CHANNEL` if two channels share a name.
 /// @return `GTD_ERR_INVALID_ARGUMENT` if two bundled logs share a name, or if the timestamp the
 ///         builder computes for a ghost nav fix is past the range a timestamp covers.
+#[expect(
+    clippy::match_same_arms,
+    reason = "the wildcard arm covers the variants a later Rust SDK release adds"
+)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gtd_builder_finish(
     builder: *mut GtdFileBuilder,
@@ -88,6 +92,11 @@ pub unsafe extern "C" fn gtd_builder_finish(
                 let status = error::status_for_variant_path_error(&source);
                 error::set_last_error(source);
                 status
+            }
+            // A variant a later Rust SDK release adds maps to an invalid argument.
+            Err(error) => {
+                error::set_last_error(error);
+                GtdStatus::GTD_ERR_INVALID_ARGUMENT
             }
         }
     })

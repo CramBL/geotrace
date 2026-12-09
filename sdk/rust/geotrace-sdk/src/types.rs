@@ -1125,8 +1125,10 @@ pub struct EventMarkerPoint {
 /// Stored under `channels/<name>/` as a `time` (µs) dataset and a `value`
 /// dataset (1-D for a scalar channel, 2-D `[n, k]` for a vector channel), with
 /// the unit, wrap period, description, and component labels carried as
-/// attributes on the channel's group. Build one with [`Channel::builder`] and
-/// attach it via [`NavRecorder::add_channel`](crate::NavRecorder::add_channel).
+/// attributes on the channel's group. A channel that recorded boot-clock
+/// readings stores them in a `boot_time_us` dataset of one element per
+/// sample. Build one with [`Channel::builder`] and attach it via
+/// [`NavRecorder::add_channel`](crate::NavRecorder::add_channel).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Channel {
     pub(crate) name: String,
@@ -1137,6 +1139,9 @@ pub struct Channel {
     /// channel. When non-empty, `values` holds one column per component.
     pub(crate) components: Vec<String>,
     pub(crate) times: Vec<DateTime<Utc>>,
+    /// Boot-clock readings, one per sample. A sample without a reading has
+    /// `None`.
+    pub(crate) boot_times: Vec<Option<BootTime>>,
     /// Sample values in row-major order: `times.len()` rows of
     /// `component_count()` columns each. A scalar channel has one column, so
     /// this is one value per timestamp.
@@ -1156,10 +1161,11 @@ impl Channel {
     /// deliberate display-only label whose values remain dimensionless.
     ///
     /// `values` is row-major: `times.len()` rows of one column (scalar) or
-    /// `components.len()` columns (vector). Returns `Err` if the name or a
-    /// component label is malformed, `values` is not `times.len() × columns`
-    /// long, a wrap period is invalid or paired with a non-angular unit, or the description has a
-    /// nul byte.
+    /// `components.len()` columns (vector). `boot_times` holds one boot-clock
+    /// reading per sample, and its length must match `times`.
+    /// Returns `Err` if the name or a component label is malformed, `values` is
+    /// not `times.len() × columns` long, a wrap period is invalid or paired
+    /// with a non-angular unit, or the description has a nul byte.
     #[builder(finish_fn = build)]
     pub fn new(
         #[builder(into)] name: String,
@@ -1173,6 +1179,7 @@ impl Channel {
         })]
         components: Option<Vec<String>>,
         times: Vec<DateTime<Utc>>,
+        boot_times: Option<Vec<Option<BootTime>>>,
         values: Vec<f64>,
     ) -> Result<Self, ChannelError> {
         crate::error::validate_channel_name(&name)?;
@@ -1206,6 +1213,17 @@ impl Channel {
                 actual: values.len(),
             });
         }
+        let boot_times = match boot_times {
+            None => vec![None; times.len()],
+            Some(readings) if readings.len() == times.len() => readings,
+            Some(readings) => {
+                return Err(ChannelError::BootTimeLengthMismatch {
+                    name,
+                    expected: times.len(),
+                    actual: readings.len(),
+                });
+            }
+        };
         if let Some(period) = period {
             let degrees = period.as_degrees();
             if !(degrees.is_finite() && degrees > 0.0) {
@@ -1226,6 +1244,7 @@ impl Channel {
             description,
             components,
             times,
+            boot_times,
             values,
         })
     }
@@ -1276,6 +1295,12 @@ impl Channel {
     /// The sample timestamps, one per row of [`values`](Self::values).
     pub fn times(&self) -> &[DateTime<Utc>] {
         &self.times
+    }
+
+    /// The boot-clock readings, one per sample. A sample without a reading has
+    /// `None`.
+    pub fn boot_times(&self) -> &[Option<BootTime>] {
+        &self.boot_times
     }
 
     /// The sample values, in [`unit`](Self::unit), in row-major order:
