@@ -1,3 +1,4 @@
+use crate::BootTime;
 use crate::coordinates::{Latitude, Longitude};
 use crate::mercator::MercPoint;
 use crate::nav_point::ResolvedPosition;
@@ -236,6 +237,9 @@ pub struct EventMarker {
     pub annotation: Option<String>,
     pub lat: Latitude,
     pub lon: Longitude,
+    /// The boot-clock reading of the marker's host timestamp, when the
+    /// recorder wrote one.
+    pub boot_time: Option<BootTime>,
     /// Where the map draws this marker. The track builder derives it from the
     /// drawn positions of the fixes around this marker's timestamp. It equals
     /// `lat` and `lon` when the builder drew those fixes at their recorded
@@ -250,6 +254,7 @@ impl EventMarker {
         annotation: Option<String>,
         lat: Latitude,
         lon: Longitude,
+        boot_time: Option<BootTime>,
     ) -> Self {
         Self {
             time,
@@ -257,6 +262,7 @@ impl EventMarker {
             annotation,
             lat,
             lon,
+            boot_time,
             resolved_position: ResolvedPosition::measured(lat, lon),
         }
     }

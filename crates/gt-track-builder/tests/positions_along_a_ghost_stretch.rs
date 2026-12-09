@@ -87,7 +87,14 @@ fn fix_with_a_heading_and_nothing_in_fix(millis: i64, lon: Longitude) -> NavPoin
 }
 
 fn event_marker(millis: i64, lat: Latitude, lon: Longitude) -> EventMarker {
-    EventMarker::new(utc_time(millis), "marker/note".to_owned(), None, lat, lon)
+    EventMarker::new(
+        utc_time(millis),
+        "marker/note".to_owned(),
+        None,
+        lat,
+        lon,
+        None,
+    )
 }
 
 fn build_under(

@@ -69,6 +69,7 @@ fn an_event_marker_on_a_track_with_no_geometry_keeps_its_recorded_coordinates() 
         None,
         Latitude::new(MARKER_LATITUDE_DEGREES),
         Longitude::new(MARKER_LONGITUDE_DEGREES),
+        None,
     );
 
     let file = build(&points, vec![marker]);

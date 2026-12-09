@@ -237,6 +237,7 @@ pub fn scalar_channel(name: &str, unit: Option<&str>, samples: &[(i64, f64)]) ->
         description: None,
         components: vec![],
         times: sample_times(samples.iter().map(|&(secs, _)| secs)),
+        boot_times: vec![None; samples.len()],
         values: samples.iter().map(|&(_, value)| value).collect(),
     }
 }
@@ -255,6 +256,7 @@ pub fn vector_channel(
         description: None,
         components: components.iter().map(|c| (*c).to_owned()).collect(),
         times: sample_times(samples.iter().map(|&(secs, _)| secs)),
+        boot_times: vec![None; samples.len()],
         values: samples.iter().flat_map(|&(_, row)| row).collect(),
     }
 }

@@ -380,6 +380,7 @@ fn push_file_with_channel(harness: &mut Harness<App>, name: &str, unit: &str) {
         description: None,
         components: vec![],
         times: vec![],
+        boot_times: vec![],
         values: vec![],
     };
     let file = LoadedFile {

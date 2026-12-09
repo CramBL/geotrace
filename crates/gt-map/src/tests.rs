@@ -871,6 +871,7 @@ fn hover_finds_the_nearest_fix_and_the_nearest_event_marker() {
             None,
             Latitude::new(55.0),
             Longitude::new(lon),
+            None,
         )
     };
     let mut track = gt_test_utils::loaded_track_with_points(vec![
