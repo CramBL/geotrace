@@ -950,6 +950,7 @@ pub fn reassemble_channels(tracks: &[LoadedTrack]) -> Vec<Channel> {
         for channel in &track.channels {
             if let Some(existing) = by_name.iter_mut().find(|c| c.name == channel.name) {
                 existing.times.extend_from_slice(&channel.times);
+                existing.boot_times.extend_from_slice(&channel.boot_times);
                 existing.values.extend_from_slice(&channel.values);
             } else {
                 by_name.push(channel.clone());

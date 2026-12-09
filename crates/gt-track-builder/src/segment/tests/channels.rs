@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, TimeZone as _, Utc};
-use geotrace_sdk_units::Unit;
+use geotrace_sdk_units::{BootTime, Unit};
 use gt_types::channel::Channel;
 use gt_types::track::FileSource;
 
@@ -12,6 +12,10 @@ fn utc(secs: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(secs, 0)
         .single()
         .expect("valid timestamp")
+}
+
+fn boot_reading(micros: u64) -> Option<BootTime> {
+    Some(BootTime::from_micros(micros).expect("valid boot time"))
 }
 
 #[test]
@@ -31,6 +35,7 @@ fn channels_partition_to_tracks_by_timestamp() {
         description: None,
         components: vec![],
         times: vec![utc(0), utc(30), utc(1800), utc(3600)],
+        boot_times: vec![None; 4],
         values: vec![1.0, 2.0, 9.0, 3.0],
     };
     let f = segment::build_loaded_file(
@@ -79,7 +84,8 @@ fn channels_partition_to_tracks_by_timestamp() {
 #[test]
 fn a_vector_channel_partitions_and_reassembles_with_columns_aligned() {
     // Two tracks split at the 3600s gap. A 3-component accel channel with two
-    // samples in track 1, one in the gap (dropped), and one in track 2.
+    // samples in track 1, one in the gap (dropped), and one in track 2. Every
+    // sample but the second has a boot reading.
     let pts = vec![
         test_util::fix_without_a_satellite_report(0),
         test_util::fix_without_a_satellite_report(60),
@@ -93,6 +99,7 @@ fn a_vector_channel_partitions_and_reassembles_with_columns_aligned() {
         description: None,
         components: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
         times: vec![utc(0), utc(30), utc(1800), utc(3600)],
+        boot_times: vec![boot_reading(10), None, boot_reading(20), boot_reading(30)],
         // Row-major: four samples of (x, y, z).
         values: vec![
             0.0, 0.1, 1.0, // t=0
@@ -119,8 +126,10 @@ fn a_vector_channel_partitions_and_reassembles_with_columns_aligned() {
     assert_eq!(t0.components, ["x", "y", "z"]);
     assert_eq!(t0.times, vec![utc(0), utc(30)]);
     assert_eq!(t0.values, vec![0.0, 0.1, 1.0, 1.0, 1.1, 2.0]);
+    assert_eq!(t0.boot_times, vec![boot_reading(10), None]);
     // Track 2 keeps the last row.
     assert_eq!(f.tracks[1].channels[0].values, vec![3.0, 3.1, 4.0]);
+    assert_eq!(f.tracks[1].channels[0].boot_times, vec![boot_reading(30)]);
 
     // Reassembly restores the surviving rows in time order, columns aligned.
     let reassembled = segment::reassemble_channels(&f.tracks);
@@ -129,6 +138,10 @@ fn a_vector_channel_partitions_and_reassembles_with_columns_aligned() {
     assert_eq!(
         reassembled[0].values,
         vec![0.0, 0.1, 1.0, 1.0, 1.1, 2.0, 3.0, 3.1, 4.0]
+    );
+    assert_eq!(
+        reassembled[0].boot_times,
+        vec![boot_reading(10), None, boot_reading(30)]
     );
 }
 
@@ -147,6 +160,7 @@ fn a_channel_absent_from_a_track_is_not_attached() {
         description: None,
         components: vec![],
         times: vec![utc(3600), utc(3660)],
+        boot_times: vec![None; 2],
         values: vec![1.0, 2.0],
     };
     let f = segment::build_loaded_file(
