@@ -26,6 +26,7 @@ fn scalar_channel(name: &str, samples: &[(i64, f64)]) -> Channel {
             .iter()
             .map(|(second, _)| test_util::at_second(*second))
             .collect(),
+        boot_times: vec![None; samples.len()],
         values: samples.iter().map(|(_, value)| *value).collect(),
     }
 }
@@ -42,6 +43,7 @@ fn vector_channel(name: &str, components: &[&str], samples: &[(i64, Vec<f64>)]) 
             .iter()
             .map(|(second, _)| test_util::at_second(*second))
             .collect(),
+        boot_times: vec![None; samples.len()],
         values: samples.iter().flat_map(|(_, row)| row.clone()).collect(),
     }
 }

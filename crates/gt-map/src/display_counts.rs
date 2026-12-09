@@ -429,6 +429,7 @@ mod tests {
                 None,
                 lat,
                 lon,
+                None,
             )],
             channels: Vec::new(),
         };

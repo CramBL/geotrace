@@ -1647,6 +1647,7 @@ fn snapshot_track_channels() {
         description: None,
         components: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
         times: vec![start, start + chrono::Duration::seconds(1)],
+        boot_times: vec![None; 2],
         values: vec![0.1, 0.2, 0.98, -0.1, 0.3, 1.02],
     };
     let incline = gt_types::Channel {
@@ -1656,6 +1657,7 @@ fn snapshot_track_channels() {
         description: None,
         components: vec![],
         times: vec![start, start + chrono::Duration::seconds(2)],
+        boot_times: vec![None; 2],
         values: vec![1.5, 2.0],
     };
     // A unitless scalar channel exercises the `unit: None` label branch.
@@ -1666,6 +1668,7 @@ fn snapshot_track_channels() {
         description: None,
         components: vec![],
         times: vec![start],
+        boot_times: vec![None; 1],
         values: vec![42.0],
     };
     let file = gt_test_utils::build_file(

@@ -110,6 +110,7 @@ mod tests {
                 None,
                 lat,
                 lon,
+                None,
             )],
             vec![],
             &[],

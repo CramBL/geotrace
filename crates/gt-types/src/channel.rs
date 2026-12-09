@@ -12,13 +12,17 @@ use chrono::{DateTime, Duration, Utc};
 use geotrace_sdk_units::ChannelUnit;
 use uom::si::f64::Angle;
 
+use crate::BootTime;
+
 /// A named scalar or vector sensor channel.
 ///
 /// `components` is empty for a scalar channel, or holds one label per column for
 /// a vector channel (`["x", "y", "z"]`). `values` is row-major: [`times`]`.len()`
 /// rows of [`component_count`](Self::component_count) columns each. [`times`]
 /// holds the timestamps in the order the file stored them. A recording whose
-/// clock stepped back leaves them out of order.
+/// clock stepped back leaves them out of order. [`boot_times`](Self::boot_times)
+/// holds one boot reading per sample, and a sample without a reading has
+/// `None` there.
 ///
 /// [`times`]: Self::times
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +38,9 @@ pub struct Channel {
     pub components: Vec<String>,
     /// Sample timestamps, one per row of [`values`](Self::values).
     pub times: Vec<DateTime<Utc>>,
+    /// Boot-clock readings, one per sample. A sample without a reading has
+    /// `None`.
+    pub boot_times: Vec<Option<BootTime>>,
     /// Row-major sample values.
     pub values: Vec<f64>,
 }
@@ -116,6 +123,12 @@ impl Channel {
         self.components.len().max(1)
     }
 
+    /// The boot-clock reading of the sample at `index`, or `None` when the
+    /// sample has no reading or the index is past the last sample.
+    pub fn boot_time(&self, index: usize) -> Option<BootTime> {
+        self.boot_times.get(index).copied().flatten()
+    }
+
     /// The samples whose timestamp falls in `[start, end]`, as a new channel
     /// with the same metadata, whatever order [`times`](Self::times) holds. Each
     /// value row stays aligned with its timestamp.
@@ -126,11 +139,23 @@ impl Channel {
             self.times.len() * columns,
             "channel values must be times.len() * component_count()"
         );
+        debug_assert_eq!(
+            self.boot_times.len(),
+            self.times.len(),
+            "channel boot readings must be one per sample"
+        );
         let mut times = Vec::new();
+        let mut boot_times = Vec::new();
         let mut values = Vec::new();
-        for (time, row) in self.times.iter().zip(self.values.chunks(columns)) {
+        for (index, (time, row)) in self
+            .times
+            .iter()
+            .zip(self.values.chunks(columns))
+            .enumerate()
+        {
             if *time >= start && *time <= end {
                 times.push(*time);
+                boot_times.push(self.boot_time(index));
                 values.extend_from_slice(row);
             }
         }
@@ -141,6 +166,7 @@ impl Channel {
             description: self.description.clone(),
             components: self.components.clone(),
             times,
+            boot_times,
             values,
         }
     }
@@ -167,6 +193,7 @@ mod tests {
             description: None,
             components: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
             times: vec![at(0), at(1), at(2)],
+            boot_times: vec![None; 3],
             // Row-major: three samples of (x, y, z).
             values: vec![0.0, 0.1, 1.0, 1.0, 1.1, 2.0, 2.0, 2.1, 3.0],
         }
@@ -181,6 +208,7 @@ mod tests {
             description: None,
             components: vec![],
             times: vec![at(0)],
+            boot_times: vec![None; 1],
             values: vec![5.0],
         };
         assert!(!scalar.is_vector());
@@ -206,9 +234,36 @@ mod tests {
     }
 
     #[test]
+    fn slice_keeps_the_boot_reading_of_every_kept_sample() {
+        let channel = Channel {
+            times: vec![at(0), at(1), at(2)],
+            boot_times: vec![
+                Some(BootTime::from_micros(10).expect("valid boot time")),
+                None,
+                Some(BootTime::from_micros(0).expect("valid boot time")),
+            ],
+            ..vector_channel()
+        };
+
+        let sliced = channel.slice_time_range(at(1), at(2));
+
+        assert_eq!(
+            sliced.boot_times,
+            [
+                None,
+                Some(BootTime::from_micros(0).expect("valid boot time"))
+            ]
+        );
+        assert_eq!(sliced.boot_time(0), None);
+        assert_eq!(sliced.boot_time(1).map(BootTime::as_micros), Some(0));
+        assert_eq!(channel.boot_time(3), None);
+    }
+
+    #[test]
     fn slice_keeps_the_stored_order_of_a_channel_whose_times_step_backwards() {
         let channel = Channel {
             times: vec![at(2), at(0), at(1)],
+            boot_times: vec![None; 3],
             values: vec![2.0, 2.1, 3.0, 0.0, 0.1, 1.0, 1.0, 1.1, 2.0],
             ..vector_channel()
         };
@@ -224,6 +279,7 @@ mod tests {
     fn channel_restarting_its_clock() -> Channel {
         Channel {
             times: vec![at(0), at(1), at(2), at(0), at(1), at(0), at(3)],
+            boot_times: vec![None; 7],
             values: (0..21).map(f64::from).collect(),
             ..vector_channel()
         }
@@ -240,6 +296,7 @@ mod tests {
     fn an_empty_channel_has_no_run() {
         let channel = Channel {
             times: Vec::new(),
+            boot_times: Vec::new(),
             values: Vec::new(),
             ..vector_channel()
         };
@@ -273,6 +330,7 @@ mod tests {
     ) {
         let channel = Channel {
             times: offsets_secs.iter().map(|&secs| at(secs)).collect(),
+            boot_times: vec![None; offsets_secs.len()],
             values: (0..offsets_secs.len() * 3).map(|v| v as f64).collect(),
             ..vector_channel()
         };
@@ -300,6 +358,7 @@ mod tests {
     fn a_repeated_timestamp_does_not_end_a_run() {
         let channel = Channel {
             times: vec![at(0), at(1), at(1)],
+            boot_times: vec![None; 3],
             ..vector_channel()
         };
         assert!(channel.backward_time_steps().is_empty());

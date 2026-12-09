@@ -1503,6 +1503,7 @@ fn a_match_preview_includes_samples_at_an_interior_latest_fix_time() {
         description: None,
         components: Vec::new(),
         times: (-1..=3).map(at).collect(),
+        boot_times: vec![None; 5],
         values: vec![99.0, 1.0, 2.0, 3.0, 100.0],
     });
     let app = harness.state_mut();

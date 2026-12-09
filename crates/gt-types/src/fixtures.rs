@@ -527,6 +527,7 @@ pub fn scalar_channel(
     times: Vec<DateTime<Utc>>,
     values: Vec<f64>,
 ) -> Channel {
+    let boot_times = vec![None; times.len()];
     Channel {
         name: name.to_owned(),
         unit: unit.map(ChannelUnit::from_file_label),
@@ -534,6 +535,7 @@ pub fn scalar_channel(
         description: None,
         components: Vec::new(),
         times,
+        boot_times,
         values,
     }
 }
@@ -546,6 +548,7 @@ pub fn vector_channel(
     times: Vec<DateTime<Utc>>,
     values: Vec<f64>,
 ) -> Channel {
+    let boot_times = vec![None; times.len()];
     Channel {
         name: name.to_owned(),
         unit: unit.map(ChannelUnit::from_file_label),
@@ -553,6 +556,7 @@ pub fn vector_channel(
         description: None,
         components: components.iter().map(|label| (*label).to_owned()).collect(),
         times,
+        boot_times,
         values,
     }
 }

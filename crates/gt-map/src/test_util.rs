@@ -484,6 +484,7 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
             Some("Lap start point".to_owned()),
             latitude,
             longitude,
+            None,
         )],
         ..gt_test_utils::loaded_track_with_points(points)
     };
@@ -1306,6 +1307,7 @@ pub fn with_an_event_marker_on_a_fix(files: Vec<LoadedFile>, fix_index: usize) -
             None,
             lat,
             lon,
+            None,
         ));
     })
 }

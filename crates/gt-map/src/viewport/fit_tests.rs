@@ -42,6 +42,7 @@ impl Policy {
             None,
             Latitude::new(55.0),
             Longitude::new(100.0),
+            None,
         )];
         Self {
             visibility: TrackDataVisibility::from_loaded(&files),

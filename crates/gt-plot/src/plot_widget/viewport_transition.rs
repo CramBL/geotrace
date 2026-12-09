@@ -940,6 +940,7 @@ mod tests {
                 times: (0..20)
                     .map(|index| base + TimeDelta::seconds(index))
                     .collect(),
+                boot_times: vec![None; 20],
                 values: (0..20).map(|index| 500.0 + index as f64).collect(),
             }];
         }
