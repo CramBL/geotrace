@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,21 +41,29 @@ fn session_files_use_the_desktop_loader_and_keep_recording_history() {
     let Reply::FilesOpened { files } = self::wait_for_reply(&mut harness, &mut reply) else {
         panic!("expected opened file outcomes");
     };
-    let reference = self::loaded_recordings(&mut harness)[0];
-    assert_eq!(
-        files,
-        vec![
-            OpenedFile {
-                path: recording.clone(),
-                state: OpenedFileState::Loaded {
-                    recording: Some(reference),
-                },
-            },
-            OpenedFile {
-                path: log,
-                state: OpenedFileState::Loaded { recording: None },
-            },
-        ]
+    let [recording_outcome, log_outcome] = files.as_slice() else {
+        panic!("expected one outcome per opened file, got {files:?}");
+    };
+    assert_eq!(recording_outcome.path, recording);
+    assert_eq!(log_outcome.path, log);
+    assert!(
+        files
+            .iter()
+            .all(|outcome| !matches!(outcome.state, OpenedFileState::Failed { .. })),
+        "one of the files failed to load: {files:?}"
+    );
+    // A file still loading when the open's wait expired reports `Pending`, and
+    // the app finishes loading it afterwards.
+    let reference = self::loaded_recording_reference_once_the_open_finished(&mut harness);
+    self::assert_the_final_state_or_pending(
+        recording_outcome,
+        OpenedFileState::Loaded {
+            recording: Some(reference),
+        },
+    );
+    self::assert_the_final_state_or_pending(
+        log_outcome,
+        OpenedFileState::Loaded { recording: None },
     );
     assert_eq!(harness.state().logs.len(), 1);
     assert!(harness.state().log_viewer.open);
@@ -73,23 +81,7 @@ fn session_files_use_the_desktop_loader_and_keep_recording_history() {
     }
     assert!(recording.is_file());
 
-    let mut reopen = session::begin(&mut harness, self::open_paths(vec![recording.clone()]));
-    assert_eq!(
-        self::wait_for_reply(&mut harness, &mut reopen),
-        Reply::FilesOpened {
-            files: vec![OpenedFile {
-                path: recording,
-                state: OpenedFileState::AwaitingHistoryDecision,
-            }],
-        }
-    );
-    assert!(
-        harness
-            .state()
-            .pending_recordings_already_in_history
-            .is_some()
-    );
-    assert!(self::loaded_recordings(&mut harness).is_empty());
+    self::assert_the_reopened_recording_awaits_the_history_decision(&mut harness, &recording);
 }
 
 #[test]
@@ -372,6 +364,63 @@ fn loaded_recordings(harness: &mut Harness<'_, App>) -> Vec<RecordingReference> 
         .into_iter()
         .map(|recording| recording.id)
         .collect()
+}
+
+fn assert_the_reopened_recording_awaits_the_history_decision(
+    harness: &mut Harness<'_, App>,
+    recording: &Path,
+) {
+    let mut reopen = session::begin(harness, self::open_paths(vec![recording.to_path_buf()]));
+    let Reply::FilesOpened { files } = self::wait_for_reply(harness, &mut reopen) else {
+        panic!("expected opened file outcomes");
+    };
+    let [reopened] = files.as_slice() else {
+        panic!("expected one outcome for the reopened file, got {files:?}");
+    };
+    assert_eq!(reopened.path, recording);
+    match reopened.state {
+        OpenedFileState::AwaitingHistoryDecision => {}
+        OpenedFileState::Pending => {
+            self::wait_without_painting(harness, |app| {
+                app.pending_recordings_already_in_history.is_some()
+            });
+        }
+        state => panic!("the reopened recording reported {state:?}"),
+    }
+    assert!(
+        harness
+            .state()
+            .pending_recordings_already_in_history
+            .is_some()
+    );
+    assert!(self::loaded_recordings(harness).is_empty());
+}
+
+fn loaded_recording_reference_once_the_open_finished(
+    harness: &mut Harness<'_, App>,
+) -> RecordingReference {
+    self::wait_without_painting(harness, |app| {
+        app.loader.loading_jobs.is_empty()
+            && app.logs.len() == 1
+            && app.shared.borrow().loaded_files.len() == 1
+    });
+    let recordings = self::loaded_recordings(harness);
+    let [reference] = recordings.as_slice() else {
+        panic!("expected one loaded recording, got {recordings:?}");
+    };
+    *reference
+}
+
+fn assert_the_final_state_or_pending(outcome: &OpenedFile, expected: OpenedFileState) {
+    match &outcome.state {
+        OpenedFileState::Pending => {}
+        state => assert_eq!(
+            state,
+            &expected,
+            "the file {} reported {state:?}",
+            outcome.path.display()
+        ),
+    }
 }
 
 fn wait_for_reply(harness: &mut Harness<'_, App>, reply: &mut TestSessionReply) -> Reply {
