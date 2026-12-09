@@ -100,6 +100,7 @@ impl Channel {
             description,
             components,
             times,
+            boot_times,
             values,
         } = self;
         *name == other.name
@@ -108,6 +109,7 @@ impl Channel {
             && *description == other.description
             && *components == other.components
             && *times == other.times
+            && *boot_times == other.boot_times
             && values.len() == other.values.len()
             && values
                 .iter()

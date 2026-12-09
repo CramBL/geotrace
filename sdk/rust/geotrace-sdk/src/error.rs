@@ -135,7 +135,16 @@ pub enum BundledLogError {
 
 /// Errors that can occur when building a [`Channel`](crate::Channel).
 #[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
 pub enum ChannelError {
+    /// The channel's boot readings do not match its sample count.
+    #[error("channel {name:?}: expected {expected} boot readings but got {actual}")]
+    BootTimeLengthMismatch {
+        name: String,
+        expected: usize,
+        actual: usize,
+    },
+
     #[error("channel {name:?}: the description has a nul byte at offset {offset}")]
     DescriptionWithNul { name: String, offset: usize },
 
@@ -262,6 +271,7 @@ pub struct MetaStringWithNul {
 
 /// Errors that can occur when building a [`NavFile`](crate::NavFile).
 #[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
 pub enum BuildError {
     /// One or more annotations fall outside the time range of the nav track.
     ///
