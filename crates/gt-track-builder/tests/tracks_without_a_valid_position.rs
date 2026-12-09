@@ -65,11 +65,11 @@ fn an_event_marker_on_a_track_with_no_geometry_keeps_its_recorded_coordinates() 
     let points: Vec<NavPoint> = (0..3).map(fix_without_a_valid_position).collect();
     let marker = EventMarker::new(
         DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(1),
+        None,
         "marker/note".to_owned(),
         None,
         Latitude::new(MARKER_LATITUDE_DEGREES),
         Longitude::new(MARKER_LONGITUDE_DEGREES),
-        None,
     );
 
     let file = build(&points, vec![marker]);

@@ -91,11 +91,11 @@ fn a_recording_with_an_event_marker_among_dead_reckoned_fixes() -> Vec<LoadedFil
         .collect();
     let marker = EventMarker::new(
         time_of(MARKER_FIX_INDEX),
+        None,
         "power/boot".to_owned(),
         None,
         dead_reckoned_latitude(),
         longitude_of(MARKER_FIX_INDEX),
-        None,
     );
     vec![gt_track_builder::build_loaded_file(
         "ghost_stretch.gtd".to_owned(),

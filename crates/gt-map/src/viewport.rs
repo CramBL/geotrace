@@ -1119,11 +1119,11 @@ mod tests {
             }];
             track.event_markers = vec![EventMarker::new(
                 start,
+                None,
                 "power/boot".to_owned(),
                 None,
                 lat,
                 lon,
-                None,
             )];
         }
         vec![gt_test_utils::loaded_file_with_tracks(vec![track])]
