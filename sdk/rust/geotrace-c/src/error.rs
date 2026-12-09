@@ -76,7 +76,12 @@ pub enum GtdStatus {
 
 /// Map a core SDK error to its C status code. Decode failures (malformed or
 /// corrupt file content) map to `ErrParse`, not `ErrInternal` (which means an
-/// SDK bug). Exhaustive on purpose: a new `Error` variant must choose a code.
+/// SDK bug). Every variant listed here chooses a code, and the last arm covers
+/// the variants a later Rust SDK release adds.
+#[expect(
+    clippy::match_same_arms,
+    reason = "the wildcard arm covers the variants a later Rust SDK release adds"
+)]
 pub(crate) fn status_for_error(e: &geotrace_sdk::Error) -> GtdStatus {
     use geotrace_sdk::Error;
     match e {
@@ -88,6 +93,7 @@ pub(crate) fn status_for_error(e: &geotrace_sdk::Error) -> GtdStatus {
         | Error::InvalidNavigationTag { .. }
         | Error::InvalidNavigationColumnType { .. }
         | Error::InvalidDatasetShape { .. }
+        | Error::InvalidColumnType { .. }
         | Error::MissingNavigationColumn { .. }
         | Error::MissingSatelliteColumn { .. }
         | Error::MissingSatelliteGroup { .. }
@@ -113,6 +119,8 @@ pub(crate) fn status_for_error(e: &geotrace_sdk::Error) -> GtdStatus {
         | Error::TimestampCountOutOfRange { .. } => GtdStatus::GTD_ERR_OUT_OF_RANGE,
         Error::UnwritableField { .. } => GtdStatus::GTD_ERR_FIELD_TOO_LONG,
         Error::TimestampIsTheAbsentValue { .. } => GtdStatus::GTD_ERR_INVALID_ARGUMENT,
+        // A variant a later Rust SDK release adds maps to a decode failure.
+        _ => GtdStatus::GTD_ERR_PARSE,
     }
 }
 

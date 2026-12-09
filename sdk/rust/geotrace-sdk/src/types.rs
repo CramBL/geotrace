@@ -1,8 +1,8 @@
 mod recorded_content;
 
-use std::{fs::File, io, path::Path};
+use std::{fs::File, io, path::Path, time::SystemTime};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Local, Utc};
 use geotrace_sdk_units::snr;
 use geotrace_sdk_units::{ChannelUnit, PhysicalQuantity};
 use strum::IntoEnumIterator as _;
@@ -16,7 +16,7 @@ use crate::fixed_width_string::{self, AnnotationField, IconNameField, MarkerLabe
 use crate::provenance;
 use crate::{
     Angle, BootTime, PositionProvenance, SatelliteEvidence, SolutionDimension, SolutionMethod,
-    SolutionState, Velocity,
+    SolutionState, Timestamp, Velocity,
 };
 
 /// Recorded clock timestamps are independent of navigation state.
@@ -813,6 +813,7 @@ impl NavPoint {
 
 /// A map annotation with its interpolated position on the nav track.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Marker {
     pub annotation: Annotation,
     /// Latitude interpolated from the surrounding nav fixes.
@@ -824,7 +825,8 @@ pub struct Marker {
 /// An event marker to add to the nav file.
 ///
 /// The builder computes the geographic position by interpolating surrounding
-/// nav fixes. Producers supply only a timestamp.
+/// nav fixes. Producers supply a timestamp and, optionally, a boot-clock
+/// reading.
 ///
 /// Construct via `EventMarker::builder().build()` - it returns `Err` immediately
 /// for a malformed variant path and for an annotation its field cannot hold.
@@ -832,6 +834,7 @@ pub struct Marker {
 pub struct EventMarker {
     pub(crate) variant_path: String,
     pub(crate) sys_time: chrono::DateTime<chrono::Utc>,
+    pub(crate) boot_time: Option<BootTime>,
     pub(crate) annotation: Option<String>,
 }
 
@@ -848,6 +851,7 @@ impl EventMarker {
     pub fn new(
         #[builder(into)] variant_path: String,
         #[builder(into)] sys_time: chrono::DateTime<chrono::Utc>,
+        boot_time: Option<BootTime>,
         #[builder(into)] annotation: Option<String>,
     ) -> Result<Self, EventMarkerError> {
         crate::error::validate_variant_path(&variant_path)?;
@@ -857,6 +861,7 @@ impl EventMarker {
         Ok(Self {
             variant_path,
             sys_time,
+            boot_time,
             annotation,
         })
     }
@@ -871,8 +876,72 @@ impl EventMarker {
         self.sys_time
     }
 
+    /// The boot-clock reading recorded alongside the host timestamp.
+    pub fn boot_time(&self) -> Option<BootTime> {
+        self.boot_time
+    }
+
     pub fn annotation(&self) -> Option<&str> {
         self.annotation.as_deref()
+    }
+}
+
+/// The time of one typed event marker.
+///
+/// The producer supplies the host timestamp and, when it recorded one, the
+/// boot-clock reading of the same moment. Build a value with [`EventTime::builder`]:
+///
+/// ```no_run
+/// # use geotrace_sdk::{BootTime, DateTime, EventKind, EventTime, NavFileBuilder, Utc};
+/// # fn record(event: &impl EventKind, now: DateTime<Utc>, boot: BootTime) {
+/// let mut recorder = NavFileBuilder::new().open();
+/// recorder.add_event(event, now);
+/// recorder.add_event(event, EventTime::builder().sys_time(now).boot_time(boot).build());
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, bon::Builder)]
+#[non_exhaustive]
+pub struct EventTime {
+    /// The host timestamp of the event.
+    #[builder(into)]
+    pub sys_time: DateTime<Utc>,
+    /// The boot-clock reading recorded with the event.
+    pub boot_time: Option<BootTime>,
+}
+
+impl From<DateTime<Utc>> for EventTime {
+    fn from(sys_time: DateTime<Utc>) -> Self {
+        Self {
+            sys_time,
+            boot_time: None,
+        }
+    }
+}
+
+impl From<DateTime<FixedOffset>> for EventTime {
+    fn from(sys_time: DateTime<FixedOffset>) -> Self {
+        Self::from(sys_time.with_timezone(&Utc))
+    }
+}
+
+impl From<DateTime<Local>> for EventTime {
+    fn from(sys_time: DateTime<Local>) -> Self {
+        Self::from(sys_time.with_timezone(&Utc))
+    }
+}
+
+impl From<Timestamp> for EventTime {
+    fn from(timestamp: Timestamp) -> Self {
+        Self {
+            sys_time: timestamp.into(),
+            boot_time: None,
+        }
+    }
+}
+
+impl From<SystemTime> for EventTime {
+    fn from(sys_time: SystemTime) -> Self {
+        Self::from(DateTime::<Utc>::from(sys_time))
     }
 }
 
@@ -1038,9 +1107,12 @@ impl EventMarkerStyle {
 
 /// An event marker after position interpolation, stored in [`NavFile`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct EventMarkerPoint {
     pub variant_path: String,
     pub sys_time: chrono::DateTime<chrono::Utc>,
+    /// The boot-clock reading recorded alongside the host timestamp.
+    pub boot_time: Option<BootTime>,
     pub lat: Angle,
     pub lon: Angle,
     pub annotation: Option<String>,
@@ -1618,6 +1690,7 @@ mod tests {
             event_markers: vec![EventMarkerPoint {
                 variant_path: "power/boot".to_owned(),
                 sys_time: time,
+                boot_time: None,
                 lat,
                 lon,
                 annotation: None,

@@ -4,9 +4,12 @@
 pub struct BootTime(u64);
 
 impl BootTime {
+    /// The microsecond count that encodes an absent reading in a file.
+    pub const ABSENT_MICROS: u64 = u64::MAX;
+
     /// Accepts `0..=u64::MAX - 1`, rejecting the absent-reading encoding `u64::MAX`.
     pub const fn from_micros(micros: u64) -> Result<Self, BootTimeError> {
-        if micros == ABSENT_BOOT_TIME_MICROS {
+        if micros == Self::ABSENT_MICROS {
             Err(BootTimeError::ReservedValue)
         } else {
             Ok(Self(micros))
@@ -26,5 +29,3 @@ pub enum BootTimeError {
     #[error("boot time u64::MAX is reserved for an absent reading")]
     ReservedValue,
 }
-
-pub(crate) const ABSENT_BOOT_TIME_MICROS: u64 = u64::MAX;

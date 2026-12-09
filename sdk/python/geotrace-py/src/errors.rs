@@ -14,7 +14,11 @@ pub(crate) fn bundled_log_error(e: BundledLogError) -> PyErr {
     }
 }
 
-// Filesystem failures use `OSError`. The exhaustive match classifies every content failure.
+// Filesystem failures use `OSError`. Every content failure maps to a value error.
+#[expect(
+    clippy::match_same_arms,
+    reason = "the wildcard arm covers the variants a later Rust SDK release adds"
+)]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "map_err supplies an owned SDK error"
@@ -30,6 +34,7 @@ pub(crate) fn file_error(e: Error) -> PyErr {
         | Error::InvalidNavigationTag { .. }
         | Error::InvalidNavigationColumnType { .. }
         | Error::InvalidDatasetShape { .. }
+        | Error::InvalidColumnType { .. }
         | Error::MissingNavigationColumn { .. }
         | Error::MissingSatelliteColumn { .. }
         | Error::MissingSatelliteGroup { .. }
@@ -55,5 +60,7 @@ pub(crate) fn file_error(e: Error) -> PyErr {
         | Error::InvalidBundledLog { .. }
         | Error::InvalidBundledLogShape { .. }
         | Error::MissingBundledLogDataset { .. } => PyValueError::new_err(msg),
+        // A variant a later Rust SDK release adds maps to a value error.
+        _ => PyValueError::new_err(msg),
     }
 }
