@@ -1123,6 +1123,7 @@ mod tests {
                 None,
                 lat,
                 lon,
+                None,
             )];
         }
         vec![gt_test_utils::loaded_file_with_tracks(vec![track])]

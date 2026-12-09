@@ -887,6 +887,7 @@ mod tests {
             description: None,
             components: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
             times: vec![at_second(0), at_second(1)],
+            boot_times: vec![None; 2],
             values: vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
         };
         let series = build_channel_series(&channel);
@@ -925,6 +926,7 @@ mod tests {
                 at_second(0),
                 at_second(1),
             ],
+            boot_times: vec![None; 5],
             values: vec![0.0, 1.0, 2.0, 3.0, 4.0],
         };
         let series = build_channel_series(&channel);
@@ -1076,6 +1078,7 @@ mod tests {
                 at_second(20),
                 at_second(4),
             ],
+            boot_times: vec![None; 5],
             values: vec![1.0, 2.0, 3.0, 4.0, 5.0],
         };
 
@@ -1232,6 +1235,7 @@ mod tests {
             description: None,
             components: vec![],
             times: (0..values.len() as i64).map(at_second).collect(),
+            boot_times: vec![None; values.len()],
             values: values.to_vec(),
         }
     }

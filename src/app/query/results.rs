@@ -1493,6 +1493,7 @@ mod tests {
             description: None,
             components: ["x", "y", "z"].map(str::to_owned).to_vec(),
             times: times.to_vec(),
+            boot_times: vec![None; times.len()],
             values: times.iter().flat_map(|_| [1.5, 0.1, 0.98]).collect(),
         }
     }

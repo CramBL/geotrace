@@ -126,6 +126,7 @@ fn scalar_channel_at_millis(name: &str, unit: Option<&str>, samples: &[(i64, f64
         description: None,
         components: vec![],
         times: samples.iter().map(|&(millis, _)| utc(millis)).collect(),
+        boot_times: vec![None; samples.len()],
         values: samples.iter().map(|&(_, value)| value).collect(),
     }
 }

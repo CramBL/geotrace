@@ -58,6 +58,7 @@ pub fn one_track_file() -> Vec<LoadedFile> {
         None,
         Latitude::new(55.0),
         Longitude::new(12.0),
+        None,
     );
     vec![gt_track_builder::build_loaded_file(
         "scope.gtd".to_owned(),
