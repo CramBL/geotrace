@@ -149,6 +149,11 @@ fn a_history_open_reports_the_loaded_recording() {
         panic!("expected a loaded recording");
     };
     harness.run_steps(2);
+    // The notice of the first open expires on its own.
+    assert_eq!(
+        session::visible_action_notices(&harness),
+        ["MCP opened a History recording"]
+    );
     for mut reply in waiting {
         let result = reply.try_recv().unwrap().expect("expected History reply");
         assert_eq!(self::open_status(&result).operation, accepted.operation);
@@ -164,11 +169,9 @@ fn a_history_open_reports_the_loaded_recording() {
     };
     assert_eq!(page.recordings.len(), 1);
     assert_eq!(page.recordings[0].id, recording);
+    harness.state_mut().toasts.dismiss_all_toasts();
     harness.run_steps(2);
-    assert_eq!(
-        session::visible_action_notices(&harness),
-        ["MCP opened a History recording"]
-    );
+    assert_eq!(harness.state().toasts.len(), 0);
     let repeated = self::open_status(&session::execute(&mut harness, request));
     assert_eq!(
         self::after_loading(&mut harness, repeated.operation),
@@ -178,7 +181,11 @@ fn a_history_open_reports_the_loaded_recording() {
         }
     );
     assert_eq!(harness.state().shared.borrow().loaded_files.len(), 1);
-    assert_eq!(harness.state().toasts.len(), notice_count + 1);
+    assert_eq!(
+        harness.state().toasts.len(),
+        0,
+        "the app enqueued no notice for the reused open"
+    );
 }
 
 #[test]
