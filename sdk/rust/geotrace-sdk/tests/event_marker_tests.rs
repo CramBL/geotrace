@@ -1,8 +1,9 @@
 use geotrace_sdk::__private::Sealed;
 use geotrace_sdk::{
-    Angle, AnnotationField, BuildError, EventKind, EventMarker, EventMarkerColor, EventMarkerError,
-    EventMarkerIconChoice, EventMarkerStyle, IconNameField, MarkerIcon, NavFileBuilder, NavFix,
-    NavFixTime, NavRecorder, UnplacedRecordCounts, VariantPathError, VariantPathField,
+    Angle, AnnotationField, BootTime, BuildError, EventKind, EventMarker, EventMarkerColor,
+    EventMarkerError, EventMarkerIconChoice, EventMarkerStyle, EventTime, IconNameField,
+    MarkerIcon, NavFileBuilder, NavFix, NavFixTime, NavRecorder, UnplacedRecordCounts,
+    VariantPathError, VariantPathField,
 };
 use geotrace_sdk_test_util as test_util;
 use rstest::rstest;
@@ -23,7 +24,7 @@ fn marker(variant_path: &str, offset_secs: i64) -> EventMarker {
     )]
     EventMarker::builder()
         .variant_path(variant_path)
-        .sys_time(test_util::t_s(offset_secs))
+        .time(test_util::t_s(offset_secs))
         .build()
         .expect("test marker path should be valid")
 }
@@ -37,7 +38,7 @@ fn marker(variant_path: &str, offset_secs: i64) -> EventMarker {
 fn a_well_formed_variant_path_is_accepted(#[case] path: &str) {
     let event_marker = EventMarker::builder()
         .variant_path(path)
-        .sys_time(test_util::t_s(0))
+        .time(test_util::t_s(0))
         .build()
         .expect("the variant path is well formed");
     assert_eq!(event_marker.variant_path(), path);
@@ -81,7 +82,7 @@ fn a_malformed_variant_path_is_rejected(
 ) {
     let error = EventMarker::builder()
         .variant_path(path)
-        .sys_time(test_util::t_s(0))
+        .time(test_util::t_s(0))
         .build()
         .expect_err("the variant path is malformed");
     assert!(
@@ -96,7 +97,7 @@ fn a_variant_path_one_byte_past_the_capacity_is_rejected() {
     let path = "a".repeat(VariantPathField::CONTENT_CAPACITY + 1);
     let err = EventMarker::builder()
         .variant_path(path.clone())
-        .sys_time(test_util::t_s(0))
+        .time(test_util::t_s(0))
         .build()
         .expect_err("should fail");
     assert_eq!(
@@ -115,7 +116,7 @@ fn a_variant_path_one_byte_past_the_capacity_is_rejected() {
 fn an_annotation_the_field_cannot_hold_is_rejected(#[case] annotation: String) {
     let err = EventMarker::builder()
         .variant_path("power/boot")
-        .sys_time(test_util::t_s(0))
+        .time(test_util::t_s(0))
         .annotation(annotation.clone())
         .build()
         .expect_err("should fail");
@@ -140,6 +141,42 @@ fn markers_are_stored_in_nav_file() {
     assert_eq!(nav_file.event_markers().len(), 2);
     assert_eq!(nav_file.event_markers()[0].variant_path, "power/on");
     assert_eq!(nav_file.event_markers()[1].variant_path, "power/off");
+}
+
+#[test]
+fn an_event_marker_carries_one_event_time() {
+    let boot_reading = BootTime::from_micros(700).expect("the reading is in range");
+    let mut recorder = NavFileBuilder::new().open();
+    recorder.add_nav_fix(fix(0, 10.0, 20.0));
+    recorder.add_nav_fix(fix(100, 12.0, 22.0));
+    recorder.add_event_marker(
+        EventMarker::builder()
+            .variant_path("power/on")
+            .time(test_util::t_s(10))
+            .build()
+            .expect("the variant path is well formed"),
+    );
+    recorder.add_event_marker(
+        EventMarker::builder()
+            .variant_path("power/off")
+            .time(
+                EventTime::builder()
+                    .sys_time(test_util::t_s(20))
+                    .boot_time(boot_reading)
+                    .build(),
+            )
+            .build()
+            .expect("the variant path is well formed"),
+    );
+
+    let loaded = test_util::round_trip(&recorder.finish().expect("the recording builds"))
+        .expect("the recording reads back");
+
+    let markers = loaded.event_markers();
+    assert_eq!(markers[0].time.sys_time, test_util::t_s(10));
+    assert_eq!(markers[0].time.boot_time, None);
+    assert_eq!(markers[1].time.sys_time, test_util::t_s(20));
+    assert_eq!(markers[1].time.boot_time, Some(boot_reading));
 }
 
 // Position interpolation
@@ -337,7 +374,7 @@ fn a_style_color_outside_the_rrggbb_form_is_rejected(#[case] color: &str) {
 fn a_style_variant_path_is_rejected_by_the_event_marker_rules(#[case] variant_path: &str) {
     let marker_error = EventMarker::builder()
         .variant_path(variant_path)
-        .sys_time(test_util::t_s(0))
+        .time(test_util::t_s(0))
         .build()
         .expect_err("the event marker rules reject the variant path");
     let style_error = EventMarkerStyle::builder()

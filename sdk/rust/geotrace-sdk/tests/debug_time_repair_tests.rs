@@ -182,7 +182,7 @@ fn assert_repaired_timeline(file: &NavFile, t0: DateTime<Utc>) {
     assert_eq!(
         file.event_markers()
             .iter()
-            .map(|marker| marker.sys_time)
+            .map(|marker| marker.time.sys_time)
             .collect::<Vec<_>>(),
         vec![t0 + Duration::seconds(6), t0 + Duration::seconds(14)]
     );
@@ -460,7 +460,7 @@ fn debug_time_repair_can_tag_a_nav_file_with_builder_output()
     recorder.add_event_marker(
         EventMarker::builder()
             .variant_path("debug/open")
-            .sys_time(test_util::base())
+            .time(test_util::base())
             .build()?,
     );
     recorder.add_channel(

@@ -114,14 +114,14 @@ fn snapshot_inspect_populated_file() -> Result<(), Box<dyn std::error::Error>> {
         recorder.add_event_marker(
             EventMarker::builder()
                 .variant_path(variant_path)
-                .sys_time(test_util::t_s(offset_secs))
+                .time(test_util::t_s(offset_secs))
                 .build()?,
         );
     }
     recorder.add_event_marker(
         EventMarker::builder()
             .variant_path("gnss/fix_lost")
-            .sys_time(test_util::t_s(8))
+            .time(test_util::t_s(8))
             .annotation("antenna unplugged")
             .build()?,
     );

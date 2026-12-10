@@ -35,7 +35,7 @@ fn an_event_marker_at_the_field_capacities_round_trips() {
     recorder.add_event_marker(
         EventMarker::builder()
             .variant_path(variant_path.clone())
-            .sys_time(test_util::t_s(0))
+            .time(test_util::t_s(0))
             .annotation(annotation.clone())
             .build()
             .expect("a value at the field capacity is accepted"),
@@ -83,7 +83,7 @@ fn a_marker_label_and_an_event_marker_annotation_read_back_as_built(
         .expect("a label within the field capacity is accepted");
     let event_marker = EventMarker::builder()
         .variant_path("power/boot")
-        .sys_time(test_util::t_s(5))
+        .time(test_util::t_s(5))
         .annotation(value)
         .build()
         .expect("an annotation within the field capacity is accepted");

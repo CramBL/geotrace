@@ -219,7 +219,7 @@ fn write_sample_file() -> Result<PathBuf, Box<dyn Error>> {
     recorder.add(
         EventMarker::builder()
             .variant_path("power/boot")
-            .sys_time(start + Duration::seconds(2))
+            .time(start + Duration::seconds(2))
             .annotation("cold start")
             .build()?,
     );

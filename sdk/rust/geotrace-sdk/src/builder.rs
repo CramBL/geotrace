@@ -17,7 +17,7 @@ use crate::types::{
 };
 use crate::variant_path::EventKind;
 use crate::{
-    Angle, BootTime, EventTime, PositionProvenance, SatelliteEvidence, SatelliteObservation,
+    Angle, EventTime, PositionProvenance, SatelliteEvidence, SatelliteObservation,
     SatelliteObservationReport, SatelliteUsageReport,
 };
 
@@ -372,8 +372,7 @@ impl NavRecorder {
         let marker = marker.into();
         self.pending_event_markers.push(PendingEventMarker {
             variant_path: marker.variant_path,
-            sys_time: marker.sys_time,
-            boot_time: marker.boot_time,
+            time: marker.time,
             annotation: marker.annotation,
         });
         self
@@ -453,8 +452,7 @@ impl NavRecorder {
         self.register_derived_icon_for_unstyled_path(&path, event);
         self.pending_event_markers.push(PendingEventMarker {
             variant_path: path,
-            sys_time: time.sys_time,
-            boot_time: time.boot_time,
+            time,
             annotation,
         });
     }
@@ -814,8 +812,7 @@ fn interpolate_annotations(
 /// fixes.
 struct PendingEventMarker {
     variant_path: String,
-    sys_time: DateTime<Utc>,
-    boot_time: Option<BootTime>,
+    time: EventTime,
     annotation: Option<String>,
 }
 
@@ -844,11 +841,11 @@ fn interpolate_event_markers(
 
     for PendingEventMarker {
         variant_path,
-        sys_time,
-        boot_time,
+        time,
         annotation,
     } in pending
     {
+        let sys_time = time.sys_time;
         let position = timeline.place(sys_time).resolved_position(
             lenient,
             format_args!("Event marker {variant_path:?} at {sys_time}"),
@@ -857,8 +854,7 @@ fn interpolate_event_markers(
         match position {
             Some(position) => markers.push(EventMarkerPoint {
                 variant_path,
-                sys_time,
-                boot_time,
+                time,
                 lat: position.lat,
                 lon: position.lon,
                 annotation,

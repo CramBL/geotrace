@@ -32,8 +32,8 @@ pub(crate) fn repair_repeated_time_spans(
 
     let mut event_marker_cursor = TimeRepairCursor::default();
     for event_marker in &mut nav_file.event_markers {
-        let shift =
-            repair_map.shift_for_series_time(event_marker.sys_time, &mut event_marker_cursor)?;
+        let shift = repair_map
+            .shift_for_series_time(event_marker.time.sys_time, &mut event_marker_cursor)?;
         shift_event_marker(event_marker, shift)?;
     }
 
@@ -203,7 +203,7 @@ fn shift_marker(marker: &mut Marker, shift: Duration) -> Result<(), Error> {
 }
 
 fn shift_event_marker(marker: &mut EventMarkerPoint, shift: Duration) -> Result<(), Error> {
-    marker.sys_time = shift_time(marker.sys_time, shift)?;
+    marker.time.sys_time = shift_time(marker.time.sys_time, shift)?;
     Ok(())
 }
 

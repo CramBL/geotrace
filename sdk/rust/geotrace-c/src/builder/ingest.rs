@@ -229,7 +229,7 @@ pub unsafe extern "C" fn gtd_builder_add_event_marker(
         };
         let marker = match EventMarker::builder()
             .variant_path(path)
-            .sys_time(dt)
+            .time(dt)
             .maybe_annotation(ann)
             .build()
         {

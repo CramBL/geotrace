@@ -27,10 +27,13 @@ fn marker_at(
     offset_secs: i64,
     boot_micros: u64,
 ) -> Result<EventMarker, Box<dyn std::error::Error>> {
-    Ok(EventMarker::builder()
-        .variant_path("power/boot")
+    let time = EventTime::builder()
         .sys_time(test_util::t_s(offset_secs))
         .maybe_boot_time(BootTime::from_micros(boot_micros).ok())
+        .build();
+    Ok(EventMarker::builder()
+        .variant_path("power/boot")
+        .time(time)
         .build()?)
 }
 
@@ -97,6 +100,7 @@ fn an_event_recorded_with_a_boot_reading_keeps_it() -> Result<(), Box<dyn std::e
     let decoded = test_util::round_trip(&recorder.finish()?)?;
     assert_eq!(
         decoded.event_markers()[0]
+            .time
             .boot_time
             .map(BootTime::as_micros),
         Some(700)
@@ -113,7 +117,7 @@ fn a_typed_event_recorded_with_a_timestamp_has_no_boot_reading()
     recorder.add_event(&PowerEvent::Boot, test_util::t_s(2));
 
     let decoded = test_util::round_trip(&recorder.finish()?)?;
-    assert_eq!(decoded.event_markers()[0].boot_time, None);
+    assert_eq!(decoded.event_markers()[0].time.boot_time, None);
     Ok(())
 }
 
@@ -134,7 +138,7 @@ fn event_marker_boot_readings_round_trip() -> Result<(), Box<dyn std::error::Err
     let readings: Vec<_> = decoded
         .event_markers()
         .iter()
-        .map(|marker| marker.boot_time.map(BootTime::as_micros))
+        .map(|marker| marker.time.boot_time.map(BootTime::as_micros))
         .collect();
     assert_eq!(readings, vec![Some(0), Some(u64::MAX - 1), None]);
 
@@ -169,7 +173,7 @@ fn a_boot_reading_follows_its_marker_through_the_interpolation()
     let readings: Vec<_> = decoded
         .event_markers()
         .iter()
-        .map(|marker| marker.boot_time.map(BootTime::as_micros))
+        .map(|marker| marker.time.boot_time.map(BootTime::as_micros))
         .collect();
     assert_eq!(readings, vec![Some(700), Some(200)]);
     Ok(())
@@ -195,7 +199,7 @@ fn the_writer_omits_an_all_absent_event_marker_boot_column()
         test_util::round_trip(&file)?
             .event_markers()
             .iter()
-            .all(|marker| marker.boot_time.is_none())
+            .all(|marker| marker.time.boot_time.is_none())
     );
     Ok(())
 }
@@ -217,7 +221,7 @@ fn a_file_without_the_event_marker_boot_column_decodes_as_absent()
 
     let file = NavFile::read(bytes.as_slice())?;
     assert_eq!(file.event_markers().len(), 1);
-    assert_eq!(file.event_markers()[0].boot_time, None);
+    assert_eq!(file.event_markers()[0].time.boot_time, None);
     Ok(())
 }
 
@@ -241,7 +245,7 @@ fn older_recordings_have_absent_event_marker_boot_readings(
     .into_gtd_bytes();
 
     let file = NavFile::read(bytes.as_slice())?;
-    assert_eq!(file.event_markers()[0].boot_time, None);
+    assert_eq!(file.event_markers()[0].time.boot_time, None);
     Ok(())
 }
 
@@ -291,7 +295,10 @@ fn the_decoder_accepts_an_unsigned_64_bit_event_marker_boot_column(
     })?;
     let file = NavFile::read(bytes.as_slice())?;
     assert_eq!(
-        file.event_markers()[0].boot_time.map(BootTime::as_micros),
+        file.event_markers()[0]
+            .time
+            .boot_time
+            .map(BootTime::as_micros),
         Some(u64::MAX - 1)
     );
     Ok(())
@@ -313,7 +320,7 @@ proptest! {
         let actual: Vec<_> = decoded
             .event_markers()
             .iter()
-            .map(|marker| marker.boot_time.map_or(u64::MAX, BootTime::as_micros))
+            .map(|marker| marker.time.boot_time.map_or(u64::MAX, BootTime::as_micros))
             .collect();
         prop_assert_eq!(actual, values);
     }

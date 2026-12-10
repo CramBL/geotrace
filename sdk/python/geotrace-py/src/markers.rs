@@ -217,7 +217,7 @@ impl PyEventMarker {
             Some(path) => SkippableEventMarker::Record(
                 EventMarker::builder()
                     .variant_path(path)
-                    .sys_time(sys_time)
+                    .time(sys_time)
                     .maybe_annotation(annotation)
                     .build()
                     .map_err(|e| PyValueError::new_err(e.to_string()))?,
@@ -241,7 +241,7 @@ impl PyEventMarker {
     #[getter]
     fn sys_time(&self) -> DateTime<FixedOffset> {
         (match &self.marker {
-            SkippableEventMarker::Record(marker) => marker.sys_time(),
+            SkippableEventMarker::Record(marker) => marker.time().sys_time,
             SkippableEventMarker::Skip { sys_time, .. } => *sys_time,
         })
         .fixed_offset()
@@ -361,7 +361,7 @@ impl PyEventMarkerPoint {
 
     #[getter]
     fn sys_time(&self) -> DateTime<FixedOffset> {
-        self.inner.sys_time.fixed_offset()
+        self.inner.time.sys_time.fixed_offset()
     }
 
     /// Interpolated latitude in degrees.
