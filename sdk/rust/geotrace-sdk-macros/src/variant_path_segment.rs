@@ -133,7 +133,7 @@ mod tests {
     ) {
         let accepted_by_event_marker_builder = EventMarker::builder()
             .variant_path(segment.clone())
-            .sys_time(DateTime::<Utc>::UNIX_EPOCH)
+            .time(DateTime::<Utc>::UNIX_EPOCH)
             .build()
             .is_ok();
         let expected_valid = accepted_by_event_marker_builder && !segment.contains('/');

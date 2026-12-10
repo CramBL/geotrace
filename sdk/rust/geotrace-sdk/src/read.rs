@@ -20,8 +20,8 @@ use crate::provenance;
 use crate::size_checked_file::{ColumnContext, SizeCheckedFile, SizeCheckedGroup};
 use crate::types::{
     Annotation, AnnotationIcon, Channel, Constellation, DebugTimeRepair, DebugTimeRepairTag,
-    EventMarkerColor, EventMarkerIconChoice, EventMarkerPoint, EventMarkerStyle, Marker, Meta,
-    NavFile, NavFileOpenMode, NavFix, NavFixTime, NavPoint, RecordedFixTimestamps, Satellite,
+    EventMarkerColor, EventMarkerIconChoice, EventMarkerPoint, EventMarkerStyle, EventTime, Marker,
+    Meta, NavFile, NavFileOpenMode, NavFix, NavFixTime, NavPoint, RecordedFixTimestamps, Satellite,
     SatelliteReport, TravelMode,
 };
 use crate::write;
@@ -642,8 +642,10 @@ impl EventMarkerRow<'_> {
         };
         Ok(EventMarkerPoint {
             variant_path,
-            sys_time,
-            boot_time: self.boot_time,
+            time: EventTime {
+                sys_time,
+                boot_time: self.boot_time,
+            },
             lat: Angle::degrees(self.lat_deg),
             lon: Angle::degrees(self.lon_deg),
             annotation: annotation.into_string_unless_empty(),

@@ -380,7 +380,7 @@ fn load_events(
         recorder.add(
             EventMarker::builder()
                 .variant_path(cols[1])
-                .sys_time(parse_time(cols[0]).expect("Event sys_time required"))
+                .time(parse_time(cols[0]).expect("Event time required"))
                 .maybe_annotation(if cols[2].is_empty() {
                     None
                 } else {

@@ -95,7 +95,7 @@ pub fn recording_whose_clock_restarts_at_every_boot() -> Vec<u8> {
         recorder.add_event_marker(
             sdk::EventMarker::builder()
                 .variant_path(variant_path)
-                .sys_time(time)
+                .time(time)
                 .build()
                 .expect("the fixture's event markers are well formed"),
         );

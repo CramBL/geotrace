@@ -292,7 +292,7 @@ fn strict_mode_fails_on_an_annotation_before_the_first_fix_and_not_on_orphan_rep
     vec![
         EventMarker::builder()
             .variant_path("power/boot")
-            .sys_time(test_util::t_ms(0))
+            .time(test_util::t_ms(0))
             .build()
             .expect("power/boot is a valid variant path"),
     ],
@@ -483,7 +483,7 @@ fn add_dispatches_to_the_matching_typed_method() -> Result<(), BuildError> {
     let marker = || {
         EventMarker::builder()
             .variant_path("power/boot")
-            .sys_time(test_util::t_ms(500))
+            .time(test_util::t_ms(500))
             .annotation("cold start")
             .build()
             .expect("valid event marker")

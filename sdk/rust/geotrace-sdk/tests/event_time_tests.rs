@@ -46,5 +46,5 @@ fn a_typed_event_recorded_with_a_system_time_keeps_the_utc_instant() {
 
     let file = recorder.finish().expect("the file builds");
     let decoded = test_util::round_trip(&file).expect("the file reads back");
-    assert_eq!(decoded.event_markers()[0].sys_time, sys_time);
+    assert_eq!(decoded.event_markers()[0].time.sys_time, sys_time);
 }

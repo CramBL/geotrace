@@ -8,8 +8,8 @@
 
 use chrono::{DateTime, Utc};
 use geotrace_sdk::{
-    Angle, BootTime, Channel as SdkChannel, EventMarker as SdkEventMarker, NavFile, NavFileBuilder,
-    NavFix, NavFixTime,
+    Angle, BootTime, Channel as SdkChannel, EventMarker as SdkEventMarker, EventTime, NavFile,
+    NavFileBuilder, NavFix, NavFixTime,
 };
 use gt_types::{Channel, EventMarker, LoadedFile};
 
@@ -30,10 +30,13 @@ fn fix_at(offset_secs: i64) -> NavFix {
 /// An event marker at `offset_secs`, whose boot reading is `boot_micros`
 /// microseconds. A marker with `None` has no reading.
 fn event_marker_at(offset_secs: i64, boot_micros: Option<u64>) -> SdkEventMarker {
-    SdkEventMarker::builder()
-        .variant_path("power/boot")
+    let time = EventTime::builder()
         .sys_time(at(offset_secs))
         .maybe_boot_time(boot_micros.and_then(|micros| BootTime::from_micros(micros).ok()))
+        .build();
+    SdkEventMarker::builder()
+        .variant_path("power/boot")
+        .time(time)
         .build()
         .expect("the event marker is well formed")
 }
@@ -170,11 +173,12 @@ fn a_re_encode_preserves_the_boot_readings_of_the_recording() {
 
     assert_eq!(
         decoded.event_markers()[0]
+            .time
             .boot_time
             .map(BootTime::as_micros),
         Some(700)
     );
-    assert_eq!(decoded.event_markers()[1].boot_time, None);
+    assert_eq!(decoded.event_markers()[1].time.boot_time, None);
     assert_eq!(
         boot_readings_of(sdk_channel_named(&decoded, "accel").boot_times()),
         vec![Some(10), None, Some(0)]
@@ -189,7 +193,7 @@ fn a_recording_without_boot_readings_has_none_after_a_re_encode() {
         gt_loader::reencode_dropping_ranges(&bytes, &[], None).expect("the recording re-encodes");
     let decoded = NavFile::read(reencoded.as_slice()).expect("the re-encoded recording reads");
 
-    assert_eq!(decoded.event_markers()[0].boot_time, None);
+    assert_eq!(decoded.event_markers()[0].time.boot_time, None);
     assert_eq!(
         boot_readings_of(sdk_channel_named(&decoded, "incline").boot_times()),
         vec![None, None]

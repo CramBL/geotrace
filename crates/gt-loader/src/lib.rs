@@ -409,8 +409,7 @@ pub fn reencode_dropping_ranges(
     for event in nav_file.event_markers() {
         let marker = SdkEventMarker::builder()
             .variant_path(event.variant_path.clone())
-            .sys_time(event.sys_time)
-            .maybe_boot_time(event.boot_time)
+            .time(event.time)
             .maybe_annotation(event.annotation.clone())
             .build()?;
         recorder.add_event_marker(marker);
@@ -855,8 +854,8 @@ fn convert_event_marker(m: &EventMarkerPoint) -> Result<EventMarker, DroppedMark
         Longitude::try_new(m.lon.as_degrees()),
     ) {
         (Ok(lat), Ok(lon)) => Ok(EventMarker::new(
-            m.sys_time,
-            m.boot_time,
+            m.time.sys_time,
+            m.time.boot_time,
             m.variant_path.clone(),
             m.annotation.clone(),
             lat,
@@ -1822,7 +1821,7 @@ mod tests {
         recorder.add_event_marker(
             SdkEventMarker::builder()
                 .variant_path("test/retained")
-                .sys_time(time(2))
+                .time(time(2))
                 .build()
                 .unwrap(),
         );
@@ -2017,7 +2016,7 @@ mod tests {
         recorder.add_event_marker(
             SdkEventMarker::builder()
                 .variant_path("power/boot")
-                .sys_time(second)
+                .time(second)
                 .build()
                 .unwrap(),
         );

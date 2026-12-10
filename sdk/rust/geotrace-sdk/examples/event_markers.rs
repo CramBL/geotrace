@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         recorder.add(
             EventMarker::builder()
                 .variant_path(variant_path)
-                .sys_time(start + Duration::seconds(offset_secs))
+                .time(start + Duration::seconds(offset_secs))
                 .maybe_annotation(annotation)
                 .build()?,
         );

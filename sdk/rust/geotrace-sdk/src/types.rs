@@ -825,16 +825,15 @@ pub struct Marker {
 /// An event marker to add to the nav file.
 ///
 /// The builder computes the geographic position by interpolating surrounding
-/// nav fixes. Producers supply a timestamp and, optionally, a boot-clock
-/// reading.
+/// nav fixes. The time of the event is one [`EventTime`], which pairs the host
+/// timestamp with an optional boot-clock reading.
 ///
 /// Construct via `EventMarker::builder().build()` - it returns `Err` immediately
 /// for a malformed variant path and for an annotation its field cannot hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventMarker {
     pub(crate) variant_path: String,
-    pub(crate) sys_time: chrono::DateTime<chrono::Utc>,
-    pub(crate) boot_time: Option<BootTime>,
+    pub(crate) time: EventTime,
     pub(crate) annotation: Option<String>,
 }
 
@@ -850,8 +849,7 @@ impl EventMarker {
     #[builder(finish_fn = build)]
     pub fn new(
         #[builder(into)] variant_path: String,
-        #[builder(into)] sys_time: chrono::DateTime<chrono::Utc>,
-        boot_time: Option<BootTime>,
+        time: impl Into<EventTime>,
         #[builder(into)] annotation: Option<String>,
     ) -> Result<Self, EventMarkerError> {
         crate::error::validate_variant_path(&variant_path)?;
@@ -860,8 +858,7 @@ impl EventMarker {
             .map(String::from);
         Ok(Self {
             variant_path,
-            sys_time,
-            boot_time,
+            time: time.into(),
             annotation,
         })
     }
@@ -872,13 +869,9 @@ impl EventMarker {
         &self.variant_path
     }
 
-    pub fn sys_time(&self) -> chrono::DateTime<chrono::Utc> {
-        self.sys_time
-    }
-
-    /// The boot-clock reading recorded alongside the host timestamp.
-    pub fn boot_time(&self) -> Option<BootTime> {
-        self.boot_time
+    /// The time of the event, with the boot-clock reading when the producer recorded one.
+    pub fn time(&self) -> EventTime {
+        self.time
     }
 
     pub fn annotation(&self) -> Option<&str> {
@@ -886,7 +879,7 @@ impl EventMarker {
     }
 }
 
-/// The time of one typed event marker.
+/// The time of one event marker.
 ///
 /// The producer supplies the host timestamp and, when it recorded one, the
 /// boot-clock reading of the same moment. Build a value with [`EventTime::builder`]:
@@ -1110,9 +1103,7 @@ impl EventMarkerStyle {
 #[non_exhaustive]
 pub struct EventMarkerPoint {
     pub variant_path: String,
-    pub sys_time: chrono::DateTime<chrono::Utc>,
-    /// The boot-clock reading recorded alongside the host timestamp.
-    pub boot_time: Option<BootTime>,
+    pub time: EventTime,
     pub lat: Angle,
     pub lon: Angle,
     pub annotation: Option<String>,
@@ -1714,8 +1705,10 @@ mod tests {
             }],
             event_markers: vec![EventMarkerPoint {
                 variant_path: "power/boot".to_owned(),
-                sys_time: time,
-                boot_time: None,
+                time: EventTime {
+                    sys_time: time,
+                    boot_time: None,
+                },
                 lat,
                 lon,
                 annotation: None,
