@@ -20,9 +20,11 @@ the app).
 
 - Multiple satellite reports can associate with one fix.
 - New recordings use GTD version 3, and readers accept versions 1, 2 and 3.
-- The Rust `EventMarkerPoint` struct has a new `boot_time` field.
+- The Rust `EventMarkerPoint` struct has a new `time` field of type `EventTime`.
+- **Breaking:** External Rust callers read the time of an event marker from `EventMarkerPoint::time`, which replaces the `sys_time` field.
 - **Breaking:** External Rust callers construct `NavFix` through `NavFix::builder()`.
 - **Breaking:** External Rust callers pass the time of a typed event to `NavRecorder::add_event` and `NavRecorder::add_event_with_note` as a host timestamp or as an `EventTime` built with `EventTime::builder()`.
+- **Breaking:** External Rust callers pass the time of an event marker to `EventMarker::builder()` as a host timestamp or an `EventTime`, and read it back with `EventMarker::time()`, which replaces `EventMarker::sys_time()`.
 - **Breaking:** External Rust callers cannot construct the `Marker` and `EventMarkerPoint` structs.
 - **Breaking:** External Rust callers match the `Error` enum with a wildcard arm, and its `InvalidDatasetShape` variant holds the group path as a `String`.
 - **Breaking:** External Rust callers match the `ChannelError` and `BuildError` enums with a wildcard arm.
