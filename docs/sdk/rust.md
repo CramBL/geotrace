@@ -61,7 +61,7 @@ Zero, repeated readings and backward steps are valid recorded values.
 Omitted boot readings and SDK-generated fixes have `None`.
 Receiver-only fixes can retain a boot reading.
 
-`EventMarker::builder().boot_time(reading)` records a boot-clock reading with an event marker, and `Channel::builder().boot_times(readings)` records one reading per channel sample.
+`EventMarker::builder().time(time)` takes the time of an event marker as one `EventTime`, which pairs the host timestamp with an optional boot-clock reading, and `Channel::builder().boot_times(readings)` records one reading per channel sample.
 `NavRecorder::add_event` and `NavRecorder::add_event_with_note` take the time of a typed event as a host timestamp, or as an `EventTime` built with `EventTime::builder()` that pairs the host timestamp with a boot-clock reading.
 
 The producer determines the clock's origin and suspend behavior.
