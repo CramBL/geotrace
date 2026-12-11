@@ -1,4 +1,3 @@
-use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -13,14 +12,13 @@ use gt_store::{
 };
 use gt_test_utils::{HarnessInteraction as _, history_fixtures, recording_fixtures};
 use gt_types::{FileIdx, TrackIdx, TrackRef};
-use parking_lot::Mutex;
 use rstest::rstest;
 
 use crate::app::association_batches::RecordingOperationOrigin;
 use crate::app::history_db::{
     DbOp, HistoryWorker, LoadedTrackRemoval, RecordingTrackRemoval, Response, StoredTrackAction,
 };
-use crate::app::test_util::{harness, recordings};
+use crate::app::test_util::{harness, log_capture, recordings};
 use crate::app::{App, loader, ui_tests};
 
 fn replies_through_listing(worker: &HistoryWorker) -> Vec<Response> {
@@ -440,47 +438,15 @@ enum RenameBeforeShutdown {
     Replaced,
 }
 
-struct ShutdownVisibilityLog;
-
-static SHUTDOWN_VISIBILITY_MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-impl log::Log for ShutdownVisibilityLog {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() == log::Level::Error
-            && (metadata.target().ends_with("::recording_ui_state")
-                || metadata.target().ends_with("::history_db"))
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            SHUTDOWN_VISIBILITY_MESSAGES
-                .lock()
-                .push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-impl ShutdownVisibilityLog {
-    fn capture() {
-        static INSTALLED: Once = Once::new();
-        INSTALLED.call_once(|| {
-            log::set_logger(&Self).unwrap();
-            log::set_max_level(log::LevelFilter::Error);
-        });
-    }
-
-    fn assert_reported_once(expected: &str) {
-        assert_eq!(
-            SHUTDOWN_VISIBILITY_MESSAGES
-                .lock()
-                .iter()
-                .filter(|message| message.as_str() == expected)
-                .count(),
-            1,
-        );
-    }
+/// The app logged `message` as an error of a History module exactly once
+/// after `marker`.
+fn assert_history_error_reported_once(marker: usize, message: &str) {
+    let reported = log_capture::error_records_since(
+        marker,
+        &["::recording_ui_state", "::history_db"],
+        message,
+    );
+    assert_eq!(reported.len(), 1);
 }
 
 #[rstest]
@@ -513,8 +479,9 @@ fn shutdown_persists_processing_visibility_for_the_checked_rename_successor(
         .rename_identity(recording.identity, "renamed".to_owned());
     let destination = self::wait_for_recording_at_identity(&store, "renamed");
     assert!(!predecessor.layout().is_current());
+    log_capture::install();
+    let marker = log_capture::record_count();
     if matches!(timing, RenameBeforeShutdown::Replaced) {
-        ShutdownVisibilityLog::capture();
         self::replace_renamed_recording(&store, &destination);
         app.history.load_recording_ui_state(destination.clone());
     }
@@ -537,9 +504,10 @@ fn shutdown_persists_processing_visibility_for_the_checked_rename_successor(
         RecordingUiState::with_hidden_track_numbers(expected_hidden.iter().copied())
     );
     if matches!(timing, RenameBeforeShutdown::Replaced) {
-        ShutdownVisibilityLog::assert_reported_once(&format!(
-            "Could not save track visibility for {destination} before shutdown"
-        ));
+        self::assert_history_error_reported_once(
+            marker,
+            &format!("Could not save track visibility for {destination} before shutdown"),
+        );
     }
 }
 
@@ -612,8 +580,9 @@ fn shutdown_reads_successor_visibility_for_a_checkbox_edit_without_a_baseline(
         .rename_identity(recording.identity, "renamed".to_owned());
     let destination = self::wait_for_recording_at_identity(&store, "renamed");
     assert!(!predecessor.is_current());
+    log_capture::install();
+    let marker = log_capture::record_count();
     let newer_state = (!matches!(edit, PendingVisibilityEdit::Hide)).then(|| {
-        ShutdownVisibilityLog::capture();
         let path = store.recordings_path();
         history_fixtures::set_newer_visibility_version(&path, &destination);
         history_fixtures::raw_visibility_version_and_tracks(&path, &destination)
@@ -623,7 +592,7 @@ fn shutdown_reads_successor_visibility_for_a_checkbox_edit_without_a_baseline(
     harness::finish_shutdown_without_painting(&mut harness);
 
     if let Some(before) = newer_state {
-        self::assert_newer_visibility_was_preserved(&store, &destination, &before);
+        self::assert_newer_visibility_was_preserved(&store, &destination, &before, marker);
     } else {
         assert_eq!(
             self::saved_visibility(&store, &destination),
@@ -647,7 +616,8 @@ fn an_admitted_visibility_write_preserves_the_newer_version_on_shutdown() {
         )
         .unwrap();
     self::open_recording(&mut harness, &recording);
-    ShutdownVisibilityLog::capture();
+    log_capture::install();
+    let marker = log_capture::record_count();
     let path = store.recordings_path();
     history_fixtures::set_newer_visibility_version(&path, &recording);
     let before = history_fixtures::raw_visibility_version_and_tracks(&path, &recording);
@@ -668,7 +638,7 @@ fn an_admitted_visibility_write_preserves_the_newer_version_on_shutdown() {
     }
     harness::finish_shutdown_without_painting(&mut harness);
 
-    self::assert_newer_visibility_was_preserved(&store, &recording, &before);
+    self::assert_newer_visibility_was_preserved(&store, &recording, &before, marker);
     drop(harness);
     let reopened = self::reopen_recordings_with_checks(
         &store,
@@ -689,15 +659,19 @@ fn assert_newer_visibility_was_preserved(
     store: &Store,
     recording: &DatabaseRef,
     before: &(i64, Vec<u64>),
+    marker: usize,
 ) {
     let after =
         history_fixtures::raw_visibility_version_and_tracks(&store.recordings_path(), recording);
     assert_eq!(before, &after);
     let (version, tracks) = after;
     assert_eq!(tracks, [1, 7]);
-    ShutdownVisibilityLog::assert_reported_once(&format!(
-        "Could not save track visibility for {recording}: UI state version {version} is newer than this build"
-    ));
+    self::assert_history_error_reported_once(
+        marker,
+        &format!(
+            "Could not save track visibility for {recording}: UI state version {version} is newer than this build"
+        ),
+    );
 }
 
 #[test]

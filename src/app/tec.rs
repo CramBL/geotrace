@@ -705,7 +705,12 @@ fn ingest(
                     .into();
             }
             transport::DayFetch::Failed(failure) => {
-                return UnarchivedDay::failed(day, failure.to_string()).into();
+                let detail = failure.to_string();
+                return if failure.failed_only_for_a_missing_earthdata_token() {
+                    UnarchivedDay::unavailable(day, detail).into()
+                } else {
+                    UnarchivedDay::failed(day, detail).into()
+                };
             }
         };
 
@@ -1141,12 +1146,13 @@ mod tests {
         );
 
         match message {
-            MapDayMessage::Unarchived(UnarchivedDay::Failed { detail, .. }) => assert!(
+            MapDayMessage::Unarchived(UnarchivedDay::Unavailable { detail, .. }) => assert!(
                 detail.contains(gt_ionex::text::MIRROR_SKIPPED_WITHOUT_TOKEN),
                 "{detail}"
             ),
             MapDayMessage::Stored(_)
             | MapDayMessage::WriteFailed { .. }
+            | MapDayMessage::Unarchived(UnarchivedDay::Failed { .. })
             | MapDayMessage::Unarchived(UnarchivedDay::Rejected { .. }) => {
                 panic!("the archive was never requested")
             }
@@ -1414,7 +1420,10 @@ mod tests {
                 assert_eq!(mirror, MirrorBaseUrl::new("https://second.example"));
                 assert_eq!(skipped.len(), 1, "the first mirror holds no file");
             }
-            MapDayMessage::Unarchived(UnarchivedDay::Failed { detail, .. }) => panic!("{detail}"),
+            MapDayMessage::Unarchived(UnarchivedDay::Failed { detail, .. })
+            | MapDayMessage::Unarchived(UnarchivedDay::Unavailable { detail, .. }) => {
+                panic!("{detail}")
+            }
             MapDayMessage::WriteFailed { error, .. } => panic!("{error}"),
             MapDayMessage::Unarchived(UnarchivedDay::Rejected { .. }) => {
                 panic!("the day should have been archived, not rejected")
@@ -1458,6 +1467,7 @@ mod tests {
             }
             MapDayMessage::Stored(_)
             | MapDayMessage::WriteFailed { .. }
+            | MapDayMessage::Unarchived(UnarchivedDay::Unavailable { .. })
             | MapDayMessage::Unarchived(UnarchivedDay::Rejected { .. }) => {
                 panic!("no mirror served a file")
             }
