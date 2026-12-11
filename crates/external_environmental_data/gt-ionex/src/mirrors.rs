@@ -255,15 +255,16 @@ impl MirrorAttempt {
     /// learned about the day from it, and the reason belongs where the user
     /// reads why a day did not arrive.
     pub fn failure(&self) -> Option<MirrorFailure> {
-        let detail = match &self.outcome {
-            MirrorOutcome::NoFile => return None,
-            MirrorOutcome::SkippedWithoutToken => text::MIRROR_SKIPPED_WITHOUT_TOKEN.to_owned(),
-            MirrorOutcome::Failed(detail) => detail.clone(),
-        };
-        Some(MirrorFailure {
-            mirror: self.mirror.clone(),
-            detail,
-        })
+        match &self.outcome {
+            MirrorOutcome::NoFile => None,
+            MirrorOutcome::SkippedWithoutToken => Some(MirrorFailure::SkippedWithoutToken {
+                mirror: self.mirror.clone(),
+            }),
+            MirrorOutcome::Failed(detail) => Some(MirrorFailure::Failed {
+                mirror: self.mirror.clone(),
+                detail: detail.clone(),
+            }),
+        }
     }
 }
 
@@ -282,14 +283,33 @@ pub enum MirrorOutcome {
 
 /// One mirror's failure to serve a day's file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MirrorFailure {
-    pub mirror: MirrorBaseUrl,
-    pub detail: String,
+pub enum MirrorFailure {
+    /// The request did not complete, or the file the mirror served could not
+    /// be read.
+    Failed {
+        mirror: MirrorBaseUrl,
+        detail: String,
+    },
+    /// The mirror serves the maps to registered callers only and no Earthdata
+    /// token is set, so nothing was requested from it.
+    SkippedWithoutToken { mirror: MirrorBaseUrl },
+}
+
+impl MirrorFailure {
+    /// Whether the mirror was passed over for want of an Earthdata token.
+    pub fn is_a_missing_earthdata_token(&self) -> bool {
+        matches!(self, Self::SkippedWithoutToken { .. })
+    }
 }
 
 impl fmt::Display for MirrorFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.mirror, self.detail)
+        match self {
+            Self::Failed { mirror, detail } => write!(f, "{mirror}: {detail}"),
+            Self::SkippedWithoutToken { mirror } => {
+                write!(f, "{mirror}: {}", text::MIRROR_SKIPPED_WITHOUT_TOKEN)
+            }
+        }
     }
 }
 
@@ -299,6 +319,18 @@ impl fmt::Display for MirrorFailure {
 pub struct ProductFetchFailure {
     pub product: IonexProduct,
     pub mirrors: Vec<MirrorFailure>,
+}
+
+impl ProductFetchFailure {
+    /// Whether every mirror that failed was passed over for want of an
+    /// Earthdata token, so the day failed for that reason alone.
+    pub fn failed_only_for_a_missing_earthdata_token(&self) -> bool {
+        !self.mirrors.is_empty()
+            && self
+                .mirrors
+                .iter()
+                .all(MirrorFailure::is_a_missing_earthdata_token)
+    }
 }
 
 impl fmt::Display for ProductFetchFailure {
@@ -467,11 +499,11 @@ mod tests {
         let failure = ProductFetchFailure {
             product: IonexProduct::Final,
             mirrors: vec![
-                MirrorFailure {
+                MirrorFailure::Failed {
                     mirror: MirrorBaseUrl::new("https://first.example"),
                     detail: "HTTP 503 Service Unavailable".to_owned(),
                 },
-                MirrorFailure {
+                MirrorFailure::Failed {
                     mirror: MirrorBaseUrl::new("https://second.example"),
                     detail: "connection refused".to_owned(),
                 },
@@ -482,6 +514,44 @@ mod tests {
             failure.to_string(),
             "final: https://first.example: HTTP 503 Service Unavailable, \
              https://second.example: connection refused"
+        );
+    }
+
+    /// A day whose failed mirrors were all passed over for want of a token
+    /// failed for that reason alone, and a day where one of them failed did
+    /// not.
+    #[rstest]
+    #[case::every_mirror_passed_over(
+        vec![MirrorFailure::SkippedWithoutToken {
+            mirror: MirrorBaseUrl::new("https://first.example"),
+        }],
+        true
+    )]
+    #[case::a_mirror_failed_as_well(
+        vec![
+            MirrorFailure::SkippedWithoutToken {
+                mirror: MirrorBaseUrl::new("https://first.example"),
+            },
+            MirrorFailure::Failed {
+                mirror: MirrorBaseUrl::new("https://second.example"),
+                detail: "HTTP 503 Service Unavailable".to_owned(),
+            },
+        ],
+        false
+    )]
+    #[case::no_mirror_was_tried(Vec::new(), false)]
+    fn a_failure_of_the_missing_token_alone_is_told_apart_from_one_with_a_failed_mirror(
+        #[case] mirrors: Vec<MirrorFailure>,
+        #[case] expected: bool,
+    ) {
+        let failure = ProductFetchFailure {
+            product: IonexProduct::Final,
+            mirrors,
+        };
+
+        assert_eq!(
+            failure.failed_only_for_a_missing_earthdata_token(),
+            expected
         );
     }
 
