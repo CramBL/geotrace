@@ -5,9 +5,9 @@ use chrono::TimeDelta;
 use egui::epaint::ColorMode;
 use gt_types::fixtures::{self, FixKind};
 use gt_types::{
-    DataCategory, EventMarker, FileIdx, FileMetadata, GeoBounds, Latitude, LoadedFile, LoadedTrack,
-    Longitude, MercBounds, MercPoint, PointIdx, SolutionState, SpatialPoint, TimeRange,
-    TotalDistance, TrackIdx, TrackMetadata,
+    DataCategory, EventMarker, EventTime, FileIdx, FileMetadata, GeoBounds, Latitude, LoadedFile,
+    LoadedTrack, Longitude, MercBounds, MercPoint, PointIdx, SolutionState, SpatialPoint, SysTime,
+    TimeRange, TotalDistance, TrackIdx, TrackMetadata,
 };
 use gt_ui_types::{
     DisplayCategory, DrawLayer, FileVisibility, MatchHighlight, TrackRanges, TrackVisibility,
@@ -866,8 +866,10 @@ fn hover_finds_the_nearest_fix_and_the_nearest_event_marker() {
     let start = chrono::DateTime::from_timestamp(0, 0).expect("valid timestamp");
     let marker_at = |seconds: i64, lon: f64| {
         EventMarker::new(
-            start + chrono::Duration::seconds(seconds),
-            None,
+            EventTime::new(
+                SysTime::from_utc(start + chrono::Duration::seconds(seconds)),
+                None,
+            ),
             "power/boot".to_owned(),
             None,
             Latitude::new(55.0),

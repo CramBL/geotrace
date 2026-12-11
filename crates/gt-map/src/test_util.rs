@@ -30,12 +30,12 @@ use gt_test_utils::{
 use gt_types::satellites::{Constellation, Prn, SatSample, Satellite, Satellites};
 use gt_types::{
     CustomMarker, CustomMarkerIdx, CustomMarkerRef, DataCategory, EventMarker, EventMarkerIdx,
-    EventMarkerRef, FileIdx, FileSource, FixRef, GeneratedMarker, GeneratedMarkerIdx,
+    EventMarkerRef, EventTime, FileIdx, FileSource, FixRef, GeneratedMarker, GeneratedMarkerIdx,
     GeneratedMarkerKind, GeneratedMarkerRef, Latitude, LoadedFile, LoadedTrack, Longitude,
     MarkerIcon, MercPoint, NavPoint, PointIdx, SatelliteCoverage, SatelliteEvidence,
     SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
-    SatelliteReportMetadata, SatelliteScope, SatelliteUsage, SatelliteUsageReport, TimeRange,
-    TrackIdx, TrackRef,
+    SatelliteReportMetadata, SatelliteScope, SatelliteUsage, SatelliteUsageReport, SysTime,
+    TimeRange, TrackIdx, TrackRef,
 };
 use gt_ui_types::{
     CalloutId, CalloutStore, DisplayCategory, DisplayMask, DrawLayer, EventMarkerVisibility,
@@ -479,8 +479,7 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
             merc: gt_types::mercator::normalize(latitude, longitude),
         }],
         event_markers: vec![EventMarker::new(
-            first_fix,
-            None,
+            EventTime::new(SysTime::from_utc(first_fix), None),
             "Lap/Start".to_owned(),
             Some("Lap start point".to_owned()),
             latitude,
@@ -1302,8 +1301,7 @@ pub fn matches_over(
 pub fn with_an_event_marker_on_a_fix(files: Vec<LoadedFile>, fix_index: usize) -> Vec<LoadedFile> {
     with_a_marker_on_a_fix(files, fix_index, |track, time, lat, lon| {
         track.event_markers.push(EventMarker::new(
-            time,
-            None,
+            EventTime::new(SysTime::from_utc(time), None),
             EVENT_MARKER_ON_A_FIX_PATH.to_owned(),
             None,
             lat,

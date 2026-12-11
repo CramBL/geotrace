@@ -10,6 +10,7 @@ use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::markers::EventMarker;
 use gt_types::nav_point::{NavPoint, ResolvedPosition};
+use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile, TrackGeometry};
 
 /// A fix the receiver stamped but wrote no usable latitude for.
@@ -64,8 +65,10 @@ fn an_event_marker_on_a_track_with_no_geometry_keeps_its_recorded_coordinates() 
 
     let points: Vec<NavPoint> = (0..3).map(fix_without_a_valid_position).collect();
     let marker = EventMarker::new(
-        DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(1),
-        None,
+        EventTime::new(
+            SysTime::from_utc(DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(1)),
+            None,
+        ),
         "marker/note".to_owned(),
         None,
         Latitude::new(MARKER_LATITUDE_DEGREES),

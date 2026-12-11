@@ -1109,7 +1109,7 @@ impl App {
                 let orphans: Vec<(chrono::DateTime<chrono::Utc>, String)> = file
                     .orphaned_event_markers
                     .iter()
-                    .map(|m| (m.time, m.variant_path.clone()))
+                    .map(|m| (m.time.utc(), m.variant_path.clone()))
                     .collect();
                 let mut s = self.shared.borrow_mut();
                 let replaced = match placement {
