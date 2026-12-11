@@ -4,6 +4,7 @@
 pub mod day_archive;
 pub mod harness;
 pub mod listing;
+pub mod log_capture;
 pub mod recordings;
 pub mod session;
 pub mod snap;
