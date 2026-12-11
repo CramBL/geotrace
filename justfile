@@ -91,6 +91,14 @@ clippy-all: clippy clippy-sdk
 test *ARGS:
     cargo nextest run --workspace --features geotrace/self-update {{ ARGS }}
 
+# cargo nextest runs the test targets, so the doctest target needs a run of
+# its own. The recipe runs the doc examples of the Rust SDK crates, the two
+# whose manifests leave their doctests enabled.
+# The crates that set `doctest = false` keep their examples out of the run.
+[group("native")]
+doctest *ARGS:
+    cargo test --doc -p geotrace-sdk -p geotrace-sdk-units {{ ARGS }}
+
 [group("native")]
 test-backends:
     @echo "Running tests for pure backend"
@@ -140,7 +148,7 @@ doc:
 ci: build-images ci-essentials ci-extras ci-sdks
 
 [group("ci")]
-ci-essentials: fmt-check-all clippy-all check-all test examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header osv-scanner sort-check shear typos qa::vale-added qa::check-function-imports-added qa::check-inline-modules-added qa::check-commit-length
+ci-essentials: fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header osv-scanner sort-check shear typos qa::vale-added qa::check-function-imports-added qa::check-inline-modules-added qa::check-commit-length
 
 [group("ci")]
 ci-extras: msrv sdk-msrv sdk-doc lychee
