@@ -45,7 +45,7 @@ pub use solar_position::SunlitSide;
 pub use system_boot_clock::{
     BootClockBackwardStep, SystemBootComparison, SystemBootDelta, SystemBootTimePair,
 };
-pub use time_types::{FixTimestamp, GpsTime, GpsTimeRange, SysTime};
+pub use time_types::{EventTime, FixTimestamp, GpsTime, GpsTimeRange, SysTime};
 pub use tpv::TimePositionVelocity;
 pub use tpv::TimePositionVelocityBuilder;
 pub use track::{

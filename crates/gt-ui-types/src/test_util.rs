@@ -13,9 +13,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gt_filter::GlobalFilter;
 use gt_types::fixtures::FixKind;
 use gt_types::{
-    EventMarker, EventMarkerIdx, EventMarkerRef, FileIdx, FileSource, FixRef, GeneratedMarkerIdx,
-    GeneratedMarkerKindTag, GeneratedMarkerRef, Latitude, LoadedFile, Longitude, NavPoint,
-    PointIdx, TrackIdx, TrackRef,
+    EventMarker, EventMarkerIdx, EventMarkerRef, EventTime, FileIdx, FileSource, FixRef,
+    GeneratedMarkerIdx, GeneratedMarkerKindTag, GeneratedMarkerRef, Latitude, LoadedFile,
+    Longitude, NavPoint, PointIdx, SysTime, TrackIdx, TrackRef,
 };
 
 use crate::MapElementRef;
@@ -53,8 +53,7 @@ pub fn one_track_file() -> Vec<LoadedFile> {
         })
         .collect();
     let event_marker = EventMarker::new(
-        start() + TimeDelta::seconds(1),
-        None,
+        EventTime::new(SysTime::from_utc(start() + TimeDelta::seconds(1)), None),
         EVENT_MARKER_PATH.to_owned(),
         None,
         Latitude::new(55.0),

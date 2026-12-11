@@ -10,6 +10,7 @@ use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::markers::EventMarker;
 use gt_types::nav_point::NavPoint;
+use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile};
 
 /// A measured fix, distinguished only by its timestamp: every one of them
@@ -51,8 +52,12 @@ fn event_marker_at_an_out_of_order_fix_time_is_assigned_to_its_track() {
         measured_fix_at(50_000),
     ];
     let marker = EventMarker::new(
-        DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(SECOND_FIX_MILLIS),
-        None,
+        EventTime::new(
+            SysTime::from_utc(
+                DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(SECOND_FIX_MILLIS),
+            ),
+            None,
+        ),
         "power/boot".to_owned(),
         None,
         Latitude::new(55.0),

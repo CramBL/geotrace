@@ -356,9 +356,9 @@ mod tests {
     use chrono::{DateTime, Duration, Utc};
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_types::sat_label::{SatLabelAnchor, SatLabelTier};
-    use gt_types::time_types::GpsTime;
+    use gt_types::time_types::{GpsTime, SysTime};
     use gt_types::{
-        CustomMarker, EventMarker, FileSource, GeneratedMarker, GeneratedMarkerKind,
+        CustomMarker, EventMarker, EventTime, FileSource, GeneratedMarker, GeneratedMarkerKind,
         GeneratedMarkerKindTag, Latitude, LoadedFile, LoadedTrack, Longitude, MarkerIcon, NavPoint,
         PointIdx, PositionProvenance, SolutionState, TimeRange, TrackLod, TrackMetadata, mercator,
     };
@@ -424,8 +424,7 @@ mod tests {
                 merc: mercator::normalize(lat, lon),
             }],
             event_markers: vec![EventMarker::new(
-                t(3),
-                None,
+                EventTime::new(SysTime::from_utc(t(3)), None),
                 "Lap/Start".to_string(),
                 None,
                 lat,

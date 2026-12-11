@@ -871,10 +871,10 @@ pub fn build_loaded_file_from_partition(
         for track in &mut loaded_tracks {
             let start = track.metadata.time_range.start;
             let end = track.metadata.time_range.end;
-            if em
-                .as_ref()
-                .is_some_and(|e| e.time >= start && e.time <= end)
-            {
+            if em.as_ref().is_some_and(|e| {
+                let instant = e.time.utc();
+                instant >= start && instant <= end
+            }) {
                 track.event_markers.push(
                     #[expect(clippy::expect_used, reason = "just checked is_some")]
                     em.take().expect("checked above"),
@@ -1160,7 +1160,7 @@ fn place_event_markers(tracks: &mut [LoadedTrack]) {
             .map(placed_fixes_in_time_order)
             .unwrap_or_default();
         for marker in &mut track.event_markers {
-            marker.resolved_position = position_between_placed_fixes(&fixes, marker.time)
+            marker.resolved_position = position_between_placed_fixes(&fixes, marker.time.utc())
                 .unwrap_or_else(|| ResolvedPosition::measured(marker.lat, marker.lon));
         }
     }

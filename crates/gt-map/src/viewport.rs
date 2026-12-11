@@ -1073,8 +1073,8 @@ mod tests {
         CustomMarker, EventMarker, GeneratedMarker, GeneratedMarkerKind, MarkerIcon,
     };
     use gt_types::{
-        NavPoint, PositionProvenance, RecordedLatitude, RecordedLongitude, SolutionState,
-        TimePositionVelocity,
+        EventTime, NavPoint, PositionProvenance, RecordedLatitude, RecordedLongitude,
+        SolutionState, SysTime, TimePositionVelocity,
     };
     use gt_ui_types::{DrawLayer, MapEligibilityResult, MapHighlight, TrackRanges};
     use proptest::prelude::*;
@@ -1118,8 +1118,7 @@ mod tests {
                 merc: mercator::normalize(lat, lon),
             }];
             track.event_markers = vec![EventMarker::new(
-                start,
-                None,
+                EventTime::new(SysTime::from_utc(start), None),
                 "power/boot".to_owned(),
                 None,
                 lat,

@@ -20,6 +20,7 @@ use gt_types::highlight::DataCategory;
 use gt_types::markers::EventMarker;
 use gt_types::mercator::{self, MercPoint};
 use gt_types::nav_point::NavPoint;
+use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile};
 use rstest::rstest;
 
@@ -88,8 +89,7 @@ fn fix_with_a_heading_and_nothing_in_fix(millis: i64, lon: Longitude) -> NavPoin
 
 fn event_marker(millis: i64, lat: Latitude, lon: Longitude) -> EventMarker {
     EventMarker::new(
-        utc_time(millis),
-        None,
+        EventTime::new(SysTime::from_utc(utc_time(millis)), None),
         "marker/note".to_owned(),
         None,
         lat,

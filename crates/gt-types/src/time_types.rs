@@ -19,6 +19,7 @@
 //! [`GpsTime::offset_from_sys`] - a reader sees from the explicit name that the
 //! measurement crosses the two clock domains.
 
+use crate::BootTime;
 use chrono::{DateTime, Duration, Utc};
 use std::fmt;
 use std::ops::Sub;
@@ -176,6 +177,32 @@ pub enum FixTimestamp {
 impl From<GpsTime> for FixTimestamp {
     fn from(gps: GpsTime) -> Self {
         Self::FromGpsReceiver(gps)
+    }
+}
+
+/// The time of one event marker.
+///
+/// The producer supplies the host timestamp and, when it recorded one, the
+/// boot-clock reading of the same moment.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct EventTime {
+    /// The host timestamp of the event.
+    pub sys_time: SysTime,
+    /// The boot-clock reading recorded with the event.
+    pub boot_time: Option<BootTime>,
+}
+
+impl EventTime {
+    pub fn new(sys_time: SysTime, boot_time: Option<BootTime>) -> Self {
+        Self {
+            sys_time,
+            boot_time,
+        }
+    }
+
+    #[inline]
+    pub fn utc(self) -> DateTime<Utc> {
+        self.sys_time.utc()
     }
 }
 

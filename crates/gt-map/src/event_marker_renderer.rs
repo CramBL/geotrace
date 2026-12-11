@@ -70,7 +70,7 @@ impl Plugin for EventMarkerRenderer<'_, '_> {
 
 pub(crate) fn show_hover_label(ui: &mut Ui, marker: &EventMarker) {
     ui.strong(&marker.variant_path);
-    ui.label(marker.time.format(UTC_SECOND_FORMAT).to_string());
+    ui.label(marker.time.utc().format(UTC_SECOND_FORMAT).to_string());
     if let Some(annotation) = &marker.annotation {
         ui.separator();
         ui.label(annotation);

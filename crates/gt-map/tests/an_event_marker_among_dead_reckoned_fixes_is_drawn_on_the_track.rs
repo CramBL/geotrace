@@ -14,8 +14,8 @@ use gt_map::test_util::{self, MapScene};
 use gt_track_builder::{FileMeta, SegmentationConfig};
 use gt_types::fixtures::FixKind;
 use gt_types::{
-    EventMarker, FileSource, Latitude, LoadedFile, Longitude, NavPoint, PositionProvenance,
-    mercator,
+    EventMarker, EventTime, FileSource, Latitude, LoadedFile, Longitude, NavPoint,
+    PositionProvenance, SysTime, mercator,
 };
 
 fn time_of(index: usize) -> DateTime<Utc> {
@@ -90,8 +90,7 @@ fn a_recording_with_an_event_marker_among_dead_reckoned_fixes() -> Vec<LoadedFil
         })
         .collect();
     let marker = EventMarker::new(
-        time_of(MARKER_FIX_INDEX),
-        None,
+        EventTime::new(SysTime::from_utc(time_of(MARKER_FIX_INDEX)), None),
         "power/boot".to_owned(),
         None,
         dead_reckoned_latitude(),

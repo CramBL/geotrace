@@ -4,9 +4,9 @@ use gt_types::fixtures::{self, FixKind};
 use gt_types::sat_label::{SatLabelAnchor, SatLabelTier};
 use gt_types::satellites::{Constellation, Satellite, Satellites};
 use gt_types::{
-    DataCategory, EventMarker, FileIdx, GeneratedMarker, GeneratedMarkerKind,
+    DataCategory, EventMarker, EventTime, FileIdx, GeneratedMarker, GeneratedMarkerKind,
     GeneratedMarkerKindTag, GeoBounds, Latitude, LoadedFile, Longitude, PointIdx,
-    SatelliteEvidence, TrackIdx, TrackRef, mercator,
+    SatelliteEvidence, SysTime, TrackIdx, TrackRef, mercator,
 };
 use gt_ui_types::{
     DisplayCategory, DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, MapEligibility,
@@ -37,8 +37,7 @@ impl Policy {
             Longitude::new(90.0),
         )];
         track.event_markers = vec![EventMarker::new(
-            time,
-            None,
+            EventTime::new(SysTime::from_utc(time), None),
             "power/boot".to_owned(),
             None,
             Latitude::new(55.0),

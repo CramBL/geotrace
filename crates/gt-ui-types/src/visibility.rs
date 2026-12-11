@@ -553,7 +553,7 @@ impl<'a> PreparedTrackEligibility<'a> {
             .is_visible(self.track_ref(), &marker.variant_path)
         {
             Some(EligibilityWithheld::MarkerTypeHidden)
-        } else if !self.eligibility.filter.contains_time(marker.time) {
+        } else if !self.eligibility.filter.contains_time(marker.time.utc()) {
             Some(EligibilityWithheld::OutsideTimeFilter)
         } else {
             None
@@ -943,7 +943,7 @@ impl ResolvedElement<'_> {
             Self::Fix(fix) | Self::SatelliteReport { fix, .. } => fix.tpv.time().utc(),
             Self::CustomMarker(marker) => marker.time,
             Self::GeneratedMarker(marker) => marker.time,
-            Self::EventMarker(marker) => marker.time,
+            Self::EventMarker(marker) => marker.time.utc(),
         }
     }
 }
