@@ -131,7 +131,8 @@ impl Channel {
 
     /// The samples whose timestamp falls in `[start, end]`, as a new channel
     /// with the same metadata, whatever order [`times`](Self::times) holds. Each
-    /// value row stays aligned with its timestamp.
+    /// value row stays aligned with its timestamp, and each kept sample keeps
+    /// its boot reading.
     pub fn slice_time_range(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> Channel {
         let columns = self.component_count();
         debug_assert_eq!(
