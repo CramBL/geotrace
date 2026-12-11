@@ -119,8 +119,10 @@ jobs:
           path: ${{ runner.temp }}/regenerated-fixtures
           if-no-files-found: ignore
 
-  # The workspace suite and the two history backend suites run as three steps of
-  # one job: all three build the same workspace.
+  # The workspace suite, the doc examples and the two history backend suites run
+  # as four steps of one job: the first builds the workspace as it is, the
+  # second builds the SDK crates, the last two build gt-history and gt-store
+  # with one backend each.
   test:
     name: test / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -169,6 +171,10 @@ jobs:
 
       - name: Tests
         run: cargo nextest run --workspace --features geotrace/self-update --profile ci
+
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        run: cargo test --doc -p geotrace-sdk -p geotrace-sdk-units
 
       - name: Tests (pure backend)
         if: ${{ !cancelled() }}
