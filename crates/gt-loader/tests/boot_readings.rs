@@ -67,8 +67,8 @@ fn channel_without_boot_readings(name: &str) -> SdkChannel {
 }
 
 /// A recording of two fixes, an event marker with a boot reading, an event
-/// marker without one, a channel with a reading per sample and a channel
-/// whose samples have none.
+/// marker without one, a channel whose first and third samples have a boot
+/// reading and a channel whose samples have none.
 fn recording_with_boot_readings() -> Vec<u8> {
     let mut recorder = NavFileBuilder::new().open();
     recorder.add_nav_fix(fix_at(0));
