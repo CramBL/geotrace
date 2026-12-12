@@ -1,5 +1,5 @@
 use chrono::{DateTime, FixedOffset};
-use geotrace_sdk::{NavFixTime, RecordedFixTimestamps};
+use geotrace_sdk::{BootTime, NavFixTime, RecordedFixTimestamps};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -19,4 +19,13 @@ pub(crate) fn nav_fix_time_or_value_error(
     };
     NavFixTime::from_recorded(recorded)
         .ok_or_else(|| PyValueError::new_err("provide gps_time or sys_time"))
+}
+
+/// The boot-clock reading of one Python constructor argument, where the
+/// absent-reading encoding ``u64::MAX`` raises ``ValueError``.
+pub(crate) fn boot_time_or_value_error(boot_time_us: Option<u64>) -> PyResult<Option<BootTime>> {
+    boot_time_us
+        .map(BootTime::from_micros)
+        .transpose()
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }

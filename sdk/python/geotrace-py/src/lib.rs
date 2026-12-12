@@ -22,6 +22,7 @@ pub use collections::{
     PyNavPointSequence,
 };
 pub use enums::{PyConstellation, PyMarkerIcon, PyTravelMode};
+pub use event_time::PyEventTime;
 pub use markers::{PyAnnotation, PyEventMarker, PyEventMarkerPoint, PyEventMarkerStyle, PyMarker};
 pub use metadata::PyMeta;
 pub use nav_file::PyNavFile;
@@ -35,6 +36,7 @@ mod channel;
 mod collections;
 mod enums;
 mod errors;
+mod event_time;
 mod markers;
 mod metadata;
 mod nav_file;
@@ -67,6 +69,7 @@ fn _geotrace_sdk(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMeta>()?;
     m.add_class::<PyNavPoint>()?;
     m.add_class::<PyMarker>()?;
+    m.add_class::<PyEventTime>()?;
     m.add_class::<PyEventMarker>()?;
     m.add_class::<PyEventMarkerStyle>()?;
     m.add_class::<PyEventMarkerPoint>()?;

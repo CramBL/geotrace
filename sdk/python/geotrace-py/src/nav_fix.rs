@@ -80,10 +80,7 @@ impl PyNavFix {
                 ));
             }
         };
-        inner.boot_time = boot_time_us
-            .map(BootTime::from_micros)
-            .transpose()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        inner.boot_time = timestamps::boot_time_or_value_error(boot_time_us)?;
         inner.heading = heading.map(Angle::degrees);
         inner.speed = speed_mps.map(Velocity::meter_per_second);
         inner.eph_m = eph_m;
