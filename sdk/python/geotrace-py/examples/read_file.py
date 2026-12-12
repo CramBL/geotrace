@@ -21,6 +21,7 @@ from geotrace_sdk import (
     Constellation,
     EventMarker,
     EventMarkerStyle,
+    EventTime,
     MarkerIcon,
     NavFile,
     NavFileBuilder,
@@ -130,7 +131,11 @@ def write_sample_file(path: Path) -> None:
         )
     )
     builder.add(
-        EventMarker("power/boot", START + timedelta(seconds=2), annotation="cold start")
+        EventMarker(
+            "power/boot",
+            EventTime(START + timedelta(seconds=2)),
+            annotation="cold start",
+        )
     )
     builder.add_event_marker_style(
         EventMarkerStyle("power/boot", icon=MarkerIcon.LIGHTNING, color="#44BB44")

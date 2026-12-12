@@ -20,6 +20,7 @@ from pathlib import Path
 from geotrace_sdk import (
     EventMarker,
     EventMarkerStyle,
+    EventTime,
     MarkerIcon,
     NavFile,
     NavFileBuilder,
@@ -59,7 +60,13 @@ for secs, lat, lon in TRACK:
     )
 
 for path, secs, note in EVENTS:
-    builder.add(EventMarker(path, START + timedelta(seconds=secs), annotation=note))
+    builder.add(
+        EventMarker(
+            path,
+            EventTime(START + timedelta(seconds=secs)),
+            annotation=note,
+        )
+    )
 
 builder.add_event_marker_style(
     EventMarkerStyle("power/boot", icon=MarkerIcon.LIGHTNING, color="#44BB44")
