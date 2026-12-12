@@ -1515,7 +1515,7 @@ fn history_discovery_distinguishes_opening_list_failure_and_an_empty_database() 
     assert_eq!(opening.try_recv().unwrap(), None);
     drop(opening);
     databases
-        .send(harness::storage_opened_in(
+        .send(harness::storage_opened_in_without_archives(
             &store,
             &harness.ctx,
             &harness.state().pending_writes,
@@ -1603,16 +1603,19 @@ fn a_cold_history_listing_waits_until_the_listing_is_ready(#[case] databases_ope
     );
     let (mut harness, mut reply) = if databases_opening {
         let (mut harness, databases) = harness::app_with_the_databases_still_opening(&[]);
+        let opened = harness::storage_opened_in_without_archives(
+            &store,
+            &harness.ctx,
+            &harness.state().pending_writes,
+        );
         let mut reply = session::begin(&mut harness, Request::ListHistoryRecordings(UNFILTERED));
         assert_eq!(reply.try_recv().unwrap(), None);
         assert_eq!(harness.state().session_operation_replies.waiting_count(), 1);
-        databases
-            .send(harness::storage_opened_in(
-                &store,
-                &harness.ctx,
-                &harness.state().pending_writes,
-            ))
-            .unwrap();
+        assert!(
+            !harness.state().history.available(),
+            "the app holds no history worker before the storage lands"
+        );
+        databases.send(opened).unwrap();
         (harness, reply)
     } else {
         let mut harness = self::owner_app(&store);
@@ -1651,30 +1654,28 @@ fn a_waiting_history_listing_reports_failure_when_history_cannot_list(
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in(dir.path());
     let (mut harness, databases) = harness::app_with_the_databases_still_opening(&[]);
+    let opened = if history_unavailable {
+        OpenStorage {
+            history: HistoryWorker::disabled(),
+            history_failure: None,
+            archive: None,
+            geomagnetic_indices: None,
+            tec_maps: None,
+            solar_flares: None,
+            unavailable_archives: UnavailableArchives::default(),
+        }
+    } else {
+        harness::storage_opened_in_without_archives(
+            &store,
+            &harness.ctx,
+            &harness.state().pending_writes,
+        )
+    };
     let mut reply = session::begin(&mut harness, Request::ListHistoryRecordings(UNFILTERED));
     assert_eq!(reply.try_recv().unwrap(), None);
-    if history_unavailable {
-        databases
-            .send(OpenStorage {
-                history: HistoryWorker::disabled(),
-                history_failure: None,
-                archive: None,
-                geomagnetic_indices: None,
-                tec_maps: None,
-                solar_flares: None,
-                unavailable_archives: UnavailableArchives::default(),
-            })
-            .unwrap();
-        harness::step_minimized_logic(&mut harness);
-    } else {
-        databases
-            .send(harness::storage_opened_in(
-                &store,
-                &harness.ctx,
-                &harness.state().pending_writes,
-            ))
-            .unwrap();
-        harness::step_minimized_logic(&mut harness);
+    databases.send(opened).unwrap();
+    harness::step_minimized_logic(&mut harness);
+    if !history_unavailable {
         let Response::Listed { request, .. } = recordings::next_response(&harness.state().history)
         else {
             panic!("expected the pending History list");
@@ -2083,7 +2084,7 @@ fn store_recording_across_midnight(store: &Store, midnight: DateTime<Utc>) {
 fn owner_app(store: &Store) -> Harness<'static, App> {
     let (harness, databases) = harness::app_with_the_databases_still_opening(&[]);
     databases
-        .send(harness::storage_opened_in(
+        .send(harness::storage_opened_in_without_archives(
             store,
             &harness.ctx,
             &harness.state().pending_writes,

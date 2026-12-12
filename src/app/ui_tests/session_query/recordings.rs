@@ -26,18 +26,17 @@ fn session_files_use_the_desktop_loader_and_keep_recording_history() {
     fs::write(&log, "2026-02-01 14:00:01 host service[1]: ready\n").unwrap();
     let store = Store::open_in(dir.path());
     let (mut harness, databases) = harness::app_with_the_databases_still_opening(&[]);
+    let opened = harness::storage_opened_in_without_archives(
+        &store,
+        &harness.ctx,
+        &harness.state().pending_writes,
+    );
 
     let open = self::open_paths(vec![recording.clone(), log.clone(), recording.clone()]);
     let mut reply = session::begin(&mut harness, open);
     assert_eq!(reply.try_recv().unwrap(), None);
     assert!(harness.state().loader.loading_jobs.is_empty());
-    databases
-        .send(harness::storage_opened_in(
-            &store,
-            &harness.ctx,
-            &harness.state().pending_writes,
-        ))
-        .unwrap();
+    databases.send(opened).unwrap();
     let Reply::FilesOpened { files } = self::wait_for_reply(&mut harness, &mut reply) else {
         panic!("expected opened file outcomes");
     };
