@@ -8,6 +8,9 @@ whose components share one sample clock (an accelerometer's x/y/z axes).
 The three channels below cover the three ways to declare a unit: a recognized
 label string, a Unit catalog constant, and ChannelUnit.custom for a label
 outside the catalog, whose values stay dimensionless in queries.
+
+A channel also stores the boot-clock reading of each sample, which survives the
+write and the read-back.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ def main() -> None:
             [1.0, 1.5, 2.0],
             unit="deg",
             description="boom inclinometer",
+            boot_times=[60_000_000, 61_000_000, 62_000_000],
         )
     )
     builder.add(
@@ -75,6 +79,9 @@ def main() -> None:
                 line += f" [{channel.unit}]"
             if channel.is_vector:
                 line += f" components: {' '.join(channel.components)}"
+            present = [reading for reading in channel.boot_times if reading is not None]
+            if present:
+                line += f" boot readings: {present}"
             print(line)
     finally:
         out.unlink()
