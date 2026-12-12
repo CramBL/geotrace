@@ -414,7 +414,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up SDK toolchain
-        uses: ./.github/actions/setup-sdk-toolchain
+        uses: $/.github/actions/setup-sdk-toolchain
         with:
           compiler: ${{ matrix.cc }}
           cmake: ${{ runner.os == 'Windows' }}
@@ -507,7 +507,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up SDK toolchain
-        uses: ./.github/actions/setup-sdk-toolchain
+        uses: $/.github/actions/setup-sdk-toolchain
         with:
           compiler: ${{ matrix.cc }}
           ninja: ${{ matrix.cc != 'appleclang' }}
@@ -685,7 +685,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up SDK toolchain
-        uses: ./.github/actions/setup-sdk-toolchain
+        uses: $/.github/actions/setup-sdk-toolchain
         with:
           compiler: llvm-20
           cmake: true
@@ -758,7 +758,7 @@ jobs:
           save-if: false
 
       - name: Set up SDK toolchain
-        uses: ./.github/actions/setup-sdk-toolchain
+        uses: $/.github/actions/setup-sdk-toolchain
         with:
           cmake: true
           ninja: true
