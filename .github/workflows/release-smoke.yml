@@ -86,7 +86,7 @@ jobs:
   gui:
     needs: meta
     if: needs.meta.outputs.kind == 'gui'
-    uses: ./.github/workflows/smoke-gui.yml
+    uses: $/.github/workflows/smoke-gui.yml
     with:
       tag: ${{ needs.meta.outputs.tag }}
       version: ${{ needs.meta.outputs.version }}
@@ -98,7 +98,7 @@ jobs:
   rust:
     needs: meta
     if: needs.meta.outputs.kind == 'sdk'
-    uses: ./.github/workflows/smoke-sdk-rust.yml
+    uses: $/.github/workflows/smoke-sdk-rust.yml
     with:
       version: ${{ needs.meta.outputs.version }}
       prerelease: ${{ needs.meta.outputs.prerelease }}
@@ -107,7 +107,7 @@ jobs:
   python:
     needs: meta
     if: needs.meta.outputs.kind == 'sdk'
-    uses: ./.github/workflows/smoke-sdk-python.yml
+    uses: $/.github/workflows/smoke-sdk-python.yml
     with:
       version: ${{ needs.meta.outputs.version }}
       prerelease: ${{ needs.meta.outputs.prerelease }}
@@ -118,7 +118,7 @@ jobs:
   c:
     needs: meta
     if: needs.meta.outputs.kind == 'sdk'
-    uses: ./.github/workflows/smoke-sdk-c.yml
+    uses: $/.github/workflows/smoke-sdk-c.yml
     with:
       tag: ${{ needs.meta.outputs.tag }}
       version: ${{ needs.meta.outputs.version }}
@@ -127,7 +127,7 @@ jobs:
   cpp:
     needs: meta
     if: needs.meta.outputs.kind == 'sdk'
-    uses: ./.github/workflows/smoke-sdk-cpp.yml
+    uses: $/.github/workflows/smoke-sdk-cpp.yml
     with:
       tag: ${{ needs.meta.outputs.tag }}
       version: ${{ needs.meta.outputs.version }}

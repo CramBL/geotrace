@@ -140,7 +140,7 @@ jobs:
       # Intentionally no Rust toolchain. This job proves that downstream
       # users can build against a prebuilt library without rustup.
       - name: Set up SDK toolchain
-        uses: ./.github/actions/setup-sdk-toolchain
+        uses: $/.github/actions/setup-sdk-toolchain
         with:
           compiler: llvm-20
           cmake: true
@@ -248,7 +248,7 @@ jobs:
       # on Windows (cmake: false): setup-cpp's older cmake defaults the generator
       # to Ninja and breaks the MSBuild "-A x64" path.
       - name: Set up SDK toolchain
-        uses: ./.github/actions/setup-sdk-toolchain
+        uses: $/.github/actions/setup-sdk-toolchain
         with:
           compiler: ${{ matrix.os == 'windows-latest' && 'msvc' || 'llvm-20' }}
           cmake: ${{ runner.os != 'Windows' }}
