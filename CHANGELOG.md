@@ -21,6 +21,10 @@
 - **Plots:** The view of the plot animates as it follows the range of the map while the map moves, and settles on the range once the map stops.
 - **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
 
+### Fixed
+
+- **Environment Data:** Fixed the error logged for a day of TEC maps that was not archived when no Earthdata token is set.
+
 ## 0.20.0 - 2026-11-28
 
 GeoTrace includes a built-in MCP server launched with `geotrace mcp`.
