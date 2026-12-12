@@ -17,7 +17,7 @@ use gt_track_builder::{SegmentationConfig, TrackPartition};
 use gt_types::coordinates::{CoordinateAxis, OutOfRange, RawDegrees};
 use gt_types::load_warning;
 use gt_types::satellites::{Constellation, Satellite, Satellites};
-use gt_types::time_types::{FixTimestamp, GpsTime, SysTime};
+use gt_types::time_types::{EventTime, FixTimestamp, GpsTime, SysTime};
 use gt_types::{
     AlterationWording, BootClockBackwardStep, Channel, CustomMarker, EventMarker, EventMarkerStyle,
     FileSource, Latitude, LoadWarning, LoadedFile, Longitude, MarkerColor, MarkerIcon, NavPoint,
@@ -854,8 +854,7 @@ fn convert_event_marker(m: &EventMarkerPoint) -> Result<EventMarker, DroppedMark
         Longitude::try_new(m.lon.as_degrees()),
     ) {
         (Ok(lat), Ok(lon)) => Ok(EventMarker::new(
-            m.time.sys_time,
-            m.time.boot_time,
+            EventTime::new(SysTime::from_utc(m.time.sys_time), m.time.boot_time),
             m.variant_path.clone(),
             m.annotation.clone(),
             lat,
@@ -1538,7 +1537,7 @@ mod tests {
             file.tracks[1]
                 .event_markers
                 .first()
-                .map(|marker| marker.time),
+                .map(|marker| marker.time.utc()),
             Some(t0 + Duration::seconds(14))
         );
     }

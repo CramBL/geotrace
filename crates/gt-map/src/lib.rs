@@ -1956,7 +1956,7 @@ fn show_sticky_popup(
             marker.time.format(UTC_SECOND_FORMAT).to_string()
         }
         Some(ResolvedElement::EventMarker(marker)) => {
-            marker.time.format(UTC_SECOND_FORMAT).to_string()
+            marker.time.utc().format(UTC_SECOND_FORMAT).to_string()
         }
         Some(ResolvedElement::CustomMarker(marker)) => {
             marker.time.format(UTC_SECOND_FORMAT).to_string()

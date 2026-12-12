@@ -67,6 +67,7 @@ mod tests {
     use gt_types::fixtures::{self, FixKind};
     use gt_types::markers::{CustomMarker, EventMarker, MarkerIcon};
     use gt_types::nav_point::NavPoint;
+    use gt_types::time_types::{EventTime, SysTime};
     use gt_types::track::FileSource;
 
     use super::*;
@@ -105,8 +106,7 @@ mod tests {
                 lon,
             )],
             vec![EventMarker::new(
-                test_util::time_at_second(0),
-                None,
+                EventTime::new(SysTime::from_utc(test_util::time_at_second(0)), None),
                 "power/boot".to_owned(),
                 None,
                 lat,

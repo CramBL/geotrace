@@ -8,8 +8,8 @@
 
 use chrono::{DateTime, Utc};
 use geotrace_sdk::{
-    Angle, BootTime, Channel as SdkChannel, EventMarker as SdkEventMarker, EventTime, NavFile,
-    NavFileBuilder, NavFix, NavFixTime,
+    Angle, BootTime, Channel as SdkChannel, EventMarker as SdkEventMarker,
+    EventTime as SdkEventTime, NavFile, NavFileBuilder, NavFix, NavFixTime,
 };
 use gt_types::{Channel, EventMarker, LoadedFile};
 
@@ -30,7 +30,7 @@ fn fix_at(offset_secs: i64) -> NavFix {
 /// An event marker at `offset_secs`, whose boot reading is `boot_micros`
 /// microseconds. A marker with `None` has no reading.
 fn event_marker_at(offset_secs: i64, boot_micros: Option<u64>) -> SdkEventMarker {
-    let time = EventTime::builder()
+    let time = SdkEventTime::builder()
         .sys_time(at(offset_secs))
         .maybe_boot_time(boot_micros.and_then(|micros| BootTime::from_micros(micros).ok()))
         .build();
@@ -136,14 +136,19 @@ fn sdk_channel_named<'a>(file: &'a NavFile, name: &str) -> &'a SdkChannel {
 }
 
 #[test]
-fn an_event_marker_keeps_the_boot_reading_it_was_written_with() {
+fn an_event_marker_keeps_the_time_it_was_written_with() {
     let file = load_recording(&recording_with_boot_readings());
 
     let markers = loaded_event_markers(&file);
 
     assert_eq!(markers.len(), 2);
-    assert_eq!(markers[0].boot_time.map(BootTime::as_micros), Some(700));
-    assert_eq!(markers[1].boot_time, None);
+    assert_eq!(markers[0].time.utc(), at(2));
+    assert_eq!(
+        markers[0].time.boot_time.map(BootTime::as_micros),
+        Some(700)
+    );
+    assert_eq!(markers[1].time.utc(), at(4));
+    assert_eq!(markers[1].time.boot_time, None);
 }
 
 #[test]
