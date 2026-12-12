@@ -14,6 +14,7 @@ from geotrace_sdk import (
     Channel,
     EventMarker,
     EventMarkerStyle,
+    EventTime,
     MarkerIcon,
     NavFile,
     NavFileBuilder,
@@ -62,7 +63,7 @@ def _every_collection() -> NavFile:
     for lat, lon, time in zip(LATITUDES, LONGITUDES, [T0, T1, T2], strict=True):
         b.add(NavFix(lat=lat, lon=lon, gps_time=time))
     b.add(Annotation(T1, label="Coffee stop", icon=MarkerIcon.PIN))
-    b.add(EventMarker("power/boot", T1))
+    b.add(EventMarker("power/boot", EventTime(T1)))
     b.add_event_marker_style(EventMarkerStyle("power/boot", color="#FF9900"))
     b.add(Channel("temp", [T0, T1], [20.0, 21.0]))
     b.add(BundledLog("gnss.log", "2024-06-01 09:00:00 gnss: lock acquired\n"))

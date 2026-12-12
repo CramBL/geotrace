@@ -12,6 +12,7 @@ from geotrace_sdk import (
     Annotation,
     Constellation,
     EventMarker,
+    EventTime,
     MarkerIcon,
     Meta,
     NavFileBuilder,
@@ -436,7 +437,7 @@ def test_lenient_errors_clamps_an_event_marker_outside_the_nav_fix_time_range() 
     b = NavFileBuilder().with_lenient_errors()
     b.add(NavFix(lat=51.5, lon=-0.1, gps_time=T0))
     b.add(NavFix(lat=51.51, lon=-0.11, gps_time=T1))
-    b.add(EventMarker("power/boot", T2))
+    b.add(EventMarker("power/boot", EventTime(T2)))
 
     f = b.finish()
 
@@ -448,7 +449,7 @@ def test_an_event_marker_outside_the_nav_fix_time_range_fails_the_build() -> Non
     b = NavFileBuilder()
     b.add(NavFix(lat=51.5, lon=-0.1, gps_time=T0))
     b.add(NavFix(lat=51.51, lon=-0.11, gps_time=T1))
-    b.add(EventMarker("power/boot", T2))
+    b.add(EventMarker("power/boot", EventTime(T2)))
 
     with pytest.raises(ValueError, match="outside the nav fix time range"):
         b.finish()
@@ -456,7 +457,7 @@ def test_an_event_marker_outside_the_nav_fix_time_range_fails_the_build() -> Non
 
 def test_an_event_marker_without_a_nav_fix_fails_the_build() -> None:
     b = NavFileBuilder()
-    b.add(EventMarker("power/boot", T0))
+    b.add(EventMarker("power/boot", EventTime(T0)))
 
     with pytest.raises(ValueError, match=r"^1 event marker\(s\) have no nav fix"):
         b.finish()

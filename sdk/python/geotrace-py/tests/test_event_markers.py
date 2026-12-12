@@ -1,10 +1,10 @@
-"""Tests for EventMarker, EventMarkerStyle, and the @event_kind decorator."""
+"""Tests for EventTime, EventMarker, EventMarkerStyle, and the @event_kind decorator."""
 
 from __future__ import annotations
 
 import re
 import tomllib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,7 @@ from geotrace_sdk import (
     EventMarker,
     EventMarkerPoint,
     EventMarkerStyle,
+    EventTime,
     MarkerIcon,
     NavFile,
     NavFileBuilder,
@@ -33,27 +34,67 @@ def _builder_with_fixes() -> NavFileBuilder:
     return b
 
 
+# EventTime
+
+
+def test_an_event_time_without_a_boot_reading_has_none() -> None:
+    assert EventTime(T0).boot_time_us is None
+
+
+def test_an_event_time_keeps_the_exact_boot_reading() -> None:
+    assert EventTime(T0, boot_time_us=2**64 - 2).boot_time_us == 2**64 - 2
+
+
+@pytest.mark.parametrize(
+    ("boot_time_us", "expected_error"),
+    [
+        (-1, OverflowError),
+        (2**64 - 1, ValueError),
+        (2**64, OverflowError),
+    ],
+)
+def test_an_event_time_rejects_a_boot_reading_outside_the_representable_range(
+    boot_time_us: int, expected_error: type[Exception]
+) -> None:
+    with pytest.raises(expected_error):
+        EventTime(T0, boot_time_us=boot_time_us)
+
+
+def test_an_event_time_repr_states_the_host_timestamp_and_the_boot_reading() -> None:
+    text = repr(EventTime(T0, boot_time_us=700))
+    assert text.startswith("EventTime(sys_time=")
+    assert "2024-06-01T09:00:00" in text
+    assert "boot_time_us=700" in text
+    assert repr(EventTime(T0)) != text
+
+
+def test_two_event_times_are_equal_when_their_times_match() -> None:
+    assert EventTime(T0) == EventTime(T0)
+    assert EventTime(T0, boot_time_us=700) != EventTime(T0)
+    assert EventTime(T0.astimezone(timezone(timedelta(hours=2)))) == EventTime(T0)
+
+
 # EventMarker construction
 
 
 def test_event_marker_string_path() -> None:
-    em = EventMarker("power/boot", T0)
+    em = EventMarker("power/boot", EventTime(T0))
     assert em.variant_path == "power/boot"
     assert em.annotation is None
 
 
 def test_event_marker_with_annotation() -> None:
-    em = EventMarker("power/boot", T0, annotation="cold start")
+    em = EventMarker("power/boot", EventTime(T0), annotation="cold start")
     assert em.annotation == "cold start"
 
 
 def test_event_marker_none_path() -> None:
-    em = EventMarker(None, T0)
+    em = EventMarker(None, EventTime(T0))
     assert em.variant_path is None
 
 
 def test_event_marker_skip_sentinel_converts_to_none() -> None:
-    em = EventMarker(event_kind.skip, T0)
+    em = EventMarker(event_kind.skip, EventTime(T0))
     assert em.variant_path is None
 
 
@@ -61,7 +102,24 @@ def test_event_marker_non_string_path_raises_a_type_error() -> None:
     with pytest.raises(
         TypeError, match="variant_path must be a str, None, or event_kind.skip"
     ):
-        EventMarker(12345, T0)  # type: ignore[arg-type]
+        EventMarker(12345, EventTime(T0))  # type: ignore[arg-type]
+
+
+def test_a_bare_datetime_is_not_an_event_time() -> None:
+    with pytest.raises(TypeError):
+        EventMarker("power/boot", T0)  # type: ignore[arg-type]
+
+
+def test_an_event_marker_holds_the_time_it_was_given() -> None:
+    em = EventMarker("power/boot", EventTime(T0, boot_time_us=700))
+    assert em.time.sys_time == T0
+    assert em.time.boot_time_us == 700
+
+
+def test_a_skipped_marker_keeps_its_time() -> None:
+    em = EventMarker(event_kind.skip, EventTime(T0, boot_time_us=700))
+    assert em.time.sys_time == T0
+    assert em.time.boot_time_us == 700
 
 
 @pytest.mark.parametrize(
@@ -89,11 +147,11 @@ def test_event_marker_raises_at_construction_for_a_value_the_rust_builder_reject
     variant_path: str, annotation: str | None, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        EventMarker(variant_path, T1, annotation=annotation)
+        EventMarker(variant_path, EventTime(T1), annotation=annotation)
 
 
 def test_event_marker_is_true_class() -> None:
-    em = EventMarker("power/boot", T0)
+    em = EventMarker("power/boot", EventTime(T0))
     assert isinstance(em, EventMarker)
 
 
@@ -102,7 +160,7 @@ def test_event_marker_is_true_class() -> None:
 
 def test_add_dispatch_event_marker() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker("power/boot", T1))
+    b.add(EventMarker("power/boot", EventTime(T1)))
     f = b.finish()
     assert len(f.event_markers) == 1
     assert f.event_markers[0].variant_path == "power/boot"
@@ -110,21 +168,21 @@ def test_add_dispatch_event_marker() -> None:
 
 def test_add_dispatch_skip_sentinel_is_noop() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker(event_kind.skip, T1))
+    b.add(EventMarker(event_kind.skip, EventTime(T1)))
     f = b.finish()
     assert len(f.event_markers) == 0
 
 
 def test_add_dispatch_none_path_is_noop() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker(None, T1))
+    b.add(EventMarker(None, EventTime(T1)))
     f = b.finish()
     assert len(f.event_markers) == 0
 
 
 def test_add_dispatch_invalid_path_raises() -> None:
     with pytest.raises(ValueError):
-        EventMarker("//bad", T1)
+        EventMarker("//bad", EventTime(T1))
 
 
 # EventMarkerPoint read-back
@@ -134,13 +192,31 @@ def test_event_marker_point_has_interpolated_position() -> None:
     b = NavFileBuilder()
     b.add(NavFix(lat=10.0, lon=20.0, gps_time=T0))
     b.add(NavFix(lat=12.0, lon=24.0, gps_time=T2))
-    b.add(EventMarker("test/mid", T1))
+    b.add(EventMarker("test/mid", EventTime(T1)))
     f = b.finish()
 
     em = f.event_markers[0]
     assert isinstance(em, EventMarkerPoint)
     assert abs(em.lat - 11.0) < 1e-6
     assert abs(em.lon - 22.0) < 1e-6
+
+
+def test_an_event_marker_keeps_its_boot_reading_through_a_write_and_a_read() -> None:
+    b = _builder_with_fixes()
+    b.add(EventMarker("power/boot", EventTime(T1, boot_time_us=700)))
+    loaded = NavFile.from_bytes(b.finish().to_bytes())
+
+    marker = loaded.event_markers[0]
+    assert marker.time.sys_time == T1
+    assert marker.time.boot_time_us == 700
+
+
+def test_an_event_marker_without_a_boot_reading_reads_back_without_one() -> None:
+    b = _builder_with_fixes()
+    b.add(EventMarker("power/boot", EventTime(T1)))
+    loaded = NavFile.from_bytes(b.finish().to_bytes())
+
+    assert loaded.event_markers[0].time.boot_time_us is None
 
 
 @pytest.mark.parametrize(("value", "expected"), [("", None), ("   ", "   ")])
@@ -151,7 +227,7 @@ def test_a_label_and_an_annotation_read_back_as_built(
     assert annotation.label == expected
     b = _builder_with_fixes()
     b.add(annotation)
-    b.add(EventMarker("power/boot", T1, annotation=value))
+    b.add(EventMarker("power/boot", EventTime(T1), annotation=value))
     built = b.finish()
 
     for nav_file in (built, NavFile.from_bytes(built.to_bytes())):
@@ -161,7 +237,7 @@ def test_a_label_and_an_annotation_read_back_as_built(
 
 def test_event_marker_point_annotation_preserved() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker("power/boot", T1, annotation="cold start"))
+    b.add(EventMarker("power/boot", EventTime(T1), annotation="cold start"))
     f = b.finish()
     assert f.event_markers[0].annotation == "cold start"
 
@@ -171,7 +247,7 @@ def test_event_marker_point_annotation_preserved() -> None:
 
 def test_event_marker_style_auto_defaults() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker("power/boot", T1))
+    b.add(EventMarker("power/boot", EventTime(T1)))
     b.add_event_marker_style(EventMarkerStyle("power/boot"))
     f = b.finish()
     styles = f.event_marker_styles
@@ -182,7 +258,7 @@ def test_event_marker_style_auto_defaults() -> None:
 
 def test_event_marker_style_explicit_icon_and_color() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker("power/boot", T1))
+    b.add(EventMarker("power/boot", EventTime(T1)))
     b.add_event_marker_style(
         EventMarkerStyle("power/boot", icon=MarkerIcon.LIGHTNING, color="#44BB44")
     )
@@ -194,7 +270,7 @@ def test_event_marker_style_explicit_icon_and_color() -> None:
 
 def test_event_marker_style_round_trips(tmp_path: Path) -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker("sensor/gps", T1))
+    b.add(EventMarker("sensor/gps", EventTime(T1)))
     b.add_event_marker_style(
         EventMarkerStyle("sensor/gps", icon=MarkerIcon.CHECK, color="#FF0000")
     )
@@ -281,7 +357,7 @@ def test_a_later_style_for_a_variant_path_replaces_the_earlier_one() -> None:
 
 def test_an_empty_style_color_is_the_hash_color() -> None:
     b = _builder_with_fixes()
-    b.add(EventMarker("power/boot", T1))
+    b.add(EventMarker("power/boot", EventTime(T1)))
     b.add_event_marker_style(EventMarkerStyle("power/boot", color=""))
     assert b.finish().event_marker_styles[0].color is None
 
@@ -434,7 +510,7 @@ def test_event_kind_skip_used_as_event_marker_is_noop() -> None:
         internal = event_kind.skip
 
     b = _builder_with_fixes()
-    b.add(EventMarker(Event.internal, T1))
+    b.add(EventMarker(Event.internal, EventTime(T1)))
     f = b.finish()
     assert len(f.event_markers) == 0
 
@@ -445,7 +521,7 @@ def test_event_kind_non_skip_adds_marker() -> None:
         boot = None
 
     b = _builder_with_fixes()
-    b.add(EventMarker(Event.boot, T1))
+    b.add(EventMarker(Event.boot, EventTime(T1)))
     f = b.finish()
     assert len(f.event_markers) == 1
     assert f.event_markers[0].variant_path == "boot"
@@ -459,7 +535,7 @@ def test_event_kind_nested_used_in_builder() -> None:
                 request = None
 
     b = _builder_with_fixes()
-    b.add(EventMarker(Event.Connectivity.Agps.request, T1))
+    b.add(EventMarker(Event.Connectivity.Agps.request, EventTime(T1)))
     f = b.finish()
     assert f.event_markers[0].variant_path == "connectivity/agps/request"
 
