@@ -16,6 +16,7 @@ the app).
 - Rust event markers and channels support optional boot-clock readings.
 - Rust `EventTime` has a `sys_time` field and an optional `boot_time` field, and is built with `EventTime::builder()`.
 - Python `EventTime` has a `sys_time` property and an optional `boot_time_us` property, and is built with `EventTime(sys_time, boot_time_us=...)`.
+- Python `Channel` takes a `boot_times` argument with one boot-clock reading per sample, and exposes the readings as a `boot_times` property.
 
 ### Changed
 

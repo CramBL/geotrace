@@ -37,7 +37,7 @@ Run with `python <name>.py`.
 - [`with_satellites`](../../sdk/python/geotrace-py/examples/with_satellites.py): pair each fix with a satellite visibility report.
 - [`with_satellites_and_markers`](../../sdk/python/geotrace-py/examples/with_satellites_and_markers.py): satellite reports plus custom map annotations placed by interpolation.
 - [`event_markers`](../../sdk/python/geotrace-py/examples/event_markers.py): write and read hierarchical event markers (`variant_path`).
-- [`channels`](../../sdk/python/geotrace-py/examples/channels.py): attach scalar and vector sensor channels and read them back.
+- [`channels`](../../sdk/python/geotrace-py/examples/channels.py): attach scalar and vector sensor channels with boot readings and read them back.
 - [`event_markers_flat`](../../sdk/python/geotrace-py/examples/event_markers_flat.py): typed markers via `@event_kind`, single-level paths.
 - [`event_markers_nested`](../../sdk/python/geotrace-py/examples/event_markers_nested.py): typed markers via `@event_kind`, nested paths.
 - [`event_markers_skip`](../../sdk/python/geotrace-py/examples/event_markers_skip.py): omit variants with `event_kind.skip`.
@@ -83,6 +83,12 @@ Omission or `None` means absent, and zero is a valid reading.
 `NavFix.boot_time_us` and decoded `NavPoint.boot_time_us` return the exact integer or `None`.
 Negative or oversized integers raise `OverflowError`, and the reserved value `2**64 - 1` raises `ValueError`.
 A receiver-only fix can retain a boot reading, while a system/boot comparison requires `sys_time`.
+
+A channel stores one boot reading per sample.
+Pass `boot_times=[...]` to `Channel`, and read the readings back with `Channel.boot_times`.
+Each reading accepts `0` through `2**64 - 2`, the same range as `NavFix`'s `boot_time_us`.
+The reserved value `2**64 - 1` raises `ValueError`, and a negative or oversized reading raises `OverflowError`.
+A count of readings that differs from the count of samples raises `ValueError`.
 
 Pair system and boot readings from the same device and observation.
 The producer selects the boot clock: Linux `CLOCK_BOOTTIME` includes suspend, while `CLOCK_MONOTONIC` excludes it.

@@ -59,6 +59,8 @@ An event marker takes an `EventTime`, which pairs a host timestamp with an optio
 `EventMarker("power/boot", EventTime(..., boot_time_us=0))` writes a marker with a boot reading.
 `EventMarker.time` and `EventMarkerPoint.time` return the value.
 
+A sensor channel stores one boot reading per sample: pass `boot_times=[...]` to `Channel`, and read the readings back with `Channel.boot_times`.
+
 ## Read a file
 
 ```python
