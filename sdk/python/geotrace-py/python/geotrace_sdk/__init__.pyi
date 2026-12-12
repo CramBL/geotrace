@@ -266,12 +266,17 @@ class Channel:
             A ``deg`` channel without a period holds an unbounded angle.
         description: Human description, or ``None``.
         components: Vector component labels, or ``None`` for a scalar channel.
+        boot_times: Boot-clock readings, one per sample, each an integer number of
+            microseconds from zero through ``2**64 - 2`` or ``None``, or ``None``
+            for a channel without readings.
 
     Raises:
         ValueError: If the name or a component label is malformed, the unit is
             neither a catalog unit nor a ``ChannelUnit``, ``values`` is not
-            ``len(times) * max(len(components), 1)`` long, or the description
-            has a nul byte.
+            ``len(times) * max(len(components), 1)`` long, the count of
+            ``boot_times`` differs from ``len(times)``, a boot reading is the
+            reserved ``2**64 - 1``, or the description has a nul byte.
+        OverflowError: If a boot reading is outside the representable range.
     """
 
     def __init__(
@@ -284,6 +289,7 @@ class Channel:
         period_deg: float | None = None,
         description: str | None = None,
         components: list[str] | None = None,
+        boot_times: list[int | None] | None = None,
     ) -> None: ...
     @property
     def name(self) -> str: ...
@@ -301,6 +307,8 @@ class Channel:
     def times(self) -> list[datetime]: ...
     @property
     def values(self) -> list[float]: ...
+    @property
+    def boot_times(self) -> list[int | None]: ...
     def __eq__(self, other: object) -> bool: ...
 
 @final
