@@ -23,6 +23,8 @@ use crate::app::{App, StartupOptions, Storage};
 
 mod tests {
     use egui_kittest::Harness;
+    use gt_pending_writes::PendingWrites;
+    use gt_store::Store;
 
     use crate::app::test_util;
 
@@ -49,6 +51,27 @@ mod tests {
             harness.state().loader.db_path.is_none(),
             "nothing for the loader to store into"
         );
+    }
+
+    #[test]
+    fn the_storage_without_the_archives_opens_the_history_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::open_in(dir.path());
+        let opened = super::storage_opened_in_without_archives(
+            &store,
+            &egui::Context::default(),
+            &PendingWrites::default(),
+        );
+
+        assert!(opened.history.path().is_some(), "the worker has a database");
+        assert!(opened.history.available(), "the worker runs");
+        assert!(opened.archive.is_none(), "no interference archive");
+        assert!(
+            opened.geomagnetic_indices.is_none(),
+            "no geomagnetic index archive"
+        );
+        assert!(opened.tec_maps.is_none(), "no TEC map archive");
+        assert!(opened.solar_flares.is_none(), "no solar flare archive");
     }
 }
 
@@ -225,15 +248,7 @@ pub fn storage_opened_in(
     pending_writes: &PendingWrites,
 ) -> OpenStorage {
     OpenStorage {
-        history: HistoryWorker::spawn(
-            RecordingsHandle::Owner(
-                store
-                    .open_recordings()
-                    .expect("open the recordings database"),
-            ),
-            ctx.clone(),
-            pending_writes.clone(),
-        ),
+        history: history_worker_in(store, ctx, pending_writes),
         history_failure: None,
         archive: store.open_or_create_archive::<JamStore>().ok(),
         geomagnetic_indices: store.open_or_create_archive::<SolarStore>().ok(),
@@ -241,6 +256,40 @@ pub fn storage_opened_in(
         solar_flares: store.open_or_create_archive::<FlareStore>().ok(),
         unavailable_archives: UnavailableArchives::default(),
     }
+}
+
+/// The storage a test adopts when it needs the recording history and none of
+/// the four environment archives.
+pub fn storage_opened_in_without_archives(
+    store: &Store,
+    ctx: &egui::Context,
+    pending_writes: &PendingWrites,
+) -> OpenStorage {
+    OpenStorage {
+        history: history_worker_in(store, ctx, pending_writes),
+        history_failure: None,
+        archive: None,
+        geomagnetic_indices: None,
+        tec_maps: None,
+        solar_flares: None,
+        unavailable_archives: UnavailableArchives::default(),
+    }
+}
+
+fn history_worker_in(
+    store: &Store,
+    ctx: &egui::Context,
+    pending_writes: &PendingWrites,
+) -> HistoryWorker {
+    HistoryWorker::spawn(
+        RecordingsHandle::Owner(
+            store
+                .open_recordings()
+                .expect("open the recordings database"),
+        ),
+        ctx.clone(),
+        pending_writes.clone(),
+    )
 }
 
 pub fn step_minimized_logic(harness: &mut Harness<'_, App>) -> egui::LogicOutput {
