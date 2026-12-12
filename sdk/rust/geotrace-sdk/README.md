@@ -2,21 +2,26 @@
 
 The official Rust SDK for generating and reading `.gtd` data files compatible with GeoTrace.
 
-```rust
+```rust,no_run
+use std::error::Error;
+
 use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Utc};
 
-let mut recorder = NavFileBuilder::new().open();
-// add() dispatches by type: pass a NavFix, SatelliteReport, Annotation, or EventMarker.
-recorder.add(
-    NavFix::builder()
-        .time(NavFixTime::Receiver(Utc::now()))
-        .lat(Angle::degrees(51.5074))
-        .lon(Angle::degrees(-0.1278))
-        .heading(Angle::degrees(90.0))
-        .build(),
-);
-let nav_file = recorder.finish()?;
-nav_file.write_to_file("track.gtd")?;
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut recorder = NavFileBuilder::new().open();
+    // add() dispatches by type: pass any NavRecord, such as a NavFix or a SatelliteReport.
+    recorder.add(
+        NavFix::builder()
+            .time(NavFixTime::Receiver(Utc::now()))
+            .lat(Angle::degrees(51.5074))
+            .lon(Angle::degrees(-0.1278))
+            .heading(Angle::degrees(90.0))
+            .build(),
+    );
+    let nav_file = recorder.finish()?;
+    nav_file.write_to_file("track.gtd")?;
+    Ok(())
+}
 ```
 
 ## Boot timestamps
@@ -33,21 +38,33 @@ Use a recognized `Unit` so GeoTrace can dimension-check and convert channel valu
 Values stay in their declared scale for storage and plotting, so a channel declared as `Unit::MG` should contain and display milli-g values.
 
 ```rust
-use geotrace_sdk::{Channel, ChannelUnit, Unit};
+use std::error::Error;
 
-let acceleration = Channel::builder()
-    .name("accel")
-    .unit(Unit::MG)
-    .times(times.clone())
-    .values(milli_g_values)
-    .build()?;
+use geotrace_sdk::{Channel, ChannelUnit, Duration, Unit, Utc};
 
-let vendor_measurement = Channel::builder()
-    .name("quality")
-    .unit(ChannelUnit::custom("vendor score")?)
-    .times(times)
-    .values(scores)
-    .build()?;
+fn main() -> Result<(), Box<dyn Error>> {
+    let times = vec![Utc::now(), Utc::now() + Duration::seconds(1)];
+    let milli_g_values = vec![0.0, 1.0];
+    let scores = vec![0.9, 0.8];
+
+    let acceleration = Channel::builder()
+        .name("accel")
+        .unit(Unit::MG)
+        .times(times.clone())
+        .values(milli_g_values)
+        .build()?;
+    assert_eq!(acceleration.unit().map(ChannelUnit::label), Some("mg"));
+
+    let vendor_measurement = Channel::builder()
+        .name("quality")
+        .unit(ChannelUnit::custom("vendor score")?)
+        .times(times)
+        .values(scores)
+        .build()?;
+    assert_eq!(vendor_measurement.unit().map(ChannelUnit::label), Some("vendor score"));
+
+    Ok(())
+}
 ```
 
 Custom units are preserved for display but treated as dimensionless because GeoTrace has no safe conversion rule for them.
@@ -69,4 +86,4 @@ This SDK is licensed under the **MIT License**.
 You are free to use, modify, and distribute this SDK in both open-source and closed-source commercial projects.
 Using this crate to generate data files does not subject your application to the AGPL license used by the main GeoTrace application.
 
-See the [LICENSE](./LICENSE) file for details.
+See the [LICENSE](https://github.com/CramBL/geotrace/blob/trunk/sdk/rust/geotrace-sdk/LICENSE) file for details.

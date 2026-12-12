@@ -1,27 +1,4 @@
-//! SDK for producing and reading `.gtd` GeoTrace data files.
-//!
-//! # Quick start
-//!
-//! ```no_run
-//! use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime};
-//!
-//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let mut recorder = NavFileBuilder::new().open();
-//!
-//! recorder.add(
-//!     NavFix::builder()
-//!         .time(NavFixTime::Receiver(chrono::Utc::now()))
-//!         .lat(Angle::degrees(51.5))
-//!         .lon(Angle::degrees(-0.1))
-//!         .heading(Angle::degrees(270.0))
-//!         .build(),
-//! );
-//!
-//! let nav_file = recorder.finish()?;
-//! nav_file.write_to_file("output")?;
-//! # Ok(())
-//! # }
-//! ```
+#![doc = include_str!("../README.md")]
 
 // Re-export public API
 pub use builder::{
