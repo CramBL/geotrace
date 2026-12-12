@@ -103,6 +103,15 @@ Keep the reference across missing values and boot-clock backward steps.
 GTD v3 stores boot readings in an optional column, which earlier v3 readers ignore.
 An older SDK can discard that column when reconstructing and rewriting a recording.
 
+## Event markers
+
+An event marker records a named event on the track.
+`EventMarker(variant_path, time, annotation=...)` takes a slash-separated path such as `"power/boot"` and an `EventTime`.
+`EventTime(sys_time)` takes the host timestamp of the event.
+`EventTime(sys_time, boot_time_us=...)` adds a boot-clock reading, which accepts the same range as `NavFix` and raises the same errors.
+`NavFileBuilder.add()` writes the marker into the file.
+`NavFile.event_markers` reads the markers back, each with an interpolated position and its `EventMarkerPoint.time`.
+
 ## Navigation and independent polling
 
 These examples use the unreleased SDK APIs.

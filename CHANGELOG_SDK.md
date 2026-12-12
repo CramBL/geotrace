@@ -15,6 +15,7 @@ the app).
 - Rust, C, C++ and Python producers and readers support independent satellite usage and observation reports with preserved timestamps.
 - Rust event markers and channels support optional boot-clock readings.
 - Rust `EventTime` has a `sys_time` field and an optional `boot_time` field, and is built with `EventTime::builder()`.
+- Python `EventTime` has a `sys_time` property and an optional `boot_time_us` property, and is built with `EventTime(sys_time, boot_time_us=...)`.
 
 ### Changed
 
@@ -25,6 +26,7 @@ the app).
 - **Breaking:** External Rust callers construct `NavFix` through `NavFix::builder()`.
 - **Breaking:** External Rust callers pass the time of a typed event to `NavRecorder::add_event` and `NavRecorder::add_event_with_note` as a host timestamp or as an `EventTime` built with `EventTime::builder()`.
 - **Breaking:** External Rust callers pass the time of an event marker to `EventMarker::builder()` as a host timestamp or an `EventTime`, and read it back with `EventMarker::time()`, which replaces `EventMarker::sys_time()`.
+- **Breaking:** Python callers pass an `EventTime` to `EventMarker`, and read the marker's time from `EventMarker.time` and `EventMarkerPoint.time`, which replace the `sys_time` attribute.
 - **Breaking:** External Rust callers cannot construct the `Marker` and `EventMarkerPoint` structs.
 - **Breaking:** External Rust callers match the `Error` enum with a wildcard arm, and its `InvalidDatasetShape` variant holds the group path as a `String`.
 - **Breaking:** External Rust callers match the `ChannelError` and `BuildError` enums with a wildcard arm.

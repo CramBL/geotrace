@@ -14,7 +14,7 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from geotrace_sdk import EventMarker, NavFileBuilder, NavFix, event_kind
+from geotrace_sdk import EventMarker, EventTime, NavFileBuilder, NavFix, event_kind
 
 START = datetime(2024, 6, 1, 8, 0, 0, tzinfo=UTC)
 
@@ -35,10 +35,14 @@ for secs, lat, lon in [
 ]:
     builder.add(NavFix(lat=lat, lon=lon, gps_time=START + timedelta(seconds=secs)))
 
-builder.add(EventMarker(DiagEvent.boot, START + timedelta(seconds=2)))
-builder.add(EventMarker(DiagEvent.internal_health_check, START + timedelta(seconds=30)))
+builder.add(EventMarker(DiagEvent.boot, EventTime(START + timedelta(seconds=2))))
+builder.add(
+    EventMarker(
+        DiagEvent.internal_health_check, EventTime(START + timedelta(seconds=30))
+    )
+)
 
-builder.add(EventMarker(DiagEvent.shutdown, START + timedelta(seconds=110)))
+builder.add(EventMarker(DiagEvent.shutdown, EventTime(START + timedelta(seconds=110))))
 
 nav_file = builder.finish()
 

@@ -55,6 +55,10 @@ Pair the reading with `sys_time` from the same device and observation.
 The producer selects the boot clock and its suspend behavior.
 See the [boot-time example](examples/boot_time.py) and [clock comparison reference](../../../docs/sdk/python.md#boot-clock-readings).
 
+An event marker takes an `EventTime`, which pairs a host timestamp with an optional boot reading.
+`EventMarker("power/boot", EventTime(..., boot_time_us=0))` writes a marker with a boot reading.
+`EventMarker.time` and `EventMarkerPoint.time` return the value.
+
 ## Read a file
 
 ```python

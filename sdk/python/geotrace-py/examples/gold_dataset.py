@@ -21,6 +21,7 @@ from geotrace_sdk import (
     Constellation,
     EventMarker,
     EventMarkerStyle,
+    EventTime,
     MarkerIcon,
     Meta,
     NavFileBuilder,
@@ -178,7 +179,7 @@ def _load_events(builder: NavFileBuilder, base: Path) -> None:
         time = _parse_ts(cols[0])
         if time is None:
             continue
-        builder.add(EventMarker(cols[1], time, annotation=cols[2] or None))
+        builder.add(EventMarker(cols[1], EventTime(time), annotation=cols[2] or None))
 
 
 @dataclass

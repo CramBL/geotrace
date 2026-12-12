@@ -11,7 +11,7 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from geotrace_sdk import EventMarker, NavFileBuilder, NavFix, event_kind
+from geotrace_sdk import EventMarker, EventTime, NavFileBuilder, NavFix, event_kind
 
 START = datetime(2024, 6, 1, 8, 0, 0, tzinfo=UTC)
 
@@ -33,12 +33,20 @@ for secs, lat, lon in [
     builder.add(NavFix(lat=lat, lon=lon, gps_time=START + timedelta(seconds=secs)))
 
 builder.add(
-    EventMarker(PowerEvent.Boot, START + timedelta(seconds=2), annotation="cold start")
+    EventMarker(
+        PowerEvent.Boot,
+        EventTime(START + timedelta(seconds=2)),
+        annotation="cold start",
+    )
 )
 builder.add(
-    EventMarker(PowerEvent.BatteryLow, START + timedelta(seconds=90), annotation="14%")
+    EventMarker(
+        PowerEvent.BatteryLow,
+        EventTime(START + timedelta(seconds=90)),
+        annotation="14%",
+    )
 )
-builder.add(EventMarker(PowerEvent.Sleep, START + timedelta(seconds=115)))
+builder.add(EventMarker(PowerEvent.Sleep, EventTime(START + timedelta(seconds=115))))
 
 nav_file = builder.finish()
 
