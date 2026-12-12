@@ -80,6 +80,64 @@ def test_bare_channel_has_no_optional_fields() -> None:
     assert channel.components == []
 
 
+def test_channel_boot_readings_survive_a_write_and_a_read_back() -> None:
+    readings: list[int | None] = [0, 1_000_001]
+    channel = Channel("incline", [T0, T1], [1.5, 2.0], boot_times=readings)
+    assert channel.boot_times == readings
+
+    builder = NavFileBuilder()
+    builder.add(channel)
+    loaded = _write_and_read(builder).channels[0]
+    assert loaded.boot_times == readings
+    assert loaded == channel
+
+
+def test_a_vector_channel_keeps_the_sample_without_a_reading() -> None:
+    channel = Channel(
+        "accel",
+        [T0, T1],
+        [0.1, 0.2, 0.98, -0.1, 0.3, 1.02],
+        components=["x", "y", "z"],
+        boot_times=[7, None],
+    )
+
+    builder = NavFileBuilder()
+    builder.add(channel)
+    loaded = _write_and_read(builder).channels[0]
+    assert loaded.boot_times == [7, None]
+    assert loaded == channel
+
+
+def test_a_channel_without_readings_reads_back_without_any() -> None:
+    builder = NavFileBuilder()
+    builder.add(Channel("temp", [T0, T1], [20.0, 21.0]))
+    loaded = _write_and_read(builder).channels[0]
+    assert loaded.boot_times == [None, None]
+
+
+def test_a_boot_reading_count_that_differs_from_the_sample_count_raises() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r'^channel "incline": expected 2 boot readings but got 3$',
+    ):
+        Channel("incline", [T0, T1], [1.5, 2.0], boot_times=[1, 2, 3])
+
+
+@pytest.mark.parametrize(
+    ("reading", "expected_error"),
+    [
+        (-1, OverflowError),
+        (2**64 - 1, ValueError),
+        (2**64, OverflowError),
+    ],
+)
+def test_a_boot_reading_outside_the_representable_range_raises(
+    reading: int, expected_error: type[Exception]
+) -> None:
+    with pytest.raises(expected_error):
+        Channel("incline", [T0], [1.5], boot_times=[reading])
+
+
 def test_malformed_channel_raises() -> None:
     with pytest.raises(ValueError):  # a name that is not a lowercase identifier
         Channel("Bad Name", [T0], [1.0])
