@@ -2,9 +2,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 
 use chrono::{DateTime, FixedOffset};
-use geotrace_sdk::{Angle, Channel, ChannelUnit, Unit, Velocity};
+use geotrace_sdk::{Angle, BootTime, Channel, ChannelUnit, Unit, Velocity};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
+use crate::timestamps;
 
 /// A recognized channel unit or an explicit display-only custom unit.
 ///
@@ -105,6 +107,12 @@ include!("unit_catalog.rs");
 /// :meth:`ChannelUnit.custom` for a label outside the catalog. A label that is
 /// neither a catalog unit nor wrapped in `ChannelUnit.custom` raises
 /// `ValueError`.
+///
+/// `boot_times` holds one boot-clock reading per sample, as an integer number of
+/// microseconds from zero through `2**64 - 2` or `None` where a sample has none.
+/// The reserved `2**64 - 1` raises `ValueError`. Other out-of-range integers
+/// raise `OverflowError`. A count that differs from `len(times)` raises
+/// `ValueError`.
 #[pyclass(name = "Channel")]
 #[derive(Clone, Debug)]
 pub struct PyChannel {
@@ -113,8 +121,12 @@ pub struct PyChannel {
 
 #[pymethods]
 impl PyChannel {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Python exposes the channel's optional fields as keyword arguments"
+    )]
     #[new]
-    #[pyo3(signature = (name, times, values, *, unit=None, period_deg=None, description=None, components=None))]
+    #[pyo3(signature = (name, times, values, *, unit=None, period_deg=None, description=None, components=None, boot_times=None))]
     fn new(
         name: String,
         times: Vec<DateTime<FixedOffset>>,
@@ -123,8 +135,17 @@ impl PyChannel {
         period_deg: Option<f64>,
         description: Option<String>,
         components: Option<Vec<String>>,
+        boot_times: Option<Vec<Option<u64>>>,
     ) -> PyResult<Self> {
         let unit = unit.map(parse_python_channel_unit).transpose()?;
+        let boot_times = boot_times
+            .map(|readings| {
+                readings
+                    .into_iter()
+                    .map(timestamps::boot_time_or_value_error)
+                    .collect::<PyResult<Vec<_>>>()
+            })
+            .transpose()?;
         let inner = Channel::builder()
             .name(name)
             .maybe_unit(unit)
@@ -132,6 +153,7 @@ impl PyChannel {
             .maybe_description(description)
             .maybe_components(components)
             .times(times.into_iter().map(|t| t.to_utc()).collect())
+            .maybe_boot_times(boot_times)
             .values(values)
             .build()
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -193,6 +215,16 @@ impl PyChannel {
     #[getter]
     fn values(&self) -> Vec<f64> {
         self.inner.values().to_vec()
+    }
+
+    /// The boot-clock readings, one per sample, or `None` where a sample has none.
+    #[getter]
+    fn boot_times(&self) -> Vec<Option<u64>> {
+        self.inner
+            .boot_times()
+            .iter()
+            .map(|reading| reading.map(BootTime::as_micros))
+            .collect()
     }
 
     fn __eq__(&self, other: &Self) -> bool {
