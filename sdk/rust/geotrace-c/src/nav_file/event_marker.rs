@@ -76,7 +76,7 @@ impl GtdEventMarkerInfo {
     fn new(marker: &EventMarkerPoint) -> Result<Self, GtdStatus> {
         let mut info = Self {
             variant_path: [0; 257],
-            sys_time: timestamp::ts_from_datetime(marker.sys_time),
+            sys_time: timestamp::ts_from_datetime(marker.time.sys_time),
             lat_deg: marker.lat.as_degrees(),
             lon_deg: marker.lon.as_degrees(),
             has_annotation: u8::from(marker.annotation.is_some()),

@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Local, Utc};
-use geotrace_sdk::{EventKind, EventTime};
+use chrono::{DateTime, FixedOffset, Local, Utc};
+use geotrace_sdk::{EventKind, EventTime, Timestamp};
 use geotrace_sdk_test_util::{self as test_util, Lat, Lon};
 
 #[derive(EventKind)]
@@ -10,12 +10,18 @@ enum PowerEvent {
     Boot,
 }
 
-/// A local timestamp at a fixed instant.
+/// The second every timestamp in this file is derived from.
+const FIXED_INSTANT_SECS: i64 = 1_700_000_000;
+
+/// The fixed instant as a UTC timestamp.
 #[expect(clippy::expect_used, reason = "the fixed timestamp is in range")]
+fn utc_time() -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(FIXED_INSTANT_SECS, 0).expect("the timestamp is in range")
+}
+
+/// A local timestamp at the fixed instant.
 fn local_time() -> DateTime<Local> {
-    DateTime::<Utc>::from_timestamp(1_700_000_000, 0)
-        .expect("the timestamp is in range")
-        .with_timezone(&Local)
+    utc_time().with_timezone(&Local)
 }
 
 #[test]
@@ -34,6 +40,23 @@ fn the_event_time_builder_accepts_a_local_timestamp() {
 }
 
 #[test]
+fn a_fixed_offset_timestamp_converts_into_an_event_time() {
+    let fixed: DateTime<FixedOffset> = utc_time().fixed_offset();
+    let event_time = EventTime::from(fixed);
+    assert_eq!(event_time.sys_time, fixed.with_timezone(&Utc));
+    assert_eq!(event_time.boot_time, None);
+}
+
+#[test]
+fn an_sdk_timestamp_converts_into_an_event_time() {
+    let timestamp =
+        Timestamp::try_from_unix_seconds(FIXED_INSTANT_SECS).expect("the count is in range");
+    let event_time = EventTime::from(timestamp);
+    assert_eq!(event_time.sys_time, DateTime::<Utc>::from(timestamp));
+    assert_eq!(event_time.boot_time, None);
+}
+
+#[test]
 fn a_typed_event_recorded_with_a_system_time_keeps_the_utc_instant() {
     let mut recorder = test_util::recorder_with_one_fix();
     recorder.add_nav_fix(test_util::fix_at(1_000, Lat(55.0), Lon(12.0)));
@@ -46,5 +69,5 @@ fn a_typed_event_recorded_with_a_system_time_keeps_the_utc_instant() {
 
     let file = recorder.finish().expect("the file builds");
     let decoded = test_util::round_trip(&file).expect("the file reads back");
-    assert_eq!(decoded.event_markers()[0].sys_time, sys_time);
+    assert_eq!(decoded.event_markers()[0].time.sys_time, sys_time);
 }

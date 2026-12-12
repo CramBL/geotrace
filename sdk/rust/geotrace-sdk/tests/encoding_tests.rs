@@ -545,7 +545,7 @@ fn file_with_an_event_marker_at(sys_time: DateTime<Utc>) -> NavFile {
     recorder.add_event_marker(
         EventMarker::builder()
             .variant_path("power/boot")
-            .sys_time(sys_time)
+            .time(sys_time)
             .build()
             .expect("valid variant path"),
     );

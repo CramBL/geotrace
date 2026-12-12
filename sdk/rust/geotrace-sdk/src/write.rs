@@ -541,7 +541,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
 
         for (record, m) in em.iter().enumerate() {
             sys_times.push(builder::datetime_to_u64(
-                m.sys_time,
+                m.time.sys_time,
                 FieldLocation {
                     group: "event_markers",
                     dataset: "sys_time_us",
@@ -549,7 +549,8 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 record,
             )?);
             boot_times.push(
-                m.boot_time
+                m.time
+                    .boot_time
                     .map_or(BootTime::ABSENT_MICROS, BootTime::as_micros),
             );
             lats.push(m.lat.as_degrees());
@@ -577,7 +578,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
         let ann_row_chunk = (CHUNK_SIZE / 512).max(1);
 
         let mut grp = fb.create_group("event_markers");
-        if em.iter().any(|marker| marker.boot_time.is_some()) {
+        if em.iter().any(|marker| marker.time.boot_time.is_some()) {
             write_boot_times(&mut grp, &boot_times, n_chunk);
         }
         grp.create_dataset("sys_time_us")
