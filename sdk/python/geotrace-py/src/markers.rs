@@ -1,13 +1,14 @@
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{
     Annotation, AnnotationIcon, EventMarker, EventMarkerColor, EventMarkerIconChoice,
-    EventMarkerPoint, EventMarkerStyle, Marker, MarkerIcon,
+    EventMarkerPoint, EventMarkerStyle, EventTime, Marker, MarkerIcon,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::enums::PyMarkerIcon;
 use crate::errors;
+use crate::event_time::PyEventTime;
 
 /// A user-defined map annotation with an optional label and an icon.
 ///
@@ -159,7 +160,7 @@ impl From<&Marker> for PyMarker {
 pub(crate) enum SkippableEventMarker {
     Record(EventMarker),
     Skip {
-        sys_time: DateTime<Utc>,
+        time: EventTime,
         annotation: Option<String>,
     },
 }
@@ -175,7 +176,8 @@ pub(crate) enum SkippableEventMarker {
 /// The constructor raises ``ValueError`` if ``variant_path`` is a malformed string, or if
 /// ``annotation`` is past 511 bytes for a marker that is not skipped.
 ///
-/// ``sys_time`` must be a timezone-aware ``datetime.datetime``.
+/// ``time`` is an :class:`EventTime`, with the host timestamp of the event
+/// and the boot-clock reading when the producer recorded one.
 #[pyclass(name = "EventMarker")]
 #[derive(Clone, Debug)]
 pub struct PyEventMarker {
@@ -191,10 +193,10 @@ impl PyEventMarker {
     /// marker is passed to ``NavFileBuilder.add()``. Any other type raises
     /// ``TypeError``.
     #[new]
-    #[pyo3(signature = (variant_path, sys_time, *, annotation=None))]
+    #[pyo3(signature = (variant_path, time, *, annotation=None))]
     fn new(
         variant_path: Option<Bound<'_, PyAny>>,
-        sys_time: DateTime<FixedOffset>,
+        time: &PyEventTime,
         annotation: Option<String>,
     ) -> PyResult<Self> {
         let path = match variant_path {
@@ -212,20 +214,17 @@ impl PyEventMarker {
                 }
             }
         };
-        let sys_time = sys_time.to_utc();
+        let time = time.inner;
         let marker = match path {
             Some(path) => SkippableEventMarker::Record(
                 EventMarker::builder()
                     .variant_path(path)
-                    .time(sys_time)
+                    .time(time)
                     .maybe_annotation(annotation)
                     .build()
                     .map_err(|e| PyValueError::new_err(e.to_string()))?,
             ),
-            None => SkippableEventMarker::Skip {
-                sys_time,
-                annotation,
-            },
+            None => SkippableEventMarker::Skip { time, annotation },
         };
         Ok(Self { marker })
     }
@@ -238,13 +237,15 @@ impl PyEventMarker {
         }
     }
 
+    /// The time of the event, with the boot-clock reading when the producer recorded one.
     #[getter]
-    fn sys_time(&self) -> DateTime<FixedOffset> {
-        (match &self.marker {
-            SkippableEventMarker::Record(marker) => marker.time().sys_time,
-            SkippableEventMarker::Skip { sys_time, .. } => *sys_time,
-        })
-        .fixed_offset()
+    fn time(&self) -> PyEventTime {
+        PyEventTime {
+            inner: match &self.marker {
+                SkippableEventMarker::Record(marker) => marker.time(),
+                SkippableEventMarker::Skip { time, .. } => *time,
+            },
+        }
     }
 
     #[getter]
@@ -359,9 +360,12 @@ impl PyEventMarkerPoint {
         &self.inner.variant_path
     }
 
+    /// The time of the event, with the boot-clock reading when the producer recorded one.
     #[getter]
-    fn sys_time(&self) -> DateTime<FixedOffset> {
-        self.inner.time.sys_time.fixed_offset()
+    fn time(&self) -> PyEventTime {
+        PyEventTime {
+            inner: self.inner.time,
+        }
     }
 
     /// Interpolated latitude in degrees.

@@ -783,13 +783,46 @@ class Marker:
         ...
 
 @final
+class EventTime:
+    """The time of one event marker.
+
+    Args:
+        sys_time: Timezone-aware host-clock timestamp of the event.
+        boot_time_us: Integer microseconds from the producer's boot-clock origin,
+            from zero through ``2**64 - 2``, or ``None`` when absent.
+
+    Raises:
+        ValueError: If ``boot_time_us`` is the reserved ``2**64 - 1``.
+        OverflowError: If ``boot_time_us`` is outside the representable range.
+    """
+
+    def __init__(
+        self,
+        sys_time: datetime,
+        *,
+        boot_time_us: int | None = None,
+    ) -> None: ...
+    @property
+    def sys_time(self) -> datetime:
+        """Host-clock timestamp (timezone-aware UTC)."""
+        ...
+    @property
+    def boot_time_us(self) -> int | None:
+        """Exact microseconds from the producer's boot-clock origin, or ``None``
+        when absent.
+        """
+        ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+
+@final
 class EventMarker:
     """An event marker to add to the nav track.
 
     Args:
         variant_path: Slash-separated path, e.g. ``"power/boot"``, or ``None`` /
             ``event_kind.skip`` to skip this marker.
-        sys_time: Timezone-aware timestamp for this event.
+        time: The :class:`EventTime` of the event.
         annotation: Optional free-text note shown on hover, or ``None`` or an
             empty string for none. At most 511 bytes.
 
@@ -802,14 +835,14 @@ class EventMarker:
     def __init__(
         self,
         variant_path: str | _SkipSentinel | None,
-        sys_time: datetime,
+        time: EventTime,
         *,
         annotation: str | None = None,
     ) -> None: ...
     @property
     def variant_path(self) -> str | None: ...
     @property
-    def sys_time(self) -> datetime: ...
+    def time(self) -> EventTime: ...
     @property
     def annotation(self) -> str | None: ...
 
@@ -875,7 +908,11 @@ class EventMarkerPoint:
     @property
     def variant_path(self) -> str: ...
     @property
-    def sys_time(self) -> datetime: ...
+    def time(self) -> EventTime:
+        """The time of the event, with the boot-clock reading when the producer
+        recorded one.
+        """
+        ...
     @property
     def lat(self) -> float:
         """Interpolated latitude in degrees."""
