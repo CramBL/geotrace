@@ -1,4 +1,10 @@
-# GeoTrace
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/geotrace_banner_dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/geotrace_banner_light.svg" />
+    <img alt="GeoTrace" src="assets/geotrace_banner_light.svg" width="420" />
+  </picture>
+</p>
 
 > [!NOTE]
 > **Beta** - expect minor issues/quirks and frequent updates.
