@@ -997,3 +997,25 @@ fn navigation_columns_accept_equivalent_numeric_types(
     );
     Ok(())
 }
+
+#[test]
+fn a_file_with_an_undecodable_attribute_reads_its_other_attributes()
+-> Result<(), Box<dyn std::error::Error>> {
+    const GLOBAL_HEAP_SIGNATURE: &[u8] = b"GCOL";
+    let mut fb = test_util::file_with_an_empty_nav_points_group();
+    fb.set_attr("geotrace_version", AttrValue::String("1".into()));
+    fb.set_attr("meta_title", AttrValue::String("Morning ride".into()));
+    fb.set_attr("meta_notes", AttrValue::VarLenString("Windy".into()));
+    let mut bytes = fb.finish()?;
+    let heap = bytes
+        .windows(GLOBAL_HEAP_SIGNATURE.len())
+        .position(|window| window == GLOBAL_HEAP_SIGNATURE)
+        .ok_or("no global heap")?;
+    bytes[heap] = 0;
+
+    let nav_file = NavFile::read(bytes.as_slice())?;
+
+    assert_eq!(nav_file.meta().title(), Some("Morning ride"));
+    assert_eq!(nav_file.meta().notes(), None);
+    Ok(())
+}

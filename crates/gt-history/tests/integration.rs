@@ -30,7 +30,10 @@ use gt_types::{LoadedFile, LoadedTrack, SatelliteQueryScope};
 #[cfg(feature = "backend-sys")]
 use hdf5::types::{FixedUnicode, VarLenUnicode};
 use hdf5::{File as NativeFile, ObjectReference1, ReferencedObject};
-use hdf5_pure::{AttrValue, DeflateLevel, File, FileBuilder, FileSpaceSettings, FileSpaceStrategy};
+use hdf5_pure::{
+    AttrValue, Datatype, DatatypeByteOrder, DeflateLevel, File, FileBuilder, FileSpaceSettings,
+    FileSpaceStrategy, FixedPointType,
+};
 use rstest::rstest;
 
 /// Single-track convenience wrappers over the per-track API.
@@ -2981,9 +2984,7 @@ fn persistent_free_space_survives_file_reopening() {
     let path = dir.path().join("test.h5");
     let timestamps: Vec<i64> = (0..100).collect();
     let mut builder = FileBuilder::new();
-    builder.with_file_space_settings(
-        FileSpaceSettings::new(FileSpaceStrategy::FsmAggr).with_persistence(true),
-    );
+    builder.with_file_space_settings(FileSpaceSettings::fsm_aggr().with_persistence(true));
     let mut group = builder.create_group("nav_points");
     group.create_dataset("time").with_data::<i64>(&timestamps);
     builder.add_group(group.finish());
@@ -2994,13 +2995,13 @@ fn persistent_free_space_survives_file_reopening() {
         .file_space_info()
         .expect("read file space info")
         .expect("file space info");
-    assert_eq!(strategy.strategy, FileSpaceStrategy::FsmAggr);
-    assert!(strategy.persist);
+    assert_eq!(strategy.strategy(), FileSpaceStrategy::FsmAggr);
+    assert!(strategy.persist());
     let persisted = file
         .persisted_free_sections()
         .expect("read free space")
         .expect("persisted free space");
-    assert!(persisted.free_sections().section_count() > 0);
+    assert!(persisted.section_count() > 0);
     assert_eq!(
         file.dataset("nav_points/time")
             .expect("dataset")
@@ -4318,6 +4319,64 @@ fn undecodable_attribute_values_remain_listed_and_can_be_removed() {
     );
 }
 
+#[cfg(feature = "backend-pure")]
+#[test_log::test]
+fn a_recording_with_a_damaged_attribute_value_stays_listed_and_loads() {
+    const GLOBAL_HEAP_SIGNATURE: &[u8] = b"GCOL";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("history.h5");
+    write_pure_db_with_a_recording(&path, CURRENT_SCHEMA_VERSION, 4, |recording| {
+        recording.set_attr("meta_notes", AttrValue::VarLenString("Windy".into()));
+    });
+    let mut database = std::fs::read(&path).expect("read database");
+    let heap = database
+        .windows(GLOBAL_HEAP_SIGNATURE.len())
+        .position(|window| window == GLOBAL_HEAP_SIGNATURE)
+        .expect("global heap");
+    database[heap] = 0;
+    std::fs::write(&path, database).expect("damage the heap");
+
+    let db = Database::open_or_create(&path).expect("open");
+    let entries = db.list_recordings().expect("list");
+    let [entry] = entries.as_slice() else {
+        panic!("expected exactly one recording, got {}", entries.len());
+    };
+    assert_eq!(entry.notes, None);
+    let loaded = db.load_full(&entry.db_ref).expect("load");
+    assert_eq!(loaded.meta, Some(entry.meta));
+}
+
+#[test_log::test]
+fn a_column_of_integers_with_unused_bits_round_trips_its_values() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut db = Database::open_or_create(&dir.path().join("history.h5")).expect("open");
+    let times = [1_000_i64, 1_001, 1_002];
+    let forty_eight_bits = FixedPointType::new(8, DatatypeByteOrder::LittleEndian, true, 0, 48)
+        .expect("48 of 64 bits is a valid layout");
+    let mut fb = FileBuilder::new();
+    let mut nav_points = fb.create_group("nav_points");
+    nav_points.create_dataset("time").with_raw_data(
+        Datatype::FixedPoint(forty_eight_bits),
+        times.iter().flat_map(|time| time.to_le_bytes()).collect(),
+        times.len() as u64,
+    );
+    fb.add_group(nav_points.finish());
+    let bytes = fb.finish().expect("recording");
+    let meta = gt_history::extract_meta(&bytes).expect("meta");
+
+    let db_ref = db.insert_simple("dev", &meta, &bytes).expect("insert");
+
+    let loaded = File::from_bytes(db.load_bytes(&db_ref).expect("load")).expect("parse");
+    assert_eq!(
+        loaded
+            .dataset("nav_points/time")
+            .expect("time column")
+            .read::<i64>()
+            .expect("times"),
+        times
+    );
+}
+
 /// The logs a user stored with a recording belong to the recording, not to the
 /// points it was re-encoded from.
 #[test_log::test]
@@ -5497,6 +5556,24 @@ fn clearing_the_write_lock_under_a_live_writer_reports_busy() {
 
     drop(editor);
     Database::clear_write_lock(&path).expect("clears once the writer is gone");
+}
+
+#[cfg(feature = "backend-pure")]
+#[test_log::test]
+fn inserting_under_a_live_writer_reports_busy_and_keeps_the_database() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("recordings.h5");
+    let mut db = Database::open_or_create(&path).expect("create");
+    let original = std::fs::read(&path).expect("original database");
+    let bytes = make_gtd_bytes(1_000, 5);
+    let meta = gt_history::extract_meta(&bytes).expect("meta");
+
+    let editor = hdf5_pure::File::open_rw(&path).expect("editor takes the OS lock");
+    let inserted = db.insert_simple("dev", &meta, &bytes);
+    drop(editor);
+
+    assert!(matches!(inserted, Err(DbError::Busy)), "{inserted:?}");
+    assert_eq!(std::fs::read(&path).expect("database"), original);
 }
 
 /// The pure backend reports a database left behind by a crashed writer as

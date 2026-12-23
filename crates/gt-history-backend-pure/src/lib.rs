@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,9 @@ use gt_history_types::{
 };
 use hdf5_pure::{AttrValue, FileBuilder};
 
+use crate::attribute_owner::AttributeOwner as _;
+
+mod attribute_owner;
 pub mod copy;
 
 /// Map an `hdf5-pure` failure onto the [`DbError`] the app acts on.
@@ -53,7 +57,7 @@ impl ReadOnlyPureDb {
     fn schema_version_of(path: &Path) -> Result<i64, DbError> {
         let file = hdf5_pure::File::open(path).map_err(classify_hdf5_error)?;
         let root = file.root();
-        let attrs = root.attrs().map_err(classify_hdf5_error)?;
+        let attrs = root.decodable_attrs().map_err(classify_hdf5_error)?;
 
         let schema_version = attrs
             .get(SCHEMA_VERSION_ATTR)
@@ -120,7 +124,7 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
             let Ok(id_grp) = by_id.group(&identity) else {
                 continue;
             };
-            let id_attrs = id_grp.attrs().map_err(classify_hdf5_error)?;
+            let id_attrs = id_grp.decodable_attrs().map_err(classify_hdf5_error)?;
             let display_identity = string_attr(&id_attrs, ATTR_IDENTITY)
                 .or_else(|| gt_history_types::identity_from_group_name(&identity))
                 .unwrap_or_else(|| identity.clone());
@@ -128,7 +132,7 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
                 let Ok(rec_grp) = id_grp.group(&rec_name) else {
                     continue;
                 };
-                let Ok(attrs) = rec_grp.attrs() else {
+                let Ok(attrs) = rec_grp.decodable_attrs() else {
                     continue;
                 };
                 if let Some(meta) = recording_meta_from_attrs(&attrs) {
@@ -188,7 +192,7 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
 
             for rec_name in id_grp.groups().map_err(classify_hdf5_error)? {
                 if let Ok(rec_grp) = id_grp.group(&rec_name)
-                    && let Ok(attrs) = rec_grp.attrs()
+                    && let Ok(attrs) = rec_grp.decodable_attrs()
                     && matches_attrs(meta, &attrs)
                 {
                     return Ok(true);
@@ -451,19 +455,14 @@ impl PureDb {
 }
 
 /// A string attribute's value, or `None` when it is absent or another type.
-pub(crate) fn string_attr(
-    attrs: &std::collections::HashMap<String, AttrValue>,
-    name: &str,
-) -> Option<String> {
+pub(crate) fn string_attr(attrs: &BTreeMap<String, AttrValue>, name: &str) -> Option<String> {
     attrs
         .get(name)
         .and_then(AttrValue::as_str)
         .map(str::to_owned)
 }
 
-fn recording_meta_from_attrs(
-    attrs: &std::collections::HashMap<String, AttrValue>,
-) -> Option<RecordingMeta> {
+fn recording_meta_from_attrs(attrs: &BTreeMap<String, AttrValue>) -> Option<RecordingMeta> {
     let start_us = attrs.get(ATTR_START_US).and_then(AttrValue::as_i64)?;
     let end_us = attrs
         .get(ATTR_END_US)
@@ -499,10 +498,7 @@ fn recording_meta_from_attrs(
     })
 }
 
-fn matches_attrs(
-    meta: &RecordingMeta,
-    attrs: &std::collections::HashMap<String, AttrValue>,
-) -> bool {
+fn matches_attrs(meta: &RecordingMeta, attrs: &BTreeMap<String, AttrValue>) -> bool {
     let Some(start_us) = attrs.get(ATTR_START_US).and_then(AttrValue::as_i64) else {
         return false;
     };

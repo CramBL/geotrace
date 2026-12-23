@@ -732,14 +732,14 @@ pub(crate) const APPLIED_DEBUG_TIME_REPAIR_BACKWARD_JUMP_THRESHOLD_US_ATTR: &str
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use chrono::{DateTime, Utc};
     use hdf5_pure::File;
 
     use super::*;
 
-    fn attrs_of_a_file_with(meta: &Meta) -> HashMap<String, AttrValue> {
+    fn attrs_of_a_file_with(meta: &Meta) -> BTreeMap<String, AttrValue> {
         let mut fb = FileBuilder::new();
         set_provenance_attrs(&mut fb, meta);
         let file = File::from_bytes(fb.finish().expect("build")).expect("read");
