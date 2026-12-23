@@ -199,7 +199,7 @@ fn an_icon_code_outside_the_marker_icon_set_reads_back_and_writes_back_unchanged
     );
     let file = hdf5_pure::File::from_bytes(test_util::to_bytes(&rt)?)?;
     assert_eq!(
-        file.group("markers")?.dataset("icon")?.read_u8()?,
+        file.group("markers")?.dataset("icon")?.read::<u8>()?,
         vec![UNRECOGNIZED_ICON_CODE]
     );
     Ok(())

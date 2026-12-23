@@ -33,7 +33,7 @@ impl StoredTrackTableFixture {
             (TRACK_END_DATASET, ends),
             (TRACK_STATE_DATASET, states),
         ] {
-            tracks.create_dataset(name).with_u64_data(&column);
+            tracks.create_dataset(name).with_data::<u64>(&column);
         }
         recording.add_group(tracks.finish());
         identity.add_group(recording.finish());
@@ -79,7 +79,7 @@ pub fn raw_visibility_version_and_tracks(path: &Path, recording: &DatabaseRef) -
         .expect("an integer UI state version");
     let tracks = group
         .dataset(HIDDEN_TRACKS_DATASET)
-        .and_then(|dataset| dataset.read_u64())
+        .and_then(|dataset| dataset.read::<u64>())
         .expect("read the raw hidden track numbers");
     (version, tracks)
 }

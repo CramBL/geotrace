@@ -858,7 +858,7 @@ fn a_checked_history_open_requires_the_stored_layout_when_present(
         group.delete("end").unwrap();
         group
             .create_dataset("end", |dataset| {
-                dataset.with_shape(&[1]).with_u64_data(&[1]);
+                dataset.with_shape(&[1]).with_data::<u64>(&[1]);
             })
             .unwrap();
         file.commit().unwrap();

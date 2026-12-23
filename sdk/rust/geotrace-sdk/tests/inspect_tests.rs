@@ -333,7 +333,7 @@ fn inspect_states_an_event_marker_styles_group_without_a_variant_path_dataset()
     let mut styles = fb.create_group("event_marker_styles");
     styles
         .create_dataset("icon_name")
-        .with_u8_data(&test_util::nul_padded_row(b"wrench", ICON_NAME_ROW_BYTES))
+        .with_data::<u8>(&test_util::nul_padded_row(b"wrench", ICON_NAME_ROW_BYTES))
         .with_shape(&[1, ICON_NAME_ROW_BYTES as u64]);
     fb.add_group(styles.finish());
 

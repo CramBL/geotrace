@@ -470,7 +470,7 @@ fn a_log_stays_unassociated_with_a_changed_history_payload() {
             recording.group_name,
         );
         let mut latitude = file.dataset(&dataset_path).expect("latitude dataset");
-        let mut samples = latitude.read_f64().expect("latitude samples");
+        let mut samples = latitude.read::<f64>().expect("latitude samples");
         samples[0] = 52.0;
         latitude.write(&samples).expect("replace latitude");
         file.commit().expect("commit changed payload");

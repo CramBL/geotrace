@@ -98,25 +98,28 @@ fn independent_samples_preserve_times_rows_scopes_and_conflicting_counts()
     file.group("sat_reports").unwrap_err();
     for group in ["satellite_usage_reports", "satellite_observation_reports"] {
         assert_eq!(
-            file.group(group)?.dataset("nav_point_idx")?.read_u64()?,
+            file.group(group)?.dataset("nav_point_idx")?.read::<u64>()?,
             [0, 0]
         );
     }
     let usage = file.group("satellite_usage_reports")?;
-    assert_eq!(usage.dataset("scope")?.read_u32()?, [1, 0]);
-    assert_eq!(usage.dataset("coverage")?.read_u8()?, [1, 0]);
-    assert_eq!(usage.dataset("reported_count")?.read_u32()?, [8, 0]);
-    assert_eq!(usage.dataset("reported_count_present")?.read_u8()?, [1, 1]);
+    assert_eq!(usage.dataset("scope")?.read::<u32>()?, [1, 0]);
+    assert_eq!(usage.dataset("coverage")?.read::<u8>()?, [1, 0]);
+    assert_eq!(usage.dataset("reported_count")?.read::<u32>()?, [8, 0]);
+    assert_eq!(
+        usage.dataset("reported_count_present")?.read::<u8>()?,
+        [1, 1]
+    );
     assert_eq!(
         file.group("satellite_usage")?
             .dataset("membership")?
-            .read_u8()?,
+            .read::<u8>()?,
         [0, 1, 2]
     );
     assert_eq!(
         file.group("satellite_observations")?
             .dataset("snr")?
-            .read_f32()?,
+            .read::<f32>()?,
         [0.0, 42.0]
     );
     Ok(())
@@ -271,7 +274,9 @@ impl ModifiedColumn<'_> {
         }
         if matches!(self.change, ColumnChange::AddLegacyGroup) {
             let mut legacy = output.create_group("sat_reports");
-            legacy.create_dataset("nav_point_idx").with_u64_data(&[0]);
+            legacy
+                .create_dataset("nav_point_idx")
+                .with_data::<u64>(&[0]);
             output.add_group(legacy.finish());
         }
         Ok(output.finish()?)
@@ -632,34 +637,35 @@ fn combined_report_files_decode_to_canonical_evidence(
     let report_count = if multiple_reports { 2 } else { 1 };
     reports
         .create_dataset("nav_point_idx")
-        .with_u64_data(&vec![0; report_count]);
+        .with_data::<u64>(&vec![0; report_count]);
     if version == "1" {
         reports
             .create_dataset("time")
-            .with_i64_data(&vec![test_util::base().timestamp_micros(); report_count]);
+            .with_data::<i64>(&vec![test_util::base().timestamp_micros(); report_count]);
     } else {
-        reports.create_dataset("gps_time_us").with_u64_data(&vec![
-            test_util::base()
-                .timestamp_micros()
-                .cast_unsigned();
-            report_count
-        ]);
+        reports
+            .create_dataset("gps_time_us")
+            .with_data::<u64>(&vec![
+                test_util::base().timestamp_micros().cast_unsigned();
+                report_count
+            ]);
         reports
             .create_dataset("sys_time_us")
-            .with_u64_data(&vec![u64::MAX; report_count]);
+            .with_data::<u64>(&vec![u64::MAX; report_count]);
     }
     output.add_group(reports.finish());
     let mut rows = output.create_group("tracked_sats");
     rows.create_dataset("sat_report_idx")
-        .with_u64_data(&[0, u64::from(multiple_reports)]);
-    rows.create_dataset("constellation").with_u8_data(&[0, 0]);
-    rows.create_dataset("prn").with_u32_data(&[7, 7]);
-    rows.create_dataset("in_fix").with_u8_data(&[0, 1]);
+        .with_data::<u64>(&[0, u64::from(multiple_reports)]);
+    rows.create_dataset("constellation")
+        .with_data::<u8>(&[0, 0]);
+    rows.create_dataset("prn").with_data::<u32>(&[7, 7]);
+    rows.create_dataset("in_fix").with_data::<u8>(&[0, 1]);
     rows.create_dataset("elevation")
-        .with_f32_data(&[f32::NAN, 50.0]);
+        .with_data::<f32>(&[f32::NAN, 50.0]);
     rows.create_dataset("azimuth")
-        .with_f32_data(&[10.0, f32::NAN]);
-    rows.create_dataset("snr").with_f32_data(&[0.0, 42.0]);
+        .with_data::<f32>(&[10.0, f32::NAN]);
+    rows.create_dataset("snr").with_data::<f32>(&[0.0, 42.0]);
     output.add_group(rows.finish());
     let decoded = NavFile::read(output.finish()?.as_slice())?;
     let point = &decoded.nav_points()[0];

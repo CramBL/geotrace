@@ -48,26 +48,26 @@ fn file_with_a_boot_column(
     let mut group = file.create_group("event_markers");
     group
         .create_dataset("sys_time_us")
-        .with_u64_data(&[test_util::base().timestamp_micros().cast_unsigned()])
+        .with_data::<u64>(&[test_util::base().timestamp_micros().cast_unsigned()])
         .with_shape(&[1]);
     group
         .create_dataset("lat")
-        .with_f64_data(&[55.0])
+        .with_data::<f64>(&[55.0])
         .with_shape(&[1]);
     group
         .create_dataset("lon")
-        .with_f64_data(&[12.0])
+        .with_data::<f64>(&[12.0])
         .with_shape(&[1]);
     group
         .create_dataset("variant_path")
-        .with_u8_data(&test_util::nul_padded_row(
+        .with_data::<u8>(&test_util::nul_padded_row(
             b"power/boot",
             test_util::VARIANT_PATH_ROW_BYTES,
         ))
         .with_shape(&[1, test_util::VARIANT_PATH_ROW_BYTES as u64]);
     group
         .create_dataset("annotation")
-        .with_u8_data(&test_util::nul_padded_row(
+        .with_data::<u8>(&test_util::nul_padded_row(
             b"",
             test_util::ANNOTATION_ROW_BYTES,
         ))
@@ -144,7 +144,7 @@ fn event_marker_boot_readings_round_trip() -> Result<(), Box<dyn std::error::Err
 
     let file = File::from_bytes(bytes)?;
     let column = file.group("event_markers")?.dataset("boot_time_us")?;
-    assert_eq!(column.read_u64()?, vec![0, u64::MAX - 1, u64::MAX]);
+    assert_eq!(column.read::<u64>()?, vec![0, u64::MAX - 1, u64::MAX]);
     assert_eq!(column.shape()?, vec![3]);
     assert_eq!(
         column.attrs()?.get("units").and_then(AttrValue::as_str),

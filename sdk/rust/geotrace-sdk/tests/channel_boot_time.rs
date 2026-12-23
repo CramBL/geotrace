@@ -54,7 +54,7 @@ fn file_with_a_boot_column(
     let mut group = channels.create_group("accel");
     group
         .create_dataset("time")
-        .with_i64_data(
+        .with_data::<i64>(
             &(0..samples)
                 .map(|index| test_util::base().timestamp_micros() + index as i64)
                 .collect::<Vec<_>>(),
@@ -62,7 +62,7 @@ fn file_with_a_boot_column(
         .with_shape(&[samples as u64]);
     group
         .create_dataset("value")
-        .with_f64_data(&vec![1.0; samples])
+        .with_data::<f64>(&vec![1.0; samples])
         .with_shape(&[samples as u64]);
     fixture.write_into(&mut group)?;
 
@@ -95,7 +95,7 @@ fn channel_boot_readings_align_with_the_samples() -> Result<(), Box<dyn std::err
     let file = File::from_bytes(bytes)?;
     let group = file.group("channels")?.group("accel")?;
     let column = group.dataset("boot_time_us")?;
-    assert_eq!(column.read_u64()?, vec![0, u64::MAX, u64::MAX - 1]);
+    assert_eq!(column.read::<u64>()?, vec![0, u64::MAX, u64::MAX - 1]);
     assert_eq!(column.shape()?, group.dataset("time")?.shape()?);
     assert_eq!(column.shape()?, group.dataset("value")?.shape()?);
     assert_eq!(

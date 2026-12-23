@@ -41,25 +41,25 @@ fn add_nav_points_group(fb: &mut FileBuilder, rows: &[StoredNavPointTimestampsUs
     let shape = [count as u64];
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&vec![0; count])
+        .with_data::<i64>(&vec![0; count])
         .with_shape(&shape);
     np.create_dataset("gps_time_us")
-        .with_u64_data(&rows.iter().map(|row| row.gps).collect::<Vec<u64>>())
+        .with_data::<u64>(&rows.iter().map(|row| row.gps).collect::<Vec<u64>>())
         .with_shape(&shape);
     np.create_dataset("sys_time_us")
-        .with_u64_data(&rows.iter().map(|row| row.sys).collect::<Vec<u64>>())
+        .with_data::<u64>(&rows.iter().map(|row| row.sys).collect::<Vec<u64>>())
         .with_shape(&shape);
     np.create_dataset("lat")
-        .with_f64_data(&vec![51.5; count])
+        .with_data::<f64>(&vec![51.5; count])
         .with_shape(&shape);
     np.create_dataset("lon")
-        .with_f64_data(&vec![-0.1; count])
+        .with_data::<f64>(&vec![-0.1; count])
         .with_shape(&shape);
     np.create_dataset("heading")
-        .with_f64_data(&vec![f64::NAN; count])
+        .with_data::<f64>(&vec![f64::NAN; count])
         .with_shape(&shape);
     np.create_dataset("speed_mps")
-        .with_f64_data(&vec![f64::NAN; count])
+        .with_data::<f64>(&vec![f64::NAN; count])
         .with_shape(&shape);
     fb.add_group(np.finish());
 }
@@ -170,19 +170,19 @@ fn add_one_event_marker_group(
 ) {
     let mut em = fb.create_group("event_markers");
     em.create_dataset("sys_time_us")
-        .with_u64_data(&[sys_time_us])
+        .with_data::<u64>(&[sys_time_us])
         .with_shape(&[1]);
     em.create_dataset("lat")
-        .with_f64_data(&[51.5])
+        .with_data::<f64>(&[51.5])
         .with_shape(&[1]);
     em.create_dataset("lon")
-        .with_f64_data(&[-0.1])
+        .with_data::<f64>(&[-0.1])
         .with_shape(&[1]);
     em.create_dataset("variant_path")
-        .with_u8_data(&variant_path_row(variant_path))
+        .with_data::<u8>(&variant_path_row(variant_path))
         .with_shape(&[1, 256]);
     em.create_dataset("annotation")
-        .with_u8_data(&[0u8; 512])
+        .with_data::<u8>(&[0u8; 512])
         .with_shape(&[1, 512]);
     fb.add_group(em.finish());
 }
@@ -191,15 +191,15 @@ fn add_one_event_marker_style_group(fb: &mut FileBuilder, variant_path: &str) {
     let mut styles = fb.create_group("event_marker_styles");
     styles
         .create_dataset("variant_path")
-        .with_u8_data(&variant_path_row(variant_path))
+        .with_data::<u8>(&variant_path_row(variant_path))
         .with_shape(&[1, 256]);
     styles
         .create_dataset("icon_name")
-        .with_u8_data(&[0u8; 32])
+        .with_data::<u8>(&[0u8; 32])
         .with_shape(&[1, 32]);
     styles
         .create_dataset("color_hex")
-        .with_u8_data(&[0u8; 8])
+        .with_data::<u8>(&[0u8; 8])
         .with_shape(&[1, 8]);
     fb.add_group(styles.finish());
 }
@@ -226,7 +226,7 @@ fn add_satellite_reports_group(fb: &mut FileBuilder, rows: &[SatelliteReportRow]
     let shape = [rows.len() as u64];
     let mut sr = fb.create_group("sat_reports");
     sr.create_dataset("nav_point_idx")
-        .with_u64_data(
+        .with_data::<u64>(
             &rows
                 .iter()
                 .map(|row| row.nav_point_idx)
@@ -234,10 +234,10 @@ fn add_satellite_reports_group(fb: &mut FileBuilder, rows: &[SatelliteReportRow]
         )
         .with_shape(&shape);
     sr.create_dataset("gps_time_us")
-        .with_u64_data(&rows.iter().map(|row| row.gps_time_us).collect::<Vec<u64>>())
+        .with_data::<u64>(&rows.iter().map(|row| row.gps_time_us).collect::<Vec<u64>>())
         .with_shape(&shape);
     sr.create_dataset("sys_time_us")
-        .with_u64_data(&rows.iter().map(|row| row.sys_time_us).collect::<Vec<u64>>())
+        .with_data::<u64>(&rows.iter().map(|row| row.sys_time_us).collect::<Vec<u64>>())
         .with_shape(&shape);
     fb.add_group(sr.finish());
 }
@@ -247,25 +247,25 @@ fn add_tracked_satellites_group(fb: &mut FileBuilder, sat_report_indices: &[u64]
     let shape = [count as u64];
     let mut ts = fb.create_group("tracked_sats");
     ts.create_dataset("sat_report_idx")
-        .with_u64_data(sat_report_indices)
+        .with_data::<u64>(sat_report_indices)
         .with_shape(&shape);
     ts.create_dataset("constellation")
-        .with_u8_data(&vec![0; count])
+        .with_data::<u8>(&vec![0; count])
         .with_shape(&shape);
     ts.create_dataset("prn")
-        .with_u32_data(&vec![1; count])
+        .with_data::<u32>(&vec![1; count])
         .with_shape(&shape);
     ts.create_dataset("in_fix")
-        .with_u8_data(&vec![1; count])
+        .with_data::<u8>(&vec![1; count])
         .with_shape(&shape);
     ts.create_dataset("elevation")
-        .with_f32_data(&vec![45.0; count])
+        .with_data::<f32>(&vec![45.0; count])
         .with_shape(&shape);
     ts.create_dataset("azimuth")
-        .with_f32_data(&vec![90.0; count])
+        .with_data::<f32>(&vec![90.0; count])
         .with_shape(&shape);
     ts.create_dataset("snr")
-        .with_f32_data(&vec![38.0; count])
+        .with_data::<f32>(&vec![38.0; count])
         .with_shape(&shape);
     fb.add_group(ts.finish());
 }
@@ -369,23 +369,23 @@ fn marker_timestamp_past_the_utc_range() -> Vec<u8> {
     let mut markers = fb.create_group("markers");
     markers
         .create_dataset("time")
-        .with_i64_data(&[i64::MAX])
+        .with_data::<i64>(&[i64::MAX])
         .with_shape(&[1]);
     markers
         .create_dataset("lat")
-        .with_f64_data(&[51.5])
+        .with_data::<f64>(&[51.5])
         .with_shape(&[1]);
     markers
         .create_dataset("lon")
-        .with_f64_data(&[-0.1])
+        .with_data::<f64>(&[-0.1])
         .with_shape(&[1]);
     markers
         .create_dataset("icon")
-        .with_u8_data(&[0])
+        .with_data::<u8>(&[0])
         .with_shape(&[1]);
     markers
         .create_dataset("label")
-        .with_u8_data(&[0u8; 256])
+        .with_data::<u8>(&[0u8; 256])
         .with_shape(&[1, 256]);
     fb.add_group(markers.finish());
     finish(fb)
@@ -414,19 +414,19 @@ fn a_file_without_gps_time_us_reads_the_time_axis_as_the_receiver_timestamp() {
     fb.set_attr("geotrace_version", AttrValue::String("1".into()));
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[RECEIVER_TIME_US.cast_signed()])
+        .with_data::<i64>(&[RECEIVER_TIME_US.cast_signed()])
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[51.5])
+        .with_data::<f64>(&[51.5])
         .with_shape(&[1]);
     np.create_dataset("lon")
-        .with_f64_data(&[-0.1])
+        .with_data::<f64>(&[-0.1])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
 
@@ -444,23 +444,23 @@ fn a_gps_time_us_of_a_string_datatype_fails_the_read() {
     fb.set_attr("geotrace_version", AttrValue::String("2".into()));
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[0])
+        .with_data::<i64>(&[0])
         .with_shape(&[1]);
     np.create_dataset("gps_time_us")
         .with_strings(&["1700000000000000"])
         .expect("a string dataset")
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[51.5])
+        .with_data::<f64>(&[51.5])
         .with_shape(&[1]);
     np.create_dataset("lon")
-        .with_f64_data(&[-0.1])
+        .with_data::<f64>(&[-0.1])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
 
@@ -484,7 +484,7 @@ impl TableWithAShortDataset<'_> {
         let rows = self.rows(dataset);
         group
             .create_dataset(dataset)
-            .with_u8_data(&vec![value; rows])
+            .with_data::<u8>(&vec![value; rows])
             .with_shape(&[rows as u64]);
     }
 
@@ -492,7 +492,7 @@ impl TableWithAShortDataset<'_> {
         let rows = self.rows(dataset);
         group
             .create_dataset(dataset)
-            .with_u32_data(&vec![value; rows])
+            .with_data::<u32>(&vec![value; rows])
             .with_shape(&[rows as u64]);
     }
 
@@ -500,7 +500,7 @@ impl TableWithAShortDataset<'_> {
         let rows = self.rows(dataset);
         group
             .create_dataset(dataset)
-            .with_u64_data(&vec![value; rows])
+            .with_data::<u64>(&vec![value; rows])
             .with_shape(&[rows as u64]);
     }
 
@@ -508,7 +508,7 @@ impl TableWithAShortDataset<'_> {
         let rows = self.rows(dataset);
         group
             .create_dataset(dataset)
-            .with_f32_data(&vec![value; rows])
+            .with_data::<f32>(&vec![value; rows])
             .with_shape(&[rows as u64]);
     }
 
@@ -516,7 +516,7 @@ impl TableWithAShortDataset<'_> {
         let rows = self.rows(dataset);
         group
             .create_dataset(dataset)
-            .with_f64_data(&vec![value; rows])
+            .with_data::<f64>(&vec![value; rows])
             .with_shape(&[rows as u64]);
     }
 }
@@ -526,7 +526,7 @@ fn nav_points_with_a_short_dataset(short: &str) -> Vec<u8> {
     let mut fb = version_2_file();
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[0, 0])
+        .with_data::<i64>(&[0, 0])
         .with_shape(&[2]);
     table.u64_dataset(&mut np, "gps_time_us", RECEIVER_TIME_US);
     table.u64_dataset(&mut np, "sys_time_us", u64::MAX);
@@ -544,7 +544,7 @@ fn satellite_reports_with_a_short_dataset(short: &str) -> Vec<u8> {
     let mut fb = file_with_two_nav_points();
     let mut sr = fb.create_group("sat_reports");
     sr.create_dataset("nav_point_idx")
-        .with_u64_data(&[0, 1])
+        .with_data::<u64>(&[0, 1])
         .with_shape(&[2]);
     table.u64_dataset(&mut sr, "gps_time_us", RECEIVER_TIME_US);
     table.u64_dataset(&mut sr, "sys_time_us", u64::MAX);
@@ -559,10 +559,10 @@ fn satellite_reports_with_a_short_v1_time_dataset() -> Vec<u8> {
     let mut fb = file_with_two_nav_points();
     let mut sr = fb.create_group("sat_reports");
     sr.create_dataset("nav_point_idx")
-        .with_u64_data(&[0, 1])
+        .with_data::<u64>(&[0, 1])
         .with_shape(&[2]);
     sr.create_dataset("time")
-        .with_i64_data(&[RECEIVER_TIME_US.cast_signed()])
+        .with_data::<i64>(&[RECEIVER_TIME_US.cast_signed()])
         .with_shape(&[1]);
     fb.add_group(sr.finish());
     add_tracked_satellites_group(&mut fb, &[0, 1]);
@@ -581,7 +581,7 @@ fn tracked_satellites_with_a_short_dataset(short: &str) -> Vec<u8> {
     );
     let mut ts = fb.create_group("tracked_sats");
     ts.create_dataset("sat_report_idx")
-        .with_u64_data(&[0, 1])
+        .with_data::<u64>(&[0, 1])
         .with_shape(&[2]);
     table.u8_dataset(&mut ts, "constellation", 0);
     table.u32_dataset(&mut ts, "prn", 1);
@@ -648,7 +648,9 @@ fn a_dataset_shorter_than_its_table_fails_the_read(#[case] bytes: Vec<u8>, #[cas
 
 fn a_dataset_where_an_optional_group_belongs(name: &str) -> Vec<u8> {
     let mut fb = file_with_one_nav_point(under_lock());
-    fb.create_dataset(name).with_i64_data(&[0]).with_shape(&[1]);
+    fb.create_dataset(name)
+        .with_data::<i64>(&[0])
+        .with_shape(&[1]);
     finish(fb)
 }
 

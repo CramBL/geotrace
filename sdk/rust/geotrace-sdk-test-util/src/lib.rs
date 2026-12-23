@@ -49,23 +49,23 @@ impl GtdFileContents {
             let mut markers = fb.create_group("markers");
             markers
                 .create_dataset("time")
-                .with_i64_data(&vec![base().timestamp_micros(); count])
+                .with_data::<i64>(&vec![base().timestamp_micros(); count])
                 .with_shape(&[count as u64]);
             markers
                 .create_dataset("lat")
-                .with_f64_data(&vec![55.0; count])
+                .with_data::<f64>(&vec![55.0; count])
                 .with_shape(&[count as u64]);
             markers
                 .create_dataset("lon")
-                .with_f64_data(&vec![12.0; count])
+                .with_data::<f64>(&vec![12.0; count])
                 .with_shape(&[count as u64]);
             markers
                 .create_dataset("icon")
-                .with_u8_data(&vec![MARKER_ICON_WARNING_CODE; count])
+                .with_data::<u8>(&vec![MARKER_ICON_WARNING_CODE; count])
                 .with_shape(&[count as u64]);
             markers
                 .create_dataset("label")
-                .with_u8_data(&marker_labels.concat())
+                .with_data::<u8>(&marker_labels.concat())
                 .with_shape(&[count as u64, MARKER_LABEL_ROW_BYTES as u64]);
             fb.add_group(markers.finish());
         }
@@ -74,16 +74,16 @@ impl GtdFileContents {
             let count = event_markers.len();
             let mut grp = fb.create_group("event_markers");
             grp.create_dataset("sys_time_us")
-                .with_u64_data(&vec![base().timestamp_micros().cast_unsigned(); count])
+                .with_data::<u64>(&vec![base().timestamp_micros().cast_unsigned(); count])
                 .with_shape(&[count as u64]);
             grp.create_dataset("lat")
-                .with_f64_data(&vec![55.0; count])
+                .with_data::<f64>(&vec![55.0; count])
                 .with_shape(&[count as u64]);
             grp.create_dataset("lon")
-                .with_f64_data(&vec![12.0; count])
+                .with_data::<f64>(&vec![12.0; count])
                 .with_shape(&[count as u64]);
             grp.create_dataset("variant_path")
-                .with_u8_data(
+                .with_data::<u8>(
                     &event_markers
                         .iter()
                         .flat_map(|row| row.variant_path.clone())
@@ -91,7 +91,7 @@ impl GtdFileContents {
                 )
                 .with_shape(&[count as u64, VARIANT_PATH_ROW_BYTES as u64]);
             grp.create_dataset("annotation")
-                .with_u8_data(
+                .with_data::<u8>(
                     &event_markers
                         .iter()
                         .flat_map(|row| row.annotation.clone())
@@ -105,7 +105,7 @@ impl GtdFileContents {
             let count = styles.len();
             let mut grp = fb.create_group("event_marker_styles");
             grp.create_dataset("variant_path")
-                .with_u8_data(
+                .with_data::<u8>(
                     &styles
                         .iter()
                         .flat_map(|row| row.variant_path.clone())
@@ -113,7 +113,7 @@ impl GtdFileContents {
                 )
                 .with_shape(&[count as u64, VARIANT_PATH_ROW_BYTES as u64]);
             grp.create_dataset("icon_name")
-                .with_u8_data(
+                .with_data::<u8>(
                     &styles
                         .iter()
                         .flat_map(|row| row.icon_name.clone())
@@ -121,7 +121,7 @@ impl GtdFileContents {
                 )
                 .with_shape(&[count as u64, ICON_NAME_ROW_BYTES as u64]);
             grp.create_dataset("color_hex")
-                .with_u8_data(
+                .with_data::<u8>(
                     &styles
                         .iter()
                         .flat_map(|row| row.color_hex.clone())
@@ -280,12 +280,12 @@ pub fn file_with_an_empty_nav_points_group() -> FileBuilder {
     let mut nav_points = fb.create_group("nav_points");
     nav_points
         .create_dataset("time")
-        .with_i64_data(&[])
+        .with_data::<i64>(&[])
         .with_shape(&[0]);
     for name in ["lat", "lon", "heading", "speed_mps"] {
         nav_points
             .create_dataset(name)
-            .with_f64_data(&[])
+            .with_data::<f64>(&[])
             .with_shape(&[0]);
     }
     fb.add_group(nav_points.finish());
@@ -298,7 +298,7 @@ pub fn add_nav_points_group_of_one_fix(fb: &mut FileBuilder) {
     let mut nav_points = fb.create_group("nav_points");
     nav_points
         .create_dataset("time")
-        .with_i64_data(&[base().timestamp_micros()])
+        .with_data::<i64>(&[base().timestamp_micros()])
         .with_shape(&[1]);
     for (name, value) in [
         ("lat", 55.0),
@@ -308,7 +308,7 @@ pub fn add_nav_points_group_of_one_fix(fb: &mut FileBuilder) {
     ] {
         nav_points
             .create_dataset(name)
-            .with_f64_data(&[value])
+            .with_data::<f64>(&[value])
             .with_shape(&[1]);
     }
     fb.add_group(nav_points.finish());

@@ -1151,15 +1151,15 @@ mod tests {
         let mut nav_points = fb.create_group("nav_points");
         nav_points
             .create_dataset("time")
-            .with_i64_data(&times_us)
+            .with_data::<i64>(&times_us)
             .with_shape(&shape);
         nav_points
             .create_dataset("gps_time_us")
-            .with_u64_data(&times_us_as_u64)
+            .with_data::<u64>(&times_us_as_u64)
             .with_shape(&shape);
         nav_points
             .create_dataset("sys_time_us")
-            .with_u64_data(&times_us_as_u64)
+            .with_data::<u64>(&times_us_as_u64)
             .with_shape(&shape);
         for (name, value) in [
             ("lat", 55.0),
@@ -1170,7 +1170,7 @@ mod tests {
         ] {
             nav_points
                 .create_dataset(name)
-                .with_f64_data(&vec![value; count])
+                .with_data::<f64>(&vec![value; count])
                 .with_shape(&shape);
         }
         fb.add_group(nav_points.finish());
@@ -1179,43 +1179,43 @@ mod tests {
         let mut sat_reports = fb.create_group("sat_reports");
         sat_reports
             .create_dataset("nav_point_idx")
-            .with_u64_data(&nav_point_indices)
+            .with_data::<u64>(&nav_point_indices)
             .with_shape(&shape);
         sat_reports
             .create_dataset("time")
-            .with_i64_data(&times_us)
+            .with_data::<i64>(&times_us)
             .with_shape(&shape);
         sat_reports
             .create_dataset("gps_time_us")
-            .with_u64_data(&times_us_as_u64)
+            .with_data::<u64>(&times_us_as_u64)
             .with_shape(&shape);
         sat_reports
             .create_dataset("sys_time_us")
-            .with_u64_data(&times_us_as_u64)
+            .with_data::<u64>(&times_us_as_u64)
             .with_shape(&shape);
         fb.add_group(sat_reports.finish());
 
         let mut tracked_sats = fb.create_group("tracked_sats");
         tracked_sats
             .create_dataset("sat_report_idx")
-            .with_u64_data(&nav_point_indices)
+            .with_data::<u64>(&nav_point_indices)
             .with_shape(&shape);
         tracked_sats
             .create_dataset("constellation")
-            .with_u8_data(&vec![SdkConst::Gps.wire_code(); count])
+            .with_data::<u8>(&vec![SdkConst::Gps.wire_code(); count])
             .with_shape(&shape);
         tracked_sats
             .create_dataset("prn")
-            .with_u32_data(&vec![3; count])
+            .with_data::<u32>(&vec![3; count])
             .with_shape(&shape);
         tracked_sats
             .create_dataset("in_fix")
-            .with_u8_data(&vec![1; count])
+            .with_data::<u8>(&vec![1; count])
             .with_shape(&shape);
         for name in ["elevation", "azimuth", "snr"] {
             tracked_sats
                 .create_dataset(name)
-                .with_f32_data(&vec![f32::NAN; count])
+                .with_data::<f32>(&vec![f32::NAN; count])
                 .with_shape(&shape);
         }
         fb.add_group(tracked_sats.finish());
@@ -1227,23 +1227,23 @@ mod tests {
         let mut markers = fb.create_group("markers");
         markers
             .create_dataset("time")
-            .with_i64_data(&marker_times)
+            .with_data::<i64>(&marker_times)
             .with_shape(&[2]);
         markers
             .create_dataset("lat")
-            .with_f64_data(&[55.0, 55.0])
+            .with_data::<f64>(&[55.0, 55.0])
             .with_shape(&[2]);
         markers
             .create_dataset("lon")
-            .with_f64_data(&[12.0, 12.0])
+            .with_data::<f64>(&[12.0, 12.0])
             .with_shape(&[2]);
         markers
             .create_dataset("icon")
-            .with_u8_data(&[SdkIcon::Pin.wire_code(), SdkIcon::Pin.wire_code()])
+            .with_data::<u8>(&[SdkIcon::Pin.wire_code(), SdkIcon::Pin.wire_code()])
             .with_shape(&[2]);
         markers
             .create_dataset("label")
-            .with_u8_data(
+            .with_data::<u8>(
                 &[
                     test_util::nul_padded_row(b"first", MARKER_LABEL_ROW_BYTES),
                     test_util::nul_padded_row(b"second", MARKER_LABEL_ROW_BYTES),
@@ -1262,19 +1262,19 @@ mod tests {
         let mut event_markers = fb.create_group("event_markers");
         event_markers
             .create_dataset("sys_time_us")
-            .with_u64_data(&event_times)
+            .with_data::<u64>(&event_times)
             .with_shape(&[2]);
         event_markers
             .create_dataset("lat")
-            .with_f64_data(&[55.0, 55.0])
+            .with_data::<f64>(&[55.0, 55.0])
             .with_shape(&[2]);
         event_markers
             .create_dataset("lon")
-            .with_f64_data(&[12.0, 12.0])
+            .with_data::<f64>(&[12.0, 12.0])
             .with_shape(&[2]);
         event_markers
             .create_dataset("variant_path")
-            .with_u8_data(
+            .with_data::<u8>(
                 &[
                     test_util::nul_padded_row(b"debug/first", VARIANT_PATH_ROW_BYTES),
                     test_util::nul_padded_row(b"debug/second", VARIANT_PATH_ROW_BYTES),
@@ -1284,7 +1284,7 @@ mod tests {
             .with_shape(&[2, VARIANT_PATH_ROW_BYTES as u64]);
         event_markers
             .create_dataset("annotation")
-            .with_u8_data(
+            .with_data::<u8>(
                 &[
                     test_util::nul_padded_row(b"", ANNOTATION_ROW_BYTES),
                     test_util::nul_padded_row(b"", ANNOTATION_ROW_BYTES),
@@ -1298,24 +1298,24 @@ mod tests {
         let mut clock = channels.create_group("clock");
         clock
             .create_dataset("time")
-            .with_i64_data(&times_us)
+            .with_data::<i64>(&times_us)
             .with_shape(&shape);
         clock
             .create_dataset("value")
-            .with_f64_data(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+            .with_data::<f64>(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
             .with_shape(&shape);
         channels.add_group(clock.finish());
         let mut sparse = channels.create_group("sparse");
         sparse
             .create_dataset("time")
-            .with_i64_data(&[
+            .with_data::<i64>(&[
                 (t0 + Duration::seconds(6)).timestamp_micros(),
                 (t0 + Duration::seconds(3)).timestamp_micros(),
             ])
             .with_shape(&[2]);
         sparse
             .create_dataset("value")
-            .with_f64_data(&[10.0, 11.0])
+            .with_data::<f64>(&[10.0, 11.0])
             .with_shape(&[2]);
         channels.add_group(sparse.finish());
         fb.add_group(channels.finish());
