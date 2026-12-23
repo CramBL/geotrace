@@ -67,11 +67,8 @@ build *ARGS:
 [group("native")]
 clippy:
     cargo clippy --workspace --no-deps -- -D warnings
-    cargo clippy --workspace --no-deps --tests -- -D warnings
-    cargo clippy --workspace --no-deps --examples -- -D warnings
-    cargo clippy --workspace --no-deps --benches -- -D warnings
-    # The dist-only self-update code is feature-gated, so lint it explicitly too.
-    cargo clippy --workspace --no-deps --features geotrace/self-update --tests -- -D warnings
+    # The feature `just test` builds with. It changes `reqwest`, so linting the tests without it too would check most crates twice.
+    cargo clippy --workspace --no-deps --all-targets --features geotrace/self-update -- -D warnings
 
 # The workspaces outside the root declare their own lints at `warn` level in
 # their manifests: `-D warnings` is where CI turns those into errors.
