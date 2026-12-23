@@ -7,6 +7,8 @@
 )]
 
 fn main() {
+    // Without this, cargo reruns the script when any file of the repository changes.
+    println!("cargo::rerun-if-changed=assets/geotrace_icon.ico");
     #[cfg(windows)]
     {
         let mut res = winres::WindowsResource::new();
