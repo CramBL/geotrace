@@ -56,6 +56,9 @@ SDK_VOLUMES := "\
     -v geotrace-cmake-cpp:/workspace/sdk/cpp/build \
 "
 
+# A volume cannot be mounted over a link, so a linked `target` gets it at the path the link points to.
+TARGET_MOUNT := `if [ -L target ]; then readlink -m target; else printf /workspace/target; fi`
+
 # Extract common arguments to prevent drift and fix the missing HOME in SDK
 COMMON_RUN_ARGS := "--rm --init " + USER_ARGS + " \
     -e IN_GEOTRACE_CONTAINER=1 \
@@ -65,7 +68,7 @@ COMMON_RUN_ARGS := "--rm --init " + USER_ARGS + " \
     -v " + justfile_directory() + ":/workspace \
     -v $HOME/.cargo/registry:/usr/local/cargo/registry \
     -v $HOME/.cargo/git:/usr/local/cargo/git \
-    -v geotrace-target:/workspace/target \
+    -v geotrace-target:" + TARGET_MOUNT + " \
     -w /workspace"
 
 # Run a command inside the Rust dev container, or directly if already in one.
