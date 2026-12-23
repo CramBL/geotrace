@@ -188,21 +188,21 @@ fn unrecognized_style_values() -> NavFile {
         .encode_row();
     styles
         .create_dataset("variant_path")
-        .with_u8_data(&variant_path)
+        .with_data::<u8>(&variant_path)
         .with_shape(&[1, variant_path.len() as u64]);
     let icon_name = IconNameField::new("hovercraft")
         .expect("gen_fixture: the icon name fits its field")
         .encode_row();
     styles
         .create_dataset("icon_name")
-        .with_u8_data(&icon_name)
+        .with_data::<u8>(&icon_name)
         .with_shape(&[1, icon_name.len() as u64]);
     let color_hex = ColorHexField::new("FFAA00")
         .expect("gen_fixture: the color fits its field")
         .encode_row();
     styles
         .create_dataset("color_hex")
-        .with_u8_data(&color_hex)
+        .with_data::<u8>(&color_hex)
         .with_shape(&[1, color_hex.len() as u64]);
     fb.add_group(styles.finish());
 
@@ -267,11 +267,11 @@ fn channel_description_with_a_nul_byte() -> NavFile {
     speed.set_attr("description", AttrValue::String("before\0after".into()));
     speed
         .create_dataset("time")
-        .with_i64_data(&[t0_micros])
+        .with_data::<i64>(&[t0_micros])
         .with_shape(&[1]);
     speed
         .create_dataset("value")
-        .with_f64_data(&[1.0])
+        .with_data::<f64>(&[1.0])
         .with_shape(&[1]);
     channels.add_group(speed.finish());
     fb.add_group(channels.finish());
@@ -320,22 +320,22 @@ fn file_builder_with_one_nav_point(time_micros: i64) -> FileBuilder {
 
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[time_micros])
+        .with_data::<i64>(&[time_micros])
         .with_shape(&[1]);
     np.create_dataset("gps_time_us")
-        .with_u64_data(&[time_micros.unsigned_abs()])
+        .with_data::<u64>(&[time_micros.unsigned_abs()])
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[51.5074])
+        .with_data::<f64>(&[51.5074])
         .with_shape(&[1]);
     np.create_dataset("lon")
-        .with_f64_data(&[-0.1278])
+        .with_data::<f64>(&[-0.1278])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
     fb
@@ -351,55 +351,55 @@ fn nav_point_idx_past_the_nav_points() -> Vec<u8> {
 
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[0])
+        .with_data::<i64>(&[0])
         .with_shape(&[1]);
     np.create_dataset("gps_time_us")
-        .with_u64_data(&[t0])
+        .with_data::<u64>(&[t0])
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[51.5074])
+        .with_data::<f64>(&[51.5074])
         .with_shape(&[1]);
     np.create_dataset("lon")
-        .with_f64_data(&[-0.1278])
+        .with_data::<f64>(&[-0.1278])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
 
     let mut sr = fb.create_group("sat_reports");
     sr.create_dataset("nav_point_idx")
-        .with_u64_data(&[5])
+        .with_data::<u64>(&[5])
         .with_shape(&[1]);
     sr.create_dataset("gps_time_us")
-        .with_u64_data(&[t0])
+        .with_data::<u64>(&[t0])
         .with_shape(&[1]);
     fb.add_group(sr.finish());
 
     let mut ts = fb.create_group("tracked_sats");
     ts.create_dataset("sat_report_idx")
-        .with_u64_data(&[0])
+        .with_data::<u64>(&[0])
         .with_shape(&[1]);
     ts.create_dataset("constellation")
-        .with_u8_data(&[0])
+        .with_data::<u8>(&[0])
         .with_shape(&[1]);
     ts.create_dataset("prn")
-        .with_u32_data(&[1])
+        .with_data::<u32>(&[1])
         .with_shape(&[1]);
     ts.create_dataset("in_fix")
-        .with_u8_data(&[1])
+        .with_data::<u8>(&[1])
         .with_shape(&[1]);
     ts.create_dataset("elevation")
-        .with_f32_data(&[45.0])
+        .with_data::<f32>(&[45.0])
         .with_shape(&[1]);
     ts.create_dataset("azimuth")
-        .with_f32_data(&[90.0])
+        .with_data::<f32>(&[90.0])
         .with_shape(&[1]);
     ts.create_dataset("snr")
-        .with_f32_data(&[38.0])
+        .with_data::<f32>(&[38.0])
         .with_shape(&[1]);
     fb.add_group(ts.finish());
 

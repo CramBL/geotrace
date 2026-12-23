@@ -195,7 +195,7 @@ impl ReportColumns {
         ] {
             group
                 .create_dataset(name)
-                .with_u64_data(data)
+                .with_data::<u64>(data)
                 .with_shape(&[data.len() as u64])
                 .with_chunks(&[CHUNK_SIZE])
                 .with_shuffle()
@@ -204,7 +204,7 @@ impl ReportColumns {
         for (name, data) in [("scope", &self.scope), ("reported_count", &self.count)] {
             group
                 .create_dataset(name)
-                .with_u32_data(data)
+                .with_data::<u32>(data)
                 .with_shape(&[data.len() as u64])
                 .with_chunks(&[CHUNK_SIZE])
                 .with_shuffle()
@@ -216,7 +216,7 @@ impl ReportColumns {
         ] {
             group
                 .create_dataset(name)
-                .with_u8_data(data)
+                .with_data::<u8>(data)
                 .with_shape(&[data.len() as u64])
                 .with_chunks(&[CHUNK_SIZE])
                 .with_deflate(DEFLATE_LEVEL);
@@ -250,14 +250,14 @@ impl IdentityColumns {
     fn write(&self, group: &mut GroupBuilder) {
         group
             .create_dataset("report_idx")
-            .with_u64_data(&self.report_idx)
+            .with_data::<u64>(&self.report_idx)
             .with_shape(&[self.report_idx.len() as u64])
             .with_chunks(&[CHUNK_SIZE])
             .with_shuffle()
             .with_deflate(DEFLATE_LEVEL);
         group
             .create_dataset("constellation")
-            .with_u8_data(&self.constellation)
+            .with_data::<u8>(&self.constellation)
             .set_attr(
                 "encoding",
                 AttrValue::String(Constellation::encoding_attribute()),
@@ -267,7 +267,7 @@ impl IdentityColumns {
             .with_deflate(DEFLATE_LEVEL);
         group
             .create_dataset("prn")
-            .with_u32_data(&self.prn)
+            .with_data::<u32>(&self.prn)
             .with_shape(&[self.prn.len() as u64])
             .with_chunks(&[CHUNK_SIZE])
             .with_shuffle()
@@ -334,7 +334,7 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
         usage_rows.write(&mut group);
         group
             .create_dataset("membership")
-            .with_u8_data(&memberships)
+            .with_data::<u8>(&memberships)
             .with_shape(&[memberships.len() as u64])
             .set_attr(
                 "encoding",
@@ -355,7 +355,7 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
         ] {
             group
                 .create_dataset(name)
-                .with_f32_data(&data)
+                .with_data::<f32>(&data)
                 .with_shape(&[data.len() as u64])
                 .set_attr("nan_means", AttrValue::String("absent".into()))
                 .with_chunks(&[CHUNK_SIZE])
@@ -396,8 +396,10 @@ impl Columns {
         }
         let times = self
             .column("normalized_time_us", NumericType::U64)?
-            .read_u64()?;
-        let orders = self.column("input_order", NumericType::U64)?.read_u64()?;
+            .read::<u64>()?;
+        let orders = self
+            .column("input_order", NumericType::U64)?
+            .read::<u64>()?;
         times
             .into_iter()
             .zip(orders)
@@ -418,17 +420,23 @@ impl Columns {
 
     fn reports(&self) -> Result<Vec<DecodedReport>, Error> {
         let placements = self.placements()?;
-        let points = self.column("nav_point_idx", NumericType::U64)?.read_u64()?;
-        let gps = self.column("gps_time_us", NumericType::U64)?.read_u64()?;
-        let sys = self.column("sys_time_us", NumericType::U64)?.read_u64()?;
-        let scopes = self.column("scope", NumericType::U32)?.read_u32()?;
-        let coverage = self.column("coverage", NumericType::U8)?.read_u8()?;
+        let points = self
+            .column("nav_point_idx", NumericType::U64)?
+            .read::<u64>()?;
+        let gps = self
+            .column("gps_time_us", NumericType::U64)?
+            .read::<u64>()?;
+        let sys = self
+            .column("sys_time_us", NumericType::U64)?
+            .read::<u64>()?;
+        let scopes = self.column("scope", NumericType::U32)?.read::<u32>()?;
+        let coverage = self.column("coverage", NumericType::U8)?.read::<u8>()?;
         let counts = self
             .column("reported_count", NumericType::U32)?
-            .read_u32()?;
+            .read::<u32>()?;
         let count_presence = self
             .column("reported_count_present", NumericType::U8)?
-            .read_u8()?;
+            .read::<u8>()?;
         let supported_scope = Constellation::iter().fold(0_u32, |mask, constellation| {
             mask | (1 << constellation.wire_code())
         });
@@ -510,9 +518,11 @@ impl Columns {
     }
 
     fn identities(&self) -> Result<Vec<(u64, SatelliteIdentity)>, Error> {
-        let reports = self.column("report_idx", NumericType::U64)?.read_u64()?;
-        let constellations = self.column("constellation", NumericType::U8)?.read_u8()?;
-        let prns = self.column("prn", NumericType::U32)?.read_u32()?;
+        let reports = self.column("report_idx", NumericType::U64)?.read::<u64>()?;
+        let constellations = self
+            .column("constellation", NumericType::U8)?
+            .read::<u8>()?;
+        let prns = self.column("prn", NumericType::U32)?.read::<u32>()?;
         reports
             .into_iter()
             .zip(constellations)
@@ -584,7 +594,7 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
             .collect();
         let rows = usage_rows.ok_or(Error::MissingSatelliteGroup { group: USAGE_ROWS })?;
         let identities = rows.identities()?;
-        let memberships = rows.column("membership", NumericType::U8)?.read_u8()?;
+        let memberships = rows.column("membership", NumericType::U8)?.read::<u8>()?;
         for (record, ((report, identity), membership)) in
             identities.into_iter().zip(memberships).enumerate()
         {
@@ -643,9 +653,9 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
             group: OBSERVATION_ROWS,
         })?;
         let identities = rows.identities()?;
-        let elevations = rows.column("elevation", NumericType::F32)?.read_f32()?;
-        let azimuths = rows.column("azimuth", NumericType::F32)?.read_f32()?;
-        let signals = rows.column("snr", NumericType::F32)?.read_f32()?;
+        let elevations = rows.column("elevation", NumericType::F32)?.read::<f32>()?;
+        let azimuths = rows.column("azimuth", NumericType::F32)?.read::<f32>()?;
+        let signals = rows.column("snr", NumericType::F32)?.read::<f32>()?;
         for (record, ((((report, identity), elevation), azimuth), snr)) in identities
             .into_iter()
             .zip(elevations)

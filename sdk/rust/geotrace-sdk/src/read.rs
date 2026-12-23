@@ -169,7 +169,7 @@ fn read_boot_times(
         return Ok(vec![None; rows]);
     };
     Ok(column
-        .read_u64()?
+        .read::<u64>()?
         .into_iter()
         .map(|value| BootTime::from_micros(value).ok())
         .collect())
@@ -191,24 +191,24 @@ fn navigation_column(
 fn read_nav_points(file: &SizeCheckedFile, version: u32) -> Result<Vec<NavPoint>, Error> {
     let grp = file.group("nav_points")?;
 
-    let times = grp.dataset("time")?.read_i64()?;
-    let lats = grp.dataset("lat")?.read_f64()?;
-    let lons = grp.dataset("lon")?.read_f64()?;
-    let headings = grp.dataset("heading")?.read_f64()?;
-    let speeds = grp.dataset("speed_mps")?.read_f64()?;
+    let times = grp.dataset("time")?.read::<i64>()?;
+    let lats = grp.dataset("lat")?.read::<f64>()?;
+    let lons = grp.dataset("lon")?.read::<f64>()?;
+    let headings = grp.dataset("heading")?.read::<f64>()?;
+    let speeds = grp.dataset("speed_mps")?.read::<f64>()?;
 
     // Version 1 has one time axis, interpreted as receiver time.
     let gps_times: Vec<u64> = match grp.optional_dataset("gps_time_us")? {
-        Some(ds) => ds.read_u64()?,
+        Some(ds) => ds.read::<u64>()?,
         None => times.iter().map(|&us| us.cast_unsigned()).collect(),
     };
     // `sys_time_us` and `eph_m` are absent in older files.
     let sys_times: Vec<u64> = match grp.optional_dataset("sys_time_us")? {
-        Some(ds) => ds.read_u64()?,
+        Some(ds) => ds.read::<u64>()?,
         None => vec![ABSENT_TIMESTAMP_MICROS; times.len()],
     };
     let ephs: Vec<f64> = match grp.optional_dataset("eph_m")? {
-        Some(ds) => ds.read_f64()?,
+        Some(ds) => ds.read::<f64>()?,
         None => vec![f64::NAN; times.len()],
     };
 
@@ -310,17 +310,17 @@ fn read_navigation_metadata(
     points: &mut [NavPoint],
 ) -> Result<(), Error> {
     let values =
-        navigation_column(group, "state", points.len(), &NAVIGATION_TAG_DATATYPE)?.read_u8()?;
+        navigation_column(group, "state", points.len(), &NAVIGATION_TAG_DATATYPE)?.read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.state = SolutionState::from_optional_wire_code(code, record)?;
     }
     let values =
-        navigation_column(group, "method", points.len(), &NAVIGATION_TAG_DATATYPE)?.read_u8()?;
+        navigation_column(group, "method", points.len(), &NAVIGATION_TAG_DATATYPE)?.read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.method = SolutionMethod::from_optional_wire_code(code, record)?;
     }
-    let values =
-        navigation_column(group, "dimension", points.len(), &NAVIGATION_TAG_DATATYPE)?.read_u8()?;
+    let values = navigation_column(group, "dimension", points.len(), &NAVIGATION_TAG_DATATYPE)?
+        .read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.dimension = SolutionDimension::from_optional_wire_code(code, record)?;
     }
@@ -330,7 +330,7 @@ fn read_navigation_metadata(
         points.len(),
         &NAVIGATION_TAG_DATATYPE,
     )?
-    .read_u8()?;
+    .read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.position_provenance = PositionProvenance::from_optional_wire_code(code, record)?;
     }
@@ -340,14 +340,14 @@ fn read_navigation_metadata(
         points.len(),
         &NAVIGATION_COUNT_DATATYPE,
     )?
-    .read_u32()?;
+    .read::<u32>()?;
     let presence = navigation_column(
         group,
         "used_count_present",
         points.len(),
         &NAVIGATION_TAG_DATATYPE,
     )?
-    .read_u8()?;
+    .read::<u8>()?;
     for (record, ((point, count), present)) in
         points.iter_mut().zip(counts).zip(presence).enumerate()
     {
@@ -364,17 +364,17 @@ fn read_navigation_metadata(
         };
     }
     let values =
-        navigation_column(group, "hdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read_f64()?;
+        navigation_column(group, "hdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read::<f64>()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.hdop = (!value.is_nan()).then_some(value);
     }
     let values =
-        navigation_column(group, "vdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read_f64()?;
+        navigation_column(group, "vdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read::<f64>()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.vdop = (!value.is_nan()).then_some(value);
     }
     let values =
-        navigation_column(group, "pdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read_f64()?;
+        navigation_column(group, "pdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read::<f64>()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.pdop = (!value.is_nan()).then_some(value);
     }
@@ -394,7 +394,7 @@ fn attach_satellite_data(
         return Ok(nav_points);
     };
 
-    let nav_point_idx = sat_grp.dataset("nav_point_idx")?.read_u64()?;
+    let nav_point_idx = sat_grp.dataset("nav_point_idx")?.read::<u64>()?;
     let r = nav_point_idx.len();
 
     // v2: `gps_time_us` and `sys_time_us`, both u64 with `u64::MAX` for absent.
@@ -403,11 +403,11 @@ fn attach_satellite_data(
     let (report_gps_times, report_sys_times): (Vec<u64>, Vec<u64>) =
         match sat_grp.optional_dataset("gps_time_us")? {
             Some(ds) => {
-                let gps = ds.read_u64()?;
+                let gps = ds.read::<u64>()?;
                 check_len("sat_reports", "gps_time_us", r, gps.len())?;
                 let sys = match sat_grp.optional_dataset("sys_time_us")? {
                     Some(ds) => {
-                        let sys = ds.read_u64()?;
+                        let sys = ds.read::<u64>()?;
                         check_len("sat_reports", "sys_time_us", r, sys.len())?;
                         sys
                     }
@@ -416,7 +416,7 @@ fn attach_satellite_data(
                 (gps, sys)
             }
             None => {
-                let times = sat_grp.dataset("time")?.read_i64()?;
+                let times = sat_grp.dataset("time")?.read::<i64>()?;
                 check_len("sat_reports", "time", r, times.len())?;
                 let gps = times.iter().map(|&us| us.cast_unsigned()).collect();
                 (gps, vec![ABSENT_TIMESTAMP_MICROS; r])
@@ -424,13 +424,13 @@ fn attach_satellite_data(
         };
 
     let ts_grp = file.group("tracked_sats")?;
-    let ts_rep_idx = ts_grp.dataset("sat_report_idx")?.read_u64()?;
-    let ts_constellation = ts_grp.dataset("constellation")?.read_u8()?;
-    let ts_prn = ts_grp.dataset("prn")?.read_u32()?;
-    let ts_in_fix = ts_grp.dataset("in_fix")?.read_u8()?;
-    let ts_elevation = ts_grp.dataset("elevation")?.read_f32()?;
-    let ts_azimuth = ts_grp.dataset("azimuth")?.read_f32()?;
-    let ts_snr = ts_grp.dataset("snr")?.read_f32()?;
+    let ts_rep_idx = ts_grp.dataset("sat_report_idx")?.read::<u64>()?;
+    let ts_constellation = ts_grp.dataset("constellation")?.read::<u8>()?;
+    let ts_prn = ts_grp.dataset("prn")?.read::<u32>()?;
+    let ts_in_fix = ts_grp.dataset("in_fix")?.read::<u8>()?;
+    let ts_elevation = ts_grp.dataset("elevation")?.read::<f32>()?;
+    let ts_azimuth = ts_grp.dataset("azimuth")?.read::<f32>()?;
+    let ts_snr = ts_grp.dataset("snr")?.read::<f32>()?;
 
     let tracked_rows = ts_rep_idx.len();
     check_len(
@@ -541,11 +541,11 @@ fn read_markers(file: &SizeCheckedFile) -> Result<Vec<Marker>, Error> {
         return Ok(Vec::new());
     };
 
-    let times = grp.dataset("time")?.read_i64()?;
-    let lats = grp.dataset("lat")?.read_f64()?;
-    let lons = grp.dataset("lon")?.read_f64()?;
-    let icons = grp.dataset("icon")?.read_u8()?;
-    let label_flat = grp.dataset("label")?.read_u8()?;
+    let times = grp.dataset("time")?.read::<i64>()?;
+    let lats = grp.dataset("lat")?.read::<f64>()?;
+    let lons = grp.dataset("lon")?.read::<f64>()?;
+    let icons = grp.dataset("icon")?.read::<u8>()?;
+    let label_flat = grp.dataset("label")?.read::<u8>()?;
 
     let k = times.len();
     check_len("markers", "lat", k, lats.len())?;
@@ -658,11 +658,11 @@ fn read_event_markers(file: &SizeCheckedFile) -> Result<Vec<EventMarkerPoint>, E
         return Ok(Vec::new());
     };
 
-    let sys_times = grp.dataset("sys_time_us")?.read_u64()?;
-    let lats = grp.dataset("lat")?.read_f64()?;
-    let lons = grp.dataset("lon")?.read_f64()?;
-    let vp_flat = grp.dataset("variant_path")?.read_u8()?;
-    let ann_flat = grp.dataset("annotation")?.read_u8()?;
+    let sys_times = grp.dataset("sys_time_us")?.read::<u64>()?;
+    let lats = grp.dataset("lat")?.read::<f64>()?;
+    let lons = grp.dataset("lon")?.read::<f64>()?;
+    let vp_flat = grp.dataset("variant_path")?.read::<u8>()?;
+    let ann_flat = grp.dataset("annotation")?.read::<u8>()?;
 
     let n = sys_times.len();
     check_len("event_markers", "lat", n, lats.len())?;
@@ -704,9 +704,9 @@ fn read_event_marker_styles(file: &SizeCheckedFile) -> Result<Vec<EventMarkerSty
         return Ok(Vec::new());
     };
 
-    let vp_flat = grp.dataset("variant_path")?.read_u8()?;
-    let icon_flat = grp.dataset("icon_name")?.read_u8()?;
-    let color_flat = grp.dataset("color_hex")?.read_u8()?;
+    let vp_flat = grp.dataset("variant_path")?.read::<u8>()?;
+    let icon_flat = grp.dataset("icon_name")?.read::<u8>()?;
+    let color_flat = grp.dataset("color_hex")?.read::<u8>()?;
 
     let m = vp_flat.len() / 256;
     check_len("event_marker_styles", "icon_name", m * 32, icon_flat.len())?;
@@ -783,11 +783,11 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
         let grp = root.group(&name)?;
         let attrs = grp.attrs()?;
 
-        let times_us = grp.dataset("time")?.read_i64()?;
-        // `read_f64` flattens the 2-D vector dataset row-major, which is exactly
+        let times_us = grp.dataset("time")?.read::<i64>()?;
+        // `read::<f64>` flattens the 2-D vector dataset row-major, which is exactly
         // the layout `Channel` stores. A vector channel has one column per
         // component, a scalar channel one column.
-        let values = grp.dataset("value")?.read_f64()?;
+        let values = grp.dataset("value")?.read::<f64>()?;
         let components = string_array_attr(&attrs, "components").unwrap_or_default();
         let columns = components.len().max(1);
         let expected = times_us
@@ -851,7 +851,7 @@ fn read_bundled_logs(file: &SizeCheckedFile) -> Result<Vec<BundledLog>, Error> {
                 actual: shape,
             });
         }
-        let bytes = dataset.read_u8()?;
+        let bytes = dataset.read::<u8>()?;
         bundled_logs.push(BundledLog::from_utf8_bytes(name, &bytes)?);
     }
     bundled_logs.sort_by(|a, b| a.name().cmp(b.name()));
@@ -1035,7 +1035,10 @@ fn inspect_nav_points(file: &SizeCheckedFile, out: &mut String) -> u64 {
         return 0;
     }
 
-    if let Some(times) = grp.dataset("time").ok().and_then(|ds| ds.read_i64().ok())
+    if let Some(times) = grp
+        .dataset("time")
+        .ok()
+        .and_then(|ds| ds.read::<i64>().ok())
         && let Some((first, last)) = first_and_last_time(&times)
     {
         writeln!(
@@ -1053,7 +1056,11 @@ fn inspect_nav_points(file: &SizeCheckedFile, out: &mut String) -> u64 {
         ("lon", "lon", 3),
         ("heading", "heading", 1),
     ] {
-        if let Some(vals) = grp.dataset(ds_name).ok().and_then(|ds| ds.read_f64().ok()) {
+        if let Some(vals) = grp
+            .dataset(ds_name)
+            .ok()
+            .and_then(|ds| ds.read::<f64>().ok())
+        {
             let (mn, mx) = min_max_f64(&vals);
             writeln!(
                 out,
@@ -1070,7 +1077,7 @@ fn inspect_nav_points(file: &SizeCheckedFile, out: &mut String) -> u64 {
     if let Some(vals) = grp
         .dataset("speed_mps")
         .ok()
-        .and_then(|ds| ds.read_f64().ok())
+        .and_then(|ds| ds.read::<f64>().ok())
     {
         writeln!(
             out,
@@ -1240,7 +1247,7 @@ fn inspect_satellite_reports(file: &SizeCheckedFile, n_nav_points: u64, out: &mu
     let constellation_codes = ts_grp
         .dataset("constellation")
         .ok()
-        .and_then(|ds| ds.read_u8().ok());
+        .and_then(|ds| ds.read::<u8>().ok());
     if let Some(codes) = constellation_codes.as_deref() {
         let list = constellation_names(codes);
         if !list.is_empty() {
@@ -1248,7 +1255,10 @@ fn inspect_satellite_reports(file: &SizeCheckedFile, n_nav_points: u64, out: &mu
         }
     }
     if let Some(codes) = constellation_codes.as_deref()
-        && let Some(prns) = ts_grp.dataset("prn").ok().and_then(|ds| ds.read_u32().ok())
+        && let Some(prns) = ts_grp
+            .dataset("prn")
+            .ok()
+            .and_then(|ds| ds.read::<u32>().ok())
     {
         let distinct: HashSet<(u8, u32)> =
             codes.iter().copied().zip(prns.iter().copied()).collect();
@@ -1262,7 +1272,11 @@ fn inspect_satellite_reports(file: &SizeCheckedFile, n_nav_points: u64, out: &mu
     }
 
     for name in ["elevation", "azimuth"] {
-        if let Some(degrees) = ts_grp.dataset(name).ok().and_then(|ds| ds.read_f32().ok()) {
+        if let Some(degrees) = ts_grp
+            .dataset(name)
+            .ok()
+            .and_then(|ds| ds.read::<f32>().ok())
+        {
             writeln!(
                 out,
                 "    {:<20}{}",
@@ -1273,7 +1287,11 @@ fn inspect_satellite_reports(file: &SizeCheckedFile, n_nav_points: u64, out: &mu
         }
     }
 
-    if let Some(snr_values) = ts_grp.dataset("snr").ok().and_then(|ds| ds.read_f32().ok()) {
+    if let Some(snr_values) = ts_grp
+        .dataset("snr")
+        .ok()
+        .and_then(|ds| ds.read::<f32>().ok())
+    {
         writeln!(
             out,
             "    {:<20}{}",
@@ -1301,7 +1319,7 @@ fn inspect_satellite_reports(file: &SizeCheckedFile, n_nav_points: u64, out: &mu
     if let Some(in_fix_vals) = ts_grp
         .dataset("in_fix")
         .ok()
-        .and_then(|ds| ds.read_u8().ok())
+        .and_then(|ds| ds.read::<u8>().ok())
     {
         let fix_count: u64 = in_fix_vals.iter().filter(|&&v| v != 0).count() as u64;
         writeln!(
@@ -1331,7 +1349,7 @@ fn inspect_markers(file: &SizeCheckedFile, out: &mut String) {
         return;
     }
 
-    if let Some(icons) = grp.dataset("icon").ok().and_then(|ds| ds.read_u8().ok()) {
+    if let Some(icons) = grp.dataset("icon").ok().and_then(|ds| ds.read::<u8>().ok()) {
         let histogram = icon_histogram(&icons);
         if !histogram.is_empty() {
             writeln!(out, "  {:<22}{histogram}", "icons").ok();
@@ -1367,7 +1385,7 @@ fn inspect_event_markers(file: &SizeCheckedFile, out: &mut String) {
     if let Some(times) = grp
         .dataset("sys_time_us")
         .ok()
-        .and_then(|ds| ds.read_u64().ok())
+        .and_then(|ds| ds.read::<u64>().ok())
         && let Some((earliest, latest)) = earliest_and_latest_time(&times)
     {
         writeln!(
@@ -1514,7 +1532,10 @@ fn inspect_channels(file: &SizeCheckedFile, out: &mut String) {
         if let Some(description) = attrs.as_ref().and_then(|a| string_attr(a, "description")) {
             writeln!(out, "    {:<20}{description:?}", "description").ok();
         }
-        if let Some(times) = grp.dataset("time").ok().and_then(|ds| ds.read_i64().ok())
+        if let Some(times) = grp
+            .dataset("time")
+            .ok()
+            .and_then(|ds| ds.read::<i64>().ok())
             && let Some((first, last)) = first_and_last_time(&times)
         {
             writeln!(
@@ -1546,7 +1567,7 @@ fn read_field_rows<const ROW_BYTES: usize>(
     grp: &SizeCheckedGroup,
     name: &str,
 ) -> Option<Vec<FieldRow<FixedWidthString<ROW_BYTES>>>> {
-    let flat = grp.dataset(name).ok()?.read_u8().ok()?;
+    let flat = grp.dataset(name).ok()?.read::<u8>().ok()?;
     Some(
         flat.chunks(ROW_BYTES)
             .map(FixedWidthString::decode_row)

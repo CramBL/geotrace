@@ -95,7 +95,7 @@ fn make_gtd_bytes_from_times(times: &[i64]) -> Vec<u8> {
     let mut nav_gb = fb.create_group("nav_points");
     let ds = nav_gb.create_dataset("time");
     ds.with_shape(&shape);
-    ds.with_i64_data(times);
+    ds.with_data::<i64>(times);
     fb.add_group(nav_gb.finish());
     fb.write(tmp.path()).expect("write temp gtd");
 
@@ -149,7 +149,7 @@ fn make_gtd_bytes_with_meta(
     let mut nav_gb = fb.create_group("nav_points");
     let ds = nav_gb.create_dataset("time");
     ds.with_shape(&shape);
-    ds.with_i64_data(&timestamps);
+    ds.with_data::<i64>(&timestamps);
     fb.add_group(nav_gb.finish());
     fb.write(tmp.path()).expect("write temp gtd");
 
@@ -178,7 +178,7 @@ fn make_gtd_bytes_with_channels(start_us: i64, n: u64, samples: u64) -> Vec<u8> 
     let mut nav_gb = fb.create_group("nav_points");
     let nav_ds = nav_gb.create_dataset("time");
     nav_ds.with_shape(&[n]);
-    nav_ds.with_i64_data(&timestamps);
+    nav_ds.with_data::<i64>(&timestamps);
     fb.add_group(nav_gb.finish());
 
     let mut channels_gb = fb.create_group("channels");
@@ -192,22 +192,22 @@ fn make_gtd_bytes_with_channels(start_us: i64, n: u64, samples: u64) -> Vec<u8> 
     );
     let accel_time = accel_gb.create_dataset("time");
     accel_time.with_shape(&[samples]);
-    accel_time.with_i64_data(&sample_times);
+    accel_time.with_data::<i64>(&sample_times);
     let accel_values: Vec<f64> = (0..samples * 3).map(|i| i as f64 * 0.5).collect();
     let accel_value = accel_gb.create_dataset("value");
     accel_value.with_shape(&[samples, 3]);
-    accel_value.with_f64_data(&accel_values);
+    accel_value.with_data::<f64>(&accel_values);
     channels_gb.add_group(accel_gb.finish());
 
     let mut temp_gb = channels_gb.create_group("temperature");
     temp_gb.set_attr("unit", AttrValue::String("degC".to_owned()));
     let temp_time = temp_gb.create_dataset("time");
     temp_time.with_shape(&[samples]);
-    temp_time.with_i64_data(&sample_times);
+    temp_time.with_data::<i64>(&sample_times);
     let temp_values: Vec<f64> = (0..samples).map(|i| 20.0 + i as f64).collect();
     let temp_value = temp_gb.create_dataset("value");
     temp_value.with_shape(&[samples]);
-    temp_value.with_f64_data(&temp_values);
+    temp_value.with_data::<f64>(&temp_values);
     channels_gb.add_group(temp_gb.finish());
 
     fb.add_group(channels_gb.finish());
@@ -236,21 +236,21 @@ fn make_chunked_gtd_bytes(start_us: i64, n: u64) -> Vec<u8> {
     {
         let ds = nav.create_dataset("time");
         ds.with_shape(&shape);
-        ds.with_i64_data(&timestamps);
+        ds.with_data::<i64>(&timestamps);
         ds.with_chunks(&chunk);
         ds.with_deflate(DeflateLevel::Six);
     }
     {
         let ds = nav.create_dataset("lat");
         ds.with_shape(&shape);
-        ds.with_f64_data(&lat);
+        ds.with_data::<f64>(&lat);
         ds.with_chunks(&chunk);
         ds.with_deflate(DeflateLevel::Six);
     }
     {
         let ds = nav.create_dataset("lon");
         ds.with_shape(&shape);
-        ds.with_f64_data(&lon);
+        ds.with_data::<f64>(&lon);
         ds.with_chunks(&chunk);
         ds.with_deflate(DeflateLevel::Six);
     }
@@ -316,13 +316,13 @@ fn a_gtd_without_a_version_attribute_loads_with_the_default_version() {
 
         let ds = nav_gb.create_dataset("time");
         ds.with_shape(&shape);
-        ds.with_i64_data(&timestamps);
+        ds.with_data::<i64>(&timestamps);
 
         let data: Vec<f64> = vec![0.0; n as usize];
         for name in &["lat", "lon", "heading", "speed_mps"] {
             let ds = nav_gb.create_dataset(name);
             ds.with_shape(&shape);
-            ds.with_f64_data(&data);
+            ds.with_data::<f64>(&data);
         }
 
         fb.add_group(nav_gb.finish());
@@ -600,7 +600,7 @@ fn nav_point_data_round_trips() {
     let stored = nav_grp
         .dataset("time")
         .expect("time dataset")
-        .read_i64()
+        .read::<i64>()
         .expect("read i64");
 
     assert_eq!(stored, expected, "timestamps should round-trip losslessly");
@@ -864,7 +864,7 @@ fn channels_survive_a_database_rewrite() {
         .group("channels")
         .and_then(|g| g.group("accel"))
         .and_then(|g| g.dataset("value"))
-        .and_then(|ds| ds.read_f64())
+        .and_then(|ds| ds.read::<f64>())
         .expect("read accel values");
     let expected: Vec<f64> = (0..16 * 3).map(|i| f64::from(i) * 0.5).collect();
     assert_eq!(values, expected, "channel samples did not round-trip");
@@ -1973,7 +1973,7 @@ fn load_gtd_bytes_round_trips_nav_point_timestamps() {
     let times = loaded_file
         .group("nav_points")
         .and_then(|g| g.dataset("time"))
-        .and_then(|ds| ds.read_i64())
+        .and_then(|ds| ds.read::<i64>())
         .expect("read timestamps");
 
     assert_eq!(times, expected, "loaded timestamps should match original");
@@ -2019,13 +2019,13 @@ fn nav_point_f64_data_round_trips() {
         let mut nav = fb.create_group("nav_points");
         let t = nav.create_dataset("time");
         t.with_shape(&[n]);
-        t.with_i64_data(&times);
+        t.with_data::<i64>(&times);
         let dlat = nav.create_dataset("lat");
         dlat.with_shape(&[n]);
-        dlat.with_f64_data(&lat);
+        dlat.with_data::<f64>(&lat);
         let dlon = nav.create_dataset("lon");
         dlon.with_shape(&[n]);
-        dlon.with_f64_data(&lon);
+        dlon.with_data::<f64>(&lon);
         fb.add_group(nav.finish());
         fb.write(tmp.path()).expect("write gtd");
         std::fs::read(tmp.path()).expect("read gtd")
@@ -2041,11 +2041,11 @@ fn nav_point_f64_data_round_trips() {
     let nav = file.group("nav_points").expect("nav_points group");
     let got_lat = nav
         .dataset("lat")
-        .and_then(|d| d.read_f64())
+        .and_then(|d| d.read::<f64>())
         .expect("read lat");
     let got_lon = nav
         .dataset("lon")
-        .and_then(|d| d.read_f64())
+        .and_then(|d| d.read::<f64>())
         .expect("read lon");
 
     assert!(
@@ -2202,7 +2202,7 @@ fn set_tracks_shelved_shelves_tracks_and_is_reversible() {
     let nav = file.group("nav_points").expect("nav_points group");
     let times = nav
         .dataset("time")
-        .and_then(|d| d.read_i64())
+        .and_then(|d| d.read::<i64>())
         .expect("read times");
     assert_eq!(
         times.len(),
@@ -2476,7 +2476,7 @@ fn write_pure_db_with_recording(db_path: &std::path::Path, identity: &str, rec_n
     let mut nav = rec.create_group("nav_points");
     let ds = nav.create_dataset("time");
     ds.with_shape(&[n]);
-    ds.with_i64_data(&times);
+    ds.with_data::<i64>(&times);
     rec.add_group(nav.finish());
 
     id_grp.add_group(rec.finish());
@@ -2511,7 +2511,7 @@ fn sys_migrates_and_writes_a_pure_created_database() {
     let nav = file.group("nav_points").expect("nav_points");
     let times = nav
         .dataset("time")
-        .and_then(|d| d.read_i64())
+        .and_then(|d| d.read::<i64>())
         .expect("read times");
     assert_eq!(times.len(), 5, "migrated recording keeps its nav data");
 
@@ -2664,7 +2664,7 @@ fn write_pure_db_with_a_recording(
     let mut nav = rec.create_group("nav_points");
     let time = nav.create_dataset("time");
     time.with_shape(&[n]);
-    time.with_i64_data(&times);
+    time.with_data::<i64>(&times);
     rec.add_group(nav.finish());
 
     build_recording(&mut rec);
@@ -2697,7 +2697,7 @@ fn write_pure_db_with_a_track_table(
         ] {
             let ds = tracks.create_dataset(name);
             ds.with_shape(&[n]);
-            ds.with_u64_data(column);
+            ds.with_data::<u64>(column);
         }
         rec.add_group(tracks.finish());
     });
@@ -2733,7 +2733,7 @@ fn loading_a_recording_distinguishes_damaged_and_empty_track_tables(
                 tracks
                     .create_dataset(name)
                     .with_shape(&[values.len() as u64])
-                    .with_u64_data(values);
+                    .with_data::<u64>(values);
             }
             recording.add_group(tracks.finish());
         }
@@ -2760,7 +2760,7 @@ fn write_pure_db_with_a_ui_state_group(
         for (name, rows) in datasets {
             let ds = ui_state.create_dataset(name);
             ds.with_shape(&[rows.len() as u64]);
-            ds.with_u64_data(rows);
+            ds.with_data::<u64>(rows);
         }
         rec.add_group(ui_state.finish());
     });
@@ -2985,7 +2985,7 @@ fn persistent_free_space_survives_file_reopening() {
         FileSpaceSettings::new(FileSpaceStrategy::FsmAggr).with_persistence(true),
     );
     let mut group = builder.create_group("nav_points");
-    group.create_dataset("time").with_i64_data(&timestamps);
+    group.create_dataset("time").with_data::<i64>(&timestamps);
     builder.add_group(group.finish());
     builder.write(&path).expect("write");
 
@@ -3004,7 +3004,7 @@ fn persistent_free_space_survives_file_reopening() {
     assert_eq!(
         file.dataset("nav_points/time")
             .expect("dataset")
-            .read_i64()
+            .read::<i64>()
             .expect("timestamps"),
         timestamps,
     );
@@ -3072,7 +3072,7 @@ fn a_recording_large_enough_to_be_chunked_round_trips_its_times() {
         .unwrap()
         .dataset("time")
         .unwrap()
-        .read_i64()
+        .read::<i64>()
         .unwrap();
     let loaded_nav = hdf5_pure::File::from_bytes(loaded_bytes)
         .expect("parse loaded")
@@ -3080,7 +3080,7 @@ fn a_recording_large_enough_to_be_chunked_round_trips_its_times() {
         .unwrap()
         .dataset("time")
         .unwrap()
-        .read_i64()
+        .read::<i64>()
         .unwrap();
 
     assert_eq!(original_nav, loaded_nav, "Large dataset content mismatch");
@@ -6176,7 +6176,7 @@ fn legacy_headingless_positions_reopen_with_the_selected_placement_rule(
     let mut points = builder.create_group("nav_points");
     points
         .create_dataset("time")
-        .with_i64_data(&[0, 5_000_000, 10_000_000])
+        .with_data::<i64>(&[0, 5_000_000, 10_000_000])
         .with_shape(&[3]);
     for (column, values) in [
         ("lat", [0.0, 10.0, 0.0]),
@@ -6186,41 +6186,41 @@ fn legacy_headingless_positions_reopen_with_the_selected_placement_rule(
     ] {
         points
             .create_dataset(column)
-            .with_f64_data(&values)
+            .with_data::<f64>(&values)
             .with_shape(&[3]);
     }
     builder.add_group(points.finish());
     let mut reports = builder.create_group("sat_reports");
     reports
         .create_dataset("nav_point_idx")
-        .with_u64_data(&[0, 2])
+        .with_data::<u64>(&[0, 2])
         .with_shape(&[2]);
     reports
         .create_dataset("time")
-        .with_i64_data(&[0, 10_000_000])
+        .with_data::<i64>(&[0, 10_000_000])
         .with_shape(&[2]);
     builder.add_group(reports.finish());
     let mut satellites = builder.create_group("tracked_sats");
     satellites
         .create_dataset("sat_report_idx")
-        .with_u64_data(&[0, 1])
+        .with_data::<u64>(&[0, 1])
         .with_shape(&[2]);
     satellites
         .create_dataset("constellation")
-        .with_u8_data(&[0, 0])
+        .with_data::<u8>(&[0, 0])
         .with_shape(&[2]);
     satellites
         .create_dataset("prn")
-        .with_u32_data(&[1, 1])
+        .with_data::<u32>(&[1, 1])
         .with_shape(&[2]);
     satellites
         .create_dataset("in_fix")
-        .with_u8_data(&[1, 1])
+        .with_data::<u8>(&[1, 1])
         .with_shape(&[2]);
     for name in ["elevation", "azimuth", "snr"] {
         satellites
             .create_dataset(name)
-            .with_f32_data(&[f32::NAN; 2])
+            .with_data::<f32>(&[f32::NAN; 2])
             .with_shape(&[2]);
     }
     builder.add_group(satellites.finish());

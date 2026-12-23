@@ -552,7 +552,7 @@ pub fn extract_meta(bytes: &[u8]) -> Result<RecordingMeta, DbError> {
         let times = nav_grp
             .dataset("time")
             .map_err(classify_hdf5_error)?
-            .read_i64()
+            .read::<i64>()
             .map_err(classify_hdf5_error)?;
         NavPointTimeRange::covering(&times)
     } else {

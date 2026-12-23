@@ -70,7 +70,7 @@ fn boot_values_follow_fixes_through_sorting_and_round_trip()
     assert_eq!(values, vec![Some(0), None, Some(u64::MAX - 1), Some(0)]);
     let file = File::from_bytes(bytes)?;
     let column = file.group("nav_points")?.dataset("boot_time_us")?;
-    assert_eq!(column.read_u64()?, vec![0, u64::MAX, u64::MAX - 1, 0]);
+    assert_eq!(column.read::<u64>()?, vec![0, u64::MAX, u64::MAX - 1, 0]);
     assert_eq!(column.shape()?, vec![4]);
     assert_eq!(
         column.attrs()?.get("units").and_then(AttrValue::as_str),
@@ -130,9 +130,9 @@ fn file_with_a_boot_column(
     let mut group = file.create_group("nav_points");
     group
         .create_dataset("time")
-        .with_i64_data(&[test_util::base().timestamp_micros()]);
+        .with_data::<i64>(&[test_util::base().timestamp_micros()]);
     for name in ["lat", "lon", "heading", "speed_mps"] {
-        group.create_dataset(name).with_f64_data(&[0.0]);
+        group.create_dataset(name).with_data::<f64>(&[0.0]);
     }
     fixture.write_into(&mut group)?;
     file.add_group(group.finish());

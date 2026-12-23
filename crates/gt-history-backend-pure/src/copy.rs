@@ -251,22 +251,22 @@ fn configure_dataset(db: &mut DatasetBuilder, ds: &DatasetNode) {
     db.with_shape(&ds.shape);
     match &ds.data {
         DatasetData::F64(v) => {
-            db.with_f64_data(v);
+            db.with_data::<f64>(v);
         }
         DatasetData::F32(v) => {
-            db.with_f32_data(v);
+            db.with_data::<f32>(v);
         }
         DatasetData::I64(v) => {
-            db.with_i64_data(v);
+            db.with_data::<i64>(v);
         }
         DatasetData::U64(v) => {
-            db.with_u64_data(v);
+            db.with_data::<u64>(v);
         }
         DatasetData::U32(v) => {
-            db.with_u32_data(v);
+            db.with_data::<u32>(v);
         }
         DatasetData::U8(v) => {
-            db.with_u8_data(v);
+            db.with_data::<u8>(v);
         }
     }
     for (k, v) in &ds.attrs {
@@ -316,12 +316,12 @@ fn snapshot_group(src: &Group, name: &str) -> Result<GroupNode, InternalError> {
         let attrs: Vec<(String, AttrValue)> = ds.attrs()?.into_iter().collect();
 
         let data = match dtype {
-            DType::F64 => DatasetData::F64(ds.read_f64()?),
-            DType::F32 => DatasetData::F32(ds.read_f32()?),
-            DType::I64 => DatasetData::I64(ds.read_i64()?),
-            DType::U64 => DatasetData::U64(ds.read_u64()?),
-            DType::U32 => DatasetData::U32(ds.read_u32()?),
-            DType::U8 => DatasetData::U8(ds.read_u8()?),
+            DType::F64 => DatasetData::F64(ds.read::<f64>()?),
+            DType::F32 => DatasetData::F32(ds.read::<f32>()?),
+            DType::I64 => DatasetData::I64(ds.read::<i64>()?),
+            DType::U64 => DatasetData::U64(ds.read::<u64>()?),
+            DType::U32 => DatasetData::U32(ds.read::<u32>()?),
+            DType::U8 => DatasetData::U8(ds.read::<u8>()?),
             _ => {
                 log::warn!("Skipping dataset '{ds_name}' with unsupported dtype {dtype}");
                 continue;
@@ -1041,7 +1041,7 @@ pub(crate) fn snap_blob(
     let Ok(dataset) = grp.dataset(SNAP_BLOB_DATASET) else {
         return Ok(None);
     };
-    Ok(dataset.read_u8().ok())
+    Ok(dataset.read::<u8>().ok())
 }
 
 /// The UI state stored with a recording, and the default for one whose
@@ -1073,7 +1073,7 @@ pub(crate) fn recording_ui_state(
 
     let hidden_track_numbers = grp
         .dataset(HIDDEN_TRACKS_DATASET)
-        .and_then(|dataset| dataset.read_u64())
+        .and_then(|dataset| dataset.read::<u64>())
         .unwrap_or_default();
     Ok(RecordingUiState::with_hidden_track_numbers(
         hidden_track_numbers,
@@ -1121,7 +1121,7 @@ pub(crate) fn set_recording_ui_state(
             match group.dataset(HIDDEN_TRACKS_DATASET) {
                 Ok(dataset) => {
                     if dataset
-                        .read_u64()
+                        .read::<u64>()
                         .is_ok_and(|saved| saved == hidden_track_numbers)
                     {
                         return Ok(());
@@ -1134,7 +1134,7 @@ pub(crate) fn set_recording_ui_state(
             group.create_dataset(HIDDEN_TRACKS_DATASET, |dataset| {
                 dataset
                     .with_shape(&shape)
-                    .with_u64_data(&hidden_track_numbers);
+                    .with_data::<u64>(&hidden_track_numbers);
             })?;
         }
         (_, old_group) => {
@@ -1149,7 +1149,7 @@ pub(crate) fn set_recording_ui_state(
                 group.create_dataset(HIDDEN_TRACKS_DATASET, |dataset| {
                     dataset
                         .with_shape(&shape)
-                        .with_u64_data(&hidden_track_numbers);
+                        .with_data::<u64>(&hidden_track_numbers);
                 });
             })?;
         }
@@ -1289,7 +1289,7 @@ fn stored_track_table(rec_grp: &Group) -> StoredTrackTable {
     };
     StoredTrackTable::decode_present(|name| match group.dataset(name) {
         Ok(dataset) => dataset
-            .read_u64()
+            .read::<u64>()
             .map(Some)
             .map_err(|_| UnreadableTrackColumn),
         Err(hdf5_pure::Error::Format(FormatError::PathNotFound(_))) => Ok(None),

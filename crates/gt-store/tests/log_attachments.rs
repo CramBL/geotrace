@@ -213,7 +213,7 @@ fn gtd_bytes() -> Vec<u8> {
     let mut nav_points = builder.create_group("nav_points");
     let time = nav_points.create_dataset("time");
     time.with_shape(&[timestamps.len() as u64]);
-    time.with_i64_data(&timestamps);
+    time.with_data::<i64>(&timestamps);
     builder.add_group(nav_points.finish());
     builder.finish().expect("serialize the gtd file")
 }

@@ -123,7 +123,7 @@ fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder) {
             );
         }
         grp.create_dataset("time")
-            .with_i64_data(&times)
+            .with_data::<i64>(&times)
             .with_shape(&[n])
             .set_attr(
                 "units",
@@ -142,7 +142,9 @@ fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder) {
         }
         // A scalar channel is a 1-D `[n]` dataset. A vector channel is a 2-D
         // `[n, k]` dataset, so the components stay clock-locked in one column each.
-        let value = grp.create_dataset("value").with_f64_data(&channel.values);
+        let value = grp
+            .create_dataset("value")
+            .with_data::<f64>(&channel.values);
         if channel.is_vector() {
             let k = channel.component_count() as u64;
             // Keep ~CHUNK_SIZE elements per chunk by dividing the row count by
@@ -170,7 +172,7 @@ fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder) {
         let bytes = log.text().as_bytes();
         let mut grp = root.create_group(log.name());
         grp.create_dataset("text")
-            .with_u8_data(bytes)
+            .with_data::<u8>(bytes)
             .with_shape(&[bytes.len() as u64])
             .set_attr("encoding", AttrValue::String("utf-8".to_owned()))
             .with_chunks(&[CHUNK_SIZE])
@@ -184,7 +186,7 @@ fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder) {
 fn write_boot_times(group: &mut GroupBuilder, values: &[u64], chunk: u64) {
     group
         .create_dataset("boot_time_us")
-        .with_u64_data(values)
+        .with_data::<u64>(values)
         .with_shape(&[values.len() as u64])
         .set_attr("units", AttrValue::String(BOOT_TIME_UNITS.to_owned()))
         .set_attr(
@@ -265,7 +267,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
     }
 
     grp.create_dataset("time")
-        .with_i64_data(&times)
+        .with_data::<i64>(&times)
         .with_shape(&[n as u64])
         .set_attr(
             "units",
@@ -275,7 +277,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("gps_time_us")
-        .with_u64_data(&gps_times)
+        .with_data::<u64>(&gps_times)
         .with_shape(&[n as u64])
         .set_attr(
             "units",
@@ -289,7 +291,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("sys_time_us")
-        .with_u64_data(&sys_times)
+        .with_data::<u64>(&sys_times)
         .with_shape(&[n as u64])
         .set_attr(
             "units",
@@ -303,21 +305,21 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("lat")
-        .with_f64_data(&lats)
+        .with_data::<f64>(&lats)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
         .with_chunks(&[chunk])
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("lon")
-        .with_f64_data(&lons)
+        .with_data::<f64>(&lons)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
         .with_chunks(&[chunk])
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("heading")
-        .with_f64_data(&headings)
+        .with_data::<f64>(&headings)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
         .set_attr("nan_means", AttrValue::String("absent".into()))
@@ -325,7 +327,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("speed_mps")
-        .with_f64_data(&speeds)
+        .with_data::<f64>(&speeds)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("m/s".into()))
         .set_attr("nan_means", AttrValue::String("absent".into()))
@@ -333,7 +335,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("eph_m")
-        .with_f64_data(&ephs)
+        .with_data::<f64>(&ephs)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("metres".into()))
         .set_attr("nan_means", AttrValue::String("absent".into()))
@@ -384,7 +386,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         ),
     ] {
         grp.create_dataset(name)
-            .with_u8_data(&values)
+            .with_data::<u8>(&values)
             .with_shape(&[n as u64])
             .set_attr("encoding", AttrValue::String(encoding.into()))
             .with_chunks(&[chunk])
@@ -396,7 +398,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         .map(|p| p.fix.used_count.unwrap_or(0))
         .collect();
     grp.create_dataset("used_count")
-        .with_u32_data(&used_counts)
+        .with_data::<u32>(&used_counts)
         .with_shape(&[n as u64])
         .with_chunks(&[chunk])
         .with_shuffle()
@@ -425,7 +427,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
         ),
     ] {
         grp.create_dataset(name)
-            .with_f64_data(&values)
+            .with_data::<f64>(&values)
             .with_shape(&[n as u64])
             .set_attr("units", AttrValue::String("dimensionless".into()))
             .set_attr("nan_means", AttrValue::String("absent".into()))
@@ -468,7 +470,7 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
 
     let mut grp = fb.create_group("markers");
     grp.create_dataset("time")
-        .with_i64_data(&times)
+        .with_data::<i64>(&times)
         .with_shape(&[k as u64])
         .set_attr(
             "units",
@@ -478,21 +480,21 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("lat")
-        .with_f64_data(&lats)
+        .with_data::<f64>(&lats)
         .with_shape(&[k as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
         .with_chunks(&[k_chunk])
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("lon")
-        .with_f64_data(&lons)
+        .with_data::<f64>(&lons)
         .with_shape(&[k as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
         .with_chunks(&[k_chunk])
         .with_shuffle()
         .with_deflate(DeflateLevel::Six);
     grp.create_dataset("icon")
-        .with_u8_data(&icons)
+        .with_data::<u8>(&icons)
         .with_shape(&[k as u64])
         .set_attr(
             "encoding",
@@ -503,7 +505,7 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
     // Label rows are 256 B each. Chunk by 32 rows to stay at ~8 KiB per chunk.
     let label_row_chunk = (CHUNK_SIZE / 256).max(1);
     grp.create_dataset("label")
-        .with_u8_data(&label_flat)
+        .with_data::<u8>(&label_flat)
         .with_shape(&[k as u64, 256])
         .set_attr(
             "encoding",
@@ -582,7 +584,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             write_boot_times(&mut grp, &boot_times, n_chunk);
         }
         grp.create_dataset("sys_time_us")
-            .with_u64_data(&sys_times)
+            .with_data::<u64>(&sys_times)
             .with_shape(&[n as u64])
             .set_attr(
                 "units",
@@ -596,14 +598,14 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             .with_shuffle()
             .with_deflate(DeflateLevel::Six);
         grp.create_dataset("lat")
-            .with_f64_data(&lats)
+            .with_data::<f64>(&lats)
             .with_shape(&[n as u64])
             .set_attr("units", AttrValue::String("degrees".into()))
             .with_chunks(&[n_chunk])
             .with_shuffle()
             .with_deflate(DeflateLevel::Six);
         grp.create_dataset("lon")
-            .with_f64_data(&lons)
+            .with_data::<f64>(&lons)
             .with_shape(&[n as u64])
             .set_attr("units", AttrValue::String("degrees".into()))
             .with_chunks(&[n_chunk])
@@ -611,7 +613,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             .with_deflate(DeflateLevel::Six);
         // `variant_path`: 256 B rows → chunk at CHUNK_SIZE/256 rows
         grp.create_dataset("variant_path")
-            .with_u8_data(&vp_flat)
+            .with_data::<u8>(&vp_flat)
             .with_shape(&[n as u64, 256])
             .set_attr(
                 "encoding",
@@ -621,7 +623,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             .with_deflate(DeflateLevel::Six);
         // annotation: 512 B rows → chunk at CHUNK_SIZE/512 rows
         grp.create_dataset("annotation")
-            .with_u8_data(&ann_flat)
+            .with_data::<u8>(&ann_flat)
             .with_shape(&[n as u64, 512])
             .set_attr(
                 "encoding",
@@ -674,12 +676,12 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
 
         let mut grp = fb.create_group("event_marker_styles");
         grp.create_dataset("variant_path")
-            .with_u8_data(&vp_flat)
+            .with_data::<u8>(&vp_flat)
             .with_shape(&[m as u64, 256])
             .with_chunks(&[m_chunk, 256])
             .with_deflate(DeflateLevel::Six);
         grp.create_dataset("icon_name")
-            .with_u8_data(&icon_flat)
+            .with_data::<u8>(&icon_flat)
             .with_shape(&[m as u64, 32])
             .set_attr(
                 "encoding",
@@ -688,7 +690,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             .with_chunks(&[icon_chunk, 32])
             .with_deflate(DeflateLevel::Six);
         grp.create_dataset("color_hex")
-            .with_u8_data(&color_flat)
+            .with_data::<u8>(&color_flat)
             .with_shape(&[m as u64, 8])
             .set_attr(
                 "encoding",

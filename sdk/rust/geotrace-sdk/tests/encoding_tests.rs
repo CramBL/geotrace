@@ -31,7 +31,10 @@ fn nan_for_absent_speed() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = test_util::to_bytes(&nav_file)?;
 
     let file = hdf5_pure::File::from_bytes(bytes)?;
-    let speeds = file.group("nav_points")?.dataset("speed_mps")?.read_f64()?;
+    let speeds = file
+        .group("nav_points")?
+        .dataset("speed_mps")?
+        .read::<f64>()?;
     assert!(speeds[0].is_nan());
 
     let rt = test_util::round_trip(&nav_file)?;
@@ -67,9 +70,9 @@ fn nan_for_absent_satellite_fields() -> Result<(), Box<dyn std::error::Error>> {
 
     let file = hdf5_pure::File::from_bytes(bytes)?;
     let ts = file.group("satellite_observations")?;
-    assert!(ts.dataset("elevation")?.read_f32()?[0].is_nan());
-    assert!(ts.dataset("azimuth")?.read_f32()?[0].is_nan());
-    assert!(ts.dataset("snr")?.read_f32()?[0].is_nan());
+    assert!(ts.dataset("elevation")?.read::<f32>()?[0].is_nan());
+    assert!(ts.dataset("azimuth")?.read::<f32>()?[0].is_nan());
+    assert!(ts.dataset("snr")?.read::<f32>()?[0].is_nan());
 
     let rt = test_util::round_trip(&nav_file)?;
     let sat = rt.nav_points()[0]
@@ -121,7 +124,7 @@ fn constellation_encoding() -> Result<(), Box<dyn std::error::Error>> {
         let codes = file
             .group("satellite_observations")?
             .dataset("constellation")?
-            .read_u8()?;
+            .read::<u8>()?;
         assert_eq!(codes[0], expected_code);
 
         let rt = test_util::round_trip(&nav_file)?;
@@ -152,52 +155,52 @@ fn make_file_with_invalid_constellation(code: u8) -> Vec<u8> {
 
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[0])
+        .with_data::<i64>(&[0])
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("lon")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
 
     let mut sr = fb.create_group("sat_reports");
     sr.create_dataset("nav_point_idx")
-        .with_u64_data(&[0])
+        .with_data::<u64>(&[0])
         .with_shape(&[1]);
     sr.create_dataset("time")
-        .with_i64_data(&[0])
+        .with_data::<i64>(&[0])
         .with_shape(&[1]);
     fb.add_group(sr.finish());
 
     let mut ts = fb.create_group("tracked_sats");
     ts.create_dataset("sat_report_idx")
-        .with_u64_data(&[0])
+        .with_data::<u64>(&[0])
         .with_shape(&[1]);
     ts.create_dataset("constellation")
-        .with_u8_data(&[code])
+        .with_data::<u8>(&[code])
         .with_shape(&[1]);
     ts.create_dataset("prn")
-        .with_u32_data(&[1])
+        .with_data::<u32>(&[1])
         .with_shape(&[1]);
     ts.create_dataset("in_fix")
-        .with_u8_data(&[0])
+        .with_data::<u8>(&[0])
         .with_shape(&[1]);
     ts.create_dataset("elevation")
-        .with_f32_data(&[f32::NAN])
+        .with_data::<f32>(&[f32::NAN])
         .with_shape(&[1]);
     ts.create_dataset("azimuth")
-        .with_f32_data(&[f32::NAN])
+        .with_data::<f32>(&[f32::NAN])
         .with_shape(&[1]);
     ts.create_dataset("snr")
-        .with_f32_data(&[f32::NAN])
+        .with_data::<f32>(&[f32::NAN])
         .with_shape(&[1]);
     fb.add_group(ts.finish());
 
@@ -246,7 +249,7 @@ fn marker_icon_encoding() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = test_util::to_bytes(&nav_file)?;
 
         let file = hdf5_pure::File::from_bytes(bytes)?;
-        let codes = file.group("markers")?.dataset("icon")?.read_u8()?;
+        let codes = file.group("markers")?.dataset("icon")?.read::<u8>()?;
         assert_eq!(
             codes[0], expected_code,
             "icon {icon:?} should be code {expected_code}"
@@ -306,11 +309,11 @@ fn variable_length_string_attributes_are_read() -> Result<(), Box<dyn std::error
     );
     accel
         .create_dataset("time")
-        .with_i64_data(&[0])
+        .with_data::<i64>(&[0])
         .with_shape(&[1]);
     accel
         .create_dataset("value")
-        .with_f64_data(&[1.0, 2.0])
+        .with_data::<f64>(&[1.0, 2.0])
         .with_shape(&[1, 2]);
     channels.add_group(accel.finish());
     fb.add_group(channels.finish());
@@ -359,19 +362,19 @@ fn make_file_with_shape_mismatch() -> Vec<u8> {
     fb.set_attr("geotrace_version", AttrValue::String("1".into()));
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[0])
+        .with_data::<i64>(&[0])
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[0.0, 1.0])
+        .with_data::<f64>(&[0.0, 1.0])
         .with_shape(&[2]); // extra element
     np.create_dataset("lon")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
     #[expect(clippy::expect_used, reason = "test helper")]
@@ -406,11 +409,11 @@ fn a_fix_without_a_lock_writes_the_gps_time_sentinel_and_a_host_clock_time_axis(
 
     let grp = hdf5_pure::File::from_bytes(bytes)?.group("nav_points")?;
     assert_eq!(
-        grp.dataset("gps_time_us")?.read_u64()?,
+        grp.dataset("gps_time_us")?.read::<u64>()?,
         vec![locked.timestamp_micros().cast_unsigned(), u64::MAX]
     );
     assert_eq!(
-        grp.dataset("time")?.read_i64()?,
+        grp.dataset("time")?.read::<i64>()?,
         vec![locked.timestamp_micros(), host_only.timestamp_micros()]
     );
     Ok(())
@@ -459,27 +462,27 @@ fn make_nav_points_file(time_us: i64, sys_time_us: u64, gps_time_us: Option<&[u6
     fb.set_attr("geotrace_version", AttrValue::String("1".into()));
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_i64_data(&[time_us])
+        .with_data::<i64>(&[time_us])
         .with_shape(&[1]);
     if let Some(gps_time_us) = gps_time_us {
         np.create_dataset("gps_time_us")
-            .with_u64_data(gps_time_us)
+            .with_data::<u64>(gps_time_us)
             .with_shape(&[gps_time_us.len() as u64]);
     }
     np.create_dataset("sys_time_us")
-        .with_u64_data(&[sys_time_us])
+        .with_data::<u64>(&[sys_time_us])
         .with_shape(&[1]);
     np.create_dataset("lat")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("lon")
-        .with_f64_data(&[0.0])
+        .with_data::<f64>(&[0.0])
         .with_shape(&[1]);
     np.create_dataset("heading")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     np.create_dataset("speed_mps")
-        .with_f64_data(&[f64::NAN])
+        .with_data::<f64>(&[f64::NAN])
         .with_shape(&[1]);
     fb.add_group(np.finish());
     #[expect(clippy::expect_used, reason = "test helper")]
@@ -691,10 +694,10 @@ fn navigation_columns_preserve_enum_tags_and_optional_counts()
         ("position_provenance", vec![0, 2, 1, 1, 1, 1, 1, 1]),
         ("used_count_present", vec![0, 1, 1, 1, 1, 1, 1, 1]),
     ] {
-        assert_eq!(group.dataset(name)?.read_u8()?, expected, "{name}");
+        assert_eq!(group.dataset(name)?.read::<u8>()?, expected, "{name}");
     }
     assert_eq!(
-        group.dataset("used_count")?.read_u32()?,
+        group.dataset("used_count")?.read::<u32>()?,
         vec![
             0,
             0,
@@ -706,11 +709,11 @@ fn navigation_columns_preserve_enum_tags_and_optional_counts()
             u32::MAX
         ]
     );
-    assert!(group.dataset("hdop")?.read_f64()?[0].is_nan());
+    assert!(group.dataset("hdop")?.read::<f64>()?[0].is_nan());
     assert!(
         group
             .dataset("vdop")?
-            .read_f64()?
+            .read::<f64>()?
             .iter()
             .all(|value| value.is_nan())
     );
@@ -743,9 +746,9 @@ impl NavigationColumnFixture<'_> {
         let mut group = file.create_group("nav_points");
         group
             .create_dataset("time")
-            .with_i64_data(&[test_util::base().timestamp_micros()]);
+            .with_data::<i64>(&[test_util::base().timestamp_micros()]);
         for name in ["lat", "lon", "heading", "speed_mps"] {
-            group.create_dataset(name).with_f64_data(&[0.0]);
+            group.create_dataset(name).with_data::<f64>(&[0.0]);
         }
         for name in [
             "state",
@@ -772,18 +775,18 @@ impl NavigationColumnFixture<'_> {
                 && self.dataset == "used_count"
                 && self.replacement.is_some()
             {
-                column.with_u8_data(&[1]);
+                column.with_data::<u8>(&[1]);
             } else if name == "used_count" {
-                column.with_u32_data(&[0]);
+                column.with_data::<u32>(&[0]);
             } else if ["hdop", "vdop", "pdop"].contains(&name) {
-                column.with_f64_data(&[f64::NAN]);
+                column.with_data::<f64>(&[f64::NAN]);
             } else {
                 let tags = if self.dataset == name {
                     self.tags
                 } else {
                     &[0]
                 };
-                column.with_u8_data(tags);
+                column.with_data::<u8>(tags);
             }
             column.with_shape(shape);
         }

@@ -19,14 +19,14 @@ fn a_dataset_of_more_than_1024_chunks_reads_back() -> Result<(), Box<dyn std::er
     let mut fb = FileBuilder::new();
     let mut grp = fb.create_group("data");
     grp.create_dataset("values")
-        .with_f64_data(&data)
+        .with_data::<f64>(&data)
         .with_shape(&[CHUNK_COUNT as u64])
         .with_chunks(&[1])
         .with_deflate(DeflateLevel::Six);
     fb.add_group(grp.finish());
 
     let file = File::from_bytes(fb.finish()?)?;
-    let read_back = file.group("data")?.dataset("values")?.read_f64()?;
+    let read_back = file.group("data")?.dataset("values")?.read::<f64>()?;
     assert_eq!(read_back, data);
     Ok(())
 }

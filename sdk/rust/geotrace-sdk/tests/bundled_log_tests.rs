@@ -243,7 +243,7 @@ fn minimal_v2_builder() -> FileBuilder {
 fn logs_entry_that_is_a_dataset_instead_of_a_group_fails_the_read() {
     let mut fb = minimal_v2_builder();
     fb.create_dataset("logs")
-        .with_u8_data(b"not a group")
+        .with_data::<u8>(b"not a group")
         .with_shape(&[11]);
     let bytes = fb.finish().expect("build");
 
@@ -275,7 +275,7 @@ fn bundled_log_text_dataset_with_2d_shape_fails_the_read() {
     let payload = b"2026-05-29T18:48:24Z ok\n";
     child
         .create_dataset("text")
-        .with_u8_data(payload)
+        .with_data::<u8>(payload)
         .with_shape(&[2, (payload.len() / 2) as u64]);
     logs.add_group(child.finish());
     fb.add_group(logs.finish());
@@ -299,7 +299,7 @@ fn bundled_log_text_dataset_with_invalid_utf8_fails_the_read() {
     let mut child = logs.create_group("device.log");
     child
         .create_dataset("text")
-        .with_u8_data(&[0xff, 0xfe, 0xfd])
+        .with_data::<u8>(&[0xff, 0xfe, 0xfd])
         .with_shape(&[3]);
     logs.add_group(child.finish());
     fb.add_group(logs.finish());
@@ -411,7 +411,7 @@ fn bundled_log_dataset_declaring_oversized_shape_is_rejected_before_allocation()
     assert_eq!(payload.len(), sentinel_len);
     child
         .create_dataset("text")
-        .with_u8_data(payload)
+        .with_data::<u8>(payload)
         .with_shape(&[sentinel_len as u64]);
     logs.add_group(child.finish());
     fb.add_group(logs.finish());
@@ -465,7 +465,7 @@ proptest! {
         let mut child = logs.create_group("fuzz.log");
         child
             .create_dataset("text")
-            .with_u8_data(&bytes)
+            .with_data::<u8>(&bytes)
             .with_shape(&[bytes.len() as u64]);
         logs.add_group(child.finish());
         fb.add_group(logs.finish());
