@@ -170,7 +170,7 @@ doc *ARGS:
 ci: build-images ci-essentials ci-extras ci-sdks
 
 [group("ci")]
-ci-essentials: fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header sort-check shear typos prose::added qa::check-function-imports-added qa::check-inline-modules-added
+ci-essentials BASE="origin/trunk": fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header sort-check shear typos (prose::added BASE) (qa::check-function-imports-added BASE) (qa::check-inline-modules-added BASE)
 
 [group("ci")]
 ci-extras: msrv sdk-msrv sdk-doc osv-scanner lychee
