@@ -42,7 +42,7 @@ Every use of an AI tool in a contribution follows the [AI policy](AI_POLICY.md).
 - `just test` - the workspace test suite, through cargo-nextest.
 - `just doctest` - the doc examples of the Rust SDK crates, through cargo's doctest target.
 - `just test -p <package>` - only that package. `check`, `clippy`, `doc` and `doctest` take `-p` too.
-- `just ci-essentials` - the fast CI subset, run before a commit.
+- `just ci-essentials` - the fast CI subset, run before a commit. `just ci-essentials <base>` checks a branch stacked on another.
 - `just ci` - the full CI suite.
 
 ## Commits
