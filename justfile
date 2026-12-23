@@ -168,10 +168,10 @@ doc *ARGS:
 ci: build-images ci-essentials ci-extras ci-sdks
 
 [group("ci")]
-ci-essentials: fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header osv-scanner sort-check shear typos qa::vale-added qa::check-function-imports-added qa::check-inline-modules-added qa::check-commit-length
+ci-essentials: fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header sort-check shear typos qa::vale-added qa::check-function-imports-added qa::check-inline-modules-added qa::check-commit-length
 
 [group("ci")]
-ci-extras: msrv sdk-msrv sdk-doc lychee
+ci-extras: msrv sdk-msrv sdk-doc osv-scanner lychee
 
 [group("ci")]
 ci-sdks: python-sdk build-c fmt-c lint-c test-c fmt-cpp lint-cpp test-cpp qa::generate-gold test-gold-all
