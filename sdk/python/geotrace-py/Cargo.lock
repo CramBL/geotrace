@@ -101,15 +101,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
-name = "crc32fast"
-version = "1.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -148,16 +139,6 @@ name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
-
-[[package]]
-name = "flate2"
-version = "1.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
-dependencies = [
- "crc32fast",
- "miniz_oxide",
-]
 
 [[package]]
 name = "futures-core"
@@ -231,47 +212,120 @@ dependencies = [
 
 [[package]]
 name = "hdf5-pure"
-version = "0.48.0"
+version = "0.49.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70485cc6c7ae0829c1b702454c1159b887fa36324cc728b5a950cba4039ee2d6"
+checksum = "e9fe5dcdcd0e2b37b5701bc3ef33e5f5f1e25d28f436f1ddeaeed58608572ca8"
 dependencies = [
  "hdf5-pure-core",
+ "hdf5-pure-data",
+ "hdf5-pure-engine",
  "hdf5-pure-filter",
  "hdf5-pure-format",
- "hdf5-pure-space",
+ "hdf5-pure-io",
+ "hdf5-pure-mat",
+ "hdf5-pure-metadata",
 ]
 
 [[package]]
 name = "hdf5-pure-core"
-version = "0.48.0"
+version = "0.49.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2be8b744ebcbbb06399f515fd545bfda0befdc84d7aa8191403868126b02156c"
+checksum = "dd0aa5f5aece0bc5c021f70fced8f4797b5fde5fc020ec6a409d15bc7d1bf48b"
+
+[[package]]
+name = "hdf5-pure-data"
+version = "0.49.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "654d0d0068ab496d31939a8b7e796a27a35450c96990038b7c98097b09aa00c0"
+dependencies = [
+ "hdf5-pure-core",
+ "hdf5-pure-filter",
+ "hdf5-pure-format",
+ "hdf5-pure-metadata",
+]
+
+[[package]]
+name = "hdf5-pure-engine"
+version = "0.49.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "123348bbaa286504dc3c381fbb478c88d7dae8193c1292a1797e7ad6f588cd5f"
+dependencies = [
+ "hdf5-pure-core",
+ "hdf5-pure-data",
+ "hdf5-pure-filter",
+ "hdf5-pure-format",
+ "hdf5-pure-fs",
+ "hdf5-pure-io",
+ "hdf5-pure-metadata",
+ "hdf5-pure-space",
+]
 
 [[package]]
 name = "hdf5-pure-filter"
-version = "0.48.0"
+version = "0.49.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "356a1b586a0af9acbf57ddfde1907c83a16adb053a258d165d4632e6d4029ac5"
+checksum = "1adc80218fda454c4ddf5de0f1f7d61d522300f55fecd8d63e6c240481763448"
 dependencies = [
- "flate2",
  "hdf5-pure-core",
+ "miniz_oxide",
 ]
 
 [[package]]
 name = "hdf5-pure-format"
-version = "0.48.0"
+version = "0.49.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92c76b7b4f591755c8b87911f48ba5fe32014739f309ea4d599857639f662083"
+checksum = "50c631470e4f3059638abca7903c703c8ce4de4fddabd7c4b6d8957f8de64466"
 dependencies = [
  "byteorder",
  "hdf5-pure-core",
 ]
 
 [[package]]
-name = "hdf5-pure-space"
-version = "0.48.0"
+name = "hdf5-pure-fs"
+version = "0.49.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72ecfd5315cd3f684fb3714353b8e4c0fa7ac0d97b098f00c8622733f5e5f643"
+checksum = "1601f1860de46f13c8f2db4e8f0052d71ebce0e85812dc21c56dd5d7aeee7130"
+dependencies = [
+ "hdf5-pure-core",
+ "hdf5-pure-io",
+ "windows-sys",
+]
+
+[[package]]
+name = "hdf5-pure-io"
+version = "0.49.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18d94dd8e93bebf4c20a235252e03d6886483aebf3e6ccef0364ca70e5c2a4e7"
+dependencies = [
+ "hdf5-pure-core",
+]
+
+[[package]]
+name = "hdf5-pure-mat"
+version = "0.49.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aed08669f3aa073309902fa33d76e7dcb10781922b4586cec1b0e4c1664f42"
+dependencies = [
+ "hdf5-pure-core",
+ "hdf5-pure-engine",
+]
+
+[[package]]
+name = "hdf5-pure-metadata"
+version = "0.49.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d30eb09cbc71b1bb1c985da91aa447d465f9de1b204ed57b5d209f571db67fba"
+dependencies = [
+ "hdf5-pure-core",
+ "hdf5-pure-filter",
+ "hdf5-pure-format",
+]
+
+[[package]]
+name = "hdf5-pure-space"
+version = "0.49.0-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d233514e3e58a7ed2ad8e1ea156f2ddaf398edc0ffd7f15df198add8b818e57c"
 dependencies = [
  "hdf5-pure-core",
 ]
@@ -337,12 +391,11 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "miniz_oxide"
-version = "0.9.1"
+version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
 dependencies = [
  "adler2",
- "simd-adler32",
 ]
 
 [[package]]
@@ -480,12 +533,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "simd-adler32"
-version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "slab"
@@ -689,6 +736,15 @@ name = "windows-strings"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
+dependencies = [
+ "windows-link",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]

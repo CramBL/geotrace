@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -34,7 +34,7 @@ pub(crate) fn parse_hdf5(bytes: Vec<u8>, mode: NavFileOpenMode) -> Result<NavFil
     let file = SizeCheckedFile::from_bytes(bytes)?;
     let root = file.root();
 
-    let attrs = root.attrs()?;
+    let attrs = root.decodable_attrs()?;
     let version = match attrs.get("geotrace_version").and_then(AttrValue::as_str) {
         Some(v) => v.to_owned(),
         None => {
@@ -104,7 +104,7 @@ pub(crate) fn parse_hdf5(bytes: Vec<u8>, mode: NavFileOpenMode) -> Result<NavFil
 }
 
 fn read_debug_time_repair_tag(
-    attrs: &HashMap<String, AttrValue>,
+    attrs: &BTreeMap<String, AttrValue>,
     name: &str,
 ) -> Option<DebugTimeRepair> {
     let value = attrs.get(name)?;
@@ -119,7 +119,7 @@ fn read_debug_time_repair_tag(
     tag
 }
 
-fn read_meta(attrs: &HashMap<String, AttrValue>) -> Meta {
+fn read_meta(attrs: &BTreeMap<String, AttrValue>) -> Meta {
     Meta {
         title: string_attr(attrs, "meta_title"),
         device: string_attr(attrs, "meta_device"),
@@ -139,18 +139,18 @@ fn read_meta(attrs: &HashMap<String, AttrValue>) -> Meta {
     }
 }
 
-fn string_attr(attrs: &HashMap<String, AttrValue>, key: &str) -> Option<String> {
+fn string_attr(attrs: &BTreeMap<String, AttrValue>, key: &str) -> Option<String> {
     attrs
         .get(key)
         .and_then(AttrValue::as_str)
         .map(str::to_owned)
 }
 
-fn f64_attr(attrs: &HashMap<String, AttrValue>, key: &str) -> Option<f64> {
+fn f64_attr(attrs: &BTreeMap<String, AttrValue>, key: &str) -> Option<f64> {
     attrs.get(key).and_then(AttrValue::as_f64)
 }
 
-fn string_array_attr(attrs: &HashMap<String, AttrValue>, key: &str) -> Option<Vec<String>> {
+fn string_array_attr(attrs: &BTreeMap<String, AttrValue>, key: &str) -> Option<Vec<String>> {
     attrs
         .get(key)
         .and_then(AttrValue::as_strings)
@@ -781,7 +781,7 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
     let mut channels = Vec::new();
     for name in root.groups()? {
         let grp = root.group(&name)?;
-        let attrs = grp.attrs()?;
+        let attrs = grp.decodable_attrs()?;
 
         let times_us = grp.dataset("time")?.read::<i64>()?;
         // `read::<f64>` flattens the 2-D vector dataset row-major, which is exactly
@@ -951,7 +951,7 @@ pub(crate) fn inspect_path(path: &Path) -> Result<String, Error> {
 
     let file = SizeCheckedFile::open(path)?;
     let root = file.root();
-    let attrs = root.attrs()?;
+    let attrs = root.decodable_attrs()?;
 
     let mut out = String::new();
     let sep = "─".repeat(60);
@@ -988,7 +988,7 @@ pub(crate) fn inspect_path(path: &Path) -> Result<String, Error> {
     Ok(out)
 }
 
-fn inspect_metadata(attrs: &HashMap<String, AttrValue>, out: &mut String) {
+fn inspect_metadata(attrs: &BTreeMap<String, AttrValue>, out: &mut String) {
     use std::fmt::Write as _;
 
     writeln!(out, "Metadata").ok();
@@ -1514,7 +1514,7 @@ fn inspect_channels(file: &SizeCheckedFile, out: &mut String) {
             continue;
         };
         let samples = dataset_rows(&grp, "value");
-        let attrs = grp.attrs().ok();
+        let attrs = grp.decodable_attrs().ok();
         let unit = attrs
             .as_ref()
             .and_then(|a| string_attr(a, "unit"))

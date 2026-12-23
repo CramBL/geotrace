@@ -20,6 +20,7 @@ the app).
 
 ### Changed
 
+- Updated `hdf5-pure` to 0.49.0-rc.1.
 - Multiple satellite reports can associate with one fix.
 - New recordings use GTD version 3, and readers accept versions 1, 2 and 3.
 - The Rust `EventMarkerPoint` struct has a new `time` field of type `EventTime`.

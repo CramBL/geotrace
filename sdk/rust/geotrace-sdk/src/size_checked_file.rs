@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use hdf5_pure::{AttrValue, Dataset, Datatype, DatatypeByteOrder, File, FormatError, Group};
@@ -67,8 +67,11 @@ pub(crate) struct SizeCheckedGroup {
 }
 
 impl SizeCheckedGroup {
-    pub(crate) fn attrs(&self) -> Result<HashMap<String, AttrValue>, Error> {
-        Ok(self.group.attrs()?)
+    pub(crate) fn decodable_attrs(&self) -> Result<BTreeMap<String, AttrValue>, Error> {
+        match self.group.attrs() {
+            Err(hdf5_pure::Error::AttributeDecode { .. }) => self.decode_each_attr(),
+            attrs => Ok(attrs?),
+        }
     }
 
     pub(crate) fn groups(&self) -> Result<Vec<String>, Error> {
@@ -112,6 +115,29 @@ impl SizeCheckedGroup {
         };
         self.check_typed_column(context, dataset, column, rows, expected_datatype)
             .map(Some)
+    }
+
+    fn decode_each_attr(&self) -> Result<BTreeMap<String, AttrValue>, Error> {
+        let mut attrs = BTreeMap::new();
+        for name in self.group.attr_datatypes()?.into_keys() {
+            let Some(attribute) = self.group.attr(&name)? else {
+                continue;
+            };
+            match attribute.value() {
+                Ok(value) => {
+                    attrs.insert(name, value);
+                }
+                Err(
+                    error @ hdf5_pure::Error::AttributeDecode {
+                        source: FormatError::Source(_),
+                        ..
+                    },
+                ) => return Err(error.into()),
+                Err(hdf5_pure::Error::AttributeDatatypeUnsupported { .. }) => {}
+                Err(error) => log::error!("Skipping an undecodable attribute: {error:#}"),
+            }
+        }
+        Ok(attrs)
     }
 
     fn check_typed_column(

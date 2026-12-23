@@ -4,7 +4,7 @@
 //! types, manipulates that tree, then writes the whole thing to a new
 //! `FileBuilder` in one pass.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,10 +25,12 @@ use gt_history_types::{
     UnreadableTrackColumn, log_attachment,
 };
 use hdf5_pure::{
-    AttrValue, DType, DatasetBuilder, DeflateLevel, FileBuilder, FormatError, Group, GroupBuilder,
-    StagedGroup,
+    AttrValue, Dataset, DatasetBuilder, Datatype, DeflateLevel, FileBuilder, FormatError, Group,
+    GroupBuilder, StagedGroup,
 };
 use thiserror::Error;
+
+use crate::attribute_owner::AttributeOwner as _;
 
 #[derive(Debug, Error)]
 pub(crate) enum InternalError {
@@ -69,6 +71,28 @@ enum DatasetData {
     U32(Vec<u32>),
     U64(Vec<u64>),
     U8(Vec<u8>),
+}
+
+impl DatasetData {
+    /// `None` for a datatype without a variant.
+    fn read(dataset: &Dataset) -> Result<Option<Self>, hdf5_pure::Error> {
+        // `Datatype::numeric_kind` returns `None` for an integer with unused bits.
+        Ok(Some(match dataset.datatype()? {
+            Datatype::FixedPoint(integer) => match (integer.size().get(), integer.signed()) {
+                (8, true) => Self::I64(dataset.read()?),
+                (8, false) => Self::U64(dataset.read()?),
+                (4, false) => Self::U32(dataset.read()?),
+                (1, false) => Self::U8(dataset.read()?),
+                _ => return Ok(None),
+            },
+            Datatype::FloatingPoint(float) => match float.size().get() {
+                8 => Self::F64(dataset.read()?),
+                4 => Self::F32(dataset.read()?),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        }))
+    }
 }
 
 struct DatasetNode {
@@ -213,7 +237,7 @@ fn find_recording_group(
         let Ok(group) = by_id.group(&name) else {
             continue;
         };
-        let attrs = group.attrs()?;
+        let attrs = group.decodable_attrs()?;
         let declared = attrs
             .get(ATTR_IDENTITY)
             .and_then(AttrValue::as_str)
@@ -304,7 +328,7 @@ fn snapshot_group(src: &Group, name: &str) -> Result<GroupNode, InternalError> {
     let mut node = GroupNode {
         unreadable_log_attachments: Vec::new(),
         name: name.to_owned(),
-        attrs: src.attrs()?.into_iter().collect(),
+        attrs: src.decodable_attrs()?.into_iter().collect(),
         datasets: Vec::new(),
         groups: Vec::new(),
     };
@@ -312,20 +336,13 @@ fn snapshot_group(src: &Group, name: &str) -> Result<GroupNode, InternalError> {
     for ds_name in src.datasets()? {
         let ds = src.dataset(&ds_name)?;
         let shape = ds.shape()?;
-        let dtype = ds.dtype()?;
-        let attrs: Vec<(String, AttrValue)> = ds.attrs()?.into_iter().collect();
-
-        let data = match dtype {
-            DType::F64 => DatasetData::F64(ds.read::<f64>()?),
-            DType::F32 => DatasetData::F32(ds.read::<f32>()?),
-            DType::I64 => DatasetData::I64(ds.read::<i64>()?),
-            DType::U64 => DatasetData::U64(ds.read::<u64>()?),
-            DType::U32 => DatasetData::U32(ds.read::<u32>()?),
-            DType::U8 => DatasetData::U8(ds.read::<u8>()?),
-            _ => {
-                log::warn!("Skipping dataset '{ds_name}' with unsupported dtype {dtype}");
-                continue;
-            }
+        let attrs: Vec<(String, AttrValue)> = ds.decodable_attrs()?.into_iter().collect();
+        let Some(data) = DatasetData::read(&ds)? else {
+            log::warn!(
+                "Skipping dataset '{ds_name}' with unsupported datatype {}",
+                ds.datatype()?
+            );
+            continue;
         };
 
         node.datasets.push(DatasetNode {
@@ -352,7 +369,7 @@ fn snapshot_by_identity(file: &hdf5_pure::File) -> Result<Vec<GroupNode>, Intern
         let mut id_node = GroupNode {
             unreadable_log_attachments: Vec::new(),
             name: id_name.clone(),
-            attrs: id_grp.attrs()?.into_iter().collect(),
+            attrs: id_grp.decodable_attrs()?.into_iter().collect(),
             datasets: Vec::new(),
             groups: Vec::new(),
         };
@@ -503,7 +520,7 @@ fn build_new_recording(
     // Preserve all GTD root attributes so they are restored when the recording
     // is loaded back.  Copying unconditionally means new attributes added to the
     // GTD format are carried through without any change to this function.
-    for (k, v) in gtd_root.attrs()? {
+    for (k, v) in gtd_root.decodable_attrs()? {
         rec.attrs.push((k, v));
     }
 
@@ -513,6 +530,9 @@ fn build_new_recording(
 }
 
 /// Write `identity_nodes` (the full `by_identity` tree) to a new database file at `db_path`.
+///
+/// The caller drops every open [`hdf5_pure::File`] on `db_path` first: the writer truncates the
+/// file in place, and an open [`hdf5_pure::File`] reads it on demand.
 fn write_db(identity_nodes: &[GroupNode], db_path: &std::path::Path) -> Result<(), InternalError> {
     let mut fb = FileBuilder::new();
     fb.set_attr(SCHEMA_VERSION_ATTR, AttrValue::I64(CURRENT_SCHEMA_VERSION));
@@ -557,7 +577,7 @@ pub(crate) fn insert_recording(
                 let Ok(id_grp) = by_id.group(&storage_name) else {
                     continue;
                 };
-                let id_attrs = id_grp.attrs()?;
+                let id_attrs = id_grp.decodable_attrs()?;
                 let existing_identity = id_attrs
                     .get(ATTR_IDENTITY)
                     .and_then(AttrValue::as_str)
@@ -566,7 +586,7 @@ pub(crate) fn insert_recording(
                     .unwrap_or_else(|| storage_name.clone());
                 for rec_name in id_grp.groups()? {
                     if let Ok(rec_grp) = id_grp.group(&rec_name)
-                        && let Ok(attrs) = rec_grp.attrs()
+                        && let Ok(attrs) = rec_grp.decodable_attrs()
                         && crate::matches_attrs(meta, &attrs)
                     {
                         found = Some(DatabaseRef {
@@ -605,8 +625,6 @@ pub(crate) fn insert_recording(
         .groups
         .push(new_recording);
 
-    // Release the in-memory snapshot of the old file before writing the new one,
-    // matching the other mutators (`delete_batch`, `set_tracks`, `set_tracks_shelved`).
     drop(existing_db);
     write_db(&identity_nodes, db_path)?;
     log::info!("Stored recording identity={identity:?}, group={rec_name:?} in history database");
@@ -1063,7 +1081,7 @@ pub(crate) fn recording_ui_state(
         return Ok(RecordingUiState::default());
     };
 
-    let attrs = grp.attrs()?;
+    let attrs = grp.decodable_attrs()?;
     let version = attrs.get(UI_STATE_VERSION_ATTR).and_then(AttrValue::as_i64);
     if let StoredUiStateVersion::Newer(found) = StoredUiStateVersion::from_attribute_value(version)
     {
@@ -1106,7 +1124,7 @@ pub(crate) fn set_recording_ui_state(
     };
     let version = group
         .as_ref()
-        .map(Group::attrs)
+        .map(Group::decodable_attrs)
         .transpose()?
         .and_then(|attrs| attrs.get(UI_STATE_VERSION_ATTR).and_then(AttrValue::as_i64));
 
@@ -1187,7 +1205,7 @@ pub(crate) fn log_attachments(
     let by_id = root.group("by_identity")?;
     let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
     Ok(log_attachments_in_attrs(
-        &rec_grp.attrs()?,
+        &rec_grp.decodable_attrs()?,
         &rec_grp.attr_datatypes()?.into_keys().collect::<Vec<_>>(),
     ))
 }
@@ -1195,7 +1213,7 @@ pub(crate) fn log_attachments(
 /// The attachments a recording's attributes hold, for a caller that has read
 /// those attributes already.
 pub(crate) fn log_attachments_in_attrs(
-    attrs: &HashMap<String, AttrValue>,
+    attrs: &BTreeMap<String, AttrValue>,
     attribute_names: &[String],
 ) -> Vec<LogAttachmentListingEntry> {
     let mut entries = Vec::new();
@@ -1327,7 +1345,7 @@ pub(crate) fn read_channel_summaries(rec_grp: &Group) -> Vec<ChannelSummary> {
         .into_iter()
         .filter_map(|name| {
             let grp = root.group(&name).ok()?;
-            let attrs = grp.attrs().unwrap_or_default();
+            let attrs = grp.decodable_attrs().unwrap_or_default();
             let sample_count = grp
                 .dataset(GTD_CHANNEL_TIME_DATASET)
                 .and_then(|d| d.shape())
@@ -1349,10 +1367,7 @@ pub(crate) fn read_channel_summaries(rec_grp: &Group) -> Vec<ChannelSummary> {
 
 /// An array-of-strings attribute's values, or empty when it is absent or
 /// another type.
-fn attr_string_array_value(
-    attrs: &std::collections::HashMap<String, AttrValue>,
-    name: &str,
-) -> Vec<String> {
+fn attr_string_array_value(attrs: &BTreeMap<String, AttrValue>, name: &str) -> Vec<String> {
     attrs
         .get(name)
         .and_then(AttrValue::as_strings)
@@ -1361,9 +1376,7 @@ fn attr_string_array_value(
 }
 
 /// Read the stored segmentation settings from a recording's attributes, if present.
-fn read_segmentation(
-    attrs: &std::collections::HashMap<String, AttrValue>,
-) -> Option<StoredSegmentation> {
+fn read_segmentation(attrs: &BTreeMap<String, AttrValue>) -> Option<StoredSegmentation> {
     Some(StoredSegmentation {
         track_split_gap_us: attrs.get(ATTR_SEG_GAP_US).and_then(AttrValue::as_i64)?,
         track_split_rule: StoredTrackSplitRule::from_attribute_value(
@@ -1405,7 +1418,7 @@ pub(crate) fn load_recording(
     // root.  The denylist restores newly added GTD attributes automatically.
     // Fall back to geotrace_version="1" for recordings stored by older code that
     // predates attribute preservation.
-    let rec_attrs = rec_grp.attrs()?;
+    let rec_attrs = rec_grp.decodable_attrs()?;
     let meta = crate::recording_meta_from_attrs(&rec_attrs);
     let segmentation = read_segmentation(&rec_attrs);
     let debug_tag = gt_history_types::RecordingDebugTag::from_attribute_value(
