@@ -11,6 +11,8 @@ import 'scripts/container-rust.just'
 import 'scripts/fixtures.just'
 import 'scripts/reference-assets.just'
 import 'scripts/sdk.just'
+# Lints the prose of comments, documents and commit messages with vale
+mod prose 'scripts/prose.just'
 mod qa 'scripts/qa/qa.just'
 mod release 'scripts/release.just'
 
@@ -168,7 +170,7 @@ doc *ARGS:
 ci: build-images ci-essentials ci-extras ci-sdks
 
 [group("ci")]
-ci-essentials: fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header sort-check shear typos qa::vale-added qa::check-function-imports-added qa::check-inline-modules-added qa::check-commit-length
+ci-essentials: fmt-check-all clippy-all check-all test doctest examples qa::qa-lint qa::test qa::check-all qa::check-versions qa::check-app doc check-bindings check-c-header sort-check shear typos prose::added qa::check-function-imports-added qa::check-inline-modules-added
 
 [group("ci")]
 ci-extras: msrv sdk-msrv sdk-doc osv-scanner lychee
