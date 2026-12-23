@@ -14,10 +14,18 @@ import 'scripts/sdk.just'
 mod qa 'scripts/qa/qa.just'
 mod release 'scripts/release.just'
 
+# Arguments that select packages themselves, in place of a recipe's default selection.
+SELECTS := '(^|\s)(-p|--package|--workspace)(\s|=|$)'
+
 [default]
 [private]
 default:
     @just --list
+
+# `COMMAND` with `ARGS`, over `DEFAULT` unless `ARGS` select packages.
+[private]
+_run COMMAND DEFAULT *ARGS:
+    {{ COMMAND }} {{ if ARGS =~ SELECTS { "" } else { DEFAULT } }} {{ ARGS }}
 
 [group("native")]
 run *ARGS:
@@ -44,9 +52,9 @@ fmt-check-sdk:
 [group("native")]
 fmt-check-all: fmt-check fmt-check-sdk
 
+# Cargo check over the root workspace, or over the packages `ARGS` selects.
 [group("native")]
-check *ARGS:
-    cargo check --workspace {{ ARGS }}
+check *ARGS: (_run "cargo check" "--workspace" ARGS)
 
 [group("native")]
 check-sdk:
@@ -64,11 +72,14 @@ check-all: check check-sdk
 build *ARGS:
     cargo build {{ ARGS }}
 
+# Clippy over the root workspace, or over the packages `ARGS` selects.
+# The second pass has the feature `just test` builds with. It changes `reqwest`, so linting the tests without it too would check most crates twice.
 [group("native")]
-clippy:
-    cargo clippy --workspace --no-deps -- -D warnings
-    # The feature `just test` builds with. It changes `reqwest`, so linting the tests without it too would check most crates twice.
-    cargo clippy --workspace --no-deps --all-targets --features geotrace/self-update -- -D warnings
+clippy *ARGS: (_clippy-without-self-update ARGS) (_run "cargo clippy --no-deps --all-targets" "--workspace --features geotrace/self-update" ARGS "-- -D warnings")
+
+[private]
+_clippy-without-self-update *ARGS:
+    {{ if ARGS =~ SELECTS { "" } else { "cargo clippy --workspace --no-deps " + ARGS + " -- -D warnings" } }}
 
 # The workspaces outside the root declare their own lints at `warn` level in
 # their manifests: `-D warnings` is where CI turns those into errors.
@@ -84,17 +95,17 @@ clippy-all: clippy clippy-sdk
 # Every test CI runs. geotrace-py's test binary links libpython, which
 # needs an interpreter at its abi3 minimum of 3.12: the dev image has 3.11.
 # The fuzz targets set `test = false`.
+# `ARGS` that select packages replace the workspace and the feature.
 [group("native")]
-test *ARGS:
-    cargo nextest run --workspace --features geotrace/self-update {{ ARGS }}
+test *ARGS: (_run "cargo nextest run" "--workspace --features geotrace/self-update" ARGS)
 
 # cargo nextest runs the test targets, so the doctest target needs a run of
 # its own. The recipe runs the doc examples of the Rust SDK crates, the two
 # whose manifests leave their doctests enabled.
 # The crates that set `doctest = false` keep their examples out of the run.
+# `ARGS` that select packages replace the two.
 [group("native")]
-doctest *ARGS:
-    cargo test --doc -p geotrace-sdk -p geotrace-sdk-units {{ ARGS }}
+doctest *ARGS: (_run "cargo test --doc" "-p geotrace-sdk -p geotrace-sdk-units" ARGS)
 
 [group("native")]
 test-backends:
@@ -138,13 +149,20 @@ snap-live-test:
 sdk-doc:
     RUSTDOCFLAGS="-D warnings" cargo doc -p geotrace-sdk --no-deps
 
-# Build every workspace's docs, failing on broken intra-doc links.
+# Build every workspace's docs, or those of the packages `ARGS` selects, failing on broken intra-doc links.
 [group("native")]
-doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-    RUSTDOCFLAGS="-D warnings" PYO3_BUILD_EXTENSION_MODULE=1 cargo doc --manifest-path sdk/python/geotrace-py/Cargo.toml --workspace --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path sdk/rust/geotrace-sdk/fuzz/Cargo.toml --workspace --no-deps
-    RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path crates/gt-logfile/fuzz/Cargo.toml --workspace --no-deps
+doc *ARGS:
+    #!/usr/bin/env bash
+    set -euxo pipefail
+    export RUSTDOCFLAGS="-D warnings"
+    if {{ if ARGS =~ SELECTS { "true" } else { "false" } }}; then
+        cargo doc --no-deps {{ ARGS }}
+        exit
+    fi
+    cargo doc --workspace --no-deps {{ ARGS }}
+    PYO3_BUILD_EXTENSION_MODULE=1 cargo doc --manifest-path sdk/python/geotrace-py/Cargo.toml --workspace --no-deps
+    cargo doc --manifest-path sdk/rust/geotrace-sdk/fuzz/Cargo.toml --workspace --no-deps
+    cargo doc --manifest-path crates/gt-logfile/fuzz/Cargo.toml --workspace --no-deps
 
 [group("ci")]
 ci: build-images ci-essentials ci-extras ci-sdks
