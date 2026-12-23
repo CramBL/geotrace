@@ -21,7 +21,7 @@ use geotrace_sdk::{
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_dir = Path::new("tests/fixtures/gold_dataset");
@@ -33,6 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
+
+    let out_dir = std::env::args_os()
+        .nth(1)
+        .map_or_else(|| base_dir.to_path_buf(), PathBuf::from);
 
     let meta = load_meta(base_dir)?;
     let mut recorder = NavFileBuilder::new()
@@ -48,9 +52,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     load_channels(&mut recorder, base_dir)?;
 
     let nav_file = recorder.finish()?;
-    nav_file.write_to_file(base_dir.join("gold.gtd"))?;
+    let gold_path = out_dir.join("gold.gtd");
+    nav_file.write_to_file(&gold_path)?;
 
-    println!("Gold dataset generated successfully: tests/fixtures/gold_dataset/gold.gtd");
+    println!(
+        "Gold dataset generated successfully: {}",
+        gold_path.display()
+    );
     println!("Summary:");
     println!("  Nav Points:    {}", nav_file.nav_points().len());
     println!("  Markers:       {}", nav_file.markers().len());
@@ -58,13 +66,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Channels:      {}", nav_file.channels().len());
 
     println!("Verifying round-trip integrity...");
-    verify_gold_file(base_dir.join("gold.gtd"))?;
+    verify_gold_file(gold_path)?;
     println!("Verified!");
     let evidence = navigation_evidence_fixture()?;
-    let evidence_path = base_dir.join("navigation_evidence.gtd");
+    let evidence_path = out_dir.join("navigation_evidence.gtd");
     evidence.write_to_file(&evidence_path)?;
     assert_eq!(NavFile::open(&evidence_path)?, evidence);
-    host_clock_fixture()?.write_to_file(base_dir.join("host_clock.gtd"))?;
+    host_clock_fixture()?.write_to_file(out_dir.join("host_clock.gtd"))?;
 
     Ok(())
 }

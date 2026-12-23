@@ -4,9 +4,10 @@
 //! Reads the CSV inputs in `tests/fixtures/demo_trip/` (same schemas as the
 //! gold dataset - the loaders deliberately mirror `gold_dataset.rs`, which
 //! stays untouched as the cross-SDK reference) and writes `demo_trip.gtd`
-//! next to them. The 59 missing seconds carry satellite reports without
-//! fixes. The builder turns those into ghost nav points, which is what the
-//! app renders as a dashed fix-lost stretch.
+//! next to them, or to the directory given as the first argument.
+//! The 59 missing seconds carry satellite reports without fixes. The builder
+//! turns those into ghost nav points, which is what the app renders as a
+//! dashed fix-lost stretch.
 //!
 //! The trip also carries a 25 Hz `accel` channel derived from its own speed
 //! and heading dynamics (see [`synthesize_accel`]) - and unlike the fixes,
@@ -30,7 +31,7 @@ use geotrace_sdk::{
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_dir = Path::new("tests/fixtures/demo_trip");
@@ -42,6 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
+
+    let out_dir = std::env::args_os()
+        .nth(1)
+        .map_or_else(|| base_dir.to_path_buf(), PathBuf::from);
 
     let meta = load_meta(base_dir)?;
     let mut recorder = NavFileBuilder::new()
@@ -57,16 +62,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     load_events(&mut recorder, base_dir)?;
 
     let nav_file = recorder.finish()?;
-    nav_file.write_to_file(base_dir.join("demo_trip.gtd"))?;
+    let demo_path = out_dir.join("demo_trip.gtd");
+    nav_file.write_to_file(&demo_path)?;
 
-    println!("Demo trip generated: tests/fixtures/demo_trip/demo_trip.gtd");
+    println!("Demo trip generated: {}", demo_path.display());
     println!("  Nav Points:    {}", nav_file.nav_points().len());
     println!("  Markers:       {}", nav_file.markers().len());
     println!("  Event Markers: {}", nav_file.event_markers().len());
     println!("  Channels:      {}", nav_file.channels().len());
 
     println!("Verifying the demo-trip storyline...");
-    verify_demo_file(base_dir.join("demo_trip.gtd"))?;
+    verify_demo_file(demo_path)?;
     println!("Verified!");
 
     Ok(())

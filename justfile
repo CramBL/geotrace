@@ -119,9 +119,16 @@ bench-map-policy *ARGS:
 
 [group("native")]
 examples:
-    bash scripts/examples.sh
-    git diff --exit-code --stat -- tests/fixtures/demo_trip/demo_trip.gtd tests/fixtures/gold_dataset/gold.gtd tests/fixtures/gold_dataset/navigation_evidence.gtd tests/fixtures/gold_dataset/host_clock.gtd \
-        || { echo "error: an example rewrote a committed fixture, commit the new bytes" >&2; exit 1; }
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Rewriting the committed fixtures in place would rebuild every crate that embeds them.
+    generated=$(mktemp -d)
+    trap 'rm -rf -- "$generated"' EXIT
+    bash scripts/examples.sh "$generated"
+    for fixture in demo_trip/demo_trip gold_dataset/gold gold_dataset/navigation_evidence gold_dataset/host_clock; do
+        cmp "tests/fixtures/$fixture.gtd" "$generated/${fixture#*/}.gtd" \
+            || { echo "error: $fixture.gtd is out of date, run: cargo run -p geotrace-sdk --example ${fixture%%/*}" >&2; exit 1; }
+    done
 
 
 # Run the gt-snap live-API smoke test against the real Valhalla server
