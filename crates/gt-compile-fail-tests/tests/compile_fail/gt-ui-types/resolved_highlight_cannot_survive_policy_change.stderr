@@ -1,5 +1,5 @@
 error[E0502]: cannot borrow `filter` as mutable because it is also borrowed as immutable
-  --> tests/compile_fail/resolved_highlight_cannot_survive_policy_change.rs:17:5
+  --> tests/compile_fail/gt-ui-types/resolved_highlight_cannot_survive_policy_change.rs:17:5
    |
 14 |         MapEligibility::new(&[], &visibility, &filter, None, &generated, &events)
    |                                               ------- immutable borrow occurs here
@@ -11,7 +11,7 @@ error[E0502]: cannot borrow `filter` as mutable because it is also borrowed as i
    |             -------- immutable borrow later used here
 
 error[E0506]: cannot assign to `highlight.plot_hover_point` because it is borrowed
-  --> tests/compile_fail/resolved_highlight_cannot_survive_policy_change.rs:18:5
+  --> tests/compile_fail/gt-ui-types/resolved_highlight_cannot_survive_policy_change.rs:18:5
    |
 13 |     let resolved = highlight.resolve(
    |                    --------- `highlight.plot_hover_point` is borrowed here
@@ -22,7 +22,7 @@ error[E0506]: cannot assign to `highlight.plot_hover_point` because it is borrow
    |             -------- borrow later used here
 
 warning: value assigned to `highlight` is never read
-  --> tests/compile_fail/resolved_highlight_cannot_survive_policy_change.rs:18:5
+  --> tests/compile_fail/gt-ui-types/resolved_highlight_cannot_survive_policy_change.rs:18:5
    |
 18 |     highlight.plot_hover_point = None;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

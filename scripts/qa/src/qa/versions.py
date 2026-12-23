@@ -141,6 +141,7 @@ _APP_LOCK_CRATES: list[str] = [
     "geotrace",
     "gt-analysis",
     "gt-callout",
+    "gt-compile-fail-tests",
     "gt-egui-mipmap",
     "gt-fetch",
     "gt-filter",

@@ -2583,6 +2583,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt-compile-fail-tests"
+version = "0.20.0"
+dependencies = [
+ "chrono",
+ "gt-filter",
+ "gt-history-types",
+ "gt-log-view",
+ "gt-logfile",
+ "gt-types",
+ "gt-ui-types",
+ "trybuild",
+ "uuid",
+]
+
+[[package]]
 name = "gt-egui-mipmap"
 version = "0.20.0"
 dependencies = [
@@ -2911,7 +2926,6 @@ dependencies = [
  "serde_json",
  "strum",
  "thiserror 2.0.21",
- "trybuild",
  "uuid",
 ]
 
@@ -2934,7 +2948,6 @@ dependencies = [
  "rustc-hash 2.1.3",
  "strum",
  "thiserror 2.0.21",
- "trybuild",
 ]
 
 [[package]]
@@ -3337,7 +3350,6 @@ dependencies = [
  "serde",
  "strum",
  "thiserror 2.0.21",
- "trybuild",
  "uom",
 ]
 
@@ -3384,7 +3396,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "strum",
- "trybuild",
 ]
 
 [[package]]

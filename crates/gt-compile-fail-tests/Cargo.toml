@@ -1,0 +1,30 @@
+[package]
+name = "gt-compile-fail-tests"
+description = "Tests that misuse of the workspace's types fails to compile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+# Test infrastructure: never shipped, never published.
+publish = false
+
+# cargo-shear sees the fixtures as unlinked: `trybuild` compiles them, not cargo.
+[package.metadata.cargo-shear]
+ignored-paths = ["tests/compile_fail/*/*.rs"]
+
+# `trybuild` builds the dependencies again for each crate that calls it, so the
+# fixtures of the app crates share this one.
+[dev-dependencies]
+chrono.workspace = true
+gt-filter = { path = "../gt-filter" }
+gt-history-types = { path = "../gt-history-types" }
+gt-log-view = { path = "../gt-log-view" }
+gt-logfile = { path = "../gt-logfile" }
+gt-types = { path = "../gt-types" }
+gt-ui-types = { path = "../gt-ui-types" }
+trybuild.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

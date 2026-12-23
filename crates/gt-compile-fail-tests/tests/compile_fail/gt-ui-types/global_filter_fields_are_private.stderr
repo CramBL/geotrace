@@ -1,5 +1,5 @@
 error[E0451]: fields `time_window`, `minimum_distance`, `minimum_duration`, `minimum_spread` and `marker_requirement` of struct `GlobalFilter` are private
-  --> tests/compile_fail/global_filter_fields_are_private.rs:6:9
+  --> tests/compile_fail/gt-ui-types/global_filter_fields_are_private.rs:6:9
    |
  5 |     let _ = GlobalFilter {
    |             ------------ in this type
