@@ -55,7 +55,7 @@ The pull request description covers the whole.
 - A body states what changed and why, and only where the diff leaves the why unclear. Its lines fit 100 columns.
 - The trailers a message may end with are `Signed-off-by`, `Co-authored-by`, `Reviewed-by`, `Tested-by`, `Acked-by` and `Assisted-by`, in that casing. A `Co-authored-by` line credits a person as `Name <address>`, and a tool goes in `Assisted-by` (see the [AI policy](AI_POLICY.md)).
 
-Two checks read the message. `just qa::vale-added` covers the subject, the blank line, the body width and the trailers, and `just qa::check-commit-length` caps the body at 40 lines.
+`just prose` checks the messages and the lines a branch adds over `origin/trunk`, and caps a message body at 40 lines. On a branch stacked on another, run `just prose::added <base>`.
 
 ## Review
 
