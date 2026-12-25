@@ -28,12 +28,11 @@ use std::io::Read as _;
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use chrono::Utc;
 use flate2::read::GzDecoder;
-use serde_json::{Value, json};
-
 use gt_ionex::tec::TotalElectronContent;
 use gt_ionex::{CAPTURED_FILES, CapturedFile, parse};
+use jiff::Timestamp;
+use serde_json::{Value, json};
 
 #[path = "shared/capture_manifest.rs"]
 mod capture_manifest;
@@ -120,7 +119,7 @@ fn naming_fields(capture: &CapturedFile, http_status: u16) -> Value {
         "name": capture.name,
         "file_name": capture.file_name,
         "url": capture.url,
-        "captured_at": Utc::now().to_rfc3339(),
+        "captured_at": Timestamp::now().to_string(),
         "http_status": http_status,
     })
 }

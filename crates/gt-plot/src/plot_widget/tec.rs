@@ -4,11 +4,11 @@
 //! span. The chip is gated on the loaded recordings: it enables when a
 //! visible track's own day is archived.
 
-use chrono::DateTime;
 use egui_plot::PlotPoint;
 use gt_ionex::tec::TotalElectronContent;
 use gt_types::TrackRef;
 use gt_ui_types::TecSeries;
+use jiff::Timestamp;
 
 /// Whether any visible track has TEC values, gating the chip.
 pub(super) fn tec_available(
@@ -33,7 +33,7 @@ impl TecHover {
         Self {
             lines: gt_ionex::text::value_summary(
                 TotalElectronContent::from_tecu(point.y),
-                DateTime::from_timestamp(point.x as i64, 0).unwrap_or_default(),
+                Timestamp::from_second(point.x as i64).unwrap_or(Timestamp::UNIX_EPOCH),
             ),
         }
     }

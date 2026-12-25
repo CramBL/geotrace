@@ -42,6 +42,7 @@ use super::space_weather_warning::{
     self, RecordingUnderAssessment, TecDeviationEvidence, TrackSeries, TrackUnderAssessment,
 };
 use super::storage::{DatabasesPending, OPENING_DATABASES, QueuedLoad};
+use super::tec;
 #[cfg(feature = "self-update")]
 use super::update;
 use super::{App, SharedAppState, modals};
@@ -704,7 +705,10 @@ impl App {
                     .deviation
                     .grade()
                     .is_a_storm()
-                    .then(|| geomagnetic_indices.activity_before_peak(track, peak.epoch))
+                    .then(|| {
+                        geomagnetic_indices
+                            .activity_before_peak(track, tec::chrono_timestamp(peak.epoch))
+                    })
                     .flatten();
                 (
                     track,
@@ -856,8 +860,11 @@ impl App {
                 // The heatmap follows the fix the pointer is on or the one
                 // clicked, and falls back to the plot cursor's own time, which
                 // the plot wrote when it last drew.
-                self.tec_maps
-                    .follow_instant(map_hover_time.or(s.plot_state.hovered_time));
+                self.tec_maps.follow_instant(
+                    map_hover_time
+                        .or(s.plot_state.hovered_time)
+                        .map(tec::jiff_timestamp),
+                );
                 let gt_map::TecLayer {
                     snapshot: tec_snapshot,
                     instant: tec_instant,

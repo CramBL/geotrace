@@ -6,13 +6,16 @@ use std::path::PathBuf;
 
 use egui_kittest::kittest::Queryable as _;
 use egui_phosphor::regular::CLOUD_LIGHTNING as ICON_CLOUD_LIGHTNING;
-
-use super::*;
-use crate::test_util::{self, MapScene};
+use gt_ionex::TecInstantSelection;
 use gt_types::mercator::MercPoint;
 use gt_types::{DataCategory, DisplayMode, FileIdx, FixRef, PointIdx};
 use gt_ui_types::{DisplayCategory, DisplayMask};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use rustc_hash::FxHashMap;
+
+use super::*;
+use crate::test_util::{self, MapScene};
 
 /// Where the map draws each fix of a fixture whose every fix records its
 /// position.
@@ -449,9 +452,8 @@ fn snapshot_tec_heatmap(
 ) {
     let files = vec![test_util::a_recording_with_every_marker_kind()];
     let maps = gt_ionex::captured_maps(gt_ionex::STORM_CAPTURE).expect("the storm capture");
-    let instant = chrono::NaiveDate::from_ymd_opt(2024, 5, 10)
-        .and_then(|day| day.and_hms_opt(20, 0, 0))
-        .map(|naive| naive.and_utc())
+    let instant: Timestamp = "2024-05-10T20:00:00Z"
+        .parse()
         .expect("an epoch of the captured day");
 
     let mut map = MapScene::of(files)
@@ -464,7 +466,7 @@ fn snapshot_tec_heatmap(
                 .display_mask
                 .set_visible(DisplayCategory::TecHeatmap, true);
             state.tec_instant =
-                gt_ionex::TecInstantSelection::new(Some(instant), instant.date_naive());
+                TecInstantSelection::new(Some(instant), Offset::UTC.to_datetime(instant).date());
             state.tec_snapshot = Some((maps, instant));
         })
         .render();

@@ -7,12 +7,14 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use egui_plot::{GridMark, Legend, LineStyle, PlotBounds, PlotPoint};
 use gt_ionex::node_series::NodeSeriesCapture;
 use gt_ionex::quiet_time;
 use gt_types::MetricKind;
 use gt_ui_types::{ContextLines, TecContextSample};
+use jiff::civil::{Date, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use super::FilterTimeWindow;
 use super::chips::{MetricAvailability, MetricVisibility};
@@ -22,21 +24,25 @@ use super::levels::LineViewport;
 use super::metric_paint::{self, LineStroke};
 use super::style;
 
-fn midnight(day: NaiveDate) -> DateTime<Utc> {
-    day.and_time(NaiveTime::MIN).and_utc()
+fn midnight(day: Date) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(day.at(0, 0, 0, 0))
+        .expect("a calendar date")
 }
 
 /// The samples the context line is drawn from, one per published epoch of the
 /// drawn days.
 fn drawn_samples(capture: &NodeSeriesCapture) -> Vec<TecContextSample> {
     let (first, last) = DRAWN_DAYS;
-    let end = midnight(last) + TimeDelta::days(1);
+    let end = midnight(last)
+        .checked_add(SignedDuration::from_hours(24))
+        .expect("end of day");
     capture
         .samples(DRAWN_NODE)
         .into_iter()
         .filter(|sample| sample.epoch >= midnight(first) && sample.epoch <= end)
         .map(|sample| TecContextSample {
-            x_secs: sample.epoch.timestamp() as f64,
+            x_secs: sample.epoch.as_second() as f64,
             tecu: sample.tecu,
         })
         .collect()
@@ -56,11 +62,13 @@ fn quiet_time_median_points(capture: &NodeSeriesCapture) -> Vec<PlotPoint> {
         for offset in captured.epoch_offsets() {
             let window = capture.background_window(DRAWN_NODE, day, offset);
             if let Some(median) = quiet_time::quiet_time_median(&window) {
-                let epoch = midnight(day) + offset;
-                points.push(PlotPoint::new(epoch.timestamp() as f64, median.tecu()));
+                let epoch = midnight(day)
+                    .checked_add(offset)
+                    .expect("an epoch of the day");
+                points.push(PlotPoint::new(epoch.as_second() as f64, median.tecu()));
             }
         }
-        let Some(next) = day.succ_opt() else {
+        let Ok(next) = day.tomorrow() else {
             break;
         };
         day = next;
@@ -77,8 +85,14 @@ fn generate_tec_reference_plot() {
     let samples = Arc::new(drawn_samples(&capture));
     let median = quiet_time_median_points(&capture);
     let (first, last) = DRAWN_DAYS;
-    let x_min = (midnight(first) - X_MARGIN).timestamp() as f64;
-    let x_max = (midnight(last) + TimeDelta::days(1) + X_MARGIN).timestamp() as f64;
+    let x_min = midnight(first)
+        .checked_sub(X_MARGIN)
+        .expect("plot start")
+        .as_second() as f64;
+    let x_max = midnight(last)
+        .checked_add(SignedDuration::from_hours(24) + X_MARGIN)
+        .expect("plot end")
+        .as_second() as f64;
     let y_max = samples
         .iter()
         .filter_map(|sample| sample.tecu)
@@ -190,13 +204,13 @@ fn day_and_six_hour_marks(bounds: (f64, f64)) -> Vec<GridMark> {
 /// A tick label: the date at midnight, the hour anywhere else, so a span of
 /// days reads as days without losing the diurnal cycle.
 fn day_or_hour_label(seconds: f64) -> String {
-    let Some(instant) = DateTime::from_timestamp(seconds as i64, 0) else {
+    let Ok(instant) = Timestamp::from_second(seconds as i64) else {
         return String::new();
     };
-    if instant.time() == NaiveTime::MIN {
-        return instant.format("%m-%d").to_string();
+    if Offset::UTC.to_datetime(instant).time() == Time::MIN {
+        return instant.strftime("%m-%d").to_string();
     }
-    instant.format("%H:%M").to_string()
+    instant.strftime("%H:%M").to_string()
 }
 
 /// Where the rendered plot lands, resolved from this crate's manifest dir.
@@ -209,16 +223,7 @@ const CANVAS_SIZE: egui::Vec2 = egui::vec2(1024.0, 400.0);
 
 /// First and last day drawn: the quiet days before the storm, its main phase
 /// late on 10 May, and the recovery.
-const DRAWN_DAYS: (NaiveDate, NaiveDate) = (
-    match NaiveDate::from_ymd_opt(2024, 5, 6) {
-        Some(day) => day,
-        None => panic!("a calendar date"),
-    },
-    match NaiveDate::from_ymd_opt(2024, 5, 12) {
-        Some(day) => day,
-        None => panic!("a calendar date"),
-    },
-);
+const DRAWN_DAYS: (Date, Date) = (Date::constant(2024, 5, 6), Date::constant(2024, 5, 12));
 
 /// The node drawn: it carries both phases of the storm, the enhancement late
 /// on 10 May and the depletion through 11 May.
@@ -228,7 +233,7 @@ const TEC_LINE_WIDTH: f32 = 1.5;
 
 /// Empty span left either side of the drawn days, so the axis labels of the
 /// first and last day are not cut off by the edge of the canvas.
-const X_MARGIN: TimeDelta = TimeDelta::hours(6);
+const X_MARGIN: SignedDuration = SignedDuration::from_hours(6);
 
 /// Headroom above the highest value drawn, so the storm's peak is not against
 /// the top edge.

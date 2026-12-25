@@ -10,11 +10,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use egui::{Mesh, Rect, Shape, Stroke};
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_jam::dataset::JamDataset;
 use gt_jam::wire::{self, ParseWarningReporter};
+use jiff::Timestamp;
 use walkers::{MapMemory, MercatorProjection, Projector};
 
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
@@ -23,10 +23,9 @@ use crate::transform::MercTransform;
 
 /// The archived epoch of 10 May 2024 whose map peaks highest, which is the
 /// value the reference material quotes.
-fn storm_peak_instant() -> DateTime<Utc> {
-    NaiveDate::from_ymd_opt(2024, 5, 10)
-        .and_then(|day| day.and_hms_opt(22, 0, 0))
-        .map(|naive| naive.and_utc())
+fn storm_peak_instant() -> Timestamp {
+    "2024-05-10T22:00:00Z"
+        .parse()
         .expect("an epoch of the archived day")
 }
 

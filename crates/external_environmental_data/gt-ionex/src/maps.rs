@@ -1,7 +1,7 @@
 //! The maps one IONEX file holds, and interpolation over them.
 
-use chrono::{DateTime, TimeDelta, Utc};
 use gt_types::{Latitude, Longitude};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::grid::{AxisPosition, GridPoint, MapGrid};
 use crate::tec::TotalElectronContent;
@@ -10,7 +10,7 @@ use crate::tec::TotalElectronContent;
 /// grid declares them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TecMap {
-    epoch: DateTime<Utc>,
+    epoch: Timestamp,
     latitude_bands: Vec<Vec<Option<TotalElectronContent>>>,
 }
 
@@ -19,7 +19,7 @@ impl TecMap {
     /// belongs to and one value per longitude within a band. A band shorter
     /// than the grid reads as gaps past its end.
     pub const fn new(
-        epoch: DateTime<Utc>,
+        epoch: Timestamp,
         latitude_bands: Vec<Vec<Option<TotalElectronContent>>>,
     ) -> Self {
         Self {
@@ -28,7 +28,7 @@ impl TecMap {
         }
     }
 
-    pub const fn epoch(&self) -> DateTime<Utc> {
+    pub const fn epoch(&self) -> Timestamp {
         self.epoch
     }
 
@@ -81,7 +81,7 @@ struct TimeBracket<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlobalIonosphereMaps {
     grid: MapGrid,
-    interval: TimeDelta,
+    interval: SignedDuration,
     maps: Vec<TecMap>,
 }
 
@@ -89,7 +89,7 @@ impl GlobalIonosphereMaps {
     /// Built by [`crate::parse`] from a file, and by an archive from what it
     /// stored of one. `maps` must be in epoch order, which is what
     /// [`Self::total_electron_content_at`] searches.
-    pub const fn new(grid: MapGrid, interval: TimeDelta, maps: Vec<TecMap>) -> Self {
+    pub const fn new(grid: MapGrid, interval: SignedDuration, maps: Vec<TecMap>) -> Self {
         Self {
             grid,
             interval,
@@ -102,7 +102,7 @@ impl GlobalIonosphereMaps {
     }
 
     /// The time between maps the header declares in its `INTERVAL` record.
-    pub const fn interval(&self) -> TimeDelta {
+    pub const fn interval(&self) -> SignedDuration {
         self.interval
     }
 
@@ -110,11 +110,11 @@ impl GlobalIonosphereMaps {
         &self.maps
     }
 
-    pub fn epoch_of_first_map(&self) -> Option<DateTime<Utc>> {
+    pub fn epoch_of_first_map(&self) -> Option<Timestamp> {
         Some(self.maps.first()?.epoch())
     }
 
-    pub fn epoch_of_last_map(&self) -> Option<DateTime<Utc>> {
+    pub fn epoch_of_last_map(&self) -> Option<Timestamp> {
         Some(self.maps.last()?.epoch())
     }
 
@@ -135,11 +135,7 @@ impl GlobalIonosphereMaps {
     /// the grid, or either contributing map leaves it unpublished. This is what
     /// the map heatmap draws: the node values as published, interpolated in
     /// time alone.
-    pub fn node_value_at(
-        &self,
-        point: GridPoint,
-        time: DateTime<Utc>,
-    ) -> Option<TotalElectronContent> {
+    pub fn node_value_at(&self, point: GridPoint, time: Timestamp) -> Option<TotalElectronContent> {
         let bracket = self.bracketing_maps(time)?;
         let earlier = bracket.earlier.value_at(point)?.tecu();
         let later = bracket.later.value_at(point)?.tecu();
@@ -161,7 +157,7 @@ impl GlobalIonosphereMaps {
         &self,
         latitude: Latitude,
         longitude: Longitude,
-        time: DateTime<Utc>,
+        time: Timestamp,
     ) -> Option<TotalElectronContent> {
         let latitude_position = self.grid.latitudes.position_of(latitude)?;
         let longitude_position = self.grid.longitudes.position_of(longitude)?;
@@ -182,7 +178,7 @@ impl GlobalIonosphereMaps {
     ///
     /// [`None`] for a time outside the file's epochs, which the file says
     /// nothing about.
-    pub fn nearest_epoch(&self, time: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn nearest_epoch(&self, time: Timestamp) -> Option<Timestamp> {
         let bracket = self.bracketing_maps(time)?;
         Some(if bracket.fraction_from_earlier < 0.5 {
             bracket.earlier.epoch()
@@ -191,7 +187,7 @@ impl GlobalIonosphereMaps {
         })
     }
 
-    fn bracketing_maps(&self, time: DateTime<Utc>) -> Option<TimeBracket<'_>> {
+    fn bracketing_maps(&self, time: Timestamp) -> Option<TimeBracket<'_>> {
         let later_index = self.maps.partition_point(|map| map.epoch() <= time);
         let earlier = self.maps.get(later_index.checked_sub(1)?)?;
         let Some(later) = self.maps.get(later_index) else {
@@ -202,13 +198,8 @@ impl GlobalIonosphereMaps {
             });
         };
 
-        let span_ms = later
-            .epoch()
-            .signed_duration_since(earlier.epoch())
-            .num_milliseconds();
-        let elapsed_ms = time
-            .signed_duration_since(earlier.epoch())
-            .num_milliseconds();
+        let span_ms = later.epoch().duration_since(earlier.epoch()).as_millis();
+        let elapsed_ms = time.duration_since(earlier.epoch()).as_millis();
         Some(TimeBracket {
             earlier,
             later,
@@ -223,17 +214,18 @@ impl GlobalIonosphereMaps {
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::Date;
+    use jiff::tz::Offset;
     use rstest::rstest;
 
     use crate::grid::{AxisDeclaration, GridAxis, LatitudeAxis, LongitudeAxis};
 
     use super::*;
 
-    fn epoch(hour: u32) -> DateTime<Utc> {
-        chrono::NaiveDate::from_ymd_opt(2024, 5, 10)
-            .and_then(|date| date.and_hms_opt(hour, 0, 0))
+    fn epoch(hour: i8) -> Timestamp {
+        Offset::UTC
+            .to_timestamp(Date::constant(2024, 5, 10).at(hour, 0, 0, 0))
             .unwrap()
-            .and_utc()
     }
 
     fn tecu(value: f64) -> Option<TotalElectronContent> {
@@ -264,7 +256,7 @@ mod tests {
         }
     }
 
-    fn map_at(hour: u32, latitude_bands: Vec<Vec<Option<TotalElectronContent>>>) -> TecMap {
+    fn map_at(hour: i8, latitude_bands: Vec<Vec<Option<TotalElectronContent>>>) -> TecMap {
         TecMap::new(epoch(hour), latitude_bands)
     }
 
@@ -293,7 +285,7 @@ mod tests {
     fn maps_from(first_bands: Vec<Vec<Option<TotalElectronContent>>>) -> GlobalIonosphereMaps {
         GlobalIonosphereMaps::new(
             grid(),
-            TimeDelta::hours(2),
+            SignedDuration::from_hours(2),
             vec![map_at(0, first_bands), map_at(2, second_map_bands())],
         )
     }
@@ -308,7 +300,7 @@ mod tests {
         maps: &GlobalIonosphereMaps,
         latitude: f64,
         longitude: f64,
-        time: DateTime<Utc>,
+        time: Timestamp,
     ) -> Option<f64> {
         maps.total_electron_content_at(Latitude::new(latitude), Longitude::new(longitude), time)
             .map(TotalElectronContent::tecu)
@@ -324,7 +316,7 @@ mod tests {
     fn a_value_interpolates_between_the_surrounding_nodes(
         #[case] latitude: f64,
         #[case] longitude: f64,
-        #[case] hour: u32,
+        #[case] hour: i8,
         #[case] expected: f64,
     ) {
         assert_eq!(
@@ -337,7 +329,12 @@ mod tests {
     fn a_time_between_two_maps_interpolates_between_them() {
         let maps = two_maps();
         assert_eq!(
-            value_at(&maps, 10.0, -180.0, epoch(0) + TimeDelta::minutes(30)),
+            value_at(
+                &maps,
+                10.0,
+                -180.0,
+                epoch(0).checked_add(SignedDuration::from_mins(30)).unwrap()
+            ),
             Some(12.5)
         );
         assert_eq!(value_at(&maps, 5.0, -90.0, epoch(1)), Some(30.0));
@@ -347,7 +344,9 @@ mod tests {
     #[case::before_the_first_map(-1)]
     #[case::after_the_last_map(3)]
     fn a_time_outside_the_file_has_no_value(#[case] hours_from_the_first_epoch: i64) {
-        let time = epoch(0) + TimeDelta::hours(hours_from_the_first_epoch);
+        let time = epoch(0)
+            .checked_add(SignedDuration::from_hours(hours_from_the_first_epoch))
+            .unwrap();
         assert_eq!(value_at(&two_maps(), 10.0, -180.0, time), None);
     }
 
@@ -362,9 +361,11 @@ mod tests {
     #[case::after_the_last_map(121, None)]
     fn a_time_reads_back_as_the_epoch_nearest_it(
         #[case] minutes_from_the_first_epoch: i64,
-        #[case] expected_hour: Option<u32>,
+        #[case] expected_hour: Option<i8>,
     ) {
-        let time = epoch(0) + TimeDelta::minutes(minutes_from_the_first_epoch);
+        let time = epoch(0)
+            .checked_add(SignedDuration::from_mins(minutes_from_the_first_epoch))
+            .unwrap();
 
         assert_eq!(two_maps().nearest_epoch(time), expected_hour.map(epoch));
     }
@@ -382,7 +383,7 @@ mod tests {
     #[case::the_gap_itself(-180.0, 0)]
     #[case::another_node_of_the_same_cell(-170.0, 0)]
     #[case::a_time_between_the_two_maps(-180.0, 1)]
-    fn a_gap_withholds_every_value_it_contributes_to(#[case] longitude: f64, #[case] hour: u32) {
+    fn a_gap_withholds_every_value_it_contributes_to(#[case] longitude: f64, #[case] hour: i8) {
         let maps = maps_from(first_map_bands_with_a_gap());
         assert_eq!(value_at(&maps, 10.0, longitude, epoch(hour)), None);
     }
@@ -402,7 +403,7 @@ mod tests {
 
     #[test]
     fn a_file_without_maps_has_no_values_and_no_epochs() {
-        let maps = GlobalIonosphereMaps::new(grid(), TimeDelta::hours(2), Vec::new());
+        let maps = GlobalIonosphereMaps::new(grid(), SignedDuration::from_hours(2), Vec::new());
         assert_eq!(maps.epoch_of_first_map(), None);
         assert_eq!(maps.epoch_of_last_map(), None);
         assert_eq!(maps.peak_total_electron_content(), None);
@@ -413,12 +414,17 @@ mod tests {
     fn a_file_of_one_map_covers_only_that_epoch() {
         let maps = GlobalIonosphereMaps::new(
             grid(),
-            TimeDelta::hours(2),
+            SignedDuration::from_hours(2),
             vec![map_at(0, first_map_bands())],
         );
         assert_eq!(value_at(&maps, 10.0, -180.0, epoch(0)), Some(10.0));
         assert_eq!(
-            value_at(&maps, 10.0, -180.0, epoch(0) + TimeDelta::seconds(1)),
+            value_at(
+                &maps,
+                10.0,
+                -180.0,
+                epoch(0).checked_add(SignedDuration::from_secs(1)).unwrap()
+            ),
             None
         );
     }
@@ -429,7 +435,7 @@ mod tests {
         assert_eq!(maps.peak_total_electron_content(), tecu(50.0));
         assert_eq!(maps.epoch_of_first_map(), Some(epoch(0)));
         assert_eq!(maps.epoch_of_last_map(), Some(epoch(2)));
-        assert_eq!(maps.interval(), TimeDelta::hours(2));
+        assert_eq!(maps.interval(), SignedDuration::from_hours(2));
     }
 
     /// A node's own value runs between the two maps bracketing the time,
@@ -440,7 +446,7 @@ mod tests {
     #[case::the_last_epoch(2, 0, Some(20.0))]
     #[case::a_node_off_the_grid(0, 9, None)]
     fn a_node_interpolates_between_the_bracketing_maps(
-        #[case] hour: u32,
+        #[case] hour: i8,
         #[case] longitude_index: usize,
         #[case] expected: Option<f64>,
     ) {
@@ -459,7 +465,7 @@ mod tests {
     #[rstest]
     #[case::the_map_holding_the_gap(0)]
     #[case::a_time_between_the_two_maps(1)]
-    fn a_node_a_map_leaves_unpublished_has_no_value(#[case] hour: u32) {
+    fn a_node_a_map_leaves_unpublished_has_no_value(#[case] hour: i8) {
         let maps = maps_from(first_map_bands_with_a_gap());
         assert_eq!(
             maps.node_value_at(

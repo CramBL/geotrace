@@ -1,7 +1,9 @@
 //! Which instant the map heatmap shows, and what to say when it has nothing
 //! to draw.
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::calendar::{self, COVERAGE_START, DayOutlook};
 
@@ -51,13 +53,13 @@ impl TecEmptyReason {
 pub enum ShownInstant {
     /// The time of the fix under the pointer, or of the one clicked, which the
     /// heatmap follows for as long as that fix stays hovered or selected.
-    Followed(DateTime<Utc>),
+    Followed(Timestamp),
     /// The instant the stepper holds.
-    Stepped(DateTime<Utc>),
+    Stepped(Timestamp),
 }
 
 impl ShownInstant {
-    pub const fn instant(self) -> DateTime<Utc> {
+    pub const fn instant(self) -> Timestamp {
         match self {
             Self::Followed(instant) | Self::Stepped(instant) => instant,
         }
@@ -75,19 +77,19 @@ impl ShownInstant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TecInstantSelection {
     /// Where the stepper stands. [`None`] before any track is loaded.
-    stepped: Option<DateTime<Utc>>,
+    stepped: Option<Timestamp>,
     /// The hovered or selected fix's time, rewritten every frame.
-    followed: Option<DateTime<Utc>>,
+    followed: Option<Timestamp>,
     /// Time between the maps of the day being shown, which one step covers.
-    interval: TimeDelta,
+    interval: SignedDuration,
     /// Today, UTC, as the clamp's upper bound.
-    today: NaiveDate,
+    today: Date,
     /// Whether the user has moved the stepper themselves.
     moved: bool,
 }
 
 impl TecInstantSelection {
-    pub const fn new(instant: Option<DateTime<Utc>>, today: NaiveDate) -> Self {
+    pub const fn new(instant: Option<Timestamp>, today: Date) -> Self {
         Self {
             stepped: instant,
             followed: None,
@@ -106,7 +108,7 @@ impl TecInstantSelection {
         }
     }
 
-    pub const fn instant(&self) -> Option<DateTime<Utc>> {
+    pub const fn instant(&self) -> Option<Timestamp> {
         match self.shown() {
             Some(shown) => Some(shown.instant()),
             None => None,
@@ -117,7 +119,7 @@ impl TecInstantSelection {
     ///
     /// Once the user steps, later calls are ignored. Taking the minimum keeps
     /// the instant the same whichever order concurrent loads finish in.
-    pub fn adopt_default(&mut self, instant: DateTime<Utc>) {
+    pub fn adopt_default(&mut self, instant: Timestamp) {
         if self.moved {
             return;
         }
@@ -126,15 +128,15 @@ impl TecInstantSelection {
 
     /// Show `instant` for as long as the fix it belongs to stays hovered or
     /// selected. [`None`] hands the heatmap back to the stepper.
-    pub const fn follow(&mut self, instant: Option<DateTime<Utc>>) {
+    pub const fn follow(&mut self, instant: Option<Timestamp>) {
         self.followed = instant;
     }
 
     /// Move one step by the interval the shown day's maps are published at.
     /// A non-positive interval is rejected, which keeps a corrupt archived day
     /// from stalling the stepper.
-    pub fn set_map_interval(&mut self, interval: TimeDelta) {
-        if interval > TimeDelta::zero() {
+    pub fn set_map_interval(&mut self, interval: SignedDuration) {
+        if interval > SignedDuration::ZERO {
             self.interval = interval;
         }
     }
@@ -143,24 +145,25 @@ impl TecInstantSelection {
     ///
     /// An instant between two epochs steps back onto the earlier one: the
     /// stepper lands on the epochs the producer published.
-    pub fn previous(&self) -> Option<DateTime<Utc>> {
+    pub fn previous(&self) -> Option<Timestamp> {
         let instant = self.stepped?;
         let epoch = self.epoch_at_or_before(instant);
         let previous = if epoch < instant {
             epoch
         } else {
-            instant.checked_sub_signed(self.interval)?
+            instant.checked_sub(self.interval).ok()?
         };
-        (previous.date_naive() >= COVERAGE_START).then_some(previous)
+        (Offset::UTC.to_datetime(previous).date() >= COVERAGE_START).then_some(previous)
     }
 
     /// The map epoch one step forward, or [`None`] at today.
-    pub fn next(&self) -> Option<DateTime<Utc>> {
+    pub fn next(&self) -> Option<Timestamp> {
         let instant = self.stepped?;
         let next = self
             .epoch_at_or_before(instant)
-            .checked_add_signed(self.interval)?;
-        (next.date_naive() <= self.today).then_some(next)
+            .checked_add(self.interval)
+            .ok()?;
+        (Offset::UTC.to_datetime(next).date() <= self.today).then_some(next)
     }
 
     pub fn step_back(&mut self) {
@@ -179,15 +182,19 @@ impl TecInstantSelection {
 
     /// The published epoch at or before `instant`: the epochs of a day start
     /// at its midnight, one interval apart.
-    fn epoch_at_or_before(&self, instant: DateTime<Utc>) -> DateTime<Utc> {
-        let day_start = instant.date_naive().and_time(NaiveTime::MIN).and_utc();
-        let interval_seconds = self.interval.num_seconds().max(1);
+    fn epoch_at_or_before(&self, instant: Timestamp) -> Timestamp {
+        let day_start = Offset::UTC
+            .to_timestamp(Offset::UTC.to_datetime(instant).date().at(0, 0, 0, 0))
+            .unwrap_or(instant);
+        let interval_seconds = self.interval.as_secs().max(1);
         let elapsed = instant
-            .signed_duration_since(day_start)
-            .num_seconds()
+            .duration_since(day_start)
+            .as_secs()
             .div_euclid(interval_seconds);
         day_start
-            .checked_add_signed(TimeDelta::seconds(elapsed.saturating_mul(interval_seconds)))
+            .checked_add(SignedDuration::from_secs(
+                elapsed.saturating_mul(interval_seconds),
+            ))
             .unwrap_or(day_start)
     }
 
@@ -203,7 +210,7 @@ impl TecInstantSelection {
             return None;
         }
         Some(
-            match calendar::day_outlook(shown.date_naive(), self.today) {
+            match calendar::day_outlook(Offset::UTC.to_datetime(shown).date(), self.today) {
                 DayOutlook::BeforeCoverage => TecEmptyReason::BeforeCoverage,
                 DayOutlook::InFuture => TecEmptyReason::InFuture,
                 DayOutlook::Fetchable => TecEmptyReason::NotArchived,
@@ -224,23 +231,22 @@ impl TecInstantSelection {
 
 /// Time between maps the stepper moves by until an archived day declares its
 /// own interval. JPL's final product publishes a map every two hours.
-pub const DEFAULT_MAP_INTERVAL: TimeDelta = TimeDelta::hours(2);
+pub const DEFAULT_MAP_INTERVAL: SignedDuration = SignedDuration::from_hours(2);
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use gt_types::fixtures;
     use rstest::rstest;
     use strum::{EnumCount as _, IntoEnumIterator as _};
 
     use super::*;
 
-    fn today() -> NaiveDate {
-        fixtures::date(2026, 8, 17)
+    fn today() -> Date {
+        Date::constant(2026, 8, 17)
     }
 
-    fn selection(instant: DateTime<Utc>) -> TecInstantSelection {
+    fn selection(instant: Timestamp) -> TecInstantSelection {
         TecInstantSelection::new(Some(instant), today())
     }
 
@@ -248,10 +254,10 @@ mod tests {
     fn the_first_loaded_track_picks_the_instant() {
         let mut selection = TecInstantSelection::new(None, today());
         assert_eq!(selection.instant(), None);
-        selection.adopt_default(fixtures::utc_instant(2024, 5, 10, 18, 37));
+        selection.adopt_default("2024-05-10T18:37:00Z".parse().unwrap());
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 18, 37))
+            Some("2024-05-10T18:37:00Z".parse().unwrap())
         );
     }
 
@@ -259,76 +265,76 @@ mod tests {
     /// must not depend on which arrived first.
     #[rstest]
     #[case::ascending([
-        fixtures::utc_instant(2024, 5, 10, 8, 0),
-        fixtures::utc_instant(2024, 5, 12, 9, 0)
+        "2024-05-10T08:00:00Z".parse().unwrap(),
+        "2024-05-12T09:00:00Z".parse().unwrap(),
     ])]
     #[case::descending([
-        fixtures::utc_instant(2024, 5, 12, 9, 0),
-        fixtures::utc_instant(2024, 5, 10, 8, 0)
+        "2024-05-12T09:00:00Z".parse().unwrap(),
+        "2024-05-10T08:00:00Z".parse().unwrap(),
     ])]
-    fn concurrent_loads_settle_on_the_earliest_instant(#[case] order: [DateTime<Utc>; 2]) {
+    fn concurrent_loads_settle_on_the_earliest_instant(#[case] order: [Timestamp; 2]) {
         let mut selection = TecInstantSelection::new(None, today());
         for instant in order {
             selection.adopt_default(instant);
         }
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 8, 0))
+            Some("2024-05-10T08:00:00Z".parse().unwrap())
         );
     }
 
     #[test]
     fn a_later_load_does_not_move_a_stepped_instant() {
-        let mut selection = selection(fixtures::utc_instant(2024, 5, 10, 18, 0));
+        let mut selection = selection("2024-05-10T18:00:00Z".parse().unwrap());
         selection.step_back();
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 16, 0))
+            Some("2024-05-10T16:00:00Z".parse().unwrap())
         );
 
-        selection.adopt_default(fixtures::utc_instant(2024, 5, 9, 8, 0));
+        selection.adopt_default("2024-05-09T08:00:00Z".parse().unwrap());
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 16, 0))
+            Some("2024-05-10T16:00:00Z".parse().unwrap())
         );
     }
 
     /// An instant between two epochs steps onto the epoch grid.
     #[rstest]
     #[case::back_from_between_epochs(
-        fixtures::utc_instant(2024, 5, 10, 18, 37),
+        "2024-05-10T18:37:00Z".parse().unwrap(),
         true,
-        fixtures::utc_instant(2024, 5, 10, 18, 0)
+        "2024-05-10T18:00:00Z".parse().unwrap()
     )]
     #[case::back_from_an_epoch(
-        fixtures::utc_instant(2024, 5, 10, 18, 0),
+        "2024-05-10T18:00:00Z".parse().unwrap(),
         true,
-        fixtures::utc_instant(2024, 5, 10, 16, 0)
+        "2024-05-10T16:00:00Z".parse().unwrap()
     )]
     #[case::forward_from_between_epochs(
-        fixtures::utc_instant(2024, 5, 10, 18, 37),
+        "2024-05-10T18:37:00Z".parse().unwrap(),
         false,
-        fixtures::utc_instant(2024, 5, 10, 20, 0)
+        "2024-05-10T20:00:00Z".parse().unwrap()
     )]
     #[case::forward_from_an_epoch(
-        fixtures::utc_instant(2024, 5, 10, 18, 0),
+        "2024-05-10T18:00:00Z".parse().unwrap(),
         false,
-        fixtures::utc_instant(2024, 5, 10, 20, 0)
+        "2024-05-10T20:00:00Z".parse().unwrap()
     )]
     #[case::back_across_midnight(
-        fixtures::utc_instant(2024, 5, 10, 0, 0),
+        "2024-05-10T00:00:00Z".parse().unwrap(),
         true,
-        fixtures::utc_instant(2024, 5, 9, 22, 0)
+        "2024-05-09T22:00:00Z".parse().unwrap()
     )]
     #[case::forward_across_midnight(
-        fixtures::utc_instant(2024, 5, 10, 23, 0),
+        "2024-05-10T23:00:00Z".parse().unwrap(),
         false,
-        fixtures::utc_instant(2024, 5, 11, 0, 0)
+        "2024-05-11T00:00:00Z".parse().unwrap()
     )]
     fn stepping_lands_on_the_published_epochs(
-        #[case] from: DateTime<Utc>,
+        #[case] from: Timestamp,
         #[case] back: bool,
-        #[case] expected: DateTime<Utc>,
+        #[case] expected: Timestamp,
     ) {
         let mut selection = selection(from);
         if back {
@@ -342,31 +348,33 @@ mod tests {
     /// A rapid day publishes hourly, so one step covers one hour.
     #[test]
     fn the_step_follows_the_archived_days_interval() {
-        let mut selection = selection(fixtures::utc_instant(2024, 5, 10, 18, 0));
-        selection.set_map_interval(TimeDelta::hours(1));
+        let mut selection = selection("2024-05-10T18:00:00Z".parse().unwrap());
+        selection.set_map_interval(SignedDuration::from_hours(1));
         selection.step_back();
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 17, 0))
+            Some("2024-05-10T17:00:00Z".parse().unwrap())
         );
     }
 
     #[rstest]
-    #[case::zero(TimeDelta::zero())]
-    #[case::negative(TimeDelta::hours(-2))]
-    fn an_interval_that_is_not_a_step_is_rejected(#[case] interval: TimeDelta) {
-        let mut selection = selection(fixtures::utc_instant(2024, 5, 10, 18, 0));
+    #[case::zero(SignedDuration::ZERO)]
+    #[case::negative(SignedDuration::from_hours(-2))]
+    fn an_interval_that_is_not_a_step_is_rejected(#[case] interval: SignedDuration) {
+        let mut selection = selection("2024-05-10T18:00:00Z".parse().unwrap());
         selection.set_map_interval(interval);
         selection.step_back();
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 16, 0))
+            Some("2024-05-10T16:00:00Z".parse().unwrap())
         );
     }
 
     #[test]
     fn stepping_stops_at_the_start_of_coverage() {
-        let coverage_start = COVERAGE_START.and_time(NaiveTime::MIN).and_utc();
+        let coverage_start = Offset::UTC
+            .to_timestamp(COVERAGE_START.at(0, 0, 0, 0))
+            .unwrap();
         let mut selection = selection(coverage_start);
         assert_eq!(selection.previous(), None);
         selection.step_back();
@@ -375,12 +383,12 @@ mod tests {
 
     #[test]
     fn stepping_stops_at_the_end_of_today() {
-        let mut selection = selection(fixtures::utc_instant(2026, 8, 17, 23, 0));
+        let mut selection = selection("2026-08-17T23:00:00Z".parse().unwrap());
         assert_eq!(selection.next(), None);
         selection.step_forward();
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2026, 8, 17, 23, 0))
+            Some("2026-08-17T23:00:00Z".parse().unwrap())
         );
     }
 
@@ -388,21 +396,21 @@ mod tests {
     /// back to where the stepper stood.
     #[test]
     fn a_followed_fix_wins_over_the_stepper() {
-        let mut selection = selection(fixtures::utc_instant(2024, 5, 10, 18, 0));
-        selection.follow(Some(fixtures::utc_instant(2024, 5, 10, 6, 30)));
+        let mut selection = selection("2024-05-10T18:00:00Z".parse().unwrap());
+        selection.follow(Some("2024-05-10T06:30:00Z".parse().unwrap()));
         assert_eq!(
             selection.shown(),
-            Some(ShownInstant::Followed(fixtures::utc_instant(
-                2024, 5, 10, 6, 30
-            )))
+            Some(ShownInstant::Followed(
+                "2024-05-10T06:30:00Z".parse().unwrap()
+            ))
         );
 
         selection.follow(None);
         assert_eq!(
             selection.shown(),
-            Some(ShownInstant::Stepped(fixtures::utc_instant(
-                2024, 5, 10, 18, 0
-            )))
+            Some(ShownInstant::Stepped(
+                "2024-05-10T18:00:00Z".parse().unwrap()
+            ))
         );
         assert!(!selection.shown().unwrap().is_followed());
     }
@@ -411,33 +419,33 @@ mod tests {
     #[test]
     fn a_followed_fix_alone_is_enough_to_draw() {
         let mut selection = TecInstantSelection::new(None, today());
-        selection.follow(Some(fixtures::utc_instant(2024, 5, 10, 6, 30)));
+        selection.follow(Some("2024-05-10T06:30:00Z".parse().unwrap()));
         assert_eq!(
             selection.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 6, 30))
+            Some("2024-05-10T06:30:00Z".parse().unwrap())
         );
     }
 
     #[rstest]
     #[case::no_instant(None, 0, Some(TecEmptyReason::NoTrack))]
-    #[case::archived(Some(fixtures::utc_instant(2024, 5, 10, 18, 0)), 5183, None)]
+    #[case::archived(Some("2024-05-10T18:00:00Z".parse().unwrap()), 5183, None)]
     #[case::before_coverage(
-        Some(fixtures::utc_instant(2005, 1, 1, 0, 0)),
+        Some("2005-01-01T00:00:00Z".parse().unwrap()),
         0,
         Some(TecEmptyReason::BeforeCoverage)
     )]
     #[case::in_future(
-        Some(fixtures::utc_instant(2027, 1, 1, 0, 0)),
+        Some("2027-01-01T00:00:00Z".parse().unwrap()),
         0,
         Some(TecEmptyReason::InFuture)
     )]
     #[case::not_archived(
-        Some(fixtures::utc_instant(2024, 5, 10, 18, 0)),
+        Some("2024-05-10T18:00:00Z".parse().unwrap()),
         0,
         Some(TecEmptyReason::NotArchived)
     )]
     fn every_empty_state_has_its_own_reason(
-        #[case] instant: Option<DateTime<Utc>>,
+        #[case] instant: Option<Timestamp>,
         #[case] archived_nodes: usize,
         #[case] expected: Option<TecEmptyReason>,
     ) {
@@ -450,9 +458,9 @@ mod tests {
     fn every_reason_is_reachable() {
         let reached: HashSet<&'static str> = [
             TecInstantSelection::new(None, today()).empty_reason(0),
-            selection(fixtures::utc_instant(2005, 1, 1, 0, 0)).empty_reason(0),
-            selection(fixtures::utc_instant(2027, 1, 1, 0, 0)).empty_reason(0),
-            selection(fixtures::utc_instant(2024, 5, 10, 18, 0)).empty_reason(0),
+            selection("2005-01-01T00:00:00Z".parse().unwrap()).empty_reason(0),
+            selection("2027-01-01T00:00:00Z".parse().unwrap()).empty_reason(0),
+            selection("2024-05-10T18:00:00Z".parse().unwrap()).empty_reason(0),
         ]
         .into_iter()
         .flatten()

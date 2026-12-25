@@ -13,17 +13,18 @@
 
 use std::fmt;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Span, Timestamp};
 
 use crate::tec::TotalElectronContent;
 
 /// The 27 UTC days one day's quiet-time median is taken over, oldest first.
 ///
 /// Days that fall past the start of the calendar are left out.
-pub fn background_days(day: NaiveDate) -> Vec<NaiveDate> {
+pub fn background_days(day: Date) -> Vec<Date> {
     (1..=BACKGROUND_WINDOW_DAYS as i64)
         .rev()
-        .filter_map(|days_before| day.checked_sub_signed(TimeDelta::days(days_before)))
+        .filter_map(|days_before| day.checked_sub(Span::new().days(days_before)).ok())
         .collect()
 }
 
@@ -134,7 +135,7 @@ impl QuietTimeDeviation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StormGradeRun {
     epoch_count: usize,
-    epoch_interval: TimeDelta,
+    epoch_interval: SignedDuration,
 }
 
 impl StormGradeRun {
@@ -151,7 +152,7 @@ impl StormGradeRun {
     pub fn containing_epoch(
         day_epochs: &[Option<QuietTimeDeviation>],
         epoch_index: usize,
-        epoch_interval: TimeDelta,
+        epoch_interval: SignedDuration,
     ) -> Option<Self> {
         let is_a_storm = |index: usize| {
             day_epochs
@@ -183,20 +184,20 @@ impl StormGradeRun {
 
     /// How long the grade held: the span from the run's first epoch to its
     /// last, which is zero for a run of one.
-    pub fn duration(self) -> TimeDelta {
+    pub fn duration(self) -> SignedDuration {
         i32::try_from(self.epoch_count.saturating_sub(1))
             .ok()
             .and_then(|steps| self.epoch_interval.checked_mul(steps))
-            .unwrap_or(TimeDelta::MAX)
+            .unwrap_or(SignedDuration::MAX)
     }
 
     /// A span in the unit the warning states it in: whole hours where it
     /// divides into them, minutes otherwise.
-    fn hours_or_minutes(span: TimeDelta) -> String {
-        if span.num_seconds() % TimeDelta::hours(1).num_seconds() == 0 {
-            return format!("{}h", span.num_hours());
+    fn hours_or_minutes(span: SignedDuration) -> String {
+        if span.as_secs() % SignedDuration::from_hours(1).as_secs() == 0 {
+            return format!("{}h", span.as_hours());
         }
-        format!("{}min", span.num_minutes())
+        format!("{}min", span.as_mins())
     }
 }
 
@@ -221,7 +222,7 @@ impl fmt::Display for StormGradeRun {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QuietTimeDeviationPeak {
     pub deviation: QuietTimeDeviation,
-    pub epoch: DateTime<Utc>,
+    pub epoch: Timestamp,
     /// [`None`] where the peak itself is below the storm grade.
     pub storm_grade_run: Option<StormGradeRun>,
 }
@@ -301,7 +302,6 @@ pub const INTENSE_STORM_LOG_RATIO: f64 = 0.301;
 
 #[cfg(test)]
 mod tests {
-    use gt_types::fixtures;
     use rstest::rstest;
 
     use super::*;
@@ -319,13 +319,13 @@ mod tests {
     /// made yesterday has a whole quiet reference behind it.
     #[test]
     fn the_window_is_the_twenty_seven_days_before_the_day_assessed() {
-        let assessed = fixtures::date(2024, 5, 20);
+        let assessed = Date::constant(2024, 5, 20);
 
         let window = background_days(assessed);
 
         assert_eq!(window.len(), BACKGROUND_WINDOW_DAYS);
-        assert_eq!(window.first().copied(), Some(fixtures::date(2024, 4, 23)));
-        assert_eq!(window.last().copied(), Some(fixtures::date(2024, 5, 19)));
+        assert_eq!(window.first().copied(), Some(Date::constant(2024, 4, 23)));
+        assert_eq!(window.last().copied(), Some(Date::constant(2024, 5, 19)));
         assert!(!window.contains(&assessed));
     }
 
@@ -333,11 +333,8 @@ mod tests {
     /// keeps the days that do exist.
     #[test]
     fn a_window_past_the_calendar_holds_the_days_that_exist() {
-        assert!(background_days(NaiveDate::MIN).is_empty());
-        assert_eq!(
-            background_days(NaiveDate::MAX).len(),
-            BACKGROUND_WINDOW_DAYS
-        );
+        assert!(background_days(Date::MIN).is_empty());
+        assert_eq!(background_days(Date::MAX).len(), BACKGROUND_WINDOW_DAYS);
     }
 
     /// The index grades DTEC, the base-10 logarithm of the ratio, and grades
@@ -469,8 +466,11 @@ mod tests {
         #[case] epoch_index: usize,
         #[case] expected: Option<&str>,
     ) {
-        let run =
-            StormGradeRun::containing_epoch(&graded_day(pattern), epoch_index, TimeDelta::hours(2));
+        let run = StormGradeRun::containing_epoch(
+            &graded_day(pattern),
+            epoch_index,
+            SignedDuration::from_hours(2),
+        );
 
         assert_eq!(run.map(|run| run.to_string()).as_deref(), expected);
     }
@@ -478,11 +478,11 @@ mod tests {
     /// A run's duration is the span its epochs cover, whatever cadence the
     /// day was published at.
     #[rstest]
-    #[case::a_final_day(TimeDelta::hours(2), TimeDelta::hours(8))]
-    #[case::a_rapid_day(TimeDelta::hours(1), TimeDelta::hours(4))]
+    #[case::a_final_day(SignedDuration::from_hours(2), SignedDuration::from_hours(8))]
+    #[case::a_rapid_day(SignedDuration::from_hours(1), SignedDuration::from_hours(4))]
     fn a_run_spans_the_intervals_between_its_epochs(
-        #[case] epoch_interval: TimeDelta,
-        #[case] expected: TimeDelta,
+        #[case] epoch_interval: SignedDuration,
+        #[case] expected: SignedDuration,
     ) {
         let run = StormGradeRun::containing_epoch(&graded_day("..SSSSS.."), 4, epoch_interval)
             .expect("the assessed epoch reaches the storm grade");

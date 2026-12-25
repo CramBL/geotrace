@@ -645,20 +645,18 @@ mod tests {
     use chrono::{NaiveDate, Utc};
     use gt_fetch::TransportSource;
     use gt_ionex::IonexProduct;
+    use gt_jam_store::schema;
     use gt_solar::series::KpSeries;
+    use gt_store::{EnvironmentArchive, ReadOnlyDayArchive as _, ReadOnlyJamStore};
+    use gt_test_utils::day_archive::{self, GroupPath};
     use gt_test_utils::ionex_fixtures;
+    use jiff::Timestamp;
     use rstest::rstest;
     use strum::IntoEnumIterator as _;
     use tempfile::TempDir;
 
-    use gt_jam_store::schema;
-    use gt_store::{EnvironmentArchive, ReadOnlyDayArchive as _, ReadOnlyJamStore};
-    use gt_test_utils::day_archive::{self, GroupPath};
-
     use crate::app::environment_storage::PrunedDays;
-    use crate::app::{flares, jamming, solar, tec};
-
-    use crate::app::test_util;
+    use crate::app::{civil_date, flares, jamming, solar, tec, test_util};
 
     use super::*;
 
@@ -935,16 +933,17 @@ mod tests {
                 )
             },
         );
+        let tec_day = civil_date::to_jiff(day);
         environment_storage::archive_one_day(
             opened.tec_maps.as_ref().expect("TEC map archive"),
             EnvironmentArchive::IonosphericTec.day_insert_registration(day),
             |maps| {
                 maps.insert_or_replace_day(
-                    day,
+                    tec_day,
                     "host",
-                    fetched_at,
+                    Timestamp::now(),
                     IonexProduct::Final,
-                    &ionex_fixtures::uniform_maps(day, &[(0, 10.0)]),
+                    &ionex_fixtures::uniform_maps(tec_day, &[(0, 10.0)]),
                 )
             },
         );

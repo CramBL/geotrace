@@ -4,7 +4,6 @@
 //! The popup lists every [`DisplayCategory`] with its in-scope count
 //! ([`DisplayCounts`]).
 
-use chrono::{DateTime, Utc};
 use egui::Button;
 use egui::{Align2, Area, Frame, Id, Mesh, RichText, Sense, Shape, Ui};
 use egui_phosphor::regular::CARET_LEFT as ICON_CARET_LEFT;
@@ -16,6 +15,7 @@ use gt_ionex::instant_selection::{TecEmptyReason, TecInstantSelection};
 use gt_jam::day_selection::{DaySelection, EmptyReason};
 use gt_ui_theme::EM_DASH;
 use gt_ui_types::{DisplayCategory, DisplayMask, SkyGlyphVariant};
+use jiff::Timestamp;
 use strum::IntoEnumIterator;
 
 use crate::display_counts::DisplayCounts;
@@ -223,8 +223,8 @@ fn instant_stepper_ui(ui: &mut Ui, visible: bool, tec: &mut TecRow<'_>) {
     .on_disabled_hover_text(gt_ionex::text::HIDDEN_LAYER_OPACITY);
 }
 
-fn format_instant(instant: DateTime<Utc>) -> String {
-    instant.format(UTC_MINUTE_FORMAT).to_string()
+fn format_instant(instant: Timestamp) -> String {
+    instant.strftime(UTC_MINUTE_FORMAT).to_string()
 }
 
 /// The TEC colour scale, with the TEC unit values its stops sit at. Drawn
@@ -640,6 +640,7 @@ mod tests {
     use gt_types::fixtures::{self, MetricOffset};
     use gt_types::satellites::{Constellation, Satellite, Satellites};
     use gt_ui_types::{EventMarkerVisibility, GeneratedMarkerVisibility, TrackDataVisibility};
+    use jiff::civil::Date;
 
     use super::*;
     use crate::display_counts::SuppliedCounts;
@@ -810,17 +811,11 @@ mod tests {
             chrono::NaiveDate::from_ymd_opt(2026, 7, 31).unwrap_or_default(),
         );
         let mut instant = TecInstantSelection::new(
-            chrono::NaiveDate::from_ymd_opt(2024, 5, 10)
-                .and_then(|day| day.and_hms_opt(18, 0, 0))
-                .map(|naive| naive.and_utc()),
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 31).unwrap_or_default(),
+            Some("2024-05-10T18:00:00Z".parse().unwrap()),
+            Date::constant(2026, 7, 31),
         );
         if case.tec_follows_a_fix {
-            instant.follow(
-                chrono::NaiveDate::from_ymd_opt(2024, 5, 10)
-                    .and_then(|day| day.and_hms_opt(6, 34, 0))
-                    .map(|naive| naive.and_utc()),
-            );
+            instant.follow(Some("2024-05-10T06:34:00Z".parse().unwrap()));
         }
         let mut opacity_percent = gt_ui_theme::TEC_OPACITY_PERCENT_DEFAULT;
         let counts = counts_with_archived(

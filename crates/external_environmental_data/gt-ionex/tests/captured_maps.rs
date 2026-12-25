@@ -7,14 +7,13 @@
 
 use std::collections::BTreeSet;
 
-use chrono::TimeDelta;
-use serde_json::Value;
-
 use gt_ionex::grid::GridPoint;
 use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
 use gt_ionex::{CAPTURED_FILES, test_util};
 use gt_types::{Latitude, Longitude};
+use jiff::SignedDuration;
+use serde_json::Value;
 
 /// A capture covers one UTC day, so its times are named by how far they
 /// stand from its first map.
@@ -22,9 +21,12 @@ fn value_at(
     maps: &GlobalIonosphereMaps,
     latitude: f64,
     longitude: f64,
-    after_the_first_epoch: TimeDelta,
+    after_the_first_epoch: SignedDuration,
 ) -> Option<TotalElectronContent> {
-    let time = maps.epoch_of_first_map()? + after_the_first_epoch;
+    let time = maps
+        .epoch_of_first_map()?
+        .checked_add(after_the_first_epoch)
+        .ok()?;
     maps.total_electron_content_at(Latitude::new(latitude), Longitude::new(longitude), time)
 }
 
@@ -155,12 +157,22 @@ fn every_capture_holds_a_day_of_maps_on_the_published_grid() {
             capture.name,
             grid.shell_height_km
         );
-        assert_eq!(maps.interval(), TimeDelta::hours(2), "{}", capture.name);
+        assert_eq!(
+            maps.interval(),
+            SignedDuration::from_hours(2),
+            "{}",
+            capture.name
+        );
         assert_eq!(maps.maps().len(), 13, "{}", capture.name);
 
         let first = maps.epoch_of_first_map().unwrap();
         let last = maps.epoch_of_last_map().unwrap();
-        assert_eq!(last - first, TimeDelta::days(1), "{}", capture.name);
+        assert_eq!(
+            last.duration_since(first),
+            SignedDuration::from_hours(24),
+            "{}",
+            capture.name
+        );
     }
 }
 
@@ -239,15 +251,15 @@ fn the_storm_day_reaches_far_higher_than_the_quiet_day() {
 fn a_query_on_a_node_and_an_epoch_reads_the_stored_value() {
     let maps = test_util::captured_maps(gt_ionex::STORM_CAPTURE).unwrap();
     assert_eq!(
-        value_at(&maps, 15.0, -105.0, TimeDelta::hours(22)),
+        value_at(&maps, 15.0, -105.0, SignedDuration::from_hours(22)),
         Some(TotalElectronContent::from_tecu(175.2))
     );
     assert_eq!(
-        value_at(&maps, 87.5, -180.0, TimeDelta::zero()),
+        value_at(&maps, 87.5, -180.0, SignedDuration::ZERO),
         Some(TotalElectronContent::from_tecu(26.3))
     );
     assert_eq!(
-        value_at(&maps, 0.0, 0.0, TimeDelta::zero()),
+        value_at(&maps, 0.0, 0.0, SignedDuration::ZERO),
         Some(TotalElectronContent::from_tecu(39.5))
     );
 }
@@ -258,11 +270,11 @@ fn a_query_on_a_node_and_an_epoch_reads_the_stored_value() {
 fn the_repeated_meridian_returns_the_same_from_both_ends() {
     let maps = test_util::captured_maps(gt_ionex::STORM_CAPTURE).unwrap();
     assert_eq!(
-        value_at(&maps, 87.5, 180.0, TimeDelta::zero()),
-        value_at(&maps, 87.5, -180.0, TimeDelta::zero())
+        value_at(&maps, 87.5, 180.0, SignedDuration::ZERO),
+        value_at(&maps, 87.5, -180.0, SignedDuration::ZERO)
     );
     assert_eq!(
-        value_at(&maps, 87.5, 180.0, TimeDelta::zero()),
+        value_at(&maps, 87.5, 180.0, SignedDuration::ZERO),
         Some(TotalElectronContent::from_tecu(26.3))
     );
 }
@@ -272,15 +284,15 @@ fn the_repeated_meridian_returns_the_same_from_both_ends() {
 fn a_query_between_nodes_and_epochs_interpolates_between_them() {
     let maps = test_util::captured_maps(gt_ionex::STORM_CAPTURE).unwrap();
     assert_tecu_near(
-        value_at(&maps, 0.0, 2.5, TimeDelta::zero()),
+        value_at(&maps, 0.0, 2.5, SignedDuration::ZERO),
         (39.5 + 41.5) / 2.0,
     );
     assert_tecu_near(
-        value_at(&maps, 1.25, 0.0, TimeDelta::zero()),
+        value_at(&maps, 1.25, 0.0, SignedDuration::ZERO),
         (39.5 + 34.9) / 2.0,
     );
     assert_tecu_near(
-        value_at(&maps, 87.5, -180.0, TimeDelta::hours(1)),
+        value_at(&maps, 87.5, -180.0, SignedDuration::from_hours(1)),
         (26.3 + 27.6) / 2.0,
     );
 }
@@ -288,15 +300,29 @@ fn a_query_between_nodes_and_epochs_interpolates_between_them() {
 #[test]
 fn a_query_outside_the_captured_day_or_grid_has_no_value() {
     let maps = test_util::captured_maps(gt_ionex::STORM_CAPTURE).unwrap();
-    assert_eq!(value_at(&maps, 0.0, 0.0, TimeDelta::seconds(-1)), None);
     assert_eq!(
-        value_at(&maps, 0.0, 0.0, TimeDelta::days(1) + TimeDelta::seconds(1)),
+        value_at(&maps, 0.0, 0.0, SignedDuration::from_secs(-1)),
         None
     );
-    assert_eq!(value_at(&maps, 89.0, 0.0, TimeDelta::hours(12)), None);
-    assert_eq!(value_at(&maps, -89.0, 0.0, TimeDelta::hours(12)), None);
     assert_eq!(
-        value_at(&maps, 87.5, 0.0, TimeDelta::days(1)),
+        value_at(
+            &maps,
+            0.0,
+            0.0,
+            SignedDuration::from_hours(24) + SignedDuration::from_secs(1)
+        ),
+        None
+    );
+    assert_eq!(
+        value_at(&maps, 89.0, 0.0, SignedDuration::from_hours(12)),
+        None
+    );
+    assert_eq!(
+        value_at(&maps, -89.0, 0.0, SignedDuration::from_hours(12)),
+        None
+    );
+    assert_eq!(
+        value_at(&maps, 87.5, 0.0, SignedDuration::from_hours(24)),
         maps.maps().last().unwrap().value_at(GridPoint {
             latitude_index: 0,
             longitude_index: 36

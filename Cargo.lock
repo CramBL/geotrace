@@ -2799,7 +2799,6 @@ dependencies = [
 name = "gt-ionex"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "flate2",
  "gt-fetch",
  "gt-fmt",
@@ -2807,6 +2806,7 @@ dependencies = [
  "gt-types",
  "gt-ui-types",
  "insta",
+ "jiff",
  "proptest",
  "reqwest",
  "rstest",
@@ -2826,6 +2826,7 @@ dependencies = [
  "gt-test-utils",
  "gt-types",
  "hdf5-metno",
+ "jiff",
  "log",
  "parking_lot 0.13.0",
  "rstest",
@@ -2987,6 +2988,7 @@ dependencies = [
  "gt-ui-types",
  "h3o",
  "image",
+ "jiff",
  "log",
  "postcard",
  "proptest",
@@ -3056,6 +3058,7 @@ dependencies = [
  "gt-types",
  "gt-ui-theme",
  "gt-ui-types",
+ "jiff",
  "proptest",
  "rayon",
  "rstest",
@@ -3317,6 +3320,7 @@ dependencies = [
  "hdf5-metno",
  "hdf5-pure",
  "image",
+ "jiff",
  "tempfile",
  "uom",
  "vec1",

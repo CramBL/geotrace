@@ -18,9 +18,9 @@
 use std::io::Read as _;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use flate2::read::GzDecoder;
 use gt_fetch::{BytesResponse, Classified, HttpRequest, SecretToken, Transport};
+use jiff::civil::Date;
 
 use crate::maps::GlobalIonosphereMaps;
 use crate::mirrors::{
@@ -62,8 +62,8 @@ pub fn fetch_day_maps(
     transport: &impl Transport<Vec<u8>>,
     mirrors: &MirrorList,
     earthdata_token: Option<&SecretToken>,
-    day: NaiveDate,
-    today_utc: NaiveDate,
+    day: Date,
+    today_utc: Date,
 ) -> DayFetch {
     let mut skipped: Vec<MirrorAttempt> = Vec::new();
     for &product in calendar::fetchable_products(day, today_utc) {
@@ -128,7 +128,7 @@ fn fetch_product(
     mirror: &Mirror,
     earthdata_token: Option<&SecretToken>,
     product: IonexProduct,
-    day: NaiveDate,
+    day: Date,
 ) -> ProductFetch {
     let token = if mirror.layout.needs_earthdata_token() {
         match earthdata_token {
@@ -237,12 +237,12 @@ mod tests {
 
     use super::*;
 
-    fn day() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2024, 5, 10).unwrap_or_default()
+    fn day() -> Date {
+        Date::constant(2024, 5, 10)
     }
 
-    fn today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 8, 17).unwrap_or_default()
+    fn today() -> Date {
+        Date::constant(2026, 8, 17)
     }
 
     /// One record: values padded out to the label columns.
@@ -428,17 +428,11 @@ mod tests {
 
     /// A day outside coverage costs no request at all.
     #[rstest]
-    #[case::before_coverage(NaiveDate::from_ymd_opt(2000, 1, 1))]
-    #[case::in_the_future(NaiveDate::from_ymd_opt(2030, 1, 1))]
-    fn a_day_outside_coverage_is_never_requested(#[case] day: Option<NaiveDate>) {
+    #[case::before_coverage(Date::constant(2000, 1, 1))]
+    #[case::in_the_future(Date::constant(2030, 1, 1))]
+    fn a_day_outside_coverage_is_never_requested(#[case] day: Date) {
         let transport = ScriptedTransport::<Vec<u8>>::in_order(Vec::new());
-        let outcome = fetch_day_maps(
-            &transport,
-            &publishing_host(),
-            None,
-            day.unwrap_or_default(),
-            today(),
-        );
+        let outcome = fetch_day_maps(&transport, &publishing_host(), None, day, today());
         assert!(matches!(outcome, DayFetch::Missing), "{outcome:?}");
         assert!(transport.requested_urls().is_empty());
     }

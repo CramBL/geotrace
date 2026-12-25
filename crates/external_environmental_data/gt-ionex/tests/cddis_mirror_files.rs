@@ -13,17 +13,17 @@
 
 use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
-use serde_json::Value;
-
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_ionex::tec::TotalElectronContent;
 use gt_ionex::{IonexProduct, Mirror, MirrorLayout, test_util, transport};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use serde_json::Value;
 
 /// One captured file, read through the addressing that identifies it.
 struct CapturedFile {
     file_name: String,
-    day: NaiveDate,
+    day: Date,
     product: IonexProduct,
     entry: Value,
     maps: GlobalIonosphereMaps,
@@ -39,7 +39,7 @@ fn captured_files() -> Result<Vec<CapturedFile>, String> {
     for entry in test_util::cddis_manifest_entries()? {
         let file_name = recorded_str(&entry, "file_name")?.to_owned();
         let url = recorded_str(&entry, "url")?.to_owned();
-        let day: NaiveDate = recorded_str(&entry, "day")?
+        let day: Date = recorded_str(&entry, "day")?
             .parse()
             .map_err(|err| format!("{file_name}: the recorded day, {err}"))?;
         let recorded_product = recorded_str(&entry, "product")?;
@@ -111,7 +111,8 @@ fn every_capture_holds_the_day_and_maps_its_manifest_entry_records() {
         let recorded = |field: &str| capture.entry.get(field).and_then(Value::as_u64);
         let maps = &capture.maps;
         assert_eq!(
-            maps.epoch_of_first_map().map(|epoch| epoch.date_naive()),
+            maps.epoch_of_first_map()
+                .map(|epoch| Offset::UTC.to_datetime(epoch).date()),
             Some(capture.day),
             "{}",
             capture.file_name
@@ -139,7 +140,7 @@ fn every_capture_holds_the_day_and_maps_its_manifest_entry_records() {
                 .entry
                 .get("interval_seconds")
                 .and_then(Value::as_i64),
-            Some(maps.interval().num_seconds()),
+            Some(maps.interval().as_secs()),
             "{}",
             capture.file_name
         );

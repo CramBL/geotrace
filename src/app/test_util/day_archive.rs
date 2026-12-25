@@ -5,8 +5,10 @@ use gt_store::{
     EnvironmentArchive, GeomagneticIndexArchive, InterferenceArchive, SolarFlareArchive,
     TecMapArchive,
 };
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
-use crate::app::environment_storage;
+use crate::app::{civil_date, environment_storage};
 
 /// Archive `day` in `store` with no aircraft observations. The fetch worker
 /// writes an empty day when the service reports none.
@@ -68,11 +70,16 @@ pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
         longitudes: gt_ionex::grid::LongitudeAxis::new(axis(-5.0, 5.0, 5.0)),
         shell_height_km: 450.0,
     };
-    let midnight = day.and_time(NaiveTime::MIN).and_utc();
+    let tec_day = civil_date::to_jiff(day);
+    let midnight = Offset::UTC
+        .to_timestamp(tec_day.at(0, 0, 0, 0))
+        .expect("a calendar date");
     let maps = (0..=12)
         .map(|step| {
             gt_ionex::maps::TecMap::new(
-                midnight + TimeDelta::hours(step * 2),
+                midnight
+                    .checked_add(SignedDuration::from_hours(step * 2))
+                    .expect("an epoch in range"),
                 vec![vec![Some(gt_ionex::tec::TotalElectronContent::from_tecu(tecu)); 3]; 3],
             )
         })
@@ -82,11 +89,15 @@ pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
         EnvironmentArchive::IonosphericTec.day_insert_registration(day),
         |archive| {
             archive.insert_or_replace_day(
-                day,
+                tec_day,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 gt_ionex::IonexProduct::Final,
-                &gt_ionex::maps::GlobalIonosphereMaps::new(grid, TimeDelta::hours(2), maps),
+                &gt_ionex::maps::GlobalIonosphereMaps::new(
+                    grid,
+                    SignedDuration::from_hours(2),
+                    maps,
+                ),
             )
         },
     );

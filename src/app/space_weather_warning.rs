@@ -798,6 +798,7 @@ mod tests {
     use gt_ionex::tec::TotalElectronContent;
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_types::{FileSource, LoadedFile};
+    use jiff::SignedDuration;
     use rstest::rstest;
 
     use super::*;
@@ -862,11 +863,11 @@ mod tests {
         Some(TecDeviationEvidence {
             peak: QuietTimeDeviationPeak {
                 deviation,
-                epoch: at(4, 0),
+                epoch: "2024-05-11T04:00:00Z".parse().unwrap(),
                 storm_grade_run: StormGradeRun::containing_epoch(
                     &[Some(deviation); 5],
                     2,
-                    TimeDelta::hours(2),
+                    SignedDuration::from_hours(2),
                 ),
             },
             geomagnetic_before_peak,
@@ -1197,7 +1198,7 @@ mod tests {
         evidence.peak.storm_grade_run = StormGradeRun::containing_epoch(
             &[Some(evidence.peak.deviation)],
             0,
-            TimeDelta::hours(2),
+            SignedDuration::from_hours(2),
         );
         let fixture = SeriesFixture {
             tec_deviation: Some(evidence),
