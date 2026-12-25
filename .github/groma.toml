@@ -1,0 +1,57 @@
+# `groma` configuration.
+# See https://github.com/CramBL/groma#configuration for every key.
+schema_version = 1
+
+[paths]
+# Keep groma's defaults (`**/tests/**`, `**/tests.rs`, `**/snapshots/*.snap`,
+# `**/integration-tests/**`) in this list: setting `tests` replaces them.
+# Use `**/snapshots/**` in place of `**/snapshots/*.snap` for PNG snapshots.
+tests = [
+  "**/tests/**",
+  "**/tests.rs",
+  "**/snapshots/**",
+  "**/integration-tests/**",
+  "**/*_tests.rs",
+  "**/test_util/**",
+  "**/test_util.rs",
+  "**/proptest-regressions/**",
+  "src/app/ui_tests/**",
+  "crates/gt-compile-fail-tests/**",
+  "crates/gt-query-map-harness/**",
+  "crates/gt-test-utils/**",
+  "crates/gt-logfile/fuzz/**",
+  "crates/gt-history-types/src/fixtures.rs",
+  "crates/gt-types/src/fixtures.rs",
+  "crates/gt-map/src/benchmark_support.rs",
+  "crates/gt-map/src/reference_illustration.rs",
+  "crates/gt-plot/src/plot_widget/reference_illustration.rs",
+  "sdk/rust/geotrace-sdk-test-util/**",
+  "sdk/rust/geotrace-sdk/fuzz/**",
+]
+
+# Keep groma's defaults (`scripts/**`, `justfile`, `*.just`) in this list:
+# setting `tooling` replaces them. Use `**/*.just` in place of `*.just` for
+# nested `.just` files.
+tooling = [
+  "scripts/**",
+  "justfile",
+  "**/*.just",
+  "ci/**",
+  "docker/**",
+  "Dockerfile",
+  ".dockerignore",
+  ".cargo/**",
+  ".config/**",
+  ".vale/**",
+  ".vale.ini",
+  ".editorconfig",
+  ".gitattributes",
+  ".gitignore",
+  "clippy.toml",
+  "Cross.toml",
+  "dist-workspace.toml",
+  "lychee.toml",
+  "osv-scanner.toml",
+  "rust-toolchain.toml",
+  "typos.toml",
+]
