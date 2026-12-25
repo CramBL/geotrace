@@ -24,8 +24,50 @@ defaults:
     shell: bash
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      decode: ${{ github.event_name != 'pull_request' || steps.filter.outputs.decode == 'true' }}
+      log_parser: ${{ github.event_name != 'pull_request' || steps.filter.outputs.log_parser == 'true' }}
+    steps:
+      - name: Filter the changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            decode:
+              - 'sdk/rust/geotrace-sdk/**'
+              - 'sdk/rust/geotrace-sdk-macros/**'
+              - 'sdk/rust/geotrace-sdk-units/**'
+              - 'tests/fixtures/gold_dataset/**'
+              - 'tests/fixtures/fuzz_regressions/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - '.github/actions/install-tools/**'
+              - '.github/workflows/fuzz.yml'
+            log_parser:
+              - 'crates/gt-logfile/**'
+              - 'crates/gt-fmt/**'
+              - 'crates/gt-geo-math/**'
+              - 'crates/gt-history-types/**'
+              - 'crates/gt-loaded-files/**'
+              - 'crates/gt-types/**'
+              - 'sdk/rust/geotrace-sdk-units/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.cargo/**'
+              - '.github/actions/install-tools/**'
+              - '.github/workflows/fuzz.yml'
+
   decode:
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.decode == 'true'
     env:
       RUSTUP_HOME: ${{ github.workspace }}/../rustup
     steps:
@@ -76,6 +118,8 @@ jobs:
 
   log_parser:
     runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.log_parser == 'true'
     env:
       RUSTUP_HOME: ${{ github.workspace }}/../rustup
     steps:
