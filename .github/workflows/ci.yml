@@ -20,6 +20,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  JUST_COLOR: always
+  JUST_VERBOSE: 1
+  JUST_TIMESTAMP: true
   RUST_BACKTRACE: 1
 
 # Cargo caches, in every CI workflow: only trunk writes, and only one job per
@@ -31,12 +34,63 @@ env:
 # tests. The commands within a job share their dependency build, and a run of
 # this workflow takes one concurrency slot per job.
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ github.event_name != 'pull_request' || steps.filter.outputs.run == 'true' }}
+    steps:
+      - name: Filter the changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            run:
+              - 'src/**'
+              - 'crates/**'
+              - 'sdk/**'
+              - 'tests/**'
+              - 'assets/**'
+              - 'build.rs'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'clippy.toml'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.config/nextest.toml'
+              - 'docs/sdk/c.md'
+              - 'CHANGELOG_SDK.md'
+              - 'justfile'
+              - 'container.just'
+              - 'scripts/**'
+              - '**/*.rs'
+              - '**/*.c'
+              - '**/*.h'
+              - '**/*.cpp'
+              - '**/*.hpp'
+              - '**/*.py'
+              - '**/*.just'
+              - '**/justfile'
+              - '**/CMakeLists.txt'
+              - '**/*.cmake'
+              - '**/*.yml'
+              - '**/*.yaml'
+              - '**/Cargo.toml'
+              - '.github/actions/install-tools/**'
+
   # `cargo check`, clippy and the examples run as three steps of one job: each
   # needs the workspace built, and one job builds it once.
   check-clippy-examples:
     name: check-clippy-examples / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    env:
+    timeout-minutes: 30
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    env: &rust-env
       # Keep unused Rust versions out of the cache compiler identity.
       RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
@@ -46,15 +100,18 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust
+      - &install-rust
+        name: Install Rust
         run: rustup toolchain install --profile minimal
 
-      - name: Cache Cargo
+      - &cache-cargo-ro
+        name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
@@ -124,8 +181,11 @@ jobs:
   test:
     name: test / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    env:
-      RUSTUP_HOME: ${{ github.workspace }}/../rustup
+    # A cold-cache Windows run takes over 30min across all four test steps.
+    timeout-minutes: 45
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    env: *rust-env
 
     strategy:
       fail-fast: false
@@ -133,13 +193,8 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: rustup toolchain install --profile minimal
+      - *checkout
+      - *install-rust
 
       # Writer for the `app` group: the widest dependency set here.
       - name: Cache Cargo
@@ -198,24 +253,15 @@ jobs:
   quality:
     name: quality / ubuntu-latest
     runs-on: ubuntu-latest
-    env:
-      RUSTUP_HOME: ${{ github.workspace }}/../rustup
+    timeout-minutes: 30
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    env: *rust-env
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: rustup toolchain install --profile minimal
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: app
-          cache-bin: false
-          save-if: false
+      - *checkout
+      - *install-rust
+      - *cache-cargo-ro
 
       # `cbindgen` generates sdk/c/geotrace.h. Its version is pinned: another
       # release lays the header out differently, which reads as drift.
@@ -224,7 +270,8 @@ jobs:
         with:
           tools: just cbindgen
 
-      - name: Install uv
+      - &install-uv
+        name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
@@ -262,6 +309,7 @@ jobs:
   vale:
     name: vale / ubuntu-latest
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -276,14 +324,7 @@ jobs:
         with:
           tools: just
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            scripts/qa/pyproject.toml
-            scripts/qa/uv.lock
-          save-cache: ${{ github.ref == 'refs/heads/trunk' }}
+      - *install-uv
 
       - name: Sync Vale packages
         run: just prose::sync
@@ -307,7 +348,9 @@ jobs:
 
   ci-essentials:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs:
+      - changes
       - check-clippy-examples
       - test
       - quality
@@ -317,5 +360,10 @@ jobs:
     if: always()
     steps:
       - name: Fail if any dependency failed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        if: >-
+          needs.changes.result != 'success'
+          || needs.vale.result != 'success'
+          || contains(needs.*.result, 'failure')
+          || contains(needs.*.result, 'cancelled')
+          || (needs.changes.outputs.run == 'true' && contains(needs.*.result, 'skipped'))
         run: exit 1
