@@ -1,13 +1,13 @@
 //! The callout the session tools leave on the plot, the box that frames the
 //! value it marks, and the button that dismisses it.
 
-use chrono::DateTime;
 use gt_callout::layout::{FOCUS_BOX_PADDING_PX, MIN_FOCUS_BOX_PX};
 use gt_plot::test_util::{self, PlotPosition, PlotSources};
 use gt_plot::{PlotState, SeriesValue};
 use gt_test_utils::HarnessInteraction as _;
 use gt_types::{FileIdx, LoadedFile, MetricKind, TimeRange, TrackIdx, TrackRef};
 use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutTarget};
+use jiff::Timestamp;
 
 /// The track of the recording the plot draws.
 fn the_track() -> TrackRef {
@@ -184,7 +184,7 @@ fn the_badge_of_a_callout_keeps_clear_of_the_file_legend() {
         legend.bottom() + 20.0,
     ));
     let under_the_legend = SeriesValue {
-        time: DateTime::from_timestamp(below_the_legend.x as i64, 0).expect("a time in range"),
+        time: Timestamp::from_second(below_the_legend.x as i64).expect("a time in range"),
         value: below_the_legend.y,
     };
     plot.callouts_mut().add(

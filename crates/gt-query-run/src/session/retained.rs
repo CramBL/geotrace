@@ -2,11 +2,11 @@ use std::cell::LazyCell;
 use std::ops::{Deref, Range};
 use std::slice;
 
-use chrono::{DateTime, Utc};
 use geotrace_sdk_units::ChannelUnit;
 use gt_loaded_files::{LoadedFilesView, SessionTrackRef};
 use gt_query::{AggregateColumn, ChannelTimeline, QueryMetric, TableColumn, TimeSpan};
 use gt_types::{FixRef, LoadedTrack, PointIdx, TrackRef};
+use jiff::Timestamp;
 
 use super::QuerySession;
 use crate::provider::{PointResultValues, TrackProvider, TrackQueryData};
@@ -371,7 +371,7 @@ pub struct ReducedChannelSamples<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ResultTime {
     ChannelSeconds(f64),
-    PointUtc(DateTime<Utc>),
+    PointUtc(Timestamp),
 }
 
 pub enum RowColumn<'a> {

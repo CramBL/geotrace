@@ -353,7 +353,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use chrono::{DateTime, Duration, Utc};
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_types::sat_label::{SatLabelAnchor, SatLabelTier};
     use gt_types::time_types::{GpsTime, SysTime};
@@ -363,15 +362,15 @@ mod tests {
         PointIdx, PositionProvenance, SolutionState, TimeRange, TrackLod, TrackMetadata, mercator,
     };
     use gt_ui_types::{DrawLayer, FileVisibility, TrackRanges, TrackVisibility};
-    use jiff::SignedDuration;
+    use jiff::{SignedDuration, Timestamp};
     use rustc_hash::FxHashMap;
     use strum::IntoEnumIterator;
 
     use super::*;
     use crate::test_util;
 
-    fn t(secs: i64) -> DateTime<Utc> {
-        DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(secs)
+    fn t(secs: i64) -> Timestamp {
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(secs)
     }
 
     /// One track: four points at t0..t3 (point 1 report-bearing), anchors

@@ -1916,7 +1916,7 @@ fn render_tpv_items(
 ) {
     for (pi, point) in track.points.iter().enumerate() {
         let point_ref = MapElementRef::Fix(FixRef::new(track_ref, PointIdx::new(pi)));
-        let label = point.tpv.time().utc().format("%H:%M:%S").to_string();
+        let label = point.tpv.time().utc().strftime("%H:%M:%S").to_string();
         let lat_lon = drawn_at(track, pi);
         widgets::point_item_row(ui, point_ref, label, lat_lon, scope, highlight, requests);
     }
@@ -1937,7 +1937,7 @@ fn render_satellite_report_items(
         let point_ref = MapElementRef::SatelliteReport(FixRef::new(track_ref, PointIdx::new(pi)));
         let time_str = sats.best_time().map_or_else(
             || gt_ui_theme::EM_DASH.to_string(),
-            |t| t.format("%H:%M:%S").to_string(),
+            |t| t.strftime("%H:%M:%S").to_string(),
         );
         let label = format!(
             "{time_str}  {}/{}",
@@ -1966,7 +1966,7 @@ fn render_custom_marker_items(
     for (pi, marker) in track.custom_markers.iter().enumerate() {
         let point_ref =
             MapElementRef::CustomMarker(CustomMarkerRef::new(track_ref, CustomMarkerIdx::new(pi)));
-        let label = format!("{}  {}", marker.time.format("%H:%M:%S"), marker.label);
+        let label = format!("{}  {}", marker.time.strftime("%H:%M:%S"), marker.label);
         let lat_lon = Some((marker.lat.as_degrees(), marker.lon.as_degrees()));
         widgets::point_item_row(ui, point_ref, label, lat_lon, scope, highlight, requests);
     }
@@ -2080,7 +2080,7 @@ fn render_generated_markers_section(
                         }
                         _ => String::new(),
                     };
-                    let label = format!("{}{detail}", marker.time.format("%H:%M:%S"));
+                    let label = format!("{}{detail}", marker.time.strftime("%H:%M:%S"));
                     let lat_lon = Some((marker.lat.as_degrees(), marker.lon.as_degrees()));
                     widgets::point_item_row(
                         ui,

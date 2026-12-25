@@ -214,7 +214,7 @@ impl App {
             }) => {
                 self.shared
                     .borrow_mut()
-                    .queue_session_map(presentation, callout, reply);
+                    .queue_session_map(&presentation, callout, reply);
                 self.ctx.request_repaint();
             }
             Ok(SessionCommand::Operation { status, wait }) => {

@@ -65,7 +65,7 @@ pub(in crate::app) fn recording(
     seconds: usize,
 ) -> gt_types::LoadedFile {
     let points = gt_test_utils::fixtures::nav_points_walking_from(
-        gt_types::chrono_timestamp(log_start() + offset),
+        log_start() + offset,
         seconds,
         1,
         Latitude::new(55.0),

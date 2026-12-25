@@ -79,13 +79,11 @@ fn session_state_reads_panel_and_filter_changes_without_painting() {
     });
     app.tiles_tree.set_visible(app.plot_tile_id, false);
     app.map.set_layer(MapLayer::Satellite);
-    let end = ui_tests::sdk_base_time() + SignedDuration::from_micros(123_456);
+    let end = ui_tests::base_time() + SignedDuration::from_micros(123_456);
     {
         let mut shared = app.shared.borrow_mut();
         shared.display_mask.solo(DisplayCategory::TrackPoints);
-        shared
-            .filter
-            .set_time_bounds(None, Some(gt_types::chrono_timestamp(end)));
+        shared.filter.set_time_bounds(None, Some(end));
     }
     let changed = self::session_state(&mut harness);
     assert_eq!(
@@ -119,12 +117,7 @@ fn session_state_reads_panel_and_filter_changes_without_painting() {
         .shared
         .borrow_mut()
         .filter
-        .set_time_bounds(
-            Some(gt_types::chrono_timestamp(
-                end + SignedDuration::from_secs(1),
-            )),
-            Some(gt_types::chrono_timestamp(end)),
-        );
+        .set_time_bounds(Some(end + SignedDuration::from_secs(1)), Some(end));
     assert_eq!(
         self::session_state(&mut harness).time_filter,
         SessionTimeFilter::Empty

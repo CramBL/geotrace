@@ -184,12 +184,7 @@ impl<'a> LogMatchScope<'a> {
             .chronology()
             .resolved()
             .and_then(|resolved| resolved.eligible_time(log_match.entry_index))
-            .is_some_and(|time| {
-                gt_filter::point_passes_time_filter(
-                    gt_types::chrono_timestamp(time.timestamp()),
-                    self.filter,
-                )
-            })
+            .is_some_and(|time| gt_filter::point_passes_time_filter(time.timestamp(), self.filter))
             && log_match
                 .fix
                 .track
@@ -252,7 +247,6 @@ impl LogMatches {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use gt_types::{DataCategory, FileIdx, PointIdx, TrackIdx, TrackRef};
     use jiff::SignedDuration;
 
@@ -263,17 +257,17 @@ mod tests {
     fn a_log_over_the_fixture_track() -> LogMatchSource {
         let text: String = (0..test_util::POINT_COUNT)
             .map(|index| {
-                let time = test_util::start() + TimeDelta::seconds(index as i64);
+                let time = test_util::start() + SignedDuration::from_secs(index as i64);
                 format!(
                     "{} navsyncd[770]: gnss fix acquired\n",
-                    time.format("%Y-%m-%d %H:%M:%S")
+                    time.strftime("%Y-%m-%d %H:%M:%S")
                 )
             })
             .collect();
         LogMatchSource {
             id: LoadedLogId::new(0),
             parsed: Arc::new(
-                gt_logfile::parse_log(text.into(), gt_types::jiff_timestamp(test_util::start()))
+                gt_logfile::parse_log(text.into(), test_util::start())
                     .expect("the fixture log parses"),
             ),
             display_name: None,
@@ -305,9 +299,10 @@ mod tests {
     /// The time window opens on the fixture's third line, which leaves the
     /// two lines before it out and keeps the track itself.
     fn window_from_the_third_line(gates: &mut Gates) {
-        gates
-            .filter
-            .set_time_bounds(Some(test_util::start() + TimeDelta::seconds(2)), None);
+        gates.filter.set_time_bounds(
+            Some(test_util::start() + SignedDuration::from_secs(2)),
+            None,
+        );
     }
 
     #[rstest::rstest]
@@ -390,8 +385,10 @@ mod tests {
     ) {
         let files = test_util::one_track_file();
         let visibility = TrackDataVisibility::from_loaded(&files);
-        let filter = GlobalFilter::default()
-            .with_time_bounds(Some(test_util::start() + TimeDelta::seconds(2)), None);
+        let filter = GlobalFilter::default().with_time_bounds(
+            Some(test_util::start() + SignedDuration::from_secs(2)),
+            None,
+        );
         let mut layer = a_layer_over_every_line();
         layer.matches.truncate(1);
         layer.matches[0].entry_index = entry_index;
@@ -412,7 +409,7 @@ mod tests {
              Jan 01 00:00:40 host systemd-timesyncd[1]: Initial clock synchronization\n\
              Nov 09 09:00:00 host svc: synced\n"
                     .into(),
-                gt_types::jiff_timestamp(test_util::start()),
+                test_util::start(),
             )
             .expect("clock reset fixture parses"),
         );

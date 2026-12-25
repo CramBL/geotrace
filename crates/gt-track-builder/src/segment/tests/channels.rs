@@ -1,17 +1,15 @@
 use std::path::PathBuf;
 
-use chrono::{DateTime, TimeZone as _, Utc};
 use geotrace_sdk_units::{BootTime, Unit};
 use gt_types::channel::Channel;
 use gt_types::track::FileSource;
+use jiff::Timestamp;
 
 use crate::segment::{self, FileMeta, SegmentationConfig};
 use crate::test_util;
 
-fn utc(secs: i64) -> DateTime<Utc> {
-    Utc.timestamp_opt(secs, 0)
-        .single()
-        .expect("valid timestamp")
+fn utc(secs: i64) -> Timestamp {
+    Timestamp::from_second(secs).expect("valid timestamp")
 }
 
 fn boot_reading(micros: u64) -> Option<BootTime> {

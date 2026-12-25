@@ -208,13 +208,13 @@ const MAX_KEPT_DENOMINATOR: usize = 4;
 mod tests {
     use super::*;
     use crate::test_util;
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::fixtures::{self, MetricOffset};
     use gt_types::nav_point::NavPoint;
     use gt_types::{
         FixQuality, MapFixKind, MercBounds, NavigationMetadata, TimePositionVelocity, TrackLod,
     };
+    use jiff::{SignedDuration, Timestamp};
     use vec1::Vec1;
 
     /// Every fixture fix records a position, so it is drawn where it was
@@ -231,7 +231,7 @@ mod tests {
         })
     }
 
-    fn point_at_meters(x_m: f64, fix_count: u32, time: DateTime<Utc>) -> NavPoint {
+    fn point_at_meters(x_m: f64, fix_count: u32, time: Timestamp) -> NavPoint {
         let (_, longitude) = MetricOffset {
             east_m: x_m,
             north_m: 0.0,
@@ -240,7 +240,7 @@ mod tests {
         point_at_longitude(longitude, fix_count, time)
     }
 
-    fn point_at_longitude(longitude: Longitude, fix_count: u32, time: DateTime<Utc>) -> NavPoint {
+    fn point_at_longitude(longitude: Longitude, fix_count: u32, time: Timestamp) -> NavPoint {
         fixtures::nav_point_with_report(
             time,
             Latitude::new(0.0),
@@ -250,8 +250,8 @@ mod tests {
     }
 
     /// One second per fix from [`FIRST_FIX_TIME`].
-    fn fix_time(i: i32) -> DateTime<Utc> {
-        FIRST_FIX_TIME + TimeDelta::seconds(i.into())
+    fn fix_time(i: i32) -> Timestamp {
+        FIRST_FIX_TIME + SignedDuration::from_secs(i.into())
     }
 
     /// 1024 strong-fix points spaced 10 m apart.
@@ -278,7 +278,7 @@ mod tests {
     /// before the fix that opens the track.
     fn track_with_a_backward_time_step() -> Vec<NavPoint> {
         let mut points = uniform_track();
-        points[100] = point_at_meters(1000.0, 12, FIRST_FIX_TIME - TimeDelta::hours(1));
+        points[100] = point_at_meters(1000.0, 12, FIRST_FIX_TIME - SignedDuration::from_hours(1));
         points
     }
 
@@ -627,5 +627,5 @@ mod tests {
     }
 
     /// The instant the first fix of every fixture track is stamped at.
-    const FIRST_FIX_TIME: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
+    const FIRST_FIX_TIME: Timestamp = Timestamp::UNIX_EPOCH;
 }

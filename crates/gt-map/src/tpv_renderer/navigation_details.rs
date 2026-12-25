@@ -1,5 +1,4 @@
 use egui::{CollapsingHeader, Grid, Label, Ui};
-use gt_fmt::UTC_SUBSECOND_FORMAT;
 use gt_types::satellites::Constellation;
 use gt_types::{
     NavPoint, NavigationEvidenceSource, SatelliteQueryScope, SatelliteReportMetadata,
@@ -86,18 +85,12 @@ impl NavigationDetails<'_> {
             ui.end_row();
             if let Some(time) = self.0.tpv.gps_time() {
                 ui.label("Receiver");
-                ui.add(
-                    Label::new(format!("{} UTC", time.utc().format(UTC_SUBSECOND_FORMAT)))
-                        .selectable(true),
-                );
+                ui.add(Label::new(gt_fmt::format_utc_subsecond(time.utc())).selectable(true));
                 ui.end_row();
             }
             if let Some(time) = self.0.tpv.sys_time() {
                 ui.label("Host");
-                ui.add(
-                    Label::new(format!("{} UTC", time.utc().format(UTC_SUBSECOND_FORMAT)))
-                        .selectable(true),
-                );
+                ui.add(Label::new(gt_fmt::format_utc_subsecond(time.utc())).selectable(true));
                 ui.end_row();
             }
         });
@@ -131,7 +124,11 @@ impl NavigationDetails<'_> {
                 CollapsingHeader::new(format!(
                     "Usage {} · {} · {}",
                     index + 1,
-                    report.metadata.normalized_time.utc().format("%H:%M:%S%.3f"),
+                    report
+                        .metadata
+                        .normalized_time
+                        .utc()
+                        .strftime("%H:%M:%S%.3f"),
                     details.scope_label()
                 ))
                 .default_open(true)
@@ -169,7 +166,11 @@ impl NavigationDetails<'_> {
                 CollapsingHeader::new(format!(
                     "Observation {} · {} · {}",
                     index + 1,
-                    report.metadata.normalized_time.utc().format("%H:%M:%S%.3f"),
+                    report
+                        .metadata
+                        .normalized_time
+                        .utc()
+                        .strftime("%H:%M:%S%.3f"),
                     details.scope_label()
                 ))
                 .default_open(true)
@@ -249,10 +250,7 @@ impl ReportDetails {
             ] {
                 if let Some(time) = time {
                     ui.label(label);
-                    ui.add(
-                        Label::new(format!("{} UTC", time.format(UTC_SUBSECOND_FORMAT)))
-                            .selectable(true),
-                    );
+                    ui.add(Label::new(gt_fmt::format_utc_subsecond(time)).selectable(true));
                     ui.end_row();
                 }
             }

@@ -7,7 +7,6 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::{Area, Button, Frame, Grid, RichText, ScrollArea, TextEdit, Window};
 use egui_phosphor::regular::CARET_DOWN as ICON_CARET_DOWN;
@@ -22,6 +21,7 @@ use gt_query::{
 use gt_query_run::{CheckRefresh, MIXED_CHANNEL_MESSAGE, QuerySession, RunKind};
 use gt_ui_components::ToolWindow;
 use gt_ui_types::{MapPresence, StaleRunNote};
+use jiff::{SignedDuration, Timestamp};
 use strum::{EnumIter, IntoEnumIterator as _};
 
 use crate::settings::QueryHistoryEntry;
@@ -296,7 +296,7 @@ impl QueryWindow {
             QueryHistoryEntry {
                 text: text.to_owned(),
                 pinned,
-                last_run_unix_ms: Utc::now().timestamp_millis(),
+                last_run_unix_ms: Timestamp::now().as_millisecond(),
             },
         );
         // `retain` runs newest-first, so this keeps the first
@@ -422,7 +422,7 @@ impl QueryWindow {
         let mut toggle_pin: Option<usize> = None;
         let mut delete: Option<usize> = None;
         let mut clear_history = false;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         if self.history.is_empty() {
             ui.label(RichText::new("No queries run yet").weak());
@@ -463,8 +463,10 @@ impl QueryWindow {
                     {
                         load = Some(entry.text.clone());
                     }
-                    let age = DateTime::<Utc>::from_timestamp_millis(entry.last_run_unix_ms)
-                        .map_or_else(String::new, |last_run| format_history_age(now - last_run));
+                    let age = Timestamp::from_millisecond(entry.last_run_unix_ms).map_or_else(
+                        |_| String::new(),
+                        |last_run| format_history_age(now.duration_since(last_run)),
+                    );
                     ui.label(RichText::new(age).weak());
                     if ui
                         .small_button(ICON_X)
@@ -1063,19 +1065,19 @@ fn tab_scroll_area(id_salt: &'static str) -> ScrollArea {
 ///
 /// Deliberately omits seconds: a second-resolution age changes every frame,
 /// which reads as needless flicker in a list that is otherwise static.
-fn format_history_age(age: chrono::Duration) -> String {
-    let minutes = age.num_minutes();
+fn format_history_age(age: SignedDuration) -> String {
+    let minutes = age.as_mins();
     if minutes < 1 {
         return "now".to_owned();
     }
     if minutes < 60 {
         return format!("{minutes}m ago");
     }
-    let hours = age.num_hours();
+    let hours = age.as_hours();
     if hours < 24 {
         return format!("{hours}h ago");
     }
-    format!("{}d ago", age.num_days())
+    format!("{}d ago", hours / 24)
 }
 
 /// A query flattened to one line for the history label: comments dropped,
@@ -1690,15 +1692,14 @@ mod tests {
 
     #[test]
     fn history_age_omits_seconds() {
-        use chrono::Duration;
-        assert_eq!(format_history_age(Duration::seconds(0)), "now");
-        assert_eq!(format_history_age(Duration::seconds(59)), "now");
-        assert_eq!(format_history_age(Duration::seconds(90)), "1m ago");
-        assert_eq!(format_history_age(Duration::minutes(59)), "59m ago");
-        assert_eq!(format_history_age(Duration::minutes(90)), "1h ago");
-        assert_eq!(format_history_age(Duration::hours(25)), "1d ago");
+        assert_eq!(format_history_age(SignedDuration::from_secs(0)), "now");
+        assert_eq!(format_history_age(SignedDuration::from_secs(59)), "now");
+        assert_eq!(format_history_age(SignedDuration::from_secs(90)), "1m ago");
+        assert_eq!(format_history_age(SignedDuration::from_mins(59)), "59m ago");
+        assert_eq!(format_history_age(SignedDuration::from_mins(90)), "1h ago");
+        assert_eq!(format_history_age(SignedDuration::from_hours(25)), "1d ago");
         // A clock skew putting the run "in the future" reads as now.
-        assert_eq!(format_history_age(Duration::seconds(-5)), "now");
+        assert_eq!(format_history_age(SignedDuration::from_secs(-5)), "now");
     }
 
     #[test]

@@ -390,7 +390,7 @@ fn effective_repair_configuration_and_shifted_system_time_are_preserved(
     );
     let last = points.last().unwrap().tpv;
     assert_eq!(
-        last.sys_time().unwrap().utc().timestamp_micros(),
+        last.sys_time().unwrap().utc().as_microsecond(),
         UTC_EPOCH_US + last_system_offset_us
     );
     assert_eq!(

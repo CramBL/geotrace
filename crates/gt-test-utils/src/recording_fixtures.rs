@@ -2,23 +2,22 @@
 //! and the markers that its fix losses generate, and the same shape written out
 //! as `.gtd` bytes.
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use geo::{Bearing, Distance, Haversine};
 use geo_types::Point;
 use geotrace_sdk as sdk;
-use geotrace_sdk::SignedDuration;
-use geotrace_sdk::jiff::Timestamp;
-use uom::si::angle::degree;
-use uom::si::f64::{Angle, Length, Time as UomTime, Velocity};
-use uom::si::length::meter;
-use uom::si::time::second;
-use uom::si::velocity::kilometer_per_hour;
-
 use gt_types::satellites::{Constellation, Satellite, Satellites};
 use gt_types::{
     CustomMarker, GeneratedMarkerKind, GpsTime, Latitude, Longitude, MarkerIcon, NavPoint,
     TimePositionVelocity,
 };
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
+use uom::si::angle::degree;
+use uom::si::f64::{Angle, Length, Time as UomTime, Velocity};
+use uom::si::length::meter;
+use uom::si::time::second;
+use uom::si::velocity::kilometer_per_hour;
 
 struct RouteSegment {
     start: Point<f64>,
@@ -32,9 +31,9 @@ struct RouteSegment {
     reason = "Test data generation with hardcoded values"
 )]
 pub fn nav_test_data() -> Vec<NavPoint> {
-    let date = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-    let time = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
-    let start_datetime = NaiveDateTime::new(date, time).and_utc();
+    let start_datetime = Offset::UTC
+        .to_timestamp(Date::constant(2026, 1, 1).at(12, 0, 0, 0))
+        .unwrap();
 
     let waypoints = [
         Point::new(12.5638, 55.6867),
@@ -75,7 +74,7 @@ pub fn nav_test_data() -> Vec<NavPoint> {
     let avg_velocity: Velocity = total_distance / total_duration;
 
     for i in 0..total_seconds {
-        let current_time = start_datetime + Duration::seconds(i as i64);
+        let current_time = start_datetime + SignedDuration::from_secs(i as i64);
         let target_dist = total_distance * (i as f64 / total_seconds as f64);
 
         let mut dist_accum = Length::new::<meter>(0.0);
@@ -246,7 +245,7 @@ fn format_duration(duration: SignedDuration) -> String {
 
 #[derive(Debug, Clone, Copy)]
 pub struct SyntheticGtdSpec {
-    pub start: DateTime<Utc>,
+    pub start: Timestamp,
     pub point_count: usize,
     pub step_secs: i64,
     pub start_lat_deg: f64,
@@ -267,7 +266,7 @@ pub fn minimal_gtd_bytes() -> Vec<u8> {
 #[expect(clippy::expect_used, reason = "The fixture timestamp is fixed")]
 pub fn minimal_gtd_spec() -> SyntheticGtdSpec {
     SyntheticGtdSpec {
-        start: DateTime::from_timestamp(RECORDING_FIXTURE_START_SECS, 0).expect("fixture start"),
+        start: Timestamp::from_second(RECORDING_FIXTURE_START_SECS).expect("fixture start"),
         point_count: 61,
         step_secs: 1,
         start_lat_deg: 51.5,
@@ -307,12 +306,7 @@ pub fn synthetic_gtd_bytes_with_channels(
     }
     for i in 0..spec.point_count {
         let i_i64 = i64::try_from(i).unwrap_or(0);
-        let dt = spec.start + Duration::seconds(i_i64 * spec.step_secs);
-        let time = Timestamp::from_duration(SignedDuration::new(
-            dt.timestamp(),
-            dt.timestamp_subsec_nanos().cast_signed(),
-        ))
-        .expect("synthetic timestamp in jiff range");
+        let time = spec.start + SignedDuration::from_secs(i_i64 * spec.step_secs);
 
         recorder.add_nav_fix(
             sdk::NavFix::builder()

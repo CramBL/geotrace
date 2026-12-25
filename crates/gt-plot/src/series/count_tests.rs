@@ -1,4 +1,3 @@
-use chrono::TimeDelta;
 use gt_egui_mipmap::KeyBounds;
 use gt_types::satellites::{Constellation, ConstellationSet, Satellite, Satellites};
 use gt_types::time_types::GpsTime;
@@ -6,6 +5,7 @@ use gt_types::{
     MetricKind, NavPoint, NavigationEvidenceSource, PositionProvenance, SatelliteCoverage,
     SatelliteObservationReport, SatelliteReportMetadata, SatelliteScope, SatelliteUsageReport,
 };
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use super::TrackSeries;
@@ -22,7 +22,8 @@ fn points_at(offsets: &[i64]) -> Vec<NavPoint> {
 }
 
 fn metadata(millis: i64) -> SatelliteReportMetadata {
-    let time = GpsTime::from_utc(crate::test_util::at_second(0) + TimeDelta::milliseconds(millis));
+    let time =
+        GpsTime::from_utc(crate::test_util::at_second(0) + SignedDuration::from_millis(millis));
     SatelliteReportMetadata {
         gps_time: Some(time),
         sys_time: None,
@@ -43,7 +44,7 @@ fn series(points: Vec<NavPoint>) -> TrackSeries {
 }
 
 fn drawn_runs(series: &TrackSeries, kind: MetricKind, target: usize) -> Vec<Vec<[f64; 2]>> {
-    let base = crate::test_util::at_second(0).timestamp() as f64;
+    let base = crate::test_util::at_second(0).as_second() as f64;
     series
         .metrics
         .get(&kind)
@@ -222,7 +223,7 @@ fn reports_preserve_fractional_times_and_independent_samples() {
         assert_eq!(sample[1], expected[1]);
     }
     assert_eq!(samples.iter().map(Vec::len).sum::<usize>(), 2);
-    let base = crate::test_util::at_second(0).timestamp() as f64;
+    let base = crate::test_util::at_second(0).as_second() as f64;
     assert_eq!(series.x_range, Some((base + 10.0, base + 10.4)));
 }
 
@@ -338,7 +339,7 @@ fn diagnostic_runs_preserve_unavailable_epochs_and_report_times() {
         .into_iter()
         .enumerate()
         .map(|(index, point)| {
-            let time = GpsTime::from_utc(point.tpv.time().utc() + TimeDelta::milliseconds(200));
+            let time = GpsTime::from_utc(point.tpv.time().utc() + SignedDuration::from_millis(200));
             let elevation = (index != 2).then_some(45.0);
             let satellites = Satellites::new(
                 Some(time),

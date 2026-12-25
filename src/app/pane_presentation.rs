@@ -52,16 +52,13 @@ impl PanePresentation {
                 format!("Query {} match {}", query + 1, match_ordinal + 1)
             }
             PresentationDetail::Times { start, end } if start == end => {
-                format!(
-                    "Time {}",
-                    gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(start))
-                )
+                format!("Time {}", gt_fmt::format_utc_subsecond(start))
             }
             PresentationDetail::Times { start, end } => {
                 format!(
                     "Times {} to {} UTC",
-                    gt_types::chrono_timestamp(start).format(gt_fmt::UTC_SUBSECOND_FORMAT),
-                    gt_types::chrono_timestamp(end).format(gt_fmt::UTC_SUBSECOND_FORMAT)
+                    start.strftime(gt_fmt::utc_subsecond_format(start)),
+                    end.strftime(gt_fmt::utc_subsecond_format(end)),
                 )
             }
         };

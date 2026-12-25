@@ -1,8 +1,7 @@
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_types::{LoadedTrack, MarkerRequirement, NavPoint, TimeRange};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::f64::Length;
 use uom::si::length::meter;
 
@@ -15,7 +14,7 @@ pub struct BoundedTimeWindow(TimeRange);
 
 impl BoundedTimeWindow {
     /// Construct a closed window, rejecting an inverted pair of endpoints.
-    pub fn try_new(start: DateTime<Utc>, end: DateTime<Utc>) -> Option<Self> {
+    pub fn try_new(start: Timestamp, end: Timestamp) -> Option<Self> {
         (start <= end).then_some(Self(TimeRange::new(start, end)))
     }
 
@@ -25,7 +24,7 @@ impl BoundedTimeWindow {
 }
 
 /// Optional endpoints of a [`TimeWindow`].
-pub type TimeBounds = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+pub type TimeBounds = (Option<Timestamp>, Option<Timestamp>);
 
 /// The time constraint of a [`GlobalFilter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,9 +33,9 @@ pub enum TimeWindow {
     #[default]
     All,
     /// Keep instants at or after this bound.
-    From(DateTime<Utc>),
+    From(Timestamp),
     /// Keep instants at or before this bound.
-    Until(DateTime<Utc>),
+    Until(Timestamp),
     /// Keep instants inside this validated closed interval.
     Between(BoundedTimeWindow),
     /// Contains zero instants.
@@ -47,7 +46,7 @@ impl TimeWindow {
     /// Construct a window from optional endpoints.
     ///
     /// An inverted bounded selection becomes the explicit [`Self::Empty`] state.
-    pub fn from_bounds(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> Self {
+    pub fn from_bounds(start: Option<Timestamp>, end: Option<Timestamp>) -> Self {
         match (start, end) {
             (None, None) => Self::All,
             (Some(start), None) => Self::From(start),
@@ -60,7 +59,7 @@ impl TimeWindow {
 
     /// Whether `instant` is inside this window, including a bounded window's
     /// endpoints.
-    pub fn contains(self, instant: DateTime<Utc>) -> bool {
+    pub fn contains(self, instant: Timestamp) -> bool {
         match self {
             Self::All => true,
             Self::From(start) => instant >= start,
@@ -260,7 +259,7 @@ impl TrackFilterResult {
 }
 
 /// Returns `true` when the timestamp falls within the filter's active time window.
-pub fn point_passes_time_filter(time: DateTime<Utc>, filter: &GlobalFilter) -> bool {
+pub fn point_passes_time_filter(time: Timestamp, filter: &GlobalFilter) -> bool {
     filter.contains_time(time)
 }
 
@@ -299,7 +298,7 @@ impl GlobalFilter {
         self.time_window = time_window;
     }
 
-    pub fn set_time_bounds(&mut self, start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) {
+    pub fn set_time_bounds(&mut self, start: Option<Timestamp>, end: Option<Timestamp>) {
         self.set_time_window(TimeWindow::from_bounds(start, end));
     }
 
@@ -310,11 +309,7 @@ impl GlobalFilter {
     }
 
     #[must_use]
-    pub fn with_time_bounds(
-        mut self,
-        start: Option<DateTime<Utc>>,
-        end: Option<DateTime<Utc>>,
-    ) -> Self {
+    pub fn with_time_bounds(mut self, start: Option<Timestamp>, end: Option<Timestamp>) -> Self {
         self.set_time_bounds(start, end);
         self
     }
@@ -375,7 +370,7 @@ impl GlobalFilter {
         self
     }
 
-    pub fn contains_time(&self, time: DateTime<Utc>) -> bool {
+    pub fn contains_time(&self, time: Timestamp) -> bool {
         self.time_window.contains(time)
     }
 
@@ -452,7 +447,6 @@ pub fn track_passes_filter(track: &LoadedTrack, filter: &GlobalFilter) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, TimeZone, Utc};
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::{
         GeoBounds, MeasuredTrackGeometry, MercBounds, TimeRange, TrackGeometry, TrackMetadata,
@@ -492,7 +486,7 @@ mod tests {
         /// track-level clause reads neither the points nor the markers
         /// themselves.
         fn track(self) -> LoadedTrack {
-            let epoch = Utc.timestamp_opt(0, 0).single().expect("valid");
+            let epoch = Timestamp::UNIX_EPOCH;
             let bounding_box = GeoBounds::from_positions([
                 (Latitude::new(0.0), Longitude::new(0.0)),
                 (Latitude::new(1.0), Longitude::new(1.0)),
@@ -503,8 +497,8 @@ mod tests {
                     index: 1,
                     duration: SignedDuration::from_secs(self.duration_secs),
                     time_range: TimeRange::new(
-                        epoch + Duration::seconds(self.time_range_secs.start),
-                        epoch + Duration::seconds(self.time_range_secs.end),
+                        epoch + SignedDuration::from_secs(self.time_range_secs.start),
+                        epoch + SignedDuration::from_secs(self.time_range_secs.end),
                     ),
                     has_custom_markers: self.has_custom_markers,
                     event_marker_count: self.event_marker_count,
@@ -529,10 +523,8 @@ mod tests {
         }
     }
 
-    fn at_second(secs: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(secs, 0)
-            .single()
-            .expect("valid timestamp")
+    fn at_second(secs: i64) -> Timestamp {
+        Timestamp::from_second(secs).expect("valid timestamp")
     }
 
     /// A filter whose only active condition is the start of the time window.

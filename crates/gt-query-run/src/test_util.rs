@@ -15,7 +15,6 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::DateTime;
 use geotrace_sdk_units::ChannelUnit;
 use gt_filter::GlobalFilter;
 use gt_loaded_files::{FileHistory, LoadedFiles};
@@ -27,6 +26,7 @@ use gt_types::time_types::{GpsTime, SysTime};
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{Channel, FileSource, LoadedFile, LoadedTrack, NavPoint};
 use gt_ui_types::{GeomagneticSeries, TecSeries, TrackDataVisibility};
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Velocity};
@@ -126,7 +126,7 @@ pub fn matched_rows(rows: Range<usize>) -> MatchValues {
 /// exercising the provider's unit conversions and count folds.
 pub fn test_points() -> Vec<NavPoint> {
     let time = |secs: i64| {
-        GpsTime::from_utc(DateTime::from_timestamp(TEST_EPOCH + secs, 0).expect("valid timestamp"))
+        GpsTime::from_utc(Timestamp::from_second(TEST_EPOCH + secs).expect("valid timestamp"))
     };
     let sat = |constellation, in_fix| {
         Satellite::new(constellation, 1, Some(45.0), None, Some(40.0), in_fix)
@@ -167,8 +167,8 @@ pub fn points_at_millis(offsets_millis: &[i64]) -> Vec<NavPoint> {
     offsets_millis
         .iter()
         .map(|&millis| {
-            let time = DateTime::from_timestamp_millis(TEST_EPOCH * 1_000 + millis)
-                .expect("valid timestamp");
+            let time =
+                Timestamp::from_millisecond(TEST_EPOCH * 1_000 + millis).expect("valid timestamp");
             let tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(time))
                 .lat(Latitude::new(55.5))
@@ -190,7 +190,7 @@ pub struct FixClocksMicros {
 /// velocity, heading or satellite report.
 pub fn points_stamped_by_both_clocks(fixes: &[FixClocksMicros]) -> Vec<NavPoint> {
     let at = |micros: i64| {
-        DateTime::from_timestamp_micros(TEST_EPOCH * 1_000_000 + micros).expect("valid timestamp")
+        Timestamp::from_microsecond(TEST_EPOCH * 1_000_000 + micros).expect("valid timestamp")
     };
     fixes
         .iter()
@@ -215,8 +215,7 @@ pub fn points_at_recorded_coordinates(
         .iter()
         .enumerate()
         .map(|(index, &(lat, lon))| {
-            let time =
-                DateTime::from_timestamp(TEST_EPOCH + index as i64, 0).expect("valid timestamp");
+            let time = Timestamp::from_second(TEST_EPOCH + index as i64).expect("valid timestamp");
             let tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(time))
                 .lat(lat)
@@ -261,9 +260,9 @@ pub fn vector_channel(
     }
 }
 
-fn sample_times(offsets: impl Iterator<Item = i64>) -> Vec<DateTime<chrono::Utc>> {
+fn sample_times(offsets: impl Iterator<Item = i64>) -> Vec<Timestamp> {
     offsets
-        .map(|secs| DateTime::from_timestamp(TEST_EPOCH + secs, 0).expect("valid timestamp"))
+        .map(|secs| Timestamp::from_second(TEST_EPOCH + secs).expect("valid timestamp"))
         .collect()
 }
 

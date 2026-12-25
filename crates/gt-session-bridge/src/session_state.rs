@@ -117,12 +117,8 @@ impl From<TimeWindow> for SessionTimeFilter {
             None => Self::Empty,
             Some((None, None)) => Self::All,
             Some((start, end)) => {
-                let checked_start = start
-                    .and_then(gt_types::try_jiff_timestamp)
-                    .and_then(rfc3339::rfc3339_bound);
-                let checked_end = end
-                    .and_then(gt_types::try_jiff_timestamp)
-                    .and_then(rfc3339::rfc3339_bound);
+                let checked_start = start.and_then(rfc3339::rfc3339_bound);
+                let checked_end = end.and_then(rfc3339::rfc3339_bound);
                 Self::Bounds {
                     start: checked_start,
                     end: checked_end,

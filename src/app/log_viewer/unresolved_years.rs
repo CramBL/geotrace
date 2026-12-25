@@ -216,9 +216,7 @@ impl LogViewerWindow {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Reference date");
                 ui.add(
-                    Label::new(gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(
-                        parsed.year_reference(),
-                    )))
+                    Label::new(gt_fmt::format_utc_subsecond(parsed.year_reference()))
                     .selectable(true),
                 );
             });
@@ -399,12 +397,9 @@ fn detail_rows(unresolved_year: &UnresolvedYear) -> Vec<(&'static str, String)> 
         rows.extend([
             (
                 CANDIDATE_TIME_CAPTION,
-                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(candidate)),
+                gt_fmt::format_utc_subsecond(candidate),
             ),
-            (
-                bound_name,
-                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(bound)),
-            ),
+            (bound_name, gt_fmt::format_utc_subsecond(bound)),
         ]);
     }
     rows

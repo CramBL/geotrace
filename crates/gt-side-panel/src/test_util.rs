@@ -15,13 +15,15 @@
     reason = "the fixtures are not covered by clippy's in-test relaxations"
 )]
 
-use chrono::{DateTime, TimeZone as _, Utc};
 use egui::accesskit::Role;
 use gt_filter::GlobalFilter;
 use gt_test_utils::{
     By, FileParts, HarnessInteraction as _, NodeT as _, Queryable as _, TestHarness,
 };
 use gt_types::{LoadedFile, NavPoint};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 
 use crate::filter::{self, FilterPanelState, TRACK_INSET_PX};
 
@@ -32,9 +34,9 @@ pub struct PanelState {
     pub panel: FilterPanelState,
 }
 
-pub fn utc(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 1, hour, minute, second)
-        .single()
+pub fn utc(hour: i8, minute: i8, second: i8) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(Date::constant(2026, 1, 1).at(hour, minute, second, 0))
         .expect("one instant on a day with no clock change")
 }
 
@@ -44,7 +46,7 @@ pub fn utc(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
 /// Entries further apart than five minutes become tracks of their own, in the
 /// order they are written here, not sorted into time order: segmentation
 /// splits on a timestamp step of five minutes in either direction.
-pub fn recording(name: &str, tracks: &[(DateTime<Utc>, usize)]) -> LoadedFile {
+pub fn recording(name: &str, tracks: &[(Timestamp, usize)]) -> LoadedFile {
     let points: Vec<NavPoint> = tracks
         .iter()
         .flat_map(|(start, count)| gt_test_utils::fixtures::nav_points_from(*start, *count, 1))

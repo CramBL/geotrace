@@ -125,7 +125,7 @@ fn long_log_entry_timestamp(index: usize) -> String {
 /// moment the fixture log does.
 fn recording(filename: &str, first_lat_deg: f64) -> gt_types::LoadedFile {
     let points = gt_test_utils::fixtures::nav_points_walking_from(
-        gt_types::chrono_timestamp(log_start()),
+        log_start(),
         600,
         1,
         Latitude::new(first_lat_deg),

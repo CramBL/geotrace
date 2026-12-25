@@ -614,9 +614,7 @@ fn snapshot_log_association_dialog() {
 fn recording_a_day_after_the_log(name: &str) -> TestDroppedFile {
     TestDroppedFile::bytes(
         gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-            start: gt_types::chrono_timestamp(
-                gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24),
-            ),
+            start: gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24),
             point_count: 300,
             step_secs: 1,
             start_lat_deg: 48.2,

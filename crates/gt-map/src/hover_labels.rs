@@ -386,7 +386,7 @@ fn draw_candidate_section(
         }) => {
             ui.strong(format!(
                 "{icon}{ICON_GAP}GNSS fix{ICON_GAP}{}",
-                point.fix.tpv.time().utc().format("%H:%M:%S")
+                point.fix.tpv.time().utc().strftime("%H:%M:%S")
             ));
             tpv_renderer::show_hover_table(
                 ui,
@@ -474,7 +474,7 @@ pub(crate) fn candidate_label(candidate: MapElementRef, files: &[LoadedFile]) ->
         Some(ResolvedCandidate::Tpv { point, .. }) => {
             format!(
                 "GNSS fix{ICON_GAP}{}",
-                point.fix.tpv.time().utc().format("%H:%M:%S")
+                point.fix.tpv.time().utc().strftime("%H:%M:%S")
             )
         }
         Some(ResolvedCandidate::EventMarker(m)) => match &m.annotation {

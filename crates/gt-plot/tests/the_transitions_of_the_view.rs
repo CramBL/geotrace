@@ -32,7 +32,7 @@ fn a_plot_of_one_recording_with_the_motion_on() -> DrawnPlot {
 
 /// The range of the map, in seconds since the Unix epoch.
 fn a_map_range(seconds: RangeInclusive<i64>) -> RangeInclusive<f64> {
-    let to_seconds = |offset: i64| test_util::at_second(offset).timestamp() as f64;
+    let to_seconds = |offset: i64| test_util::at_second(offset).as_second() as f64;
     to_seconds(*seconds.start())..=to_seconds(*seconds.end())
 }
 

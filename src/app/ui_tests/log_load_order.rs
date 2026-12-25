@@ -48,7 +48,7 @@ fn harness(ask: bool) -> Harness<'static, App> {
 }
 
 fn parsed_log(message: &str) -> ParsedLog {
-    let time = gt_types::jiff_timestamp(ui_tests::base_time()) + SignedDuration::from_secs(5);
+    let time = ui_tests::base_time() + SignedDuration::from_secs(5);
     let text = format!("{} {message}\n", time.strftime(gt_fmt::UTC_SECOND_FORMAT));
     gt_logfile::parse_log(text.into(), time).expect("parse log timestamp")
 }
@@ -84,11 +84,11 @@ fn saved_log_outcome(name: &str) -> SavedLogResult {
             settings: StoredLogSettings {
                 association_window: None,
                 filters: StoredLogFilterStack::default(),
-                year_reference: Some(gt_types::jiff_timestamp(ui_tests::base_time())),
+                year_reference: Some(ui_tests::base_time()),
                 year_resolution: StoredYearResolution::Infer,
             },
             requested_by: loader::AttachedLogRequester::RecordingLoad,
-            parse_year_reference: gt_types::jiff_timestamp(ui_tests::base_time()),
+            parse_year_reference: ui_tests::base_time(),
         },
     }
 }
@@ -796,11 +796,11 @@ fn restored_attachments_preserve_their_recording_during_other_loads() {
             settings: StoredLogSettings {
                 association_window: None,
                 filters: Default::default(),
-                year_reference: Some(gt_types::jiff_timestamp(ui_tests::base_time())),
+                year_reference: Some(ui_tests::base_time()),
                 year_resolution: StoredYearResolution::Infer,
             },
             requested_by: loader::AttachedLogRequester::RecordingLoad,
-            parse_year_reference: gt_types::jiff_timestamp(ui_tests::base_time()),
+            parse_year_reference: ui_tests::base_time(),
         },
     }));
     harness.step();
@@ -1033,11 +1033,11 @@ fn loose_and_saved_contexts_are_independent_of_completion_order(#[values(true, f
                 settings: StoredLogSettings {
                     association_window: None,
                     filters: saved_filters.clone(),
-                    year_reference: Some(gt_types::jiff_timestamp(ui_tests::base_time())),
+                    year_reference: Some(ui_tests::base_time()),
                     year_resolution: StoredYearResolution::Infer,
                 },
                 requested_by: loader::AttachedLogRequester::RecordingLoad,
-                parse_year_reference: gt_types::jiff_timestamp(ui_tests::base_time()),
+                parse_year_reference: ui_tests::base_time(),
             },
         };
         if loose_first {
@@ -1538,11 +1538,11 @@ fn a_saved_attachment_load_preserves_an_explicit_loose_arrivals_readiness(
             settings: StoredLogSettings {
                 association_window: None,
                 filters: Default::default(),
-                year_reference: Some(gt_types::jiff_timestamp(ui_tests::base_time())),
+                year_reference: Some(ui_tests::base_time()),
                 year_resolution: StoredYearResolution::Infer,
             },
             requested_by: loader::AttachedLogRequester::RecordingLoad,
-            parse_year_reference: gt_types::jiff_timestamp(ui_tests::base_time()),
+            parse_year_reference: ui_tests::base_time(),
         },
     };
     log(Ok(log_outcome("loose.log")));

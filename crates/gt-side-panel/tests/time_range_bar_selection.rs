@@ -1,9 +1,9 @@
 //! What the filter panel's two time range bars span, over the recordings
 //! loaded.
 
-use chrono::Duration;
 use gt_side_panel::test_util::{self, FIXES_PER_TRACK};
 use gt_types::LoadedFile;
+use jiff::SignedDuration;
 
 /// A recording whose fixes step back an hour and a half in the middle, which
 /// segmentation splits into a later track followed by an earlier one.
@@ -63,7 +63,7 @@ fn a_recording_with_no_fixes_stays_out_of_the_time_range_bar() {
 /// the panel splits its bars at.
 #[test]
 fn the_active_range_heading_comes_with_a_bar_under_it() {
-    let six_days_on = Duration::days(6);
+    let six_days_on = SignedDuration::from_hours(24 * 6);
     let files = vec![
         test_util::recording("morning.gtd", &[(test_util::utc(0, 0, 0), FIXES_PER_TRACK)]),
         test_util::recording(

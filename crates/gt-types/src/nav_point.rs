@@ -183,7 +183,7 @@ impl NavPoint {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use rstest::rstest;
     use uom::si::angle::degree;
     use uom::si::f64::Angle;
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn test_nav_point_fix_counts() {
         let tpv = TimePositionVelocity::builder()
-            .time(GpsTime::from_utc(Utc::now()))
+            .time(GpsTime::from_utc(Timestamp::now()))
             .lat(Latitude::new(0.0))
             .lon(Longitude::new(0.0))
             .heading(Angle::new::<degree>(0.0))
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(np.total_satellites(), 0);
 
         let sats = Satellites::new(
-            Some(GpsTime::from_utc(Utc::now())),
+            Some(GpsTime::from_utc(Timestamp::now())),
             None,
             vec![
                 Satellite::new(Constellation::Gps, 1, None, None, None, true),
@@ -266,7 +266,7 @@ mod tests {
         #[case] expected: bool,
     ) {
         let tpv = TimePositionVelocity::builder()
-            .time(GpsTime::from_utc(DateTime::UNIX_EPOCH))
+            .time(GpsTime::from_utc(Timestamp::UNIX_EPOCH))
             .lat(RecordedLatitude::from_degrees(latitude))
             .lon(RecordedLongitude::from_degrees(longitude))
             .build();

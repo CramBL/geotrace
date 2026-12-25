@@ -1,7 +1,6 @@
-use chrono::{TimeZone as _, Utc};
 use gt_types::markers::{GeneratedMarker, GeneratedMarkerKind};
 use gt_types::nav_point::NavPoint;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 use crate::segment::{
@@ -55,10 +54,7 @@ fn clock_discontinuity_flags_suspend_boundary_once() {
         // System clock jumped 2 h ahead, so GPS−system dropped by 2 h.
         assert_eq!(step.as_millis(), i128::from(-two_hours_ms));
     }
-    assert_eq!(
-        marker.time,
-        Utc.timestamp_opt(1004, 0).single().expect("valid")
-    );
+    assert_eq!(marker.time, Timestamp::from_second(1004).expect("valid"));
 }
 
 /// Steady 234 ms offset with one sample carrying a 1 h 09 m recording gap -
@@ -97,7 +93,7 @@ fn an_excursion_is_one_marker_not_a_pair_of_discontinuities() {
     assert_eq!(samples, 1);
     assert_eq!(
         marker.time,
-        Utc.timestamp_opt(1004, 0).single().expect("valid"),
+        Timestamp::from_second(1004).expect("valid"),
         "placed at the sample that departed furthest"
     );
 }
@@ -139,7 +135,7 @@ fn an_excursion_over_several_samples_is_one_marker_counting_them_all() {
     assert_eq!(deviation.as_millis(), -5_399_766);
     assert_eq!(
         marker.time,
-        Utc.timestamp_opt(1006, 0).single().expect("valid"),
+        Timestamp::from_second(1006).expect("valid"),
         "placed at the sample that departed furthest"
     );
 }

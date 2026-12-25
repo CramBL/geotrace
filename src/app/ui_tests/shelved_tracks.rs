@@ -194,7 +194,7 @@ fn app_with_two_live_tracks_and_a_shelved_predecessor()
             },
         });
         for point in start..end {
-            let time = ui_tests::sdk_base_time()
+            let time = ui_tests::base_time()
                 + SignedDuration::from_hours(hour)
                 + SignedDuration::from_secs(point as i64);
             recorder.add_nav_fix(

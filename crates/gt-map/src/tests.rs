@@ -1,7 +1,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use chrono::TimeDelta;
 use egui::epaint::ColorMode;
 use gt_types::fixtures::{self, FixKind};
 use gt_types::{
@@ -12,7 +11,7 @@ use gt_types::{
 use gt_ui_types::{
     DisplayCategory, DrawLayer, FileVisibility, MatchHighlight, TrackRanges, TrackVisibility,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
@@ -124,7 +123,7 @@ fn query_hover_halo_stops_at_hidden_and_time_filtered_fixes(
                 index
             };
             fixtures::nav_point(
-                test_util::epoch() + TimeDelta::minutes(minute as i64),
+                test_util::epoch() + SignedDuration::from_mins(minute as i64),
                 Latitude::new(0.0),
                 Longitude::new(lon),
                 FixKind::Measured,
@@ -205,7 +204,7 @@ fn query_hover_paints_one_short_band_for_overlapping_omitted_runs() {
         .enumerate()
         .map(|(index, offset)| {
             fixtures::nav_point(
-                test_util::epoch() + TimeDelta::minutes(index as i64),
+                test_util::epoch() + SignedDuration::from_mins(index as i64),
                 Latitude::new(0.0),
                 Longitude::new(12.0 + offset * 360.0 / world_px),
                 FixKind::Measured,
@@ -293,7 +292,7 @@ fn query_hover_preserves_the_halo_inside_a_displaced_map_clip(
         .enumerate()
         .map(|(index, &(x, y))| {
             fixtures::nav_point(
-                test_util::epoch() + TimeDelta::minutes(index as i64),
+                test_util::epoch() + SignedDuration::from_mins(index as i64),
                 Latitude::new(-y * 360.0 / world_px),
                 Longitude::new(12.0 + (origin_x + x) * 360.0 / world_px),
                 FixKind::Measured,
@@ -428,7 +427,7 @@ fn hidden_track_blocks_hover() {
 
 fn track_at(lat: f64, lon: f64) -> LoadedTrack {
     gt_test_utils::loaded_track_with_points(vec![gt_test_utils::fixtures::nav_point(
-        chrono::Utc::now(),
+        Timestamp::now(),
         Latitude::new(lat),
         Longitude::new(lon),
         gt_types::fixtures::FixKind::Measured,
@@ -666,11 +665,7 @@ fn fully_masked_map_has_no_bounding_box() {
 }
 
 /// A fix at `time` with no heading and no satellite report.
-pub(crate) fn nav_at(
-    time: chrono::DateTime<chrono::Utc>,
-    lat: f64,
-    lon: f64,
-) -> gt_types::NavPoint {
+pub(crate) fn nav_at(time: Timestamp, lat: f64, lon: f64) -> gt_types::NavPoint {
     gt_test_utils::fixtures::nav_point(
         time,
         Latitude::new(lat),
@@ -684,8 +679,8 @@ pub(crate) fn nav_at(
 /// so the hit-test must agree (otherwise filtered points stay clickable).
 #[test]
 fn time_filtered_point_is_not_hoverable() {
-    let early = chrono::DateTime::from_timestamp(0, 0).expect("valid");
-    let late = early + chrono::Duration::seconds(100);
+    let early = Timestamp::from_second(0).expect("valid");
+    let late = early + SignedDuration::from_secs(100);
     let track = LoadedTrack {
         metadata: TrackMetadata {
             time_range: TimeRange::new(early, late),
@@ -701,7 +696,7 @@ fn time_filtered_point_is_not_hoverable() {
     // Start the window between the two points: the track still overlaps it,
     // but the early point falls outside.
     let filter =
-        GlobalFilter::default().with_time_bounds(Some(early + chrono::Duration::seconds(50)), None);
+        GlobalFilter::default().with_time_bounds(Some(early + SignedDuration::from_secs(50)), None);
     assert!(
         !viewport::is_spatial_point_visible(
             &tpv_spatial_point(0, 0, 0),
@@ -722,7 +717,7 @@ fn time_filtered_point_is_not_hoverable() {
 /// they must not be hoverable or clickable either.
 #[test]
 fn query_hidden_point_is_not_hoverable() {
-    let now = chrono::DateTime::from_timestamp(0, 0).expect("valid");
+    let now = Timestamp::from_second(0).expect("valid");
     let track = gt_test_utils::loaded_track_with_points(vec![
         nav_at(now, 55.0, 12.0),
         nav_at(now, 55.0001, 12.0001),
@@ -864,11 +859,11 @@ fn spatial_index_valid_after_file_deletion() {
 /// the marker tree for the marker slots.
 #[test]
 fn hover_finds_the_nearest_fix_and_the_nearest_event_marker() {
-    let start = chrono::DateTime::from_timestamp(0, 0).expect("valid timestamp");
+    let start = Timestamp::from_second(0).expect("valid timestamp");
     let marker_at = |seconds: i64, lon: f64| {
         EventMarker::new(
             EventTime::new(
-                SysTime::from_utc(start + chrono::Duration::seconds(seconds)),
+                SysTime::from_utc(start + SignedDuration::from_secs(seconds)),
                 None,
             ),
             "power/boot".to_owned(),
@@ -879,7 +874,7 @@ fn hover_finds_the_nearest_fix_and_the_nearest_event_marker() {
     };
     let mut track = gt_test_utils::loaded_track_with_points(vec![
         nav_at(start, 55.0, 12.0001),
-        nav_at(start + chrono::Duration::seconds(1), 55.0, 12.001),
+        nav_at(start + SignedDuration::from_secs(1), 55.0, 12.001),
     ]);
     track.event_markers = vec![marker_at(0, 12.0), marker_at(1, 12.002)];
     let files = vec![gt_test_utils::loaded_file_with_tracks(vec![track])];
@@ -923,10 +918,10 @@ fn hover_finds_the_nearest_fix_and_the_nearest_event_marker() {
 
 #[test]
 fn hover_skips_a_hidden_nearest_fix_and_keeps_searching() {
-    let start = chrono::DateTime::from_timestamp(0, 0).expect("valid timestamp");
+    let start = Timestamp::from_second(0).expect("valid timestamp");
     let track = gt_test_utils::loaded_track_with_points(vec![
         nav_at(start, 55.0, 12.0),
-        nav_at(start + chrono::Duration::seconds(1), 55.0, 12.0001),
+        nav_at(start + SignedDuration::from_secs(1), 55.0, 12.0001),
     ]);
     let files = vec![gt_test_utils::loaded_file_with_tracks(vec![track])];
     let mut map = NavMap::new(egui::Context::default(), TileAccess::Offline);
@@ -965,17 +960,17 @@ fn hover_skips_a_hidden_nearest_fix_and_keeps_searching() {
 
 #[test]
 fn hiding_ghost_fixes_prevents_hovering_ghost_points_while_keeping_real_points() {
-    let t0 = chrono::DateTime::from_timestamp(0, 0).expect("valid timestamp");
+    let t0 = Timestamp::from_second(0).expect("valid timestamp");
     let real_fix_0 = gt_test_utils::fixtures::nav_point(
         t0,
         Latitude::new(55.0),
         Longitude::new(12.0),
         gt_types::fixtures::FixKind::Measured,
     );
-    let mut ghost_fix = nav_at(t0 + chrono::Duration::seconds(1), 55.0, 12.05);
+    let mut ghost_fix = nav_at(t0 + SignedDuration::from_secs(1), 55.0, 12.05);
     ghost_fix.navigation.state = Some(SolutionState::NoFix);
     let real_fix_1 = gt_test_utils::fixtures::nav_point(
-        t0 + chrono::Duration::seconds(2),
+        t0 + SignedDuration::from_secs(2),
         Latitude::new(55.0),
         Longitude::new(12.1),
         gt_types::fixtures::FixKind::Measured,
@@ -1037,10 +1032,10 @@ fn hiding_ghost_fixes_prevents_hovering_ghost_points_while_keeping_real_points()
 
 #[test]
 fn start_flag_remains_anchored_on_first_fix_when_ghost_fixes_are_hidden() {
-    let mut ghost_fix = nav_at(chrono::Utc::now(), 55.0, 12.0);
+    let mut ghost_fix = nav_at(Timestamp::now(), 55.0, 12.0);
     ghost_fix.navigation.state = Some(SolutionState::NoFix);
     let real_fix = gt_test_utils::fixtures::nav_point(
-        chrono::Utc::now() + chrono::Duration::seconds(1),
+        Timestamp::now() + SignedDuration::from_secs(1),
         Latitude::new(55.0),
         Longitude::new(12.001),
         gt_types::fixtures::FixKind::Measured,
@@ -1114,7 +1109,7 @@ fn candidate_label_generated_marker_matches_header() {
         GeneratedMarker, GeneratedMarkerKind, Latitude, LoadedTrack, Longitude, mercator,
     };
 
-    let now = chrono::Utc::now();
+    let now = Timestamp::now();
     let dur = SignedDuration::from_millis(12_300);
     let lat = Latitude::new(55.686_7);
     let lon = Longitude::new(12.563_8);
@@ -1127,7 +1122,7 @@ fn candidate_label_generated_marker_matches_header() {
         metadata: TrackMetadata {
             index: 0,
             duration: SignedDuration::from_secs(1),
-            time_range: TimeRange::new(now, now + chrono::Duration::seconds(1)),
+            time_range: TimeRange::new(now, now + SignedDuration::from_secs(1)),
             has_custom_markers: false,
             tpv_count: 0,
             invalid_position_count: 0,
@@ -1166,7 +1161,7 @@ fn candidate_label_generated_marker_matches_header() {
             filename: "test.gtd".to_string(),
             total_distance: TotalDistance::Measured(Length::new::<kilometer>(1.0)),
             total_duration: SignedDuration::from_secs(1),
-            time_range: Some(TimeRange::new(now, now + chrono::Duration::seconds(1))),
+            time_range: Some(TimeRange::new(now, now + SignedDuration::from_secs(1))),
             ..gt_test_utils::empty_file_metadata()
         },
         tracks: vec![track],

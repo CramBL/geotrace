@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_map::test_util::{self, MapScene};
 use gt_track_builder::{FileMeta, SegmentationConfig};
 use gt_types::fixtures::FixKind;
@@ -17,12 +16,13 @@ use gt_types::{
     PointIdx, PositionProvenance, SatelliteEvidence, SatelliteQueryScope, SolutionState, mercator,
 };
 use gt_ui_types::{DisplayCategory, MapElementRef};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use uom::si::angle::degree;
 use uom::si::f64::Angle;
 
-fn time_of(index: usize) -> DateTime<Utc> {
-    test_util::epoch() + Duration::seconds(index as i64 * SECONDS_BETWEEN_FIXES)
+fn time_of(index: usize) -> Timestamp {
+    test_util::epoch() + SignedDuration::from_secs(index as i64 * SECONDS_BETWEEN_FIXES)
 }
 
 /// The longitude of the fix at `step` steps up the street.

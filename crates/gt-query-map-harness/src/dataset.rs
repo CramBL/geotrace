@@ -2,7 +2,6 @@ use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_loaded_files::{FileHistory, LoadedFiles};
 use gt_query_run::{JammingValues, SnapErrorValues};
 use gt_track_builder::{FileMeta, SegmentationConfig};
@@ -11,6 +10,7 @@ use gt_types::time_types::GpsTime;
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{FileIdx, FileSource, LoadedFile, NavPoint, TrackIdx, TrackRef};
 use gt_ui_types::{GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries};
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Velocity};
@@ -22,8 +22,8 @@ pub fn track(file_index: usize, track_index: usize) -> TrackRef {
 }
 
 /// The first instant of every dataset.
-pub fn epoch() -> DateTime<Utc> {
-    DateTime::from_timestamp(EPOCH_SECS, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+pub fn epoch() -> Timestamp {
+    Timestamp::from_second(EPOCH_SECS).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// One synthetic point: when it was recorded, where, and the metric values a
@@ -79,7 +79,7 @@ impl PointSpec {
     }
 
     fn build(self, shift_secs: i64) -> NavPoint {
-        let time = GpsTime::from_utc(epoch() + Duration::seconds(self.secs + shift_secs));
+        let time = GpsTime::from_utc(epoch() + SignedDuration::from_secs(self.secs + shift_secs));
         let tpv = TimePositionVelocity::builder()
             .time(time)
             .lat(Latitude::new(self.lat_deg))

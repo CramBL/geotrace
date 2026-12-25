@@ -3,17 +3,17 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_track_builder::{FileMeta, SegmentationConfig, segment};
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::nav_point::NavPoint;
 use gt_types::track::{FileSource, TotalDistance};
+use jiff::{SignedDuration, Timestamp};
 use uom::si::length::meter;
 
 fn fix(seconds: i64, longitude: Longitude, kind: FixKind) -> NavPoint {
     fixtures::nav_point(
-        DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(seconds),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds),
         Latitude::new(LATITUDE_DEGREES),
         longitude,
         kind,

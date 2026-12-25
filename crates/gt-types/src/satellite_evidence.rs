@@ -282,7 +282,7 @@ impl SatelliteEvidence {
             (None, Some(host), Some(fix_host)) => GpsTime::from_utc(
                 fix.time()
                     .utc()
-                    .checked_add_signed(host.utc().signed_duration_since(fix_host.utc()))
+                    .checked_add(host.signed_duration_since(fix_host))
                     .unwrap_or(host.utc()),
             ),
             (None, Some(host), None) => GpsTime::from_utc(host.utc()),

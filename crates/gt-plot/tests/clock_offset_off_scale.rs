@@ -184,7 +184,7 @@ fn drawn_lone_fixes(drawn: &DrawnPlot) -> Vec<f64> {
 /// `at` in seconds from the first fix, to the nearest second: a position read
 /// back off the screen carries the rounding of the pixel it was drawn at.
 fn offset_secs(at: &PlotPoint) -> f64 {
-    (at.x - test_util::at_second(0).timestamp() as f64).round()
+    (at.x - test_util::at_second(0).as_second() as f64).round()
 }
 
 fn visible_y_range(drawn: &DrawnPlot) -> (f64, f64) {

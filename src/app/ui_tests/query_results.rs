@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use chrono::TimeDelta;
 use egui::Role;
 use egui_kittest::{Harness, OsThreshold, kittest::NodeT as _, kittest::Queryable as _};
 use egui_phosphor::regular::COPY as ICON_COPY;
@@ -17,9 +16,9 @@ use gt_test_utils::{
 use gt_types::{Channel, DataCategory, FileIdx, FixRef, TrackIdx, TrackRef};
 use gt_ui_theme::MIDDLE_DOT;
 use gt_ui_types::{DisplayCategory, MapElementRef, MapEligibility, PointVisibility, StaleRunNote};
-use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use uom::si::f64::Length;
 use uom::si::length::kilometer;
@@ -276,11 +275,7 @@ fn install_interference_archive_covering_loaded_fixes(
                         continue;
                     };
                     let observations = observations_by_day
-                        .entry(
-                            Offset::UTC
-                                .to_datetime(gt_types::jiff_timestamp(point.fix.tpv.time().utc()))
-                                .date(),
-                        )
+                        .entry(Offset::UTC.to_datetime(point.fix.tpv.time().utc()).date())
                         .or_default();
                     if !observations
                         .iter()
@@ -382,9 +377,7 @@ fn query_capture_resolves_interference_for_a_replacement_on_the_same_day() {
     let _archive = self::install_interference_archive(
         &mut harness,
         BTreeMap::from([(
-            Offset::UTC
-                .to_datetime(gt_types::jiff_timestamp(start))
-                .date(),
+            Offset::UTC.to_datetime(start).date(),
             vec![
                 HexObservation {
                     cell: original_cell,
@@ -1499,7 +1492,7 @@ fn expanding_a_points_match_lists_the_samples_its_aggregate_reduced() {
 fn a_match_preview_includes_samples_at_an_interior_latest_fix_time() {
     let mut harness = ui_tests::app_with_query_window_open();
     let base = ui_tests::base_time();
-    let at = |seconds| base + TimeDelta::seconds(seconds);
+    let at = |seconds| base + SignedDuration::from_secs(seconds);
     let points = [-1, 0, 2, 1]
         .into_iter()
         .flat_map(|seconds| fixtures::nav_points_from(at(seconds), 1, 1))

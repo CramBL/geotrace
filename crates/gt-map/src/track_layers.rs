@@ -6,7 +6,6 @@
 //! selection, time filter, projection, culling) is computed once per track
 //! and shared by both line layers through [`LinePointKey`].
 
-use chrono::{DateTime, Utc};
 use egui::epaint::TessellationOptions;
 use egui::{Color32, InputState, Response, Stroke, Ui};
 use gt_filter::GlobalFilter;
@@ -16,6 +15,7 @@ use gt_types::{
 use gt_ui_types::{
     DrawLayerMask, QueryMatches, ResolvedMapHighlight, SkyGlyphVariant, TrackMatchView,
 };
+use jiff::Timestamp;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use walkers::{MapMemory, Plugin, Projector};
@@ -433,8 +433,8 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
                             }),
                     })
                     .collect();
-                let mut earliest: Option<DateTime<Utc>> = None;
-                let mut latest: Option<DateTime<Utc>> = None;
+                let mut earliest: Option<Timestamp> = None;
+                let mut latest: Option<Timestamp> = None;
                 let pts = walk.map(|(pi, p)| {
                     let screen_pos = transform.to_screen(p.merc());
                     let available = prepared.fix_is_available(PointIdx::new(pi));
@@ -991,7 +991,6 @@ mod tests {
     use std::iter;
     use std::ops::Range;
 
-    use chrono::{DateTime, TimeDelta, Utc};
     use egui::{Color32, Rect, Stroke};
     use gt_filter::GlobalFilter;
     use gt_types::fixtures::FixKind;
@@ -1003,6 +1002,7 @@ mod tests {
         DisplayCategory, DisplayMask, DrawLayerMask, MapHighlight, QueryMatches, SkyGlyphVariant,
         TrackMatchView,
     };
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
     use uom::si::angle::degree;
     use uom::si::f64::Angle;
@@ -1199,7 +1199,7 @@ mod tests {
                 let seconds = i64::try_from(index).unwrap_or(i64::MAX);
                 let tpv = TimePositionVelocity::builder()
                     .time(GpsTime::from_utc(
-                        FIRST_FIX_TIME + TimeDelta::seconds(seconds),
+                        FIRST_FIX_TIME + SignedDuration::from_secs(seconds),
                     ))
                     .lat(lat)
                     .lon(lon)
@@ -1338,7 +1338,7 @@ mod tests {
     /// A window over the parked stretch, which starts and ends inside it.
     fn a_window_inside_the_parked_stretch() -> GlobalFilter {
         let second = |index: usize| {
-            FIRST_FIX_TIME + TimeDelta::seconds(i64::try_from(index).unwrap_or(i64::MAX))
+            FIRST_FIX_TIME + SignedDuration::from_secs(i64::try_from(index).unwrap_or(i64::MAX))
         };
         GlobalFilter::default().with_time_bounds(
             Some(second(PARKED.start + 100)),
@@ -1440,7 +1440,9 @@ mod tests {
         };
         let mut ghost_fix = NavPoint::new(
             TimePositionVelocity::builder()
-                .time(GpsTime::from_utc(FIRST_FIX_TIME + TimeDelta::seconds(1)))
+                .time(GpsTime::from_utc(
+                    FIRST_FIX_TIME + SignedDuration::from_secs(1),
+                ))
                 .lat(RecordedLatitude::from_degrees(latitude))
                 .lon(RecordedLongitude::from_degrees(longitude))
                 .build(),
@@ -1449,7 +1451,9 @@ mod tests {
         ghost_fix.navigation.state = Some(state);
         let out_of_range_fix = NavPoint::new(
             TimePositionVelocity::builder()
-                .time(GpsTime::from_utc(FIRST_FIX_TIME + TimeDelta::seconds(2)))
+                .time(GpsTime::from_utc(
+                    FIRST_FIX_TIME + SignedDuration::from_secs(2),
+                ))
                 .lat(RecordedLatitude::from_degrees(95.0))
                 .lon(lon)
                 .heading(Angle::new::<degree>(90.0))
@@ -1457,7 +1461,7 @@ mod tests {
             None,
         );
         let ghost_with_heading = gt_types::fixtures::nav_point(
-            FIRST_FIX_TIME + TimeDelta::seconds(3),
+            FIRST_FIX_TIME + SignedDuration::from_secs(3),
             lat,
             lon,
             FixKind::GhostWithoutSatellitesInFix,
@@ -1528,7 +1532,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, &kind)| {
-                let time = FIRST_FIX_TIME + TimeDelta::seconds(i as i64);
+                let time = FIRST_FIX_TIME + SignedDuration::from_secs(i as i64);
                 let mut p = gt_types::fixtures::nav_point(time, lat, Longitude::new(lon), kind);
                 if kind == FixKind::GhostWithoutSatellitesInFix {
                     p.navigation.state = Some(state);
@@ -1665,7 +1669,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, &kind)| {
-                let time = FIRST_FIX_TIME + TimeDelta::seconds(i as i64);
+                let time = FIRST_FIX_TIME + SignedDuration::from_secs(i as i64);
                 let p = gt_types::fixtures::nav_point(time, lat, Longitude::new(lon), kind);
                 lon += step_degrees;
                 p
@@ -1789,7 +1793,7 @@ mod tests {
         max: egui::pos2(800.0, 600.0),
     };
 
-    const FIRST_FIX_TIME: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
+    const FIRST_FIX_TIME: Timestamp = Timestamp::UNIX_EPOCH;
 
     const FIX_COUNT: usize = 2_700;
 

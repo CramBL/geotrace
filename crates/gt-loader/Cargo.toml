@@ -10,7 +10,6 @@ authors.workspace = true
 doctest = false
 
 [dependencies]
-chrono.workspace = true
 geotrace-sdk = { path = "../../sdk/rust/geotrace-sdk" }
 gt-fmt = { path = "../gt-fmt" }
 gt-track-builder = { path = "../gt-track-builder" }

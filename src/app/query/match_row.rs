@@ -4,7 +4,6 @@
 use std::cmp::Ordering;
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use egui::{Align, Layout};
 use gt_fmt::DurationClockFormat;
 use gt_query_run::{MatchPosition, ResultTime, RetainedResults};
@@ -12,6 +11,7 @@ use gt_query_run::{MatchPosition, ResultTime, RetainedResults};
 use gt_types::{FileIdx, TrackIdx};
 use gt_types::{LoadedFile, TrackRef};
 use gt_ui_theme::buttons::SortCaret;
+use jiff::Timestamp;
 use strum::EnumIter;
 
 use super::column_format;
@@ -39,9 +39,9 @@ pub(super) struct MatchRow {
     /// the channel timeline.
     pub(super) rows: Range<usize>,
     pub(super) position: MatchPosition,
-    start: Option<DateTime<Utc>>,
+    start: Option<Timestamp>,
     /// When the match's last row was recorded, absent for a single-row match.
-    end: Option<DateTime<Utc>>,
+    end: Option<Timestamp>,
     duration_secs: Option<i64>,
 }
 
@@ -73,8 +73,8 @@ impl MatchRow {
         files: &[LoadedFile],
         duration_clock_format: DurationClockFormat,
     ) -> String {
-        let time = |at: Option<DateTime<Utc>>| {
-            at.map_or_else(String::new, |at| at.format("%H:%M:%S").to_string())
+        let time = |at: Option<Timestamp>| {
+            at.map_or_else(String::new, |at| at.strftime("%H:%M:%S").to_string())
         };
         match column {
             MatchColumn::Number => format!("{}", self.number),
@@ -138,7 +138,7 @@ impl MatchRows {
                             Some((last - first) as i64)
                         }
                         (ResultTime::PointUtc(first), ResultTime::PointUtc(last)) => {
-                            Some((last - first).num_seconds())
+                            Some((last - first).as_secs())
                         }
                         (ResultTime::ChannelSeconds(_), ResultTime::PointUtc(_))
                         | (ResultTime::PointUtc(_), ResultTime::ChannelSeconds(_)) => None,
@@ -411,11 +411,9 @@ mod tests {
         TrackRef::new(FileIdx::new(0), TrackIdx::new(index))
     }
 
-    fn at(hour: u32, minute: u32, second: u32) -> Option<DateTime<Utc>> {
-        DateTime::from_timestamp(
-            i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second),
-            0,
-        )
+    fn at(hour: u32, minute: u32, second: u32) -> Option<Timestamp> {
+        Timestamp::from_second(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))
+            .ok()
     }
 
     /// Three matches: the first long and early on track 0, the second short and

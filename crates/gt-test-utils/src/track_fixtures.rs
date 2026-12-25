@@ -3,14 +3,13 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_types::channel::Channel;
 use gt_types::{
     CustomMarker, EventMarker, EventMarkerStyle, FileMetadata, FileSource, FixStats, LoadWarning,
     LoadedFile, LoadedTrack, NavPoint, TimeRange, TotalDistance, TrackAggregates, TrackGeometry,
     TrackMetadata,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::f64::Length;
 use uom::si::length::kilometer;
 
@@ -20,7 +19,7 @@ pub fn empty_track_metadata() -> TrackMetadata {
     TrackMetadata {
         index: 0,
         duration: SignedDuration::ZERO,
-        time_range: TimeRange::new(DateTime::UNIX_EPOCH, DateTime::UNIX_EPOCH),
+        time_range: TimeRange::new(Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH),
         has_custom_markers: false,
         tpv_count: 0,
         invalid_position_count: 0,
@@ -157,7 +156,8 @@ pub fn segmented_recording(track_count: usize) -> LoadedFile {
     let tracks: Vec<LoadedTrack> = (0..track_count)
         .map(|position| {
             let number = u32::try_from(position).unwrap_or(0) + 1;
-            let start = DateTime::<Utc>::UNIX_EPOCH + Duration::minutes(20 * i64::from(number - 1));
+            let start =
+                Timestamp::UNIX_EPOCH + SignedDuration::from_mins(20 * i64::from(number - 1));
             let mut track =
                 loaded_track_with_points(gt_types::fixtures::nav_points_from(start, 2, 60));
             if let TrackGeometry::Measured(measured) = &mut track.geometry {
@@ -168,7 +168,7 @@ pub fn segmented_recording(track_count: usize) -> LoadedFile {
                 duration: SignedDuration::from_mins(SEGMENTED_TRACK_MINUTES),
                 time_range: TimeRange::new(
                     start,
-                    start + Duration::minutes(SEGMENTED_TRACK_MINUTES),
+                    start + SignedDuration::from_mins(SEGMENTED_TRACK_MINUTES),
                 ),
                 fix_stats: Some(FixStats {
                     time_with_fix: SignedDuration::ZERO,
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn loaded_track_with_points_derives_the_time_range_and_the_counts_of_its_points() {
-        let start = DateTime::UNIX_EPOCH + Duration::hours(3);
+        let start = Timestamp::UNIX_EPOCH + SignedDuration::from_hours(3);
         let mut points = fixtures::nav_points_from(start, 4, 60);
         points.extend(fixtures::nav_points_without_a_valid_position(2));
 

@@ -2,15 +2,15 @@
 //! backwards, and the two gates the marks follow: the Channels section and the
 //! setting behind them.
 
-use chrono::{DateTime, Utc};
 use gt_plot::PlotState;
 use gt_plot::test_util::{self, DrawnPlot, PlotSources};
 use gt_types::LoadedFile;
+use jiff::Timestamp;
 
 /// A recording of one track at 1 Hz carrying a scalar channel sampled at the
 /// same rate, whose timestamps step back by ten seconds halfway through.
 fn recording_with_a_backward_time_step() -> LoadedFile {
-    let times: Vec<DateTime<Utc>> = (0..FIX_COUNT as i64)
+    let times: Vec<Timestamp> = (0..FIX_COUNT as i64)
         .map(|i| {
             if i < 30 {
                 test_util::at_second(i)

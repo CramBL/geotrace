@@ -28,7 +28,6 @@ snapshot = [
 tracks = ["dep:gt-track-builder", "dep:vec1"]
 
 [dependencies]
-chrono.workspace = true
 eframe = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }

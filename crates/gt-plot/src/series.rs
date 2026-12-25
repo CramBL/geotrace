@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_analysis::clock_offset::ClockOffsetPlacement;
 use gt_analysis::satellite_utilization::UtilAnomaly;
 use gt_analysis::{SlipAnalysisConfig, SlipThresholds};
@@ -10,7 +9,7 @@ use gt_types::{
     LoadedFile, MetricKind, NavPoint, NavigationEvidenceSource, PositionProvenance,
     SatelliteQueryScope, SatelliteScope,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator as _;
 use uom::si::angle::degree;
@@ -82,7 +81,7 @@ pub(crate) struct TrackSeries {
 #[derive(Debug, Clone)]
 pub(crate) struct FixMetricRun {
     pub fix_range: Range<usize>,
-    pub mipmap: KeyedMipMap<DateTime<Utc>>,
+    pub mipmap: KeyedMipMap<Timestamp>,
 }
 
 /// One ad-hoc channel's plot series: a line per component, on the channel's
@@ -110,9 +109,9 @@ pub(crate) struct ChannelSeries {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlacedBackwardTimeStep {
     /// Timestamp of the sample stored before the stepping one.
-    pub previous_time: DateTime<Utc>,
+    pub previous_time: Timestamp,
     /// Timestamp of the stepping sample.
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     /// [`Self::time`] in Unix seconds.
     pub x_secs: f64,
 }
@@ -120,8 +119,7 @@ pub(crate) struct PlacedBackwardTimeStep {
 impl PlacedBackwardTimeStep {
     /// How far the clock stepped back, a positive duration.
     pub fn step_back(self) -> SignedDuration {
-        let delta = self.previous_time - self.time;
-        SignedDuration::new(delta.num_seconds(), delta.subsec_nanos())
+        self.previous_time.duration_since(self.time)
     }
 }
 
@@ -134,7 +132,7 @@ pub(crate) struct ChannelComponentSeries {
     /// The runs of [`gt_types::Channel::chronological_runs`], in stored order,
     /// each mipmapped on its own: a mipmap level is searched by a binary search
     /// over x.
-    pub runs: Vec<KeyedMipMap<DateTime<Utc>>>,
+    pub runs: Vec<KeyedMipMap<Timestamp>>,
 }
 
 /// Build the per-component plot series of one channel.
@@ -146,7 +144,7 @@ fn build_channel_series(channel: &gt_types::Channel) -> ChannelSeries {
     let times: Vec<f64> = channel
         .times
         .iter()
-        .map(|t| t.timestamp_micros() as f64 / MICROS_PER_SEC)
+        .map(|t| t.as_microsecond() as f64 / MICROS_PER_SEC)
         .collect();
     let runs = channel.chronological_runs();
     let components = (0..columns)
@@ -456,7 +454,7 @@ fn build_fix_mipmaps(
     points: &[NavPoint],
     fix_ranges: &[Range<usize>],
     period: Option<WrapPeriod>,
-    mut extract: impl FnMut(usize, &NavPoint) -> Option<KeyedSample<DateTime<Utc>>>,
+    mut extract: impl FnMut(usize, &NavPoint) -> Option<KeyedSample<Timestamp>>,
 ) -> Vec<FixMetricRun> {
     fix_ranges
         .iter()
@@ -859,13 +857,13 @@ mod tests {
 
     /// The first sample of every fixture in this module: 2023-11-14 22:13:20
     /// UTC, `secs` seconds on.
-    fn at_second(secs: i64) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(1_700_000_000 + secs, 0).expect("valid timestamp")
+    fn at_second(secs: i64) -> Timestamp {
+        Timestamp::from_second(1_700_000_000 + secs).expect("valid timestamp")
     }
 
     /// The points one line draws at the level a view wanting `target` samples
     /// selects, in the order they are drawn.
-    fn drawn_points<M>(recorded: &KeyedMipMap<DateTime<Utc>, M>, target: usize) -> Vec<(f64, f64)> {
+    fn drawn_points<M>(recorded: &KeyedMipMap<Timestamp, M>, target: usize) -> Vec<(f64, f64)> {
         recorded
             .select_slice(f64::NEG_INFINITY..=f64::INFINITY, KeyBounds::All, target)
             .iter()
@@ -967,7 +965,7 @@ mod tests {
                     .lat(gt_types::coordinates::Latitude::new(55.0))
                     .lon(gt_types::coordinates::Longitude::new(12.0))
                     .sys_time(gt_types::time_types::SysTime::from_utc(
-                        gps + chrono::Duration::milliseconds(ahead_ms),
+                        gps + SignedDuration::from_millis(ahead_ms),
                     ))
                     .build();
                 gt_types::nav_point::NavPoint::new(tpv, None)
@@ -1023,7 +1021,7 @@ mod tests {
 
         let seconds: Vec<i64> = drawn_fixes(&series.clock_delta_ms, usize::MAX)
             .into_iter()
-            .map(|(x, _)| x as i64 - at_second(0).timestamp())
+            .map(|(x, _)| x as i64 - at_second(0).as_second())
             .collect();
 
         assert_eq!(seconds, [0, 1, 2, 3, 5, 6, 7]);
@@ -1090,13 +1088,13 @@ mod tests {
         let stepped: Vec<(i64, i64)> = series
             .backward_time_steps
             .iter()
-            .map(|placed| (placed.previous_time.timestamp(), placed.time.timestamp()))
+            .map(|placed| (placed.previous_time.as_second(), placed.time.as_second()))
             .collect();
         assert_eq!(
             stepped,
             [
-                (at_second(20).timestamp(), at_second(4).timestamp()),
-                (at_second(30).timestamp(), at_second(12).timestamp()),
+                (at_second(20).as_second(), at_second(4).as_second()),
+                (at_second(30).as_second(), at_second(12).as_second()),
             ]
         );
     }
@@ -1220,7 +1218,7 @@ mod tests {
         gt_test_utils::loaded_track_with_points(points)
     }
 
-    fn heading_series(headings: &[Option<f64>]) -> KeyedMipMap<DateTime<Utc>> {
+    fn heading_series(headings: &[Option<f64>]) -> KeyedMipMap<Timestamp> {
         let track = track_with_headings(headings);
         build_track_series(0, &track, AnalysisConfig::default())
             .heading_deg
@@ -1247,7 +1245,7 @@ mod tests {
 
     /// The y values the plot draws for one series at the level a view wanting
     /// `target` samples selects, in the order they are drawn.
-    fn drawn_values(mipmap: &KeyedMipMap<DateTime<Utc>>, target: usize) -> Vec<f64> {
+    fn drawn_values(mipmap: &KeyedMipMap<Timestamp>, target: usize) -> Vec<f64> {
         drawn_points(mipmap, target)
             .into_iter()
             .map(|(_, y)| y)

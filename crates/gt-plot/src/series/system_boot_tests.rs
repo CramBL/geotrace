@@ -1,9 +1,9 @@
-use chrono::{DateTime, TimeDelta, Utc};
 use gt_egui_mipmap::KeyBounds;
 use gt_types::{
     BootClockBackwardStep, BootTime, GpsTime, Latitude, Longitude, MetricKind, NavPoint, SysTime,
     SystemBootComparison, SystemBootTimePair, TimePositionVelocity,
 };
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 use super::AnalysisConfig;
@@ -44,7 +44,7 @@ struct ClockSeriesFixture {
     missing_pairs: &[], backward_steps: &[], expected_runs: &[&[0], &[1, 2]],
 })]
 fn system_boot_series_preserves_samples_and_source_identity(#[case] fixture: ClockSeriesFixture) {
-    let epoch = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+    let epoch = Timestamp::from_second(1_700_000_000).unwrap();
     let boot_time = BootTime::from_micros(0).unwrap();
     let reference = SystemBootTimePair {
         system_time: SysTime::from_utc(epoch),
@@ -64,7 +64,10 @@ fn system_boot_series_preserves_samples_and_source_identity(#[case] fixture: Clo
             };
             let boot_time = BootTime::from_micros(boot_micros).unwrap();
             let system_time = SysTime::from_utc(
-                epoch + TimeDelta::microseconds(index as i64 + i64::try_from(boot_micros).unwrap()),
+                epoch
+                    + SignedDuration::from_micros(
+                        index as i64 + i64::try_from(boot_micros).unwrap(),
+                    ),
             );
             let pair = SystemBootTimePair {
                 system_time,
@@ -87,7 +90,7 @@ fn system_boot_series_preserves_samples_and_source_identity(#[case] fixture: Clo
                     });
             NavPoint::new(
                 TimePositionVelocity::builder()
-                    .time(GpsTime::from_utc(epoch + TimeDelta::nanoseconds(nanos)))
+                    .time(GpsTime::from_utc(epoch + SignedDuration::from_nanos(nanos)))
                     .lat(Latitude::new(55.0))
                     .lon(Longitude::new(12.0))
                     .boot_time(boot_time)

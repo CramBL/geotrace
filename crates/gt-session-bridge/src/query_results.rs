@@ -172,7 +172,7 @@ impl From<ResultTime> for QueryResultTime {
     fn from(time: ResultTime) -> Self {
         match time {
             ResultTime::ChannelSeconds(seconds) => Self::UnixSeconds(seconds),
-            ResultTime::PointUtc(time) => Self::Utc(gt_types::jiff_timestamp(time)),
+            ResultTime::PointUtc(time) => Self::Utc(time),
         }
     }
 }

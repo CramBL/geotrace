@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::DateTime;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -507,9 +506,7 @@ fn a_year_applied_to_a_saved_log_with_unresolved_years_resolves_it_when_it_reope
 /// A fix every second from 10:59:00 to 12:00:39 on May 20, 2026, the day
 /// [`gt_test_utils::UNRESOLVED_YEARS_LOG`] writes.
 fn recording_alongside_the_unresolved_years_log() -> TestDroppedFile {
-    let start = DateTime::parse_from_rfc3339("2026-05-20T10:59:00Z")
-        .expect("start time")
-        .to_utc();
+    let start: Timestamp = "2026-05-20T10:59:00Z".parse().expect("start time");
     TestDroppedFile::bytes(
         gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
             start,
@@ -2145,7 +2142,7 @@ fn the_footer_changes_a_saved_logs_recording_only_after_attachment_removal(
     let target = shown_log_target(&harness);
     let next_day = gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24);
     let points = gt_test_utils::fixtures::nav_points_walking_from(
-        gt_types::chrono_timestamp(next_day),
+        next_day,
         600,
         1,
         Latitude::new(60.0),
@@ -2566,9 +2563,7 @@ fn identical_attachments_in_two_recordings_load_with_independent_sources_and_fil
     let db_path = dir.path().join("geotrace.h5");
     let (first_recording, first_attachment) = seed_a_recording_and_the_log_stored_with_it(&db_path);
     let bytes = gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-        start: gt_types::chrono_timestamp(
-            gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24),
-        ),
+        start: gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24),
         point_count: 600,
         step_secs: 1,
         start_lat_deg: 60.0,

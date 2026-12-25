@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 
-use chrono::Duration;
 use gt_query_map_harness::test_util::generate::{self, GenDataset, Mode, Program, Stage};
 use gt_query_map_harness::test_util::oracle;
 use gt_query_map_harness::{self, MapScenario, PointClass};
 use gt_types::TrackRef;
 use gt_ui_types::{PinnedPopup, PointVisibility};
+use jiff::{SignedDuration, Timestamp};
 use proptest::prelude::*;
 
 /// The per-point verdicts a scenario reports, per track.
@@ -64,13 +64,11 @@ fn observed_draw_stages(
 }
 
 /// The window a generated dataset filters by, as instants.
-fn window_of(
-    dataset: &GenDataset,
-) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+fn window_of(dataset: &GenDataset) -> Option<(Timestamp, Timestamp)> {
     dataset.window_secs.map(|(start, end)| {
         (
-            gt_query_map_harness::epoch() + Duration::seconds(start),
-            gt_query_map_harness::epoch() + Duration::seconds(end),
+            gt_query_map_harness::epoch() + SignedDuration::from_secs(start),
+            gt_query_map_harness::epoch() + SignedDuration::from_secs(end),
         )
     })
 }
@@ -489,8 +487,8 @@ proptest! {
 
         let files = after.dataset().files().files().to_vec();
         let wide_view = observed(&before);
-        let cut = gt_query_map_harness::epoch() + Duration::seconds(end - trim);
-        let from = gt_query_map_harness::epoch() + Duration::seconds(start);
+        let cut = gt_query_map_harness::epoch() + SignedDuration::from_secs(end - trim);
+        let from = gt_query_map_harness::epoch() + SignedDuration::from_secs(start);
         for (track_ref, points) in observed(&after) {
             let Some(track) = track_ref.resolve(&files) else {
                 continue;

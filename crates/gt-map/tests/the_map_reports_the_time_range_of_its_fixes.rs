@@ -3,10 +3,10 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_map::test_util::{self, CENTRE_FIX, MapScene};
 use gt_types::{LoadedFile, TimeRange};
 use gt_ui_types::{DisplayCategory, QueryMatches, TrackRanges};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 /// The fixes the query hides, at the end of the recording.
@@ -14,8 +14,8 @@ const HIDDEN_FIXES: Range<usize> = 25..test_util::WALKING_FIX_COUNT;
 
 /// The time of the fix at `index` of a walking recording, a minute apart
 /// from the first one.
-fn fix_time(index: usize) -> DateTime<Utc> {
-    test_util::epoch() + Duration::minutes(index as i64)
+fn fix_time(index: usize) -> Timestamp {
+    test_util::epoch() + SignedDuration::from_mins(index as i64)
 }
 
 /// The map draws every fix of the recording it frames, and reports the time

@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use chrono::Duration;
 use gt_filter::GlobalFilter;
 use gt_map::display_counts::{DisplayCounts, SuppliedCounts};
 use gt_query_run::{QuerySession, RunInputs, RunResults};
@@ -10,6 +9,7 @@ use gt_ui_types::{
     MapEligibility, MapHighlight, MapPresence, MatchHighlight, PinnedPopup, QueryMatches,
     TrackDataVisibility,
 };
+use jiff::SignedDuration;
 
 use crate::classify::PointClass;
 use crate::dataset::{self, Dataset, FileSpec, TrackSpec};
@@ -130,8 +130,8 @@ impl MapScenario {
     /// dataset epoch. `None` leaves that end open.
     pub fn set_time_filter_secs(&mut self, start: Option<i64>, end: Option<i64>) -> &mut Self {
         self.filter.set_time_bounds(
-            start.map(|secs| dataset::epoch() + Duration::seconds(secs)),
-            end.map(|secs| dataset::epoch() + Duration::seconds(secs)),
+            start.map(|secs| dataset::epoch() + SignedDuration::from_secs(secs)),
+            end.map(|secs| dataset::epoch() + SignedDuration::from_secs(secs)),
         );
         self.sync()
     }

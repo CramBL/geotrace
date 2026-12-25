@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_track_builder::{FileMeta, SegmentationConfig};
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
@@ -11,10 +10,10 @@ use gt_types::markers::{GeneratedMarker, GeneratedMarkerKind};
 use gt_types::nav_point::NavPoint;
 use gt_types::track::FileSource;
 use gt_types::{GpsTime, PositionProvenance};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
-fn utc_time(secs: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(secs)
+fn utc_time(secs: i64) -> Timestamp {
+    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(secs)
 }
 
 /// A measured fix: heading present and a full solution behind it.
@@ -127,7 +126,7 @@ fn slip_marker_uses_report_time_and_associated_resolved_position() {
             satellite.measurements.elevation = Some(40.0);
         }
     }
-    let time = utc_time(1001) + Duration::milliseconds(400);
+    let time = utc_time(1001) + SignedDuration::from_millis(400);
     let report = points
         .get_mut(1)
         .expect("fixture value")

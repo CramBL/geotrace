@@ -42,9 +42,7 @@ fn retry_failures_and_background_recovery_preserve_the_active_reading_position()
     let text: String = (0..80)
         .map(|index| format!("2026-05-29 19:00:00 navsyncd: reading entry {index}\n"))
         .collect();
-    let parsed =
-        gt_logfile::parse_log(text.into(), gt_types::jiff_timestamp(ui_tests::base_time()))
-            .unwrap();
+    let parsed = gt_logfile::parse_log(text.into(), ui_tests::base_time()).unwrap();
     harness
         .state_mut()
         .load_parsed_log(Some("reading.log".into()), parsed, None);
@@ -293,7 +291,7 @@ fn attachment_retry_preserves_its_attempt_across_read_and_parse_channels(
                 year_reference: None,
                 year_resolution: StoredYearResolution::Infer,
             },
-            parse_year_reference: gt_types::jiff_timestamp(ui_tests::base_time()),
+            parse_year_reference: ui_tests::base_time(),
         })
     };
     harness

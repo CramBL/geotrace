@@ -5,7 +5,6 @@
 use std::cell::Cell;
 use std::iter;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use gt_filter::GlobalFilter;
 use gt_plot::PlotState;
 use gt_plot::test_util::{self, PlotSources};
@@ -19,7 +18,7 @@ use gt_ui_types::{
     DisplayCategory, DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, MapElementRef,
     MapEligibility, QueryMatches, TrackDataVisibility,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use strum::IntoEnumIterator as _;
 
 /// A recording of one track, `count` fixes at 1 Hz from `start_offset`
@@ -51,7 +50,7 @@ fn recording(start_offset: i64, count: usize, constellation: Constellation) -> L
 /// tracks, sampled once per fix.
 fn with_channel(mut file: LoadedFile, channel_name: &str) -> LoadedFile {
     for track in &mut file.tracks {
-        let times: Vec<DateTime<Utc>> = track
+        let times: Vec<Timestamp> = track
             .points
             .iter()
             .map(|point| point.tpv.time().utc())
@@ -342,7 +341,7 @@ fn cross_highlight_searches_another_track_after_a_query_hidden_track() {
 #[test]
 fn a_time_window_with_only_an_offset_report_displays_and_hovers_its_sample() {
     let mut points = test_util::fixes(2, 10);
-    let time = GpsTime::from_utc(test_util::at_second(10) + TimeDelta::milliseconds(400));
+    let time = GpsTime::from_utc(test_util::at_second(10) + SignedDuration::from_millis(400));
     points
         .last_mut()
         .expect("last fix")
@@ -361,8 +360,8 @@ fn a_time_window_with_only_an_offset_report_displays_and_hovers_its_sample() {
             satellites: Vec::new(),
         });
     let filter = GlobalFilter::default().with_time_bounds(
-        Some(test_util::at_second(10) + TimeDelta::milliseconds(100)),
-        Some(test_util::at_second(10) + TimeDelta::milliseconds(500)),
+        Some(test_util::at_second(10) + SignedDuration::from_millis(100)),
+        Some(test_util::at_second(10) + SignedDuration::from_millis(500)),
     );
     let mut state = PlotState::default();
     for kind in MetricKind::iter() {
@@ -386,8 +385,8 @@ fn a_time_window_with_only_an_offset_report_displays_and_hovers_its_sample() {
     }));
     assert!(plot.hover_label().contains("12:00:10.400"));
     plot.sources_mut().filter = GlobalFilter::default().with_time_bounds(
-        Some(test_util::at_second(10) + TimeDelta::milliseconds(100)),
-        Some(test_util::at_second(10) + TimeDelta::milliseconds(300)),
+        Some(test_util::at_second(10) + SignedDuration::from_millis(100)),
+        Some(test_util::at_second(10) + SignedDuration::from_millis(300)),
     );
     plot.run();
     plot.hover(plot.screen_position(test_util::PlotPosition {
@@ -419,7 +418,7 @@ fn sparse_count_samples_draw_isolated_dots_without_a_connecting_line() {
         .filter(|point| (point.y - 8.0).abs() < 0.01)
         .collect();
     assert_eq!(circles.len(), 2);
-    let base = test_util::at_second(0).timestamp() as f64;
+    let base = test_util::at_second(0).as_second() as f64;
     assert!((circles.first().expect("first dot").x - base).abs() < 0.001);
     assert!((circles.last().expect("last dot").x - (base + 5.0)).abs() < 0.001);
     assert!(plot.painted_polylines().iter().all(|line| {

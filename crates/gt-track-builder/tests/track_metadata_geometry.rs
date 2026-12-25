@@ -4,17 +4,17 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_track_builder::{FileMeta, SegmentationConfig, test_util};
 use gt_types::PositionProvenance;
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::nav_point::NavPoint;
 use gt_types::track::{FileSource, MeasuredTrackGeometry};
+use jiff::{SignedDuration, Timestamp};
 use uom::si::length::{kilometer, meter};
 
-fn utc_time(secs: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(secs)
+fn utc_time(secs: i64) -> Timestamp {
+    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(secs)
 }
 
 /// A measured fix: heading present and a full solution behind it.

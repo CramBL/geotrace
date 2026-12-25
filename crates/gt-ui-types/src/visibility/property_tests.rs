@@ -1,4 +1,3 @@
-use chrono::TimeDelta;
 use gt_track_builder::{FixPlacementRule, segment};
 use gt_types::fixtures::FixKind;
 use gt_types::{
@@ -126,7 +125,7 @@ impl VisibilityScenario {
     fn apply(&self) -> ScopeFixture {
         let mut fixture = ScopeFixture::all_drawn();
         let custom_marker = CustomMarker::new(
-            test_util::start() + TimeDelta::seconds(1),
+            test_util::start() + SignedDuration::from_secs(1),
             "note".to_owned(),
             MarkerIcon::Pin,
             Latitude::new(55.0),
@@ -336,7 +335,7 @@ fn withhold_element_by_time(fixture: &mut ScopeFixture, point: MapElementRef) {
     let time = element.time();
     let track_start = track.metadata.time_range.start;
     let track_end = track.metadata.time_range.end;
-    let tick = TimeDelta::nanoseconds(1);
+    let tick = SignedDuration::from_nanos(1);
     if time < track_end {
         let end = fixture
             .filter

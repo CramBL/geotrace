@@ -96,10 +96,7 @@ impl PlotPresentation {
             },
             None => CalloutTarget::PlotRange {
                 track: self.target.track,
-                time: LoadedTimeRange::new(
-                    gt_types::chrono_timestamp(self.time_range.start),
-                    gt_types::chrono_timestamp(self.time_range.end),
-                ),
+                time: LoadedTimeRange::new(self.time_range.start, self.time_range.end),
             },
         }
     }
@@ -336,7 +333,7 @@ impl App {
                 let target_value = match (named_series.as_ref(), span) {
                     (Some(PlotSeries::Metric(kind)), DataSpaceSpan::Time(moment)) => shared
                         .plot_state
-                        .resolve_metric_value(resolved, *kind, gt_types::chrono_timestamp(moment)),
+                        .resolve_metric_value(resolved, *kind, moment),
                     (
                         Some(PlotSeries::Channel { name, component }),
                         DataSpaceSpan::Time(moment),
@@ -344,7 +341,7 @@ impl App {
                         resolved,
                         name,
                         component.as_deref(),
-                        gt_types::chrono_timestamp(moment),
+                        moment,
                     ),
                     _ => None,
                 };

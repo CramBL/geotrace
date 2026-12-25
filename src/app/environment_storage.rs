@@ -441,7 +441,7 @@ impl App {
                 file.tracks.iter().any(|track| {
                     pruned.covers(
                         Offset::UTC
-                            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
+                            .to_datetime(track.metadata.time_range.start)
                             .date(),
                     )
                 })

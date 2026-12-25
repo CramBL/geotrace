@@ -86,7 +86,7 @@ fn unresolved_attachments_retain_their_window_through_year_resolution_and_window
     let mut files = LoadedFiles::new();
     files.push(
         test_util::recording_of(gt_test_utils::fixtures::nav_points_from(
-            gt_types::chrono_timestamp(time + SignedDuration::from_millis(250)),
+            time + SignedDuration::from_millis(250),
             1,
             1,
         )),
@@ -243,21 +243,18 @@ fn recognized_reset_clock_entries_have_no_absolute_placement_or_january_coverage
     } else {
         gt_test_utils::MULTI_REBOOT_CLOCK_RESET_LOG.to_owned()
     };
-    let january = gt_types::chrono_timestamp(
-        test_util::parsed_log_of_text("2026-01-01 00:00:05 january\n")
-            .chronology()
-            .resolved()
-            .expect("absolute timestamp")
-            .timestamp(0)
-            .expect("one entry"),
-    );
+    let january = test_util::parsed_log_of_text("2026-01-01 00:00:05 january\n")
+        .chronology()
+        .resolved()
+        .expect("absolute timestamp")
+        .timestamp(0)
+        .expect("one entry");
     let parsed = test_util::parsed_log_of_text(&text);
     let resolved = parsed
         .chronology()
         .resolved()
         .expect("summary resolves years");
-    let november_timestamp = resolved.timestamp(0).expect("first entry");
-    let november = gt_types::chrono_timestamp(november_timestamp);
+    let november = resolved.timestamp(0).expect("first entry");
     let files = test_util::loaded(vec![
         test_util::recording_of(gt_test_utils::fixtures::nav_points_from(january, 60, 1)),
         test_util::recording_of(gt_test_utils::fixtures::nav_points_from(november, 3, 3600)),
@@ -280,7 +277,7 @@ fn recognized_reset_clock_entries_have_no_absolute_placement_or_january_coverage
         log.entry_time_range(),
         Some(TimeRange::new(
             november,
-            gt_types::chrono_timestamp(november_timestamp + SignedDuration::from_hours(2))
+            november + SignedDuration::from_hours(2)
         ))
     );
 

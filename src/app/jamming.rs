@@ -105,9 +105,7 @@ impl ResolvedTrackInterference {
             .enumerate()
             .map(|(index, point)| {
                 let time = point.tpv.time().utc();
-                let day = Offset::UTC
-                    .to_datetime(gt_types::jiff_timestamp(time))
-                    .date();
+                let day = Offset::UTC.to_datetime(time).date();
                 let dataset = datasets.entry(day).or_insert_with(|| {
                     store.and_then(|store| {
                         store
@@ -127,7 +125,7 @@ impl ResolvedTrackInterference {
                     .and_then(|(dataset, (lat, lon))| dataset.observation_at(lat, lon));
                 let rate = observation.and_then(gt_jam::wire::HexObservation::rate);
                 JammingPoint {
-                    x_secs: time.timestamp() as f64,
+                    x_secs: gt_types::floored_unix_second(time) as f64,
                     percent: rate.map(gt_jam::wire::InterferenceRate::percent),
                     aircraft: rate.map_or(0, |rate| rate.aircraft),
                     bad: observation.map_or(0, |observation| observation.bad),
@@ -276,10 +274,7 @@ impl JammingScheduler {
         let Some(store) = self.store.clone() else {
             return;
         };
-        let Some(days) = calendar::days_spanned(
-            gt_types::jiff_timestamp(range.start),
-            gt_types::jiff_timestamp(range.end),
-        ) else {
+        let Some(days) = calendar::days_spanned(range.start, range.end) else {
             log::info!(
                 "A recording spanning {} is past the {}-day limit; no interference days queued",
                 range.duration(),
@@ -518,14 +513,11 @@ impl JammingScheduler {
     /// track's points change exactly when this set does.
     fn days_available_for(&self, track: &gt_types::LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
-        calendar::days_spanned(
-            gt_types::jiff_timestamp(range.start),
-            gt_types::jiff_timestamp(range.end),
-        )
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|day| self.archived_cells(*day) > 0)
-        .collect()
+        calendar::days_spanned(range.start, range.end)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|day| self.archived_cells(*day) > 0)
+            .collect()
     }
 
     /// The selected day's cells and the day selection, borrowed apart so the
@@ -630,9 +622,7 @@ fn context_day(
     let midpoint = start
         .checked_add(SignedDuration::from_hours(12))
         .unwrap_or(start);
-    let Some((latitude, longitude)) =
-        positions.nearest_position(gt_types::chrono_timestamp(midpoint))
-    else {
+    let Some((latitude, longitude)) = positions.nearest_position(midpoint) else {
         return Vec::new();
     };
     let Some(dataset) = store.and_then(|store| {
@@ -714,7 +704,6 @@ fn ingest(
 mod tests {
     use std::ops::RangeInclusive;
 
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_fetch::HttpResponse;
     use gt_fetch::test_util::ScriptedTransport;
     use gt_jam::DEFAULT_BASE_URL;
@@ -725,7 +714,7 @@ mod tests {
     use gt_store::WritableDayArchive as _;
     use gt_test_utils::pending_writes;
     use gt_types::{LoadedFile, LoadedTrack, fixtures};
-    use jiff::Span;
+    use jiff::{SignedDuration, Span};
     use rstest::rstest;
     use tempfile::TempDir;
 
@@ -736,7 +725,7 @@ mod tests {
 
     use super::*;
 
-    fn range(start: DateTime<Utc>, end: DateTime<Utc>) -> TimeRange {
+    fn range(start: Timestamp, end: Timestamp) -> TimeRange {
         TimeRange::new(start, end)
     }
 
@@ -1093,7 +1082,7 @@ mod tests {
         assert_eq!(scheduler.days.queued(), 0);
 
         // In the future: same.
-        let ahead = Utc::now() + TimeDelta::days(3);
+        let ahead = Timestamp::now() + SignedDuration::from_hours(24 * 3);
         scheduler.request_days_for(range(ahead, ahead));
         assert_eq!(scheduler.days.queued(), 0);
 
@@ -1340,7 +1329,7 @@ mod tests {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         let track = track_with_time_range();
         let day = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(track.metadata.time_range.start)
             .date();
         let (latitude, longitude) = track
             .resolved_position_at(0)
@@ -1386,16 +1375,14 @@ mod tests {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         let mut track = track_with_time_range();
         let recorded = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(track.metadata.time_range.start)
             .date();
         let next = recorded.tomorrow().expect("the day after the recording");
         track.metadata.time_range = TimeRange::new(
             track.metadata.time_range.start,
-            gt_types::chrono_timestamp(
-                Offset::UTC
-                    .to_timestamp(next.at(0, 0, 0, 0))
-                    .expect("a calendar date"),
-            ),
+            Offset::UTC
+                .to_timestamp(next.at(0, 0, 0, 0))
+                .expect("a calendar date"),
         );
         let (latitude, longitude) = track
             .resolved_position_at(0)
@@ -1467,7 +1454,7 @@ mod tests {
             .expect("the fixture track is placed");
         let cell = gt_jam::dataset::cell_at(latitude, longitude).expect("cell");
         let recorded = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(track.metadata.time_range.start)
             .date();
         let later = recorded
             .checked_add(Span::new().days(3))
@@ -1528,7 +1515,7 @@ mod tests {
 
     #[rstest]
     #[case::past_jiff_max(
-        fixtures::utc_instant(2024, 5, 10, 0, 0).timestamp() as f64..=f64::MAX
+        fixtures::utc_instant(2024, 5, 10, 0, 0).as_second() as f64..=f64::MAX
     )]
     #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
     fn context_line_keeps_archived_days_when_span_exceeds_jiff_date_bounds(
@@ -1541,7 +1528,7 @@ mod tests {
             .expect("the fixture track is placed");
         let cell = dataset::cell_at(latitude, longitude).expect("cell");
         let archived = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(track.metadata.time_range.start)
             .date();
         archive_day(
             &store,

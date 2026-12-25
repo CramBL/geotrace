@@ -16,7 +16,6 @@ doctest = false
 test-util = ["dep:gt-test-utils"]
 
 [dependencies]
-chrono.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
 gt-filter = { path = "../gt-filter" }

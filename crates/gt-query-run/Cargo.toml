@@ -16,7 +16,6 @@ doctest = false
 test-util = ["dep:gt-test-utils", "dep:gt-track-builder"]
 
 [dependencies]
-chrono.workspace = true
 geotrace-sdk-units = { path = "../../sdk/rust/geotrace-sdk-units" }
 gt-analysis = { path = "../gt-analysis" }
 gt-filter = { path = "../gt-filter" }
@@ -29,6 +28,7 @@ gt-test-utils = { path = "../gt-test-utils", optional = true }
 gt-track-builder = { path = "../gt-track-builder", optional = true }
 gt-types = { path = "../gt-types" }
 gt-ui-types = { path = "../gt-ui-types" }
+jiff.workspace = true
 log.workspace = true
 rustc-hash.workspace = true
 uom.workspace = true
@@ -41,7 +41,6 @@ gt-loader = { path = "../gt-loader" }
 gt-query-run = { path = ".", features = ["test-util"] }
 gt-test-utils = { path = "../gt-test-utils" }
 gt-track-builder = { path = "../gt-track-builder" }
-jiff.workspace = true
 rstest.workspace = true
 
 [lints]

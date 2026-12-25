@@ -1,4 +1,3 @@
-use chrono::TimeDelta;
 use egui_plot::PlotPoint;
 use gt_filter::GlobalFilter;
 use gt_plot::test_util::{self, PlotSources};
@@ -10,6 +9,7 @@ use gt_types::{
     SatelliteReportMetadata, SatelliteScope, SatelliteUsageReport, SolutionState,
 };
 use gt_ui_types::TrackDataVisibility;
+use jiff::SignedDuration;
 use rstest::rstest;
 
 fn sparse_recording() -> LoadedFile {
@@ -170,7 +170,7 @@ fn a_named_scope_exposes_controls_with_independent_count_availability(
 #[test]
 fn report_samples_after_the_last_fix_enable_their_metric_in_a_fractional_window() {
     let mut points = test_util::fixes(2, 1);
-    let time = GpsTime::from_utc(test_util::at_second(1) + TimeDelta::milliseconds(400));
+    let time = GpsTime::from_utc(test_util::at_second(1) + SignedDuration::from_millis(400));
     points[1]
         .satellite_evidence
         .usage
@@ -267,7 +267,7 @@ fn a_single_navigation_only_speed_sample_is_visible_and_selectable() {
         .position_from_point(&PlotPoint::new(time, 15.12));
     plot.hover(sample);
     assert_eq!(plot.hover_label(), "Velocity (km/h)\n12:00:01\n15.12");
-    let start = sample_time.utc() + TimeDelta::seconds(4);
+    let start = sample_time.utc() + SignedDuration::from_secs(4);
     plot.sources_mut().filter = GlobalFilter::default().with_time_bounds(Some(start), None);
     plot.run();
     assert!(plot.metric_chip_disabled("Velocity (km/h)"));

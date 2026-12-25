@@ -1,9 +1,10 @@
 //! Where the Sun stands over a position at an instant, and which side of
 //! Earth that puts a receiver on.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::coordinates::{Latitude, Longitude};
+use crate::time_types;
 
 /// Which side of Earth a position was on at an instant.
 ///
@@ -17,7 +18,7 @@ pub enum SunlitSide {
 }
 
 impl SunlitSide {
-    pub fn at_position(latitude: Latitude, longitude: Longitude, time: DateTime<Utc>) -> Self {
+    pub fn at_position(latitude: Latitude, longitude: Longitude, time: Timestamp) -> Self {
         if elevation_degrees(latitude, longitude, time) > 0.0 {
             Self::Sunlit
         } else {
@@ -35,7 +36,7 @@ impl SunlitSide {
 /// a hundredth of a degree between 1950 and 2050. The elevation is geometric:
 /// it is the direction to the Sun's centre, without the refraction that lifts
 /// the Sun near the horizon.
-pub fn elevation_degrees(latitude: Latitude, longitude: Longitude, time: DateTime<Utc>) -> f64 {
+pub fn elevation_degrees(latitude: Latitude, longitude: Longitude, time: Timestamp) -> f64 {
     let days = days_since_j2000(time);
     let mean_anomaly = (MEAN_ANOMALY_AT_EPOCH + MEAN_ANOMALY_PER_DAY * days).to_radians();
     let ecliptic_longitude = (MEAN_LONGITUDE_AT_EPOCH + MEAN_LONGITUDE_PER_DAY * days).to_radians()
@@ -59,8 +60,8 @@ pub fn elevation_degrees(latitude: Latitude, longitude: Longitude, time: DateTim
         .to_degrees()
 }
 
-fn days_since_j2000(time: DateTime<Utc>) -> f64 {
-    (time.timestamp() as f64 - J2000_UNIX_SECONDS) / SECONDS_PER_DAY
+fn days_since_j2000(time: Timestamp) -> f64 {
+    (time_types::floored_unix_second(time) as f64 - J2000_UNIX_SECONDS) / SECONDS_PER_DAY
 }
 
 /// Unix seconds of the J2000.0 epoch, 2000-01-01T12:00:00Z, which the solar
@@ -96,14 +97,14 @@ const SIDEREAL_TIME_PER_DAY: f64 = 360.985_647_366_29;
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
     use rstest::rstest;
 
     use crate::{fixtures, solar_position};
 
     use super::*;
 
-    fn instant(rfc3339: &str) -> DateTime<Utc> {
+    fn instant(rfc3339: &str) -> Timestamp {
         rfc3339.parse().expect("an RFC 3339 instant")
     }
 
@@ -185,7 +186,7 @@ mod tests {
     fn a_position_is_read_on_the_side_the_sun_stands_over(
         #[case] latitude: f64,
         #[case] longitude: f64,
-        #[case] time: DateTime<Utc>,
+        #[case] time: Timestamp,
         #[case] expected: SunlitSide,
     ) {
         assert_eq!(
@@ -203,7 +204,7 @@ mod tests {
             longitude in -180.0_f64..=0.0,
             seconds in SECONDS_OF_TWO_DECADES,
         )| {
-            let time = fixtures::utc_instant(2010, 1, 1, 0, 0) + TimeDelta::seconds(seconds);
+            let time = fixtures::utc_instant(2010, 1, 1, 0, 0) + SignedDuration::from_secs(seconds);
             let here = solar_position::elevation_degrees(
                 Latitude::new(latitude),
                 Longitude::new(longitude),

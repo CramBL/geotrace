@@ -352,8 +352,8 @@ impl<'a> LoadedFileEntry<'a> {
                 let time = addressed.placed.fix.tpv.time().utc();
                 digest.update(&(addressed.fix.track.index.as_usize() as u64).to_le_bytes());
                 digest.update(&(addressed.fix.point.as_usize() as u64).to_le_bytes());
-                digest.update(&time.timestamp().to_le_bytes());
-                digest.update(&time.timestamp_subsec_nanos().to_le_bytes());
+                digest.update(&time.as_second().to_le_bytes());
+                digest.update(&time.subsec_nanosecond().to_le_bytes());
                 digest.update(&latitude.as_degrees().to_le_bytes());
                 digest.update(&longitude.as_degrees().to_le_bytes());
             }
@@ -691,6 +691,7 @@ pub const AUTO_IDENTITY_PREFIX: &str = "auto:";
 
 #[cfg(test)]
 mod tests {
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::{FileHistory, LoadedFiles};
@@ -755,7 +756,7 @@ mod tests {
             .iter()
             .map(|(first_second, count)| {
                 gt_test_utils::loaded_track_with_points(gt_test_utils::fixtures::nav_points_from(
-                    chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(*first_second),
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(*first_second),
                     *count,
                     1,
                 ))
@@ -773,7 +774,7 @@ mod tests {
         assert_eq!(
             joined
                 .iter()
-                .map(|point| point.tpv.time().utc().timestamp())
+                .map(|point| point.tpv.time().utc().as_second())
                 .collect::<Vec<_>>(),
             expected_seconds
         );

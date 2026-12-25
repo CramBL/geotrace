@@ -18,7 +18,7 @@ use gt_types::{
     SolutionDimension, SolutionMethod,
 };
 use gt_ui_types::{DRAWN_AT_CAPTION, DisplayCategory, PointWindowFolds};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Length};
@@ -32,14 +32,14 @@ use crate::test_util::{self, MapScene};
 
 /// The instant fix 0 of every fixture track is stamped at. It is a constant,
 /// so the snapshots that draw the time row stay deterministic.
-fn fixture_epoch() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp(1_748_000_000, 0).unwrap_or_default()
+fn fixture_epoch() -> Timestamp {
+    Timestamp::from_second(1_748_000_000).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// A fix `secs` after [`fixture_epoch`] on a heading of 90°, with
 /// `satellites` as its report.
 fn point_at(secs: i64, satellites: Option<Satellites>) -> NavPoint {
-    let time = fixture_epoch() + chrono::Duration::seconds(secs);
+    let time = fixture_epoch() + SignedDuration::from_secs(secs);
     let lat = Latitude::new(FIXTURE_LAT);
     let lon = Longitude::new(FIXTURE_LON);
     match satellites {
@@ -925,7 +925,7 @@ fn unit_transform() -> crate::transform::MercTransform {
 /// horizontal accuracy of `eph_m` metres where it has one.
 fn nav_point_at_meters(x_m: f64, eph_m: Option<f32>) -> NavPoint {
     let tpv = TimePositionVelocity::builder()
-        .time(GpsTime::from_utc(chrono::Utc::now()))
+        .time(GpsTime::from_utc(Timestamp::now()))
         .lat(Latitude::new(0.0))
         .lon(Longitude::new(x_m * 360.0 / EARTH_CIRCUMFERENCE_M))
         .heading(Angle::new::<degree>(90.0))
@@ -1506,12 +1506,11 @@ fn navigation_details_show_recorded_metadata(
 fn recorded_reports_show_conflicting_aggregates_scope_and_original_times() {
     let mut point = point_at(0, None);
     point.navigation.used_count = Some(8);
-    let track_time =
-        GpsTime::from_utc(point.tpv.time().utc() + chrono::Duration::milliseconds(400));
+    let track_time = GpsTime::from_utc(point.tpv.time().utc() + SignedDuration::from_millis(400));
     let metadata = SatelliteReportMetadata {
         gps_time: Some(track_time),
         sys_time: Some(SysTime::from_utc(
-            fixture_epoch() + chrono::Duration::milliseconds(1400),
+            fixture_epoch() + SignedDuration::from_millis(1400),
         )),
         normalized_time: track_time,
         input_order: 1,
@@ -1984,7 +1983,7 @@ fn a_report_from_an_equal_time_point_remains_inspectable(#[case] width: f32) {
     observation.metadata.reported_count = Some(12);
     observation.metadata.gps_time = Some(GpsTime::from_utc(fixture_epoch()));
     observation.metadata.sys_time = Some(SysTime::from_utc(
-        fixture_epoch() + chrono::Duration::seconds(1),
+        fixture_epoch() + SignedDuration::from_secs(1),
     ));
     let mut point = point_at(0, None);
     point.navigation.state = Some(SolutionState::Fix);
@@ -2400,7 +2399,7 @@ fn point_and_nearby_reports_have_independent_controls_after_resizing(
             .first_mut()
             .expect("observation");
         report.metadata.sys_time = Some(SysTime::from_utc(
-            fixture_epoch() + chrono::Duration::seconds(host_second),
+            fixture_epoch() + SignedDuration::from_secs(host_second),
         ));
         report.satellites.truncate(1);
         report
@@ -2684,14 +2683,14 @@ fn a_status_only_loss_hover_distinguishes_the_last_fix_from_the_observed_loss() 
     assert!(
         harness
             .inner
-            .query_by_label(&fixture_epoch().format(UTC_SECOND_FORMAT).to_string())
+            .query_by_label(&fixture_epoch().strftime(UTC_SECOND_FORMAT).to_string())
             .is_some()
     );
-    let loss_observed = fixture_epoch() + chrono::Duration::seconds(2);
+    let loss_observed = fixture_epoch() + SignedDuration::from_secs(2);
     assert!(
         harness
             .inner
-            .query_by_label(&loss_observed.format(UTC_SECOND_FORMAT).to_string())
+            .query_by_label(&loss_observed.strftime(UTC_SECOND_FORMAT).to_string())
             .is_none()
     );
 }

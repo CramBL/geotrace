@@ -4,14 +4,13 @@
 //! binaries reach it as `gt_track_builder::test_util`, through the `test-util`
 //! feature gt-track-builder's dev-dependency on itself enables.
 
-use chrono::{DateTime, Duration, Utc};
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind, SatelliteCounts};
 use gt_types::satellites::Satellites;
 use gt_types::time_types::GpsTime;
 use gt_types::track::MeasuredTrackGeometry;
 use gt_types::{NavPoint, PlacedPoints};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::angle::degree;
 use uom::si::f64::Angle;
 
@@ -119,8 +118,8 @@ pub fn satellite_report_of(in_fix: u32) -> Satellites {
     )
 }
 
-pub fn time_at_second(second: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(second)
+pub fn time_at_second(second: i64) -> Timestamp {
+    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second)
 }
 
 fn fix_with_one_satellite(second: i64, counts: SatelliteCounts) -> NavPoint {

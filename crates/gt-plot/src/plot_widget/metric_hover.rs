@@ -1,11 +1,10 @@
-use chrono::{DateTime, Utc};
 use egui_plot::{Line, PlotItem as _, PlotPoint, PlotPoints};
 use gt_egui_mipmap::LevelSelection;
 use gt_types::{
     BootClockBackwardStep, FixRef, LoadedTrack, MetricKind, PointIdx, SystemBootComparison,
     TrackRef,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 use super::chips::MetricKindUi;
 use super::hover::HOVER_RADIUS_PX;
@@ -27,7 +26,7 @@ pub(super) struct MetricHoverCandidate {
 #[derive(Clone, Copy)]
 pub(super) struct MetricHoverSelection {
     pub(super) fix: FixRef,
-    pub(super) time: DateTime<Utc>,
+    pub(super) time: Timestamp,
 }
 
 pub(super) struct MetricHover {
@@ -35,7 +34,7 @@ pub(super) struct MetricHover {
     track: Option<String>,
     kind: MetricKind,
     point: PlotPoint,
-    time: Option<DateTime<Utc>>,
+    time: Option<Timestamp>,
     system_boot: Option<SystemBootMetricHover>,
 }
 
@@ -85,7 +84,10 @@ impl MetricHover {
             ui.label(track);
         }
         if let Some(time) = self.time {
-            ui.label(time.format("%H:%M:%S%.f").to_string());
+            ui.label(
+                time.strftime(gt_fmt::utc_time_subsecond_format(time))
+                    .to_string(),
+            );
         }
         if let Some(system_boot) = &self.system_boot {
             system_boot.show_ui(ui);
@@ -125,7 +127,7 @@ impl SystemBootMetricHover {
             reference
                 .system_time
                 .utc()
-                .format("%Y-%m-%d %H:%M:%S%.6f UTC"),
+                .strftime("%Y-%m-%d %H:%M:%S%.6f UTC"),
         ));
         ui.label(format!(
             "Reference boot {}us",

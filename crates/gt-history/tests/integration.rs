@@ -3,7 +3,6 @@ use std::path::Path;
 use std::slice;
 use std::{env, fs};
 
-use chrono::DateTime;
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, Constellation, NavFile, NavFileBuilder, NavFix, NavFixTime,
@@ -6352,7 +6351,7 @@ fn conformance_recording_retains_facts_and_derived_track_after_history(
     }
     if family == "host_clock" {
         let carrier = &reopened.tracks[0].points[1];
-        let source_time = DateTime::from_timestamp(1_735_689_602, 0).unwrap();
+        let source_time = Timestamp::from_second(1_735_689_602).unwrap();
         let usage = &carrier.satellite_evidence.usage[0];
         assert_eq!(usage.metadata.normalized_time.utc(), source_time);
         assert_eq!(usage.metadata.sys_time.unwrap().utc(), source_time);

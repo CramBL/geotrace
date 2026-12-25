@@ -33,14 +33,14 @@ use std::error::Error;
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use serde_json::{Value, json};
-
 use gt_snap::request_plan::{SEARCH_RADIUS_RANGE_M, SnapParams};
 use gt_snap::wire::{Costing, ShapePoint, TraceAttributesRequest, TraceOptions};
 use gt_snap::{
     CAPTURE_SCENARIOS, CLIENT_ID_HEADER, DEFAULT_SERVER_URL, REQUEST_INTERVAL,
     TRACE_ATTRIBUTES_PATH,
 };
+use jiff::Timestamp;
+use serde_json::{Value, json};
 
 /// A lat/lon pair, degrees.
 type Coord = (f64, f64);
@@ -137,7 +137,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .filter_map(|&name| summaries_by_name.get(name).cloned())
         .collect();
     let capture = json!({
-        "captured_at": chrono::Utc::now().to_rfc3339(),
+        "captured_at": Timestamp::now().to_string(),
         "server": server,
         "scenarios": summaries,
     });

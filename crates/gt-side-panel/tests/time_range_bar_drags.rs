@@ -1,13 +1,12 @@
 //! What a drag on one of the filter panel's two time range bars selects, and
 //! what the label under the bar states about it.
 
-use chrono::{DateTime, Duration, Utc};
 use gt_filter::GlobalFilter;
 use gt_side_panel::filter::{COARSE_BAR_MINIMUM_WINDOW_SPAN, FINE_BAR_MINIMUM_WINDOW_SPAN};
 use gt_side_panel::test_util::{self, FIXES_PER_TRACK, PanelState};
 use gt_test_utils::{HarnessInteraction as _, TestHarness};
 use gt_types::{LoadedFile, TimeRange};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 /// A recording of three tracks whose loaded time range spans exactly `days`
@@ -23,15 +22,18 @@ fn recording_spanning(days: i64) -> LoadedFile {
         "several_days.gtd",
         &[
             (start, FIXES_PER_TRACK),
-            (start + Duration::days(days / 2), FIXES_PER_TRACK),
-            (start + Duration::days(days), 1),
+            (
+                start + SignedDuration::from_hours(24 * (days / 2)),
+                FIXES_PER_TRACK,
+            ),
+            (start + SignedDuration::from_hours(24 * days), 1),
         ],
     )
 }
 
 /// The start of the middle track of [`recording_spanning`] over six days.
-fn middle_track() -> DateTime<Utc> {
-    test_util::utc(0, 0, 0) + Duration::days(3)
+fn middle_track() -> Timestamp {
+    test_util::utc(0, 0, 0) + SignedDuration::from_hours(24 * 3)
 }
 
 /// A six-day recording windowed to a day on either side of its middle track,
@@ -39,8 +41,8 @@ fn middle_track() -> DateTime<Utc> {
 fn harness_with_a_two_day_window() -> TestHarness<'static, PanelState> {
     let mut harness = test_util::harness(vec![recording_spanning(6)]);
     harness.state_mut().filter.set_time_bounds(
-        Some(middle_track() - Duration::days(1)),
-        Some(middle_track() + Duration::days(1)),
+        Some(middle_track() - SignedDuration::from_hours(24)),
+        Some(middle_track() + SignedDuration::from_hours(24)),
     );
     harness.run();
     harness
@@ -52,8 +54,8 @@ fn harness_with_a_two_day_window() -> TestHarness<'static, PanelState> {
 fn harness_with_a_half_minute_window() -> TestHarness<'static, PanelState> {
     let mut harness = test_util::harness(vec![recording_spanning(6)]);
     harness.state_mut().filter.set_time_bounds(
-        Some(middle_track() + Duration::seconds(10)),
-        Some(middle_track() + Duration::seconds(40)),
+        Some(middle_track() + SignedDuration::from_secs(10)),
+        Some(middle_track() + SignedDuration::from_secs(40)),
     );
     harness.run();
     harness
@@ -99,8 +101,8 @@ fn the_active_range_bar_states_the_ends_of_the_window_and_not_of_its_viewport() 
         "several_days.gtd",
         &[
             (start, 5),
-            (start + Duration::days(3), FIXES_PER_TRACK),
-            (start + Duration::days(6), 5),
+            (start + SignedDuration::from_hours(24 * 3), FIXES_PER_TRACK),
+            (start + SignedDuration::from_hours(24 * 6), 5),
         ],
     );
     let mut harness = test_util::harness(vec![file]);
@@ -135,7 +137,7 @@ enum WindowBound {
 }
 
 impl WindowBound {
-    fn of(self, filter: &GlobalFilter) -> Option<DateTime<Utc>> {
+    fn of(self, filter: &GlobalFilter) -> Option<Timestamp> {
         let (start, end) = filter.time_window().bounds()?;
         match self {
             Self::Start => start,
@@ -178,10 +180,10 @@ fn the_active_range_bar_appears_over_a_loaded_range_of_more_than_five_days(
     #[case] bars_on_screen: usize,
 ) {
     let mut harness = test_util::harness(vec![recording_spanning(days)]);
-    let middle_track = test_util::utc(0, 0, 0) + Duration::days(days / 2);
+    let middle_track = test_util::utc(0, 0, 0) + SignedDuration::from_hours(24 * (days / 2));
     harness.state_mut().filter.set_time_bounds(
-        Some(middle_track + Duration::seconds(10)),
-        Some(middle_track + Duration::seconds(40)),
+        Some(middle_track + SignedDuration::from_secs(10)),
+        Some(middle_track + SignedDuration::from_secs(40)),
     );
     harness.run();
     assert_eq!(test_util::bar_rects(&harness).len(), bars_on_screen);
@@ -255,7 +257,7 @@ fn a_drag_past_the_other_handle_on_the_active_range_bar_stops_a_second_short_of_
     );
     assert_eq!(
         moved.of(filter),
-        Some(middle_track() + Duration::seconds(seconds_into_the_middle_track)),
+        Some(middle_track() + SignedDuration::from_secs(seconds_into_the_middle_track)),
         "the grabbed bound stops a second from the bound it passed"
     );
 }
@@ -276,7 +278,7 @@ fn a_drag_past_the_other_handle_on_the_active_range_bar_stops_a_second_short_of_
 fn a_drag_past_the_other_handle_on_the_only_bar_stops_a_second_short_of_it(
     #[case] drag: DragAlongTheTrack,
     #[case] moved: WindowBound,
-    #[case] stops_at: DateTime<Utc>,
+    #[case] stops_at: Timestamp,
 ) {
     // Ten minutes of fixes, over which 00:03:00 and 00:07:00 sit three tenths
     // and seven tenths of the way along the bar.
@@ -309,10 +311,10 @@ fn a_drag_past_the_other_handle_on_the_only_bar_stops_a_second_short_of_it(
 #[test]
 fn a_drag_keeps_the_minimum_its_press_latched_when_the_panel_gains_a_bar() {
     let mut harness = test_util::harness(vec![recording_spanning(6)]);
-    harness
-        .state_mut()
-        .filter
-        .set_time_bounds(None, Some(test_util::utc(0, 0, 0) + Duration::days(5)));
+    harness.state_mut().filter.set_time_bounds(
+        None,
+        Some(test_util::utc(0, 0, 0) + SignedDuration::from_hours(24 * 5)),
+    );
     harness.run();
     let bars = test_util::bar_rects(&harness);
     assert_eq!(bars.len(), 1, "the active range spans two of the tracks");
@@ -358,7 +360,7 @@ fn a_drag_away_from_the_other_handle_moves_only_the_bound_it_grabbed(
     let mut harness = test_util::harness(vec![recording_spanning(6)]);
     harness.state_mut().filter.set_time_bounds(
         Some(middle_track()),
-        Some(middle_track() + Duration::hours(12)),
+        Some(middle_track() + SignedDuration::from_hours(12)),
     );
     harness.run();
     let held = moved.other().of(&harness.state().filter);

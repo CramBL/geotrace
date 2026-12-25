@@ -10,8 +10,8 @@
 //! # Public surface
 //!
 //! These types are internal to the workspace (not re-exported by `geotrace-sdk`).
-//! The `geotrace-sdk` public API continues to accept and return plain
-//! `DateTime<Utc>` values. Conversions happen at the `gt-io` boundary.
+//! The `geotrace-sdk` public API accepts and returns plain [`Timestamp`] values,
+//! and conversions happen at the `gt-loader` boundary.
 //!
 //! # Cross-domain operations
 //!
@@ -22,15 +22,18 @@
 use std::fmt;
 use std::ops::Sub;
 
-use chrono::{DateTime, Utc};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
-use crate::{BootTime, jiff_compat};
+use crate::BootTime;
+
+pub fn floored_unix_second(timestamp: Timestamp) -> i64 {
+    timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
+}
 
 /// Unix seconds with the sub-second fraction, the conversion both clock types
 /// read their timestamps through.
-fn secs_f64_with_subseconds(dt: DateTime<Utc>) -> f64 {
-    dt.timestamp() as f64 + f64::from(dt.timestamp_subsec_nanos()) / NANOS_PER_SEC
+fn secs_f64_with_subseconds(ts: Timestamp) -> f64 {
+    ts.as_second() as f64 + f64::from(ts.subsec_nanosecond()) / NANOS_PER_SEC
 }
 
 /// A timestamp from the GPS receiver clock.
@@ -40,24 +43,24 @@ fn secs_f64_with_subseconds(dt: DateTime<Utc>) -> f64 {
 /// vice-versa) is a compile-time error - use [`GpsTime::offset_from_sys`] for
 /// intentional cross-domain comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GpsTime(DateTime<Utc>);
+pub struct GpsTime(Timestamp);
 
 impl GpsTime {
-    /// Wrap a `DateTime<Utc>` known to originate from the GPS receiver clock.
+    /// Wrap a [`Timestamp`] known to originate from the GPS receiver clock.
     #[inline]
-    pub fn from_utc(dt: DateTime<Utc>) -> Self {
-        Self(dt)
+    pub fn from_utc(ts: Timestamp) -> Self {
+        Self(ts)
     }
 
     #[inline]
-    pub fn utc(self) -> DateTime<Utc> {
+    pub fn utc(self) -> Timestamp {
         self.0
     }
 
     /// Signed duration `self − other` within the GPS clock domain.
     #[inline]
     pub fn signed_duration_since(self, other: GpsTime) -> SignedDuration {
-        jiff_compat::from_chrono_duration(self.0.signed_duration_since(other.0))
+        self.0.duration_since(other.0)
     }
 
     /// GPS/sys-clock offset: `GPS − sys`.
@@ -66,7 +69,7 @@ impl GpsTime {
     /// This is the only sanctioned way to compare across clock domains.
     #[inline]
     pub fn offset_from_sys(self, sys: SysTime) -> SignedDuration {
-        jiff_compat::from_chrono_duration(self.0 - sys.0)
+        self.0.duration_since(sys.0)
     }
 
     /// Unix timestamp as `f64` seconds, floored to a whole second, for use in
@@ -77,7 +80,7 @@ impl GpsTime {
     /// distinct.
     #[inline]
     pub fn as_secs_f64(self) -> f64 {
-        self.0.timestamp() as f64
+        floored_unix_second(self.0) as f64
     }
 
     /// Unix timestamp as `f64` seconds, keeping the sub-second fraction.
@@ -124,24 +127,24 @@ impl fmt::Display for GpsTime {
 /// System time and GPS time are different clocks. Use [`GpsTime`] for GPS
 /// receiver timestamps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SysTime(DateTime<Utc>);
+pub struct SysTime(Timestamp);
 
 impl SysTime {
-    /// Wrap a `DateTime<Utc>` known to originate from the host system clock.
+    /// Wrap a [`Timestamp`] known to originate from the host system clock.
     #[inline]
-    pub fn from_utc(dt: DateTime<Utc>) -> Self {
-        Self(dt)
+    pub fn from_utc(ts: Timestamp) -> Self {
+        Self(ts)
     }
 
     #[inline]
-    pub fn utc(self) -> DateTime<Utc> {
+    pub fn utc(self) -> Timestamp {
         self.0
     }
 
     /// Signed duration `self − other` within the system clock domain.
     #[inline]
     pub fn signed_duration_since(self, other: SysTime) -> SignedDuration {
-        jiff_compat::from_chrono_duration(self.0.signed_duration_since(other.0))
+        self.0.duration_since(other.0)
     }
 
     /// Unix timestamp as `f64` seconds, keeping the sub-second fraction.
@@ -204,7 +207,7 @@ impl EventTime {
     }
 
     #[inline]
-    pub fn utc(self) -> DateTime<Utc> {
+    pub fn utc(self) -> Timestamp {
         self.sys_time.utc()
     }
 }
@@ -216,11 +219,11 @@ mod tests {
     use super::*;
 
     fn gps(ms: i64) -> GpsTime {
-        GpsTime::from_utc(DateTime::from_timestamp_millis(ms).expect("valid"))
+        GpsTime::from_utc(Timestamp::from_millisecond(ms).expect("valid"))
     }
 
     fn sys(ms: i64) -> SysTime {
-        SysTime::from_utc(DateTime::from_timestamp_millis(ms).expect("valid"))
+        SysTime::from_utc(Timestamp::from_millisecond(ms).expect("valid"))
     }
 
     #[test]
@@ -261,9 +264,23 @@ mod tests {
     }
 
     #[rstest::rstest]
+    #[case::pre_epoch_fractional("1969-12-31T23:59:59.5Z".parse().unwrap(), -1)]
+    #[case::pre_epoch_whole("1969-12-31T23:59:59Z".parse().unwrap(), -1)]
+    #[case::unix_epoch(Timestamp::UNIX_EPOCH, 0)]
+    #[case::post_epoch_fractional("1970-01-01T00:00:00.5Z".parse().unwrap(), 0)]
+    fn floored_unix_second_floors_pre_epoch_subseconds(
+        #[case] input: Timestamp,
+        #[case] expected: i64,
+    ) {
+        assert_eq!(floored_unix_second(input), expected);
+        assert_eq!(GpsTime::from_utc(input).as_secs_f64(), expected as f64);
+    }
+
+    #[rstest::rstest]
     #[case::whole_second(1_700_000_000_000, 1_700_000_000.0)]
     #[case::sub_second(1_700_000_000_250, 1_700_000_000.25)]
     #[case::before_the_epoch(-1500, -1.5)]
+    #[case::half_second_before_the_epoch(-500, -0.5)]
     fn as_secs_f64_with_subseconds(#[case] millis: i64, #[case] expected_secs: f64) {
         assert_eq!(gps(millis).as_secs_f64_with_subseconds(), expected_secs);
         assert_eq!(sys(millis).as_secs_f64_with_subseconds(), expected_secs);
@@ -271,9 +288,8 @@ mod tests {
 
     #[test]
     fn round_trip_utc() {
-        use chrono::Utc;
-        let dt = Utc::now();
-        assert_eq!(GpsTime::from_utc(dt).utc(), dt);
-        assert_eq!(SysTime::from_utc(dt).utc(), dt);
+        let ts = Timestamp::now();
+        assert_eq!(GpsTime::from_utc(ts).utc(), ts);
+        assert_eq!(SysTime::from_utc(ts).utc(), ts);
     }
 }

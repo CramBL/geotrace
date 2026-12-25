@@ -213,11 +213,10 @@ fn downsample_run(run: &[PlacedPoint<'_>], base: usize) -> Vec<SentPoint> {
         let time = point.fix.tpv.time().utc();
         let keep = match last_kept {
             None => true,
-            // `to_std` fails for a negative elapsed time (out-of-order
-            // timestamps). Such a point is never kept as a new sample.
-            Some(last) => time
-                .signed_duration_since(last)
-                .to_std()
+            // `Duration::try_from` fails for a negative elapsed time
+            // (out-of-order timestamps). Such a point is never kept as a new
+            // sample.
+            Some(last) => Duration::try_from(time.duration_since(last))
                 .is_ok_and(|elapsed| elapsed >= MIN_POINT_INTERVAL),
         };
         if keep {
@@ -228,7 +227,7 @@ fn downsample_run(run: &[PlacedPoint<'_>], base: usize) -> Vec<SentPoint> {
                 shape_point: ShapePoint {
                     lat: latitude.as_degrees(),
                     lon: longitude.as_degrees(),
-                    time: Some(time.timestamp()),
+                    time: Some(gt_types::floored_unix_second(time)),
                 },
                 eph_m: point.fix.tpv.eph_m(),
             });

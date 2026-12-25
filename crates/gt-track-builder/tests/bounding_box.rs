@@ -6,19 +6,19 @@
 //! longitude arc frames such a track, which reaches every meridian without
 //! crossing any of them twice.
 
-use chrono::{DateTime, Duration};
 use gt_track_builder::test_util;
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::mercator;
 use gt_types::nav_point::NavPoint;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use uom::si::length::meter;
 
 /// One fix at second `t`.
 fn fix(t: i64, lat: Latitude, lon: Longitude) -> NavPoint {
     fixtures::nav_point(
-        DateTime::UNIX_EPOCH + Duration::seconds(t),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(t),
         lat,
         lon,
         FixKind::Measured,

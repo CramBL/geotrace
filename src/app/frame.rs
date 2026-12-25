@@ -22,7 +22,7 @@ use gt_ui_types::{
     ArcIdentity, ContextLines, GeomagneticSeries, HighlightScope, JammingSeries, MapElementRef,
     MapEligibility, MapHighlight, TecSeries,
 };
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 
 use super::context_line::ContextSpan;
@@ -857,11 +857,8 @@ impl App {
                 // The heatmap follows the fix the pointer is on or the one
                 // clicked, and falls back to the plot cursor's own time, which
                 // the plot wrote when it last drew.
-                self.tec_maps.follow_instant(
-                    map_hover_time
-                        .or(s.plot_state.hovered_time)
-                        .map(gt_types::jiff_timestamp),
-                );
+                self.tec_maps
+                    .follow_instant(map_hover_time.or(s.plot_state.hovered_time));
                 let gt_map::TecLayer {
                     snapshot: tec_snapshot,
                     instant: tec_instant,
@@ -1346,10 +1343,7 @@ fn show_drop_hint_overlay(ctx: &egui::Context) {
 
 /// Extract the GPS timestamp of the map-hovered TPV point (if any) so the plot
 /// can draw a vertical cursor at that timestamp.
-fn extract_map_hover_time(
-    files: &[LoadedFile],
-    highlight: &MapHighlight,
-) -> Option<chrono::DateTime<chrono::Utc>> {
+fn extract_map_hover_time(files: &[LoadedFile], highlight: &MapHighlight) -> Option<Timestamp> {
     let HighlightScope::Point(point_ref) = highlight.hover? else {
         return None;
     };
@@ -1372,7 +1366,7 @@ fn extract_map_hover_time(
 fn extract_match_hover_time_range(
     files: &[LoadedFile],
     highlight: &MapHighlight,
-) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+) -> Option<(Timestamp, Timestamp)> {
     let hm = highlight.hover_match?;
     let track = hm
         .track

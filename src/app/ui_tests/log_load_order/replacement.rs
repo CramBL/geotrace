@@ -46,7 +46,7 @@ fn replacement_file_dialogs_preserve_their_owner_beside_a_normal_open(
             } else {
                 format!(
                     "{} {}\n",
-                    ui_tests::base_time().format(gt_fmt::UTC_SECOND_FORMAT),
+                    ui_tests::base_time().strftime(gt_fmt::UTC_SECOND_FORMAT),
                     path.display()
                 )
                 .into_bytes()
@@ -186,7 +186,7 @@ fn replacement_text_stays_in_its_problem_and_preserves_the_active_reading_contex
     } else {
         format!(
             "{} recovered source\n",
-            ui_tests::base_time().format(gt_fmt::UTC_SECOND_FORMAT)
+            ui_tests::base_time().strftime(gt_fmt::UTC_SECOND_FORMAT)
         )
     };
     let expected_text = text.clone();

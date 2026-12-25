@@ -331,10 +331,10 @@ const PAN_ZOOM_EFFORT_SEC: f64 = 0.15;
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase};
     use gt_types::LoadedFile;
     use gt_types::fixtures::{self, FixKind};
+    use jiff::SignedDuration;
     use rstest::rstest;
 
     use super::*;
@@ -351,7 +351,7 @@ mod tests {
             .enumerate()
             .map(|(index, &(lat, lon))| {
                 fixtures::nav_point(
-                    test_util::epoch() + TimeDelta::seconds(index as i64),
+                    test_util::epoch() + SignedDuration::from_secs(index as i64),
                     Latitude::new(lat),
                     Longitude::new(lon),
                     FixKind::Measured,

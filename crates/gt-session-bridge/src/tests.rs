@@ -4,7 +4,6 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, TimeZone as _, Utc};
 use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Velocity};
 use gt_filter::TimeWindow;
 use gt_history_types::RecordingMeta;
@@ -1101,9 +1100,9 @@ async fn a_full_session_preview_with_escaped_metadata_fits_the_reply_frame() {
         bundled_logs: _,
     } = self::load_recording_with_metadata(&metadata);
     file.metadata.filename = format!("C:\\private\\receiver-{metadata}");
-    let start = DateTime::UNIX_EPOCH - TimeDelta::nanoseconds(1);
-    let extended_year = Utc.with_ymd_and_hms(10_000, 1, 1, 0, 0, 0).unwrap();
-    file.metadata.time_range = Some(TimeRange::new(start, extended_year));
+    let pre_rfc3339 = Timestamp::MIN;
+    let end = Timestamp::UNIX_EPOCH - SignedDuration::from_nanos(1);
+    file.metadata.time_range = Some(TimeRange::new(pre_rfc3339, end));
     let mut files = LoadedFiles::new();
     for _ in 0..6 {
         files.push(
@@ -1139,7 +1138,7 @@ async fn a_full_session_preview_with_escaped_metadata_fits_the_reply_frame() {
             recording_count: files.len(),
             recording_preview: preview,
             open_panels: SessionPanel::iter().collect(),
-            time_filter: TimeWindow::from_bounds(Some(start), Some(extended_year)).into(),
+            time_filter: TimeWindow::from_bounds(Some(pre_rfc3339), Some(end)).into(),
             map: SessionMapState {
                 base_layer: SessionMapLayer::OpenStreetMap,
                 bounds: Some(SessionMapBounds {
@@ -1181,8 +1180,8 @@ async fn a_full_session_preview_with_escaped_metadata_fits_the_reply_frame() {
     assert_eq!(
         wire.pointer("/state/time_filter"),
         Some(&json!({
-            "kind": "bounds", "start": "1969-12-31T23:59:59.999999999Z", "end": null,
-            "end_unrepresentable": true
+            "kind": "bounds", "start": null, "end": "1969-12-31T23:59:59.999999999Z",
+            "start_unrepresentable": true
         }))
     );
     assert_eq!(
@@ -1458,8 +1457,7 @@ fn point_pages_keep_recorded_order_and_missing_values() {
     let start = Timestamp::UNIX_EPOCH + SignedDuration::from_nanos(739);
     let mut points =
         gt_test_utils::fixtures::nav_points_without_a_valid_position(MAX_POINTS_PER_PAGE + 1);
-    let mut earlier =
-        gt_test_utils::fixtures::nav_points_from(gt_types::chrono_timestamp(start), 1, 1);
+    let mut earlier = gt_test_utils::fixtures::nav_points_from(start, 1, 1);
     points.append(&mut earlier);
     let mut files = LoadedFiles::new();
     files.push(

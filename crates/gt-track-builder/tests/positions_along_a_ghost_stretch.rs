@@ -11,7 +11,6 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_track_builder::{FileMeta, FixPlacementRule, SegmentationConfig};
 use gt_types::PositionProvenance;
 use gt_types::coordinates::{Latitude, Longitude};
@@ -22,10 +21,11 @@ use gt_types::mercator::{self, MercPoint};
 use gt_types::nav_point::NavPoint;
 use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
-fn utc_time(millis: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(millis)
+fn utc_time(millis: i64) -> Timestamp {
+    Timestamp::UNIX_EPOCH + SignedDuration::from_millis(millis)
 }
 
 /// A fix the receiver measured: a heading and a full solution behind it.

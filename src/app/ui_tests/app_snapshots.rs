@@ -8,6 +8,7 @@ use gt_types::{FileIdx, FixRef, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
     CalloutBadge, CalloutLifetime, CalloutTarget, MapElementRef, MapEligibility, SeriesValue,
 };
+use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Span};
 use strum::IntoEnumIterator as _;
@@ -63,11 +64,7 @@ fn snapshot_space_weather_warning_toast() {
         .files()
         .first()
         .and_then(|file| file.metadata.time_range)
-        .map(|range| {
-            Offset::UTC
-                .to_datetime(gt_types::jiff_timestamp(range.start))
-                .date()
-        })
+        .map(|range| Offset::UTC.to_datetime(range.start).date())
         .expect("the gold recording is loaded");
     let dir = tempfile::tempdir().expect("temp dir");
     let store = gt_store::Store::open_in(dir.path())
@@ -558,7 +555,7 @@ fn snapshot_app_three_overlapping_files() {
 fn clock_excursion_gtd_bytes() -> Vec<u8> {
     use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 
-    let start = ui_tests::sdk_base_time();
+    let start = ui_tests::base_time();
     let mut recorder = NavFileBuilder::new().open();
     for i in 0..61i64 {
         let gps = start + SignedDuration::from_secs(i);
@@ -707,9 +704,7 @@ fn snapshot_app_plot_context_line_spans_the_archived_days() {
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<SolarStore>()
         .expect("archive");
-    let recorded = Offset::UTC
-        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-        .date();
+    let recorded = Offset::UTC.to_datetime(ui_tests::base_time()).date();
     for offset in [-1_i64, 0, 2, 3, 4] {
         let day = recorded
             .checked_add(Span::new().days(offset))
@@ -777,9 +772,7 @@ fn a_storm_day_archived_after_the_load_warns_on_the_map() {
         .expect("archive");
     test_util::day_archive::archive_kp_day(
         &store,
-        Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-            .date(),
+        Offset::UTC.to_datetime(ui_tests::base_time()).date(),
         2.0,
     );
     let ctx = harness.ctx.clone();
@@ -838,9 +831,7 @@ fn a_tec_window_archived_after_the_load_warns_on_the_map() {
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<IonexStore>()
         .expect("archive");
-    let recorded = Offset::UTC
-        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-        .date();
+    let recorded = Offset::UTC.to_datetime(ui_tests::base_time()).date();
     test_util::day_archive::archive_tec_day(&store, recorded, 35.0);
     for days_before in 1..=gt_ionex::quiet_time::BACKGROUND_WINDOW_DAYS as i64 {
         test_util::day_archive::archive_tec_day(
@@ -950,9 +941,7 @@ fn harness_with_archived_flares<'a>(
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<FlareStore>()
         .expect("archive");
-    let recorded = Offset::UTC
-        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-        .date();
+    let recorded = Offset::UTC.to_datetime(ui_tests::base_time()).date();
     for &(offset, peaks) in archived {
         test_util::day_archive::archive_flare_day(
             &store,
@@ -1148,9 +1137,13 @@ fn snapshot_recording_details_dialog() {
     harness.inner.step();
     // The recorded time reads well short of the range it covers: this
     // recording idled between its tracks.
-    let day = chrono::NaiveDate::from_ymd_opt(2025, 5, 23).unwrap_or_default();
-    let morning = day.and_hms_opt(7, 12, 4).unwrap_or_default().and_utc();
-    let noon = day.and_hms_opt(11, 48, 30).unwrap_or_default().and_utc();
+    let day = Date::constant(2025, 5, 23);
+    let morning = Offset::UTC
+        .to_timestamp(day.at(7, 12, 4, 0))
+        .expect("a UTC instant");
+    let noon = Offset::UTC
+        .to_timestamp(day.at(11, 48, 30, 0))
+        .expect("a UTC instant");
     harness.inner.state().shared.borrow_mut().metadata_popup =
         Some(gt_side_panel::RecordingDetails {
             metadata: gt_types::FileMetadata {

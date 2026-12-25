@@ -239,7 +239,7 @@ fn full_loaded_and_stored_track_pages_with_large_metadata_fit_the_wire_reply() {
         builder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(
-                    ui_tests::sdk_base_time() + SignedDuration::from_secs(index as i64),
+                    ui_tests::base_time() + SignedDuration::from_secs(index as i64),
                 ))
                 .lat(Angle::degrees(51.5))
                 .lon(Angle::degrees(-0.1))

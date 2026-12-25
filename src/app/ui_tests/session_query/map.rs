@@ -247,7 +247,7 @@ fn session_map_rejects_a_data_space_target() {
             Request::ShowOnMap(session::show_on_map(RangeTarget::DataSpace(
                 DataSpaceTarget {
                     track: reference,
-                    time: Some(ui_tests::sdk_base_time() + SignedDuration::from_secs(2)),
+                    time: Some(ui_tests::base_time() + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: None,
@@ -266,9 +266,7 @@ fn session_map_frames_a_range_when_the_map_draws() {
     let app = harness.state_mut();
     app.tiles_tree.set_visible(app.map_tile_id, false);
     app.shared.borrow_mut().filter.set_time_bounds(
-        Some(gt_types::chrono_timestamp(
-            ui_tests::sdk_base_time() + SignedDuration::from_secs(30),
-        )),
+        Some(ui_tests::base_time() + SignedDuration::from_secs(30)),
         None,
     );
 
@@ -359,9 +357,7 @@ fn session_map_discards_a_query_match_without_a_status_request(
         .borrow_mut()
         .filter
         .set_time_bounds(
-            Some(gt_types::chrono_timestamp(
-                ui_tests::sdk_base_time() + SignedDuration::from_secs(20),
-            )),
+            Some(ui_tests::base_time() + SignedDuration::from_secs(20)),
             None,
         );
     let job = session::start_query(
@@ -1549,9 +1545,7 @@ fn a_repeated_desktop_fit_takes_precedence_over_a_queued_point() {
 fn exclude_recording_times(harness: &mut Harness<'_, App>) {
     let mut shared = harness.state_mut().shared.borrow_mut();
     shared.filter.set_time_bounds(
-        Some(gt_types::chrono_timestamp(
-            ui_tests::sdk_base_time() + SignedDuration::from_mins(2),
-        )),
+        Some(ui_tests::base_time() + SignedDuration::from_mins(2)),
         None,
     );
 }

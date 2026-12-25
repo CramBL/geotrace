@@ -1,4 +1,3 @@
-use chrono::{DateTime, Duration, Utc};
 use egui::Ui;
 use egui::{Grid, TextEdit};
 use egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE as ICON_ARROW_COUNTER_CLOCKWISE;
@@ -8,7 +7,7 @@ use egui_phosphor::regular::CLOCK as ICON_CLOCK;
 use gt_filter::{GlobalFilter, TimeWindow};
 use gt_types::{LoadedFile, MarkerRequirement, TimeRange};
 use gt_ui_theme::EM_DASH;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
 
@@ -249,18 +248,18 @@ impl TimeRangeBarScale {
         })
     }
 
-    fn fraction_at_instant(self, instant: DateTime<Utc>) -> f64 {
-        (instant - self.range.start).as_seconds_f64() / self.span_seconds
+    fn fraction_at_instant(self, instant: Timestamp) -> f64 {
+        instant.duration_since(self.range.start).as_secs_f64() / self.span_seconds
     }
 
     /// The instant `fraction` of the way through the range, clamped to its
-    /// ends. Resolved to the millisecond, the finest step an `i64` holds over
-    /// the whole `DateTime<Utc>` range of ±262 000 years.
-    fn instant_at_fraction(self, fraction: f64) -> DateTime<Utc> {
+    /// ends. Resolved to the millisecond, which fits in an `i64` across the
+    /// full [`Timestamp`] range.
+    fn instant_at_fraction(self, fraction: f64) -> Timestamp {
         let milliseconds = fraction.clamp(0.0, 1.0) * self.span_seconds * 1_000.0;
         self.range
             .start
-            .checked_add_signed(Duration::milliseconds(milliseconds as i64))
+            .checked_add(SignedDuration::from_millis(milliseconds as i64))
             .unwrap_or(self.range.end)
     }
 }
@@ -318,8 +317,8 @@ fn time_range_bar(
     LoadedTimeRange(loaded_range): LoadedTimeRange,
     MinimumWindowSpan(minimum_span): MinimumWindowSpan,
     hover_text: Option<String>,
-    selected_start: &mut Option<DateTime<Utc>>,
-    selected_end: &mut Option<DateTime<Utc>>,
+    selected_start: &mut Option<Timestamp>,
+    selected_end: &mut Option<Timestamp>,
 ) -> bool {
     let Some(scale) = TimeRangeBarScale::new(bar_span) else {
         return false;
@@ -340,11 +339,11 @@ fn time_range_bar(
         ui.visuals().widgets.inactive.bg_fill,
     );
 
-    let to_x = |dt: DateTime<Utc>| -> f32 {
+    let to_x = |dt: Timestamp| -> f32 {
         (track_left + (scale.fraction_at_instant(dt) as f32) * track_width)
             .clamp(track_left, track_right)
     };
-    let to_dt = |x: f32| -> DateTime<Utc> {
+    let to_dt = |x: f32| -> Timestamp {
         scale.instant_at_fraction(f64::from((x - track_left) / track_width))
     };
 
@@ -376,22 +375,20 @@ fn time_range_bar(
                 minimum_window_span: minimum_span,
             })
         });
-        let minimum_delta = Duration::seconds(grabbed.minimum_window_span.as_secs())
-            + Duration::nanoseconds(i64::from(grabbed.minimum_window_span.subsec_nanos()));
         match grabbed.bound {
             GrabbedBound::Start => {
                 let latest_start = selected_end
                     .unwrap_or(loaded_range.end)
-                    .checked_sub_signed(minimum_delta)
-                    .unwrap_or(DateTime::<Utc>::MIN_UTC);
+                    .checked_sub(grabbed.minimum_window_span)
+                    .unwrap_or(Timestamp::MIN);
                 let start = to_dt(pointer.x).min(latest_start);
                 *selected_start = (start > loaded_range.start).then_some(start);
             }
             GrabbedBound::End => {
                 let earliest_end = selected_start
                     .unwrap_or(loaded_range.start)
-                    .checked_add_signed(minimum_delta)
-                    .unwrap_or(DateTime::<Utc>::MAX_UTC);
+                    .checked_add(grabbed.minimum_window_span)
+                    .unwrap_or(Timestamp::MAX);
                 let end = to_dt(pointer.x).max(earliest_end);
                 *selected_end = (end < loaded_range.end).then_some(end);
             }
@@ -413,10 +410,10 @@ fn time_range_bar(
 
     let start_label = selected_start
         .unwrap_or(loaded_range.start)
-        .format(BOUND_LABEL_FORMAT);
+        .strftime(BOUND_LABEL_FORMAT);
     let end_label = selected_end
         .unwrap_or(loaded_range.end)
-        .format(BOUND_LABEL_FORMAT);
+        .strftime(BOUND_LABEL_FORMAT);
     ui.label(format!("{start_label} {EM_DASH} {end_label}"));
     changed
 }
@@ -432,10 +429,18 @@ fn compute_filtered_time_range(files: &[LoadedFile], filter: &GlobalFilter) -> O
 
 fn expand_range(range: TimeRange, full: TimeRange) -> TimeRange {
     let span_secs = range.duration().as_secs().max(60);
-    let padding = Duration::seconds(span_secs / 5);
+    let padding = SignedDuration::from_secs(span_secs / 5);
     TimeRange::new(
-        (range.start - padding).max(full.start),
-        (range.end + padding).min(full.end),
+        range
+            .start
+            .checked_sub(padding)
+            .unwrap_or(Timestamp::MIN)
+            .max(full.start),
+        range
+            .end
+            .checked_add(padding)
+            .unwrap_or(Timestamp::MAX)
+            .min(full.end),
     )
 }
 
@@ -473,7 +478,6 @@ fn parse_duration_input(s: &str) -> Option<SignedDuration> {
 /// Inset of a bar's track from either end of the rectangle the bar allocates.
 pub const TRACK_INSET_PX: f32 = 8.0;
 
-/// `chrono` format of the two window bounds stated under a bar.
 const BOUND_LABEL_FORMAT: &str = "%m/%d %H:%M";
 
 /// The span a drag on the fine bar leaves between the window's two bounds. A
@@ -529,8 +533,8 @@ mod tests {
     /// Ten fixes at 10 Hz cover 900 ms, the span of a bar whose every handle
     /// position is a fraction of a second.
     fn sub_second_range() -> TimeRange {
-        let start = DateTime::UNIX_EPOCH;
-        TimeRange::new(start, start + Duration::milliseconds(900))
+        let start = Timestamp::UNIX_EPOCH;
+        TimeRange::new(start, start + SignedDuration::from_millis(900))
     }
 
     /// Ten fixes at 10 Hz still select a window, at a fifth of the 900 ms the
@@ -544,7 +548,7 @@ mod tests {
 
     #[test]
     fn a_range_that_ends_where_it_begins_has_no_scale() {
-        let start = DateTime::UNIX_EPOCH;
+        let start = Timestamp::UNIX_EPOCH;
         assert!(TimeRangeBarScale::new(TimeRange::new(start, start)).is_none());
     }
 
@@ -552,7 +556,7 @@ mod tests {
     fn fraction_at_instant_keeps_the_sub_second_part() {
         let range = sub_second_range();
         let scale = TimeRangeBarScale::new(range).expect("a 900 ms range has a scale");
-        let halfway = range.start + Duration::milliseconds(450);
+        let halfway = range.start + SignedDuration::from_millis(450);
         assert!((scale.fraction_at_instant(halfway) - 0.5).abs() < 1e-12);
     }
 
@@ -562,7 +566,7 @@ mod tests {
         let scale = TimeRangeBarScale::new(range).expect("a 900 ms range has a scale");
         assert_eq!(
             scale.instant_at_fraction(0.5),
-            range.start + Duration::milliseconds(450)
+            range.start + SignedDuration::from_millis(450)
         );
     }
 
@@ -574,14 +578,14 @@ mod tests {
         assert_eq!(scale.instant_at_fraction(1.5), range.end);
     }
 
-    /// A range of every instant `DateTime<Utc>` can hold, far longer than any
-    /// recording, still lands within a second of its end.
+    /// A range of every instant [`Timestamp`] can represent still lands within
+    /// a second of its end.
     #[test]
-    fn instant_at_fraction_stays_in_a_range_of_the_whole_datetime_span() {
-        let range = TimeRange::new(DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC);
+    fn instant_at_fraction_stays_in_a_range_of_the_whole_timestamp_span() {
+        let range = TimeRange::new(Timestamp::MIN, Timestamp::MAX);
         let scale = TimeRangeBarScale::new(range).expect("the widest range has a scale");
         let end = scale.instant_at_fraction(1.0);
         assert!(end <= range.end);
-        assert!(range.end - end < Duration::seconds(1));
+        assert!(range.end.duration_since(end) < SignedDuration::from_secs(1));
     }
 }

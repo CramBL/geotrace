@@ -8,6 +8,7 @@ use gt_plot::PlotRequestOutcome;
 use gt_session_bridge::ErrorCode;
 use gt_types::Generation;
 use gt_ui_types::{HighlightScope, TrackDataVisibility};
+use jiff::Timestamp;
 
 use super::SharedAppState;
 use super::pane_presentation::PresentationControls;
@@ -30,11 +31,10 @@ pub(super) struct MainBehavior<'a> {
     /// The display names of the loaded recordings, resolved once for the frame.
     pub(super) recording_names: &'a RecordingNames,
     pub(super) plot_hover_scope: Option<HighlightScope>,
-    pub(super) map_hover_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) map_hover_time: Option<Timestamp>,
     /// Time span of the match hovered in the query results table, shaded on
     /// the plot (one frame behind the query window, like `query_matches`).
-    pub(super) match_hover_time_range:
-        Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+    pub(super) match_hover_time_range: Option<(Timestamp, Timestamp)>,
     pub(super) toggle_plot_request: bool,
     /// Matches of the last query run, drawn as halos (one frame behind the
     /// query window, which renders after the tiles tree).
@@ -84,8 +84,10 @@ impl MainBehavior<'_> {
             s.reject_pending_session_plot(ErrorCode::PlotPresentationSuperseded);
         }
         let map_sync_x_range = if s.plot_state.sync_to_map && !self.map.is_camera_transitioning() {
-            s.map_drawn_time_range
-                .map(|range| range.start.timestamp() as f64..=range.end.timestamp() as f64)
+            s.map_drawn_time_range.map(|range| {
+                gt_types::floored_unix_second(range.start) as f64
+                    ..=gt_types::floored_unix_second(range.end) as f64
+            })
         } else {
             None
         };

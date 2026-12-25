@@ -1066,7 +1066,6 @@ const FIT_FILL: f64 = 0.8;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, TimeZone, Utc};
     use gt_track_builder::{FixPlacementRule, segment};
     use gt_types::fixtures::FixKind;
     use gt_types::markers::{
@@ -1077,7 +1076,7 @@ mod tests {
         SolutionState, SysTime, TimePositionVelocity,
     };
     use gt_ui_types::{DrawLayer, MapEligibilityResult, MapHighlight, TrackRanges};
-    use jiff::SignedDuration;
+    use jiff::{SignedDuration, Timestamp};
     use proptest::prelude::*;
     use rstest::rstest;
 
@@ -1086,12 +1085,12 @@ mod tests {
 
     /// Fixes at `positions`, one second apart.
     fn fixes_over(positions: &[(f64, f64)]) -> Vec<NavPoint> {
-        let start = chrono::DateTime::from_timestamp(0, 0).expect("valid timestamp");
+        let start = Timestamp::from_second(0).expect("valid timestamp");
         positions
             .iter()
             .zip(0_i64..)
             .map(|(&(lat, lon), second)| {
-                tests::nav_at(start + chrono::Duration::seconds(second), lat, lon)
+                tests::nav_at(start + SignedDuration::from_secs(second), lat, lon)
             })
             .collect()
     }
@@ -1099,7 +1098,7 @@ mod tests {
     /// One track over `positions`, with one custom, one generated and one
     /// event marker at the first of them.
     fn one_file_over(positions: &[(f64, f64)]) -> Vec<LoadedFile> {
-        let start = chrono::DateTime::from_timestamp(0, 0).expect("valid timestamp");
+        let start = Timestamp::from_second(0).expect("valid timestamp");
         let mut track = gt_test_utils::loaded_track_with_points(fixes_over(positions));
         if let Some(&(lat_degrees, lon_degrees)) = positions.first() {
             let lat = Latitude::new(lat_degrees);
@@ -1304,9 +1303,10 @@ mod tests {
             CrossHighlightChange::TrackFiltered => {
                 filter.set_minimum_duration(Some(SignedDuration::from_hours(1)))
             }
-            CrossHighlightChange::TimeFiltered => {
-                filter.set_time_bounds(Some(test_util::epoch() + Duration::minutes(1)), None)
-            }
+            CrossHighlightChange::TimeFiltered => filter.set_time_bounds(
+                Some(test_util::epoch() + SignedDuration::from_mins(1)),
+                None,
+            ),
             CrossHighlightChange::QueryHidden => {
                 query.hidden =
                     TrackRanges::from_iter([(target.track, std::iter::once(0..1).collect())])
@@ -1818,11 +1818,13 @@ mod tests {
     /// Fixes one second apart at `positions`, given as (latitude, longitude)
     /// in degrees.
     fn fixes_at(positions: &[(f64, f64)]) -> Vec<NavPoint> {
-        let start = Utc.timestamp_opt(0, 0).single().expect("valid timestamp");
+        let start = Timestamp::UNIX_EPOCH;
         positions
             .iter()
             .zip(0_i64..)
-            .map(|(&(lat, lon), second)| tests::nav_at(start + Duration::seconds(second), lat, lon))
+            .map(|(&(lat, lon), second)| {
+                tests::nav_at(start + SignedDuration::from_secs(second), lat, lon)
+            })
             .collect()
     }
 

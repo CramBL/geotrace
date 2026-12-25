@@ -333,8 +333,8 @@ const SCOPE_NAMES: [&str; 3] = [
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use gt_types::{FileIdx, Latitude, LoadedFile, Longitude, PointIdx, TrackIdx};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::test_util;
@@ -593,8 +593,8 @@ mod tests {
             )),
             TrackOutOfScope::FilteredOut => {
                 filter.set_time_bounds(
-                    Some(test_util::start() + TimeDelta::hours(1)),
-                    Some(test_util::start() + TimeDelta::hours(2)),
+                    Some(test_util::start() + SignedDuration::from_hours(1)),
+                    Some(test_util::start() + SignedDuration::from_hours(2)),
                 );
                 map_point()
             }

@@ -123,17 +123,9 @@ impl ReportConversion<'_> {
                 })?
         };
         Ok(SatelliteReportMetadata {
-            gps_time: metadata
-                .time
-                .gps_time()
-                .map(super::chrono_from_sdk_timestamp)
-                .map(GpsTime::from_utc),
-            sys_time: metadata
-                .time
-                .sys_time()
-                .map(super::chrono_from_sdk_timestamp)
-                .map(gt_types::SysTime::from_utc),
-            normalized_time: GpsTime::from_utc(super::chrono_from_sdk_timestamp(normalized_time)),
+            gps_time: metadata.time.gps_time().map(GpsTime::from_utc),
+            sys_time: metadata.time.sys_time().map(gt_types::SysTime::from_utc),
+            normalized_time: GpsTime::from_utc(normalized_time),
             input_order: metadata
                 .placement
                 .map_or(metadata.sample as u64, |placement| placement.input_order),

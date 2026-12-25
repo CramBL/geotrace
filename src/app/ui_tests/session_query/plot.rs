@@ -20,16 +20,12 @@ use crate::app::{App, SharedAppState, ui_tests};
 #[test]
 fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
     let mut harness = ui_tests::app_with_a_recording();
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     let fraction = SignedDuration::from_nanos(123);
     let points = [23_500, 40_000, 21_250, 24_750, 22_500]
         .into_iter()
         .flat_map(|offset| {
-            fixtures::nav_points_from(
-                gt_types::chrono_timestamp(base + SignedDuration::from_millis(offset) + fraction),
-                1,
-                1,
-            )
+            fixtures::nav_points_from(base + SignedDuration::from_millis(offset) + fraction, 1, 1)
         })
         .collect();
     let mut track = gt_test_utils::loaded_track_with_points(points);
@@ -44,12 +40,8 @@ fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
             .loaded_files
             .replace_file(0, recording, FileHistory::None);
         shared.filter.set_time_bounds(
-            Some(gt_types::chrono_timestamp(
-                base + SignedDuration::from_secs(21),
-            )),
-            Some(gt_types::chrono_timestamp(
-                base + SignedDuration::from_secs(30),
-            )),
+            Some(base + SignedDuration::from_secs(21)),
+            Some(base + SignedDuration::from_secs(30)),
         );
         let SharedAppState {
             loaded_files,
@@ -114,7 +106,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
         end: Some(24),
     };
     let frame = Request::ShowOnPlot(session::show_on_plot(target, Vec::new()));
-    let time = ui_tests::sdk_base_time();
+    let time = ui_tests::base_time();
     let reply = Reply::PlotFramed {
         track,
         time_range: TimeRange {
@@ -124,7 +116,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
     };
     assert_eq!(session::execute(&mut harness, frame.clone()), reply);
     harness.run_steps(3);
-    let base = ui_tests::sdk_base_time().as_second() as f64;
+    let base = ui_tests::base_time().as_second() as f64;
     let framed = base + 19.0..=base + 24.0;
     assert_eq!(
         harness.state().shared.borrow().plot_state.visible_x_range(),
@@ -151,7 +143,7 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
     let range = shared
         .map_drawn_time_range
         .expect("the map reported the range of the fixes it drew");
-    let map_range = range.start.timestamp() as f64..=range.end.timestamp() as f64;
+    let map_range = range.start.as_second() as f64..=range.end.as_second() as f64;
     assert_ne!(map_range, framed);
     assert_eq!(shared.plot_state.visible_x_range(), Some(map_range.clone()));
     assert!(shared.plot_state.sync_to_map);
@@ -187,13 +179,12 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
 #[case::replaced_job(true)]
 fn a_query_plot_request_waits_for_a_drawable_pane(#[case] replace_job: bool) {
     let mut harness = ui_tests::app_with_a_recording();
-    let point_at = ui_tests::sdk_base_time() + SignedDuration::from_secs(20);
+    let point_at = ui_tests::base_time() + SignedDuration::from_secs(20);
     {
         let mut shared = harness.state_mut().shared.borrow_mut();
-        let chrono_point_at = gt_types::chrono_timestamp(point_at);
         shared
             .filter
-            .set_time_bounds(Some(chrono_point_at), Some(chrono_point_at));
+            .set_time_bounds(Some(point_at), Some(point_at));
         shared.plot_state.metric_vis.set(MetricKind::Eph, false);
     }
     let job = session::start_query(&mut harness, "points | where velocity > 1 km/h");
@@ -433,7 +424,7 @@ fn only_the_newer_pending_plot_request_is_framed() {
     );
     assert_eq!(second.try_recv().unwrap(), None);
     harness.step();
-    let time = ui_tests::sdk_base_time();
+    let time = ui_tests::base_time();
     assert_eq!(
         second.try_recv().unwrap(),
         Some(Reply::PlotFramed {
@@ -511,7 +502,7 @@ fn plot_navigation_supersedes_framing_with_plot_owned_input(#[case] input: Compe
     };
     harness.input_mut().events.push(event);
     harness.step();
-    let time = ui_tests::sdk_base_time();
+    let time = ui_tests::base_time();
     let expected = if in_plot {
         ErrorCode::PlotPresentationSuperseded.into()
     } else {
@@ -554,7 +545,7 @@ fn request(track: TrackReference, points: Range<usize>, metrics: &[&str]) -> Req
 fn a_plot_presentation_marks_a_callout() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(&mut harness, self::request(track, 1..5, &[])),
         Reply::PlotFramed {
@@ -570,8 +561,8 @@ fn a_plot_presentation_marks_a_callout() {
         [CalloutTarget::PlotRange {
             track: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
             time: LoadedTimeRange::new(
-                gt_types::chrono_timestamp(base + SignedDuration::from_secs(1)),
-                gt_types::chrono_timestamp(base + SignedDuration::from_secs(4)),
+                base + SignedDuration::from_secs(1),
+                base + SignedDuration::from_secs(4),
             ),
         }]
     );
@@ -671,8 +662,8 @@ fn a_plot_callout_keeps_the_earlier_one_only_when_the_request_asks(
             Reply::PlotFramed {
                 track,
                 time_range: TimeRange {
-                    start: ui_tests::sdk_base_time() + SignedDuration::from_secs(start as i64),
-                    end: ui_tests::sdk_base_time() + SignedDuration::from_secs(end as i64 - 1),
+                    start: ui_tests::base_time() + SignedDuration::from_secs(start as i64),
+                    end: ui_tests::base_time() + SignedDuration::from_secs(end as i64 - 1),
                 },
             }
         );
@@ -736,7 +727,7 @@ fn show_on_plot_enables_and_frames_derived_accel() {
         .metric_vis
         .set(MetricKind::Accel, false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(&mut harness, self::request(track, 1..5, &["accel"])),
         Reply::PlotFramed {
@@ -763,7 +754,7 @@ fn show_on_plot_enables_and_frames_a_channel_of_the_recording() {
         .channel_vis
         .set("accel", false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(&mut harness, self::request(track, 1..5, &["@accel"])),
         Reply::PlotFramed {
@@ -790,7 +781,7 @@ fn data_space_request(target: DataSpaceTarget, metrics: &[&str]) -> Request {
 fn show_on_plot_frames_a_moment_of_the_recording() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -819,7 +810,7 @@ fn show_on_plot_frames_a_moment_of_the_recording() {
 fn show_on_plot_frames_a_span_of_the_recording() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -848,7 +839,7 @@ fn show_on_plot_frames_a_span_of_the_recording() {
 fn show_on_plot_frames_the_fixes_that_enclose_a_moment_between_them() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -884,7 +875,7 @@ fn show_on_plot_enables_the_series_a_data_space_target_points_at() {
         .channel_vis
         .set("accel", false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -923,7 +914,7 @@ fn show_on_plot_enables_the_metric_and_the_series_of_a_data_space_target() {
         .channel_vis
         .set("accel", false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -960,7 +951,7 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
 ) {
     let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -983,7 +974,7 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
             },
         }
     );
-    let expected_time = gt_types::chrono_timestamp(base + SignedDuration::from_secs(2));
+    let expected_time = base + SignedDuration::from_secs(2);
     {
         let shared = harness.state().shared.borrow();
         let target = shared
@@ -1009,7 +1000,7 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
 fn unloading_the_recording_takes_the_marked_point_with_it() {
     let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     session::execute(
         &mut harness,
         data_space_request(
@@ -1054,7 +1045,7 @@ fn unloading_the_recording_takes_the_marked_point_with_it() {
 fn show_on_plot_rejects_a_data_space_target_without_a_span() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1077,7 +1068,7 @@ fn show_on_plot_rejects_a_data_space_target_without_a_span() {
 fn show_on_plot_rejects_a_data_space_target_the_recording_does_not_cover() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1104,7 +1095,7 @@ fn show_on_plot_rejects_a_data_space_target_naming_a_series_missing_from_the_tra
         harness::TestDroppedFile::bytes(recordings::accel_channel_gtd_bytes(28.0), "accel.gtd"),
     );
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1127,7 +1118,7 @@ fn show_on_plot_rejects_a_data_space_target_naming_a_series_missing_from_the_tra
 fn show_on_plot_rejects_a_data_space_target_naming_a_series_without_samples() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1154,7 +1145,7 @@ fn show_on_plot_rejects_a_span_target_naming_a_series_missing_from_the_track() {
         harness::TestDroppedFile::bytes(recordings::accel_channel_gtd_bytes(28.0), "accel.gtd"),
     );
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time();
+    let base = ui_tests::base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1195,7 +1186,7 @@ fn show_on_plot_rejects_a_channel_the_recording_does_not_hold() {
 fn show_on_plot_transitions_smoothly_over_sync_to_map_and_signals_settled() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time().as_second() as f64;
+    let base = ui_tests::base_time().as_second() as f64;
     let framed = base + 19.0..=base + 24.0;
 
     harness
@@ -1301,7 +1292,7 @@ fn user_scroll_aborts_active_transition_and_keeps_plot_presentation() {
 fn zero_animation_time_snaps_plot_viewport_and_preserves_manual_y_lock() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::sdk_base_time().as_second() as f64;
+    let base = ui_tests::base_time().as_second() as f64;
     let framed = base + 19.0..=base + 24.0;
     harness
         .state_mut()

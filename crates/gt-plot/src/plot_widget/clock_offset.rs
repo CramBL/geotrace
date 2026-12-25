@@ -24,12 +24,12 @@
 
 use std::ops::{Range, RangeInclusive};
 
-use chrono::DateTime;
 use egui::epaint::{Shape, Stroke};
 use egui::{Color32, Pos2, Vec2};
 use egui_plot::{PlotPoint, PlotPoints, PlotTransform, Points};
 use gt_analysis::clock_offset::{ClockOffsetExcursion, ClockOffsetPlacement, ExcursionSample};
 use gt_types::MetricKind;
+use jiff::Timestamp;
 
 use super::chips::{MetricAvailability, MetricVisibility};
 use super::hover::{self, ANOMALY_HOVER_RADIUS_PX, NearestHoverLabel, PlotHoverLabel};
@@ -660,8 +660,8 @@ fn spaced_markers(
 /// Format a Unix-millisecond timestamp, or an empty string when it is out of
 /// range for a date.
 fn format_ms(ms: i64, fmt: &str) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map(|dt| dt.format(fmt).to_string())
+    Timestamp::from_millisecond(ms)
+        .map(|dt| dt.strftime(fmt).to_string())
         .unwrap_or_default()
 }
 

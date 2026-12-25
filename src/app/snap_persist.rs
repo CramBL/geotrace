@@ -116,12 +116,13 @@ mod tests {
     use gt_snap::wire::Costing;
     use gt_snap::{DEFAULT_SERVER_URL, request_plan};
     use gt_test_utils::fixtures;
+    use jiff::Timestamp;
 
     use super::*;
 
     fn track(points: usize, start_secs: i64) -> LoadedTrack {
         gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
-            chrono::DateTime::from_timestamp(start_secs, 0).unwrap_or_default(),
+            Timestamp::from_second(start_secs).unwrap_or(Timestamp::UNIX_EPOCH),
             points,
             1,
         ))

@@ -1,4 +1,3 @@
-use chrono::{DateTime, Duration};
 use gt_analysis::{SlipAnalysisConfig, SlipThresholds, loss_of_lock, satellite_utilization};
 use gt_types::fixtures;
 use gt_types::satellites::{Constellation, ConstellationSet, Satellite, Satellites, Snr};
@@ -6,6 +5,7 @@ use gt_types::{
     GpsTime, Latitude, Longitude, NavPoint, SatelliteCoverage, SatelliteMembership,
     SatelliteQueryScope, SatelliteScope,
 };
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 fn slip_config(window_min: f32) -> SlipAnalysisConfig {
@@ -20,7 +20,7 @@ fn slip_config(window_min: f32) -> SlipAnalysisConfig {
 
 fn point(millis: i64, satellites: Vec<Satellite>) -> NavPoint {
     fixtures::nav_point_with_report(
-        DateTime::UNIX_EPOCH + Duration::milliseconds(millis),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_millis(millis),
         Latitude::new(55.0),
         Longitude::new(12.0),
         Satellites::new(None, None, satellites),
@@ -226,7 +226,7 @@ fn diagnostic_epochs_preserve_multiple_report_times_and_point_reference() {
         .expect("fixture value")
         .clone();
     later.metadata.normalized_time =
-        GpsTime::from_utc(DateTime::UNIX_EPOCH + Duration::milliseconds(10_400));
+        GpsTime::from_utc(Timestamp::UNIX_EPOCH + SignedDuration::from_millis(10_400));
     later.metadata.input_order = 1;
     later
         .satellites
@@ -386,7 +386,7 @@ fn utilization_selects_eligible_evidence_before_distance_and_scope_ordering() {
         .expect("fixture value")
         .clone();
     farther.metadata.normalized_time =
-        GpsTime::from_utc(DateTime::UNIX_EPOCH + Duration::milliseconds(400));
+        GpsTime::from_utc(Timestamp::UNIX_EPOCH + SignedDuration::from_millis(400));
     input
         .satellite_evidence
         .observations
@@ -568,7 +568,7 @@ fn report_time_steps_backwards_reset_history_within_one_point() {
         .expect("fixture value")
         .clone();
     earlier.metadata.normalized_time =
-        GpsTime::from_utc(DateTime::UNIX_EPOCH + Duration::seconds(9));
+        GpsTime::from_utc(Timestamp::UNIX_EPOCH + SignedDuration::from_secs(9));
     earlier
         .satellites
         .first_mut()

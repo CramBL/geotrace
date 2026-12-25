@@ -4,8 +4,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-use geotrace_sdk::jiff::Timestamp as SdkTimestamp;
 use geotrace_sdk::{
     AnnotationIcon as SdkAnnotationIcon, Constellation as SdkConstellation,
     DebugTimeRepair as SdkDebugTimeRepair, EventMarker as SdkEventMarker,
@@ -78,19 +76,6 @@ impl DebugTimeRepairConfig {
     fn sdk_config(self) -> Result<SdkDebugTimeRepair, LoadError> {
         SdkDebugTimeRepair::new(self.backward_jump_threshold).map_err(LoadError::from)
     }
-}
-
-pub(crate) fn chrono_from_sdk_timestamp(ts: SdkTimestamp) -> DateTime<Utc> {
-    let nanos = ts.subsec_nanosecond();
-    let (secs, subsec_nanos) = if nanos < 0 {
-        (
-            ts.as_second() - 1,
-            (nanos + NANOS_PER_SECOND).cast_unsigned(),
-        )
-    } else {
-        (ts.as_second(), nanos.cast_unsigned())
-    };
-    DateTime::from_timestamp(secs, subsec_nanos).unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 fn to_uom_velocity(v: geotrace_sdk::Velocity) -> uom::si::f64::Velocity {
@@ -701,7 +686,7 @@ fn from_nav_file(
 ) -> Result<NavFileContents, LoadError> {
     let reference = nav_file.nav_points().iter().find_map(|point| {
         Some(SystemBootTimePair {
-            system_time: SysTime::from_utc(chrono_from_sdk_timestamp(point.fix.sys_time()?)),
+            system_time: SysTime::from_utc(point.fix.sys_time()?),
             boot_time: point.fix.boot_time?,
         })
     });
@@ -718,11 +703,9 @@ fn from_nav_file(
         let lon = RecordedLongitude::from_degrees(sdk_point.fix.lon.as_degrees());
         let time = match sdk_point.fix.time {
             NavFixTime::Receiver(gps) | NavFixTime::Both { gps, .. } => {
-                FixTimestamp::FromGpsReceiver(GpsTime::from_utc(chrono_from_sdk_timestamp(gps)))
+                FixTimestamp::FromGpsReceiver(GpsTime::from_utc(gps))
             }
-            NavFixTime::Host(host) => {
-                FixTimestamp::FromHostClock(SysTime::from_utc(chrono_from_sdk_timestamp(host)))
-            }
+            NavFixTime::Host(host) => FixTimestamp::FromHostClock(SysTime::from_utc(host)),
         };
 
         let boot_clock_backward_step = sdk_point.fix.boot_time.and_then(|boot_time| {
@@ -738,9 +721,7 @@ fn from_nav_file(
         boot_backward_steps.extend(boot_clock_backward_step);
         let comparison = reference.and_then(|reference| {
             let pair = SystemBootTimePair {
-                system_time: SysTime::from_utc(chrono_from_sdk_timestamp(
-                    sdk_point.fix.sys_time()?,
-                )),
+                system_time: SysTime::from_utc(sdk_point.fix.sys_time()?),
                 boot_time: sdk_point.fix.boot_time?,
             };
             Some(SystemBootComparison {
@@ -754,13 +735,7 @@ fn from_nav_file(
             .lon(lon)
             .maybe_heading(sdk_point.fix.heading.map(to_uom_angle))
             .maybe_velocity(sdk_point.fix.speed.map(to_uom_velocity))
-            .maybe_sys_time(
-                sdk_point
-                    .fix
-                    .sys_time()
-                    .map(chrono_from_sdk_timestamp)
-                    .map(SysTime::from_utc),
-            )
+            .maybe_sys_time(sdk_point.fix.sys_time().map(SysTime::from_utc))
             .maybe_boot_time(sdk_point.fix.boot_time)
             .maybe_system_boot_comparison(comparison)
             .maybe_boot_clock_backward_step(boot_clock_backward_step)
@@ -867,12 +842,7 @@ fn convert_channel(sdk: &geotrace_sdk::Channel) -> Channel {
         period: sdk.period().map(to_uom_angle),
         description: sdk.description().map(str::to_owned),
         components: sdk.components().to_vec(),
-        times: sdk
-            .times()
-            .iter()
-            .copied()
-            .map(chrono_from_sdk_timestamp)
-            .collect(),
+        times: sdk.times().to_vec(),
         boot_times: sdk.boot_times().to_vec(),
         values: sdk.values().to_vec(),
     }
@@ -884,10 +854,7 @@ fn convert_event_marker(m: &EventMarkerPoint) -> Result<EventMarker, DroppedMark
         Longitude::try_new(m.lon.as_degrees()),
     ) {
         (Ok(lat), Ok(lon)) => Ok(EventMarker::new(
-            EventTime::new(
-                SysTime::from_utc(chrono_from_sdk_timestamp(m.time.sys_time)),
-                m.time.boot_time,
-            ),
+            EventTime::new(SysTime::from_utc(m.time.sys_time), m.time.boot_time),
             m.variant_path.clone(),
             m.annotation.clone(),
             lat,
@@ -1012,14 +979,8 @@ fn convert_satellite_report(
         .satellites_merged_from_several_rows
         .extend(repeated.into_iter().map(|counted| counted.merged));
 
-    let gps_time = report
-        .gps_time()
-        .map(chrono_from_sdk_timestamp)
-        .map(GpsTime::from_utc);
-    let sys_time = report
-        .sys_time()
-        .map(chrono_from_sdk_timestamp)
-        .map(SysTime::from_utc);
+    let gps_time = report.gps_time().map(GpsTime::from_utc);
+    let sys_time = report.sys_time().map(SysTime::from_utc);
     Satellites::new(gps_time, sys_time, satellites)
 }
 
@@ -1052,7 +1013,7 @@ fn convert_marker(
                 }
             };
             Ok(CustomMarker::new(
-                chrono_from_sdk_timestamp(m.annotation.time()),
+                m.annotation.time(),
                 label,
                 icon,
                 lat,
@@ -1124,8 +1085,6 @@ const REPLACED_EVENT_MARKER_COLORS: AlterationWording = AlterationWording {
         a #RRGGBB hex value.",
 };
 
-const NANOS_PER_SECOND: i32 = 1_000_000_000;
-
 /// Drawn for an event marker whose style holds a color field that is not a
 /// `#RRGGBB` hex value.
 const UNRECOGNIZED_COLOR_REPLACEMENT: MarkerColor = MarkerColor::new(128, 128, 128);
@@ -1135,7 +1094,6 @@ mod tests {
     use std::fs;
     use std::slice;
 
-    use chrono::Duration;
     use geotrace_sdk::{
         Angle, Annotation, Constellation as SdkConst, MarkerIcon as SdkIcon, NavFile,
         NavFileBuilder, NavFix, NavFixTime, Satellite as SdkSat, SatelliteCoverage,
@@ -1150,6 +1108,7 @@ mod tests {
     use gt_track_builder::{SegmentationConfig, TrackLayoutConfig, TrackSplitRule};
     use gt_types::TrackGeometry;
     use hdf5_pure::{AttrValue, FileBuilder};
+    use jiff::Timestamp;
     use proptest::prelude::*;
     use rstest::rstest;
     use strum::{EnumCount, IntoEnumIterator};
@@ -1157,19 +1116,13 @@ mod tests {
 
     use super::*;
 
-    fn base() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_748_000_000, 0).expect("fixed timestamp is always valid")
+    fn base() -> Timestamp {
+        Timestamp::from_second(1_748_000_000).expect("fixed timestamp is always valid")
     }
 
-    fn sdk_base() -> SdkTimestamp {
-        SdkTimestamp::from_second(1_748_000_000).expect("fixed timestamp is always valid")
-    }
-
-    fn minimal_fix(time: DateTime<Utc>) -> NavFix {
+    fn minimal_fix(time: Timestamp) -> NavFix {
         NavFix::builder()
-            .time(NavFixTime::Receiver(
-                SdkTimestamp::from_microsecond(time.timestamp_micros()).expect("valid timestamp"),
-            ))
+            .time(NavFixTime::Receiver(time))
             .lat(Angle::degrees(55.0))
             .lon(Angle::degrees(12.0))
             .heading(Angle::degrees(0.0))
@@ -1181,11 +1134,11 @@ mod tests {
         (contents.nav_points, contents.markers)
     }
 
-    fn debug_repeated_span_gtd_bytes(t0: DateTime<Utc>) -> Vec<u8> {
-        let offsets = [0, 3, 6, 0, 3, 6, 0, 3, 6].map(Duration::seconds);
+    fn debug_repeated_span_gtd_bytes(t0: Timestamp) -> Vec<u8> {
+        let offsets = [0, 3, 6, 0, 3, 6, 0, 3, 6].map(SignedDuration::from_secs);
         let times_us: Vec<i64> = offsets
             .iter()
-            .map(|offset| (t0 + *offset).timestamp_micros())
+            .map(|offset| (t0 + *offset).as_microsecond())
             .collect();
         let times_us_as_u64: Vec<u64> = times_us
             .iter()
@@ -1269,8 +1222,8 @@ mod tests {
         fb.add_group(tracked_sats.finish());
 
         let marker_times = [
-            (t0 + Duration::seconds(6)).timestamp_micros(),
-            (t0 + Duration::seconds(3)).timestamp_micros(),
+            (t0 + SignedDuration::from_secs(6)).as_microsecond(),
+            (t0 + SignedDuration::from_secs(3)).as_microsecond(),
         ];
         let mut markers = fb.create_group("markers");
         markers
@@ -1302,9 +1255,9 @@ mod tests {
         fb.add_group(markers.finish());
 
         let event_times = [
-            u64::try_from((t0 + Duration::seconds(6)).timestamp_micros())
+            u64::try_from((t0 + SignedDuration::from_secs(6)).as_microsecond())
                 .expect("positive timestamp"),
-            u64::try_from((t0 + Duration::seconds(3)).timestamp_micros())
+            u64::try_from((t0 + SignedDuration::from_secs(3)).as_microsecond())
                 .expect("positive timestamp"),
         ];
         let mut event_markers = fb.create_group("event_markers");
@@ -1357,8 +1310,8 @@ mod tests {
         sparse
             .create_dataset("time")
             .with_data::<i64>(&[
-                (t0 + Duration::seconds(6)).timestamp_micros(),
-                (t0 + Duration::seconds(3)).timestamp_micros(),
+                (t0 + SignedDuration::from_secs(6)).as_microsecond(),
+                (t0 + SignedDuration::from_secs(3)).as_microsecond(),
             ])
             .with_shape(&[2]);
         sparse
@@ -1406,21 +1359,19 @@ mod tests {
 
     #[test]
     fn a_loaded_fix_keeps_which_clock_stamped_it() {
-        let receiver_stamp = base() + Duration::seconds(2);
-        let host_stamp = base() + Duration::seconds(1);
+        let receiver_stamp = base() + SignedDuration::from_secs(2);
+        let host_stamp = base() + SignedDuration::from_secs(1);
         let mut recorder = NavFileBuilder::new().open();
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(
-                    sdk_base() + SignedDuration::from_secs(2),
-                ))
+                .time(NavFixTime::Receiver(base() + SignedDuration::from_secs(2)))
                 .lat(Angle::degrees(55.0))
                 .lon(Angle::degrees(12.0))
                 .build(),
         );
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Host(sdk_base() + SignedDuration::from_secs(1)))
+                .time(NavFixTime::Host(base() + SignedDuration::from_secs(1)))
                 .lat(Angle::degrees(55.0))
                 .lon(Angle::degrees(12.0))
                 .build(),
@@ -1428,7 +1379,7 @@ mod tests {
 
         let (points, _) = build(&recorder.finish().unwrap());
 
-        let stamped: Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> = points
+        let stamped: Vec<(Timestamp, Option<Timestamp>)> = points
             .iter()
             .map(|p| (p.tpv.time().utc(), p.tpv.gps_time().map(GpsTime::utc)))
             .collect();
@@ -1443,7 +1394,7 @@ mod tests {
         let t0 = base();
         let mut recorder = NavFileBuilder::new().open();
         for i in 0..3i64 {
-            recorder.add_nav_fix(minimal_fix(t0 + Duration::seconds(i)));
+            recorder.add_nav_fix(minimal_fix(t0 + SignedDuration::from_secs(i)));
         }
         recorder.add_channel(
             geotrace_sdk::Channel::builder()
@@ -1451,7 +1402,7 @@ mod tests {
                 .unit(Unit::DEG)
                 .period(Angle::degrees(360.0))
                 .components(["x", "y", "z"].map(String::from).to_vec())
-                .times(vec![sdk_base(), sdk_base() + SignedDuration::from_secs(2)])
+                .times(vec![base(), base() + SignedDuration::from_secs(2)])
                 .values(vec![0.1, 0.2, 0.98, -0.1, 0.3, 1.02])
                 .build()
                 .expect("valid channel"),
@@ -1521,16 +1472,20 @@ mod tests {
                     .collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
             vec![
-                vec![t0, t0 + Duration::seconds(3), t0 + Duration::seconds(6)],
                 vec![
-                    t0 + Duration::seconds(11),
-                    t0 + Duration::seconds(14),
-                    t0 + Duration::seconds(17)
+                    t0,
+                    t0 + SignedDuration::from_secs(3),
+                    t0 + SignedDuration::from_secs(6)
                 ],
                 vec![
-                    t0 + Duration::seconds(22),
-                    t0 + Duration::seconds(25),
-                    t0 + Duration::seconds(28)
+                    t0 + SignedDuration::from_secs(11),
+                    t0 + SignedDuration::from_secs(14),
+                    t0 + SignedDuration::from_secs(17)
+                ],
+                vec![
+                    t0 + SignedDuration::from_secs(22),
+                    t0 + SignedDuration::from_secs(25),
+                    t0 + SignedDuration::from_secs(28)
                 ]
             ]
         );
@@ -1540,7 +1495,7 @@ mod tests {
                 .as_ref()
                 .and_then(Satellites::gps_time)
                 .map(GpsTime::utc),
-            Some(t0 + Duration::seconds(11))
+            Some(t0 + SignedDuration::from_secs(11))
         );
         assert_eq!(
             file.tracks[1]
@@ -1548,9 +1503,9 @@ mod tests {
                 .first()
                 .map(|channel| channel.times.clone()),
             Some(vec![
-                t0 + Duration::seconds(11),
-                t0 + Duration::seconds(14),
-                t0 + Duration::seconds(17)
+                t0 + SignedDuration::from_secs(11),
+                t0 + SignedDuration::from_secs(14),
+                t0 + SignedDuration::from_secs(17)
             ])
         );
         assert_eq!(
@@ -1559,9 +1514,9 @@ mod tests {
                 .first()
                 .map(|channel| channel.times.clone()),
             Some(vec![
-                t0 + Duration::seconds(22),
-                t0 + Duration::seconds(25),
-                t0 + Duration::seconds(28)
+                t0 + SignedDuration::from_secs(22),
+                t0 + SignedDuration::from_secs(25),
+                t0 + SignedDuration::from_secs(28)
             ])
         );
         let sparse_track_one = file.tracks[0]
@@ -1569,26 +1524,32 @@ mod tests {
             .iter()
             .find(|channel| channel.name == "sparse")
             .expect("track one sparse channel");
-        assert_eq!(sparse_track_one.times, vec![t0 + Duration::seconds(6)]);
+        assert_eq!(
+            sparse_track_one.times,
+            vec![t0 + SignedDuration::from_secs(6)]
+        );
         let sparse_track_two = file.tracks[1]
             .channels
             .iter()
             .find(|channel| channel.name == "sparse")
             .expect("track two sparse channel");
-        assert_eq!(sparse_track_two.times, vec![t0 + Duration::seconds(14)]);
+        assert_eq!(
+            sparse_track_two.times,
+            vec![t0 + SignedDuration::from_secs(14)]
+        );
         assert_eq!(
             file.tracks[1]
                 .custom_markers
                 .first()
                 .map(|marker| marker.time),
-            Some(t0 + Duration::seconds(14))
+            Some(t0 + SignedDuration::from_secs(14))
         );
         assert_eq!(
             file.tracks[1]
                 .event_markers
                 .first()
                 .map(|marker| marker.time.utc()),
-            Some(t0 + Duration::seconds(14))
+            Some(t0 + SignedDuration::from_secs(14))
         );
     }
 
@@ -1631,7 +1592,7 @@ mod tests {
         }
         let mut recorder = builder.open();
         for i in 0..3i64 {
-            recorder.add_nav_fix(minimal_fix(t0 + Duration::seconds(i)));
+            recorder.add_nav_fix(minimal_fix(t0 + SignedDuration::from_secs(i)));
         }
         let mut bytes = Vec::new();
         recorder.finish().unwrap().write(&mut bytes).unwrap();
@@ -1656,29 +1617,13 @@ mod tests {
         }
     }
 
-    #[rstest]
-    #[case::post_epoch_fraction("2024-06-01T08:00:05.123456789Z", 1_717_228_805, 123_456_789)]
-    #[case::unix_epoch("1970-01-01T00:00:00Z", 0, 0)]
-    #[case::pre_epoch_whole_second("1969-12-31T23:59:59Z", -1, 0)]
-    #[case::pre_epoch_fraction("1969-12-31T23:59:59.123456Z", -1, 123_456_000)]
-    fn chrono_from_sdk_timestamp_preserves_signed_subseconds(
-        #[case] iso: &str,
-        #[case] expected_secs: i64,
-        #[case] expected_nanos: u32,
-    ) {
-        let sdk_ts = iso.parse::<SdkTimestamp>().expect("valid timestamp");
-        let converted = chrono_from_sdk_timestamp(sdk_ts);
-        assert_eq!(converted.timestamp(), expected_secs);
-        assert_eq!(converted.timestamp_subsec_nanos(), expected_nanos);
-    }
-
     #[test]
     fn a_nav_fix_converts_field_by_field() {
         let t0 = base();
         let mut recorder = NavFileBuilder::new().open();
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(sdk_base()))
+                .time(NavFixTime::Receiver(base()))
                 .lat(Angle::degrees(51.5))
                 .lon(Angle::degrees(-0.1))
                 .heading(Angle::degrees(270.0))
@@ -1713,7 +1658,7 @@ mod tests {
         recorder.add_nav_fix(minimal_fix(t0));
         recorder.add_satellite_report(
             SatelliteReport::builder()
-                .time(NavFixTime::Receiver(sdk_base()))
+                .time(NavFixTime::Receiver(base()))
                 .tracked(vec![
                     SdkSat::builder()
                         .constellation(SdkConst::Gps)
@@ -1766,10 +1711,10 @@ mod tests {
         let t0 = base();
         let mut recorder = NavFileBuilder::new().open();
         recorder.add_nav_fix(minimal_fix(t0));
-        recorder.add_nav_fix(minimal_fix(t0 + Duration::seconds(1)));
+        recorder.add_nav_fix(minimal_fix(t0 + SignedDuration::from_secs(1)));
         recorder.add_annotation(
             Annotation::builder()
-                .time(sdk_base() + SignedDuration::from_millis(500))
+                .time(base() + SignedDuration::from_millis(500))
                 .maybe_label(label)
                 .build()
                 .unwrap(),
@@ -1810,14 +1755,14 @@ mod tests {
         let t0 = base();
         let mut recorder = NavFileBuilder::new().open();
         for i in 0..5i64 {
-            recorder.add_nav_fix(minimal_fix(t0 + Duration::seconds(i)));
+            recorder.add_nav_fix(minimal_fix(t0 + SignedDuration::from_secs(i)));
         }
         recorder.add_channel(
             geotrace_sdk::Channel::builder()
                 .name("accel")
                 .unit(Unit::G)
                 .components(["x", "y", "z"].map(String::from).to_vec())
-                .times(vec![sdk_base(), sdk_base() + SignedDuration::from_secs(4)])
+                .times(vec![base(), base() + SignedDuration::from_secs(4)])
                 .values(vec![0.1, 0.2, 0.98, -0.1, 0.3, 1.02])
                 .build()
                 .expect("valid channel"),
@@ -1840,15 +1785,13 @@ mod tests {
     fn reencode_preserves_independent_evidence_with_each_retained_fix() {
         let mut recorder = NavFileBuilder::new().open();
         for second in 0..3 {
-            recorder.add_nav_fix(minimal_fix(base() + Duration::seconds(second)));
+            recorder.add_nav_fix(minimal_fix(base() + SignedDuration::from_secs(second)));
         }
         let mut file = recorder.finish().unwrap();
         let evidence = SatelliteEvidence::new(
             vec![
                 SatelliteUsageReport::builder()
-                    .time(NavFixTime::Host(
-                        sdk_base() + SignedDuration::from_millis(400),
-                    ))
+                    .time(NavFixTime::Host(base() + SignedDuration::from_millis(400)))
                     .scope(SatelliteScope::Global)
                     .coverage(SatelliteCoverage::Partial)
                     .reported_count(8)
@@ -1858,7 +1801,7 @@ mod tests {
             vec![
                 SatelliteObservationReport::builder()
                     .time(NavFixTime::Receiver(
-                        sdk_base() + SignedDuration::from_millis(600),
+                        base() + SignedDuration::from_millis(600),
                     ))
                     .scope(SatelliteScope::Global)
                     .coverage(SatelliteCoverage::Complete)
@@ -1881,10 +1824,10 @@ mod tests {
 
     #[test]
     fn reencoding_a_tagged_recording_preserves_surviving_times() {
-        let time = |seconds| sdk_base() + SignedDuration::from_secs(seconds);
+        let time = |seconds| base() + SignedDuration::from_secs(seconds);
         let mut recorder = NavFileBuilder::new().open();
         for seconds in [0, 4, 100, 104, 200, 204] {
-            recorder.add_nav_fix(minimal_fix(base() + Duration::seconds(seconds)));
+            recorder.add_nav_fix(minimal_fix(base() + SignedDuration::from_secs(seconds)));
         }
         recorder.add_annotation(Annotation::builder().time(time(2)).build().unwrap());
         recorder.add_event_marker(
@@ -1963,7 +1906,7 @@ mod tests {
         let t0 = base();
         let mut recorder = NavFileBuilder::new().open();
         recorder.add_nav_fix(minimal_fix(t0));
-        recorder.add_nav_fix(minimal_fix(t0 + Duration::seconds(1)));
+        recorder.add_nav_fix(minimal_fix(t0 + SignedDuration::from_secs(1)));
         let mut bytes = Vec::new();
         recorder.finish().unwrap().write(&mut bytes).unwrap();
 
@@ -1991,7 +1934,7 @@ mod tests {
                 recorder.add_nav_fix(
                     NavFix::builder()
                         .time(NavFixTime::Receiver(
-                            sdk_base() + SignedDuration::from_secs(i as i64),
+                            base() + SignedDuration::from_secs(i as i64),
                         ))
                         .lat(Angle::degrees(55.0))
                         .lon(Angle::degrees(i as f64))
@@ -2066,14 +2009,14 @@ mod tests {
     /// second fix carries a longitude of -181°, with an annotation at the
     /// first fix and an event marker at the second.
     fn recording_with_markers_out_of_range() -> Vec<u8> {
-        let fix_at = |time: SdkTimestamp, lat: f64, lon: f64| {
+        let fix_at = |time: Timestamp, lat: f64, lon: f64| {
             NavFix::builder()
                 .time(NavFixTime::Receiver(time))
                 .lat(Angle::degrees(lat))
                 .lon(Angle::degrees(lon))
                 .build()
         };
-        let (first, second) = (sdk_base(), sdk_base() + SignedDuration::from_secs(1));
+        let (first, second) = (base(), base() + SignedDuration::from_secs(1));
         let mut recorder = NavFileBuilder::new().open();
         recorder.add_nav_fix(fix_at(first, 91.0, 12.0));
         recorder.add_nav_fix(fix_at(second, 55.0, -181.0));
@@ -2112,7 +2055,7 @@ mod tests {
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(
-                        sdk_base() + SignedDuration::from_secs(record),
+                        base() + SignedDuration::from_secs(record),
                     ))
                     .lat(Angle::degrees(lat_degrees))
                     .lon(Angle::degrees(lon_degrees))
@@ -2214,7 +2157,7 @@ mod tests {
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(
-                        sdk_base() + SignedDuration::from_secs(record),
+                        base() + SignedDuration::from_secs(record),
                     ))
                     .lat(Angle::degrees(f64::NAN))
                     .lon(Angle::degrees(12.0))
@@ -2245,7 +2188,7 @@ mod tests {
     fn recording_with_event_marker_styles(styles: Vec<SdkEventMarkerStyle>) -> Vec<u8> {
         let mut recorder = NavFileBuilder::new().open();
         for second in 0..3i64 {
-            recorder.add_nav_fix(minimal_fix(base() + Duration::seconds(second)));
+            recorder.add_nav_fix(minimal_fix(base() + SignedDuration::from_secs(second)));
         }
         for style in styles {
             recorder.add_event_marker_style(style);
@@ -2385,7 +2328,7 @@ mod tests {
     fn recording_with_bundled_logs(logs: Vec<BundledLog>) -> Vec<u8> {
         let mut recorder = NavFileBuilder::new().open();
         for second in 0..5i64 {
-            recorder.add_nav_fix(minimal_fix(base() + Duration::seconds(second)));
+            recorder.add_nav_fix(minimal_fix(base() + SignedDuration::from_secs(second)));
         }
         for log in logs {
             recorder.add_bundled_log(log);
