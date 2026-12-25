@@ -47,6 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sdk: ${{ steps.decide.outputs.sdk }}
+      build-c-lib-matrix: ${{ steps.matrices.outputs.build-c-lib }}
+      c-sdk-matrix: ${{ steps.matrices.outputs.c-sdk }}
+      cpp-sdk-matrix: ${{ steps.matrices.outputs.cpp-sdk }}
+      python-os: ${{ github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]' }}
 
     steps:
       - name: Checkout
@@ -69,6 +73,7 @@ jobs:
               - 'scripts/lint-c.sh'
               - 'scripts/lint-cpp.sh'
               - '.github/actions/setup-sdk-toolchain/**'
+              - '.github/ci-sdk-matrices.json'
               - '.github/workflows/ci_sdk.yml'
 
       # Expansions go through `env`. An inline `${{ }}` in a run block is a
@@ -86,6 +91,20 @@ jobs:
             echo "sdk=$SDK_CHANGED" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Build matrices
+        id: matrices
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          for job in build-c-lib c-sdk cpp-sdk; do
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              value=$(jq -c --arg job "$job" '{include: [.[$job].include[] | select(.os != "macos-latest")]}' .github/ci-sdk-matrices.json)
+            else
+              value=$(jq -c --arg job "$job" '.[$job]' .github/ci-sdk-matrices.json)
+            fi
+            printf '%s=%s\n' "$job" "$value" >> "$GITHUB_OUTPUT"
+          done
+
   # Builds the C ABI library and the round-trip fixture once per platform. The C
   # and C++ jobs download that artifact.
   # Windows appears twice: the C SDK links under mingw, the C++ SDK under MSVC.
@@ -96,21 +115,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
 
+    # AddressSanitizer resolves faults in Rust frames to `.rs` files and lines
+    # only when `geotrace-c` is built with `-Zsanitizer=address`. Cargo accepts
+    # that flag only on nightly with an explicit target triple and writes output
+    # under `target/<triple>/release`.
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, label: ubuntu, lib_dir: target/release, cache_key: sdk-c }
-          - { os: macos-latest, label: macos, lib_dir: target/release, cache_key: sdk-c }
-          - { os: windows-latest, label: windows-msvc, lib_dir: target/release, cache_key: sdk-c }
-          - { os: windows-latest, label: windows-gnu, rust_target: x86_64-pc-windows-gnu, lib_dir: target/x86_64-pc-windows-gnu/release, cache_key: sdk-c-gnu }
-          # The address sanitizer resolves a fault inside the Rust library to a
-          # .rs file and line only when that library is instrumented too, which
-          # `-Zsanitizer=address` does. This row pins a nightly by date and
-          # states the host target explicitly. That flag is nightly-only and
-          # rejects an implied target, and the explicit target moves cargo's
-          # output under target/<triple>/release.
-          - { os: ubuntu-latest, label: ubuntu-asan, toolchain: nightly-2026-07-20, rustflags: "-Zsanitizer=address -Cdebuginfo=line-tables-only", rust_target: x86_64-unknown-linux-gnu, lib_dir: target/x86_64-unknown-linux-gnu/release, cache_key: sdk-c-asan }
+      matrix: ${{ fromJSON(needs.changes.outputs.build-c-lib-matrix) }}
 
     steps:
       - name: Checkout
@@ -393,19 +404,13 @@ jobs:
     env:
       BUILD_TYPE: RelWithDebInfo
 
+    # `c-sdk` links the instrumented library from `build-c-lib` in
+    # `llvm-20-asan`. Thread-sanitizer runs need a separate library built with
+    # `-Zsanitizer=thread`.
     strategy:
       fail-fast: false
       # macOS is built under both the system AppleClang and Homebrew LLVM.
-      matrix:
-        include:
-          - { os: ubuntu-latest, cc: llvm-20, label: llvm-20, lib: ubuntu }
-          # This row links the library build-c-lib instruments for the address
-          # sanitizer. A thread-sanitizer row would need an instrumented library
-          # of its own, built with `-Zsanitizer=thread`.
-          - { os: ubuntu-latest, cc: llvm-20, label: llvm-20-asan, lib: ubuntu-asan, lib_dir: target/x86_64-unknown-linux-gnu/release, sanitize: asan }
-          - { os: macos-latest, cc: appleclang, label: appleclang, lib: macos }
-          - { os: macos-latest, cc: llvm-20, label: llvm-20, lib: macos }
-          - { os: windows-latest, cc: mingw, label: mingw, lib: windows-gnu }
+      matrix: ${{ fromJSON(needs.changes.outputs.c-sdk-matrix) }}
 
     steps:
       - name: Checkout
@@ -486,19 +491,7 @@ jobs:
       fail-fast: false
       # Fully enumerated so macOS can be tested under both the system AppleClang
       # and Homebrew LLVM.
-      matrix:
-        include:
-          - { os: ubuntu-latest, cxx_std: "17", cc: llvm-20, label: llvm-20, lib: ubuntu }
-          - { os: ubuntu-latest, cxx_std: "17", cc: llvm-20, label: llvm-20-asan, lib: ubuntu-asan, lib_dir: target/x86_64-unknown-linux-gnu/release, sanitize: asan }
-          - { os: ubuntu-latest, cxx_std: "20", cc: llvm-20, label: llvm-20, lib: ubuntu }
-          - { os: macos-latest, cxx_std: "17", cc: appleclang, label: appleclang, lib: macos }
-          - { os: macos-latest, cxx_std: "20", cc: appleclang, label: appleclang, lib: macos }
-          - { os: macos-latest, cxx_std: "17", cc: llvm-20, label: llvm-20, lib: macos }
-          - { os: macos-latest, cxx_std: "20", cc: llvm-20, label: llvm-20, lib: macos }
-          - { os: windows-latest, cxx_std: "17", cc: msvc, label: MSBuild, lib: windows-msvc, generator: "", cmake_extra_args: "-A x64" }
-          - { os: windows-latest, cxx_std: "17", cc: msvc, label: Ninja, lib: windows-msvc, generator: Ninja }
-          - { os: windows-latest, cxx_std: "20", cc: msvc, label: MSBuild, lib: windows-msvc, generator: "", cmake_extra_args: "-A x64" }
-          - { os: windows-latest, cxx_std: "20", cc: msvc, label: Ninja, lib: windows-msvc, generator: Ninja }
+      matrix: ${{ fromJSON(needs.changes.outputs.cpp-sdk-matrix) }}
 
     steps:
       - name: Checkout
@@ -549,6 +542,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           SANITIZE: ${{ matrix.sanitize }}
+          CXX_STD: ${{ matrix.cxx_std }}
         run: |
           extra=()
           [ -n "$SANITIZE" ] && extra+=("-DGEOTRACE_SANITIZE=$SANITIZE")
@@ -557,7 +551,7 @@ jobs:
             -DBUILD_TESTING=ON \
             -DGEOTRACE_CPP_BUILD_EXAMPLES=ON \
             -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-            -DCMAKE_CXX_STANDARD=${{ matrix.cxx_std }} \
+            -DCMAKE_CXX_STANDARD="$CXX_STD" \
             "${extra[@]}"
 
       # Both generator kinds read the config from this job's BUILD_TYPE: the
@@ -565,16 +559,26 @@ jobs:
       # `ctest -C` arguments below.
       - name: Configure C++ SDK tests (Windows)
         if: runner.os == 'Windows'
+        env:
+          GENERATOR: ${{ matrix.generator }}
+          CMAKE_EXTRA_ARGS: ${{ matrix.cmake_extra_args }}
+          CXX_STD: ${{ matrix.cxx_std }}
         run: |
-          GEN=""
-          [ -n "${{ matrix.generator }}" ] && GEN="-G ${{ matrix.generator }}"
+          extra=()
+          if [ -n "$GENERATOR" ]; then
+            extra+=("-G" "$GENERATOR")
+          fi
+          if [ -n "$CMAKE_EXTRA_ARGS" ]; then
+            read -r -a extra_args <<< "$CMAKE_EXTRA_ARGS"
+            extra+=("${extra_args[@]}")
+          fi
           cmake -S sdk/cpp -B build/cpp \
-            $GEN ${{ matrix.cmake_extra_args }} \
+            "${extra[@]}" \
             -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
             -DCMAKE_PREFIX_PATH="${{ github.workspace }}/install" \
             -DBUILD_TESTING=ON \
             -DGEOTRACE_CPP_BUILD_EXAMPLES=ON \
-            -DCMAKE_CXX_STANDARD=${{ matrix.cxx_std }}
+            -DCMAKE_CXX_STANDARD="$CXX_STD"
 
       - name: Build C++ SDK tests
         run: cmake --build build/cpp --config "$BUILD_TYPE"
@@ -597,7 +601,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.python-os) }}
         python-version:
           - "3.12"
           - "3.13"

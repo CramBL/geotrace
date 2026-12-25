@@ -34,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sdk: ${{ steps.decide.outputs.sdk }}
+      shared-os: ${{ github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]' }}
+      static-os: ${{ github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]' }}
+      consume-static-matrix: ${{ steps.matrices.outputs.consume-static }}
 
     steps:
       - name: Checkout
@@ -58,6 +61,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - '.github/actions/setup-sdk-toolchain/**'
+              - '.github/ci-sdk-prebuilt-matrix.json'
               - '.github/workflows/ci_sdk_prebuilt.yml'
 
       - name: Decide whether to run the SDK prebuilt suite
@@ -73,6 +77,18 @@ jobs:
             echo "sdk=$SDK_CHANGED" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Build matrices
+        id: matrices
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            value=$(jq -c '{include: [.include[] | select(.os != "macos-latest")]}' .github/ci-sdk-prebuilt-matrix.json)
+          else
+            value=$(jq -c . .github/ci-sdk-prebuilt-matrix.json)
+          fi
+          printf 'consume-static=%s\n' "$value" >> "$GITHUB_OUTPUT"
+
   build-shared:
     name: Build shared / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -85,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.shared-os) }}
 
     steps:
       - name: Checkout
@@ -124,12 +140,12 @@ jobs:
   consume-shared:
     name: Consume shared / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    needs: build-shared
+    needs: [changes, build-shared]
 
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.shared-os) }}
 
     steps:
       - name: Checkout
@@ -172,10 +188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        os: ${{ fromJSON(needs.changes.outputs.static-os) }}
 
     steps:
       - name: Checkout
@@ -226,16 +239,11 @@ jobs:
   consume-static:
     name: Consume static / ${{ matrix.os }}${{ matrix.gen_label && format(' / {0}', matrix.gen_label) || '' }}
     runs-on: ${{ matrix.os }}
-    needs: build-static
+    needs: [changes, build-static]
 
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-          - os: macos-latest
-          - { os: windows-latest, generator: "", gen_label: MSBuild, cmake_extra_args: "-A x64" }
-          - { os: windows-latest, generator: Ninja, gen_label: Ninja, cmake_extra_args: "-DCMAKE_BUILD_TYPE=Release" }
+      matrix: ${{ fromJSON(needs.changes.outputs.consume-static-matrix) }}
 
     steps:
       - name: Checkout
@@ -269,11 +277,20 @@ jobs:
 
       - name: Configure prebuilt smoke consumer (Windows)
         if: runner.os == 'Windows'
+        env:
+          GENERATOR: ${{ matrix.generator }}
+          CMAKE_EXTRA_ARGS: ${{ matrix.cmake_extra_args }}
         run: |
-          GEN=""
-          [ -n "${{ matrix.generator }}" ] && GEN="-G ${{ matrix.generator }}"
+          extra=()
+          if [ -n "$GENERATOR" ]; then
+            extra+=("-G" "$GENERATOR")
+          fi
+          if [ -n "$CMAKE_EXTRA_ARGS" ]; then
+            read -r -a extra_args <<< "$CMAKE_EXTRA_ARGS"
+            extra+=("${extra_args[@]}")
+          fi
           cmake -S sdk/integration-tests/prebuilt -B build/smoke \
-            $GEN ${{ matrix.cmake_extra_args }} \
+            "${extra[@]}" \
             -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-artifact"
 
       - name: Build prebuilt smoke consumer
