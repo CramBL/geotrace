@@ -1,31 +1,30 @@
 //! Days written into an archive.
 
-use chrono::NaiveDate;
 use gt_store::{
     EnvironmentArchive, GeomagneticIndexArchive, InterferenceArchive, SolarFlareArchive,
     TecMapArchive,
 };
+use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::app::{civil_date, environment_storage};
+use crate::app::environment_storage;
 
 /// Archive `day` in `store` with no aircraft observations. The fetch worker
 /// writes an empty day when the service reports none.
-pub fn archive_an_empty_interference_day(store: &InterferenceArchive, day: NaiveDate) {
+pub fn archive_an_empty_interference_day(store: &InterferenceArchive, day: Date) {
     environment_storage::archive_one_day(
         store,
         EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-        |archive| archive.insert_day(civil_date::to_jiff(day), "host", Timestamp::now(), &[]),
+        |archive| archive.insert_day(day, "host", Timestamp::now(), &[]),
     );
 }
 
 /// A Kp day archived as the fetch worker leaves one: eight three-hour periods,
 /// each at `first_period_index` plus the period number modulo five.
-pub fn archive_kp_day(store: &GeomagneticIndexArchive, day: NaiveDate, first_period_index: f64) {
-    let kp_day = civil_date::to_jiff(day);
+pub fn archive_kp_day(store: &GeomagneticIndexArchive, day: Date, first_period_index: f64) {
     let midnight = Offset::UTC
-        .to_timestamp(kp_day.at(0, 0, 0, 0))
+        .to_timestamp(day.at(0, 0, 0, 0))
         .expect("a calendar date");
     let samples = (0..8_u32)
         .map(|period| gt_solar::series::KpSample {
@@ -44,13 +43,13 @@ pub fn archive_kp_day(store: &GeomagneticIndexArchive, day: NaiveDate, first_per
         EnvironmentArchive::GeomagneticIndices.day_insert_registration(day),
         |archive| {
             archive.insert_or_replace_kp_day(
-                kp_day,
+                day,
                 "host",
                 Timestamp::now(),
                 &gt_solar::series::KpSeries { samples },
             )?;
             archive.insert_or_replace_hp30_day(
-                kp_day,
+                day,
                 "host",
                 Timestamp::now(),
                 &gt_solar::series::Hp30Series { samples: vec![] },
@@ -61,7 +60,7 @@ pub fn archive_kp_day(store: &GeomagneticIndexArchive, day: NaiveDate, first_per
 
 /// Archive one UTC day of TEC maps over the recording's own position, every
 /// node standing at `tecu`, two hours apart.
-pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
+pub fn archive_tec_day(store: &TecMapArchive, day: Date, tecu: f64) {
     let axis = |first_degrees: f64, last_degrees: f64, step_degrees: f64| {
         gt_ionex::grid::GridAxis::new(gt_ionex::grid::AxisDeclaration {
             first_degrees,
@@ -75,9 +74,8 @@ pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
         longitudes: gt_ionex::grid::LongitudeAxis::new(axis(-5.0, 5.0, 5.0)),
         shell_height_km: 450.0,
     };
-    let tec_day = civil_date::to_jiff(day);
     let midnight = Offset::UTC
-        .to_timestamp(tec_day.at(0, 0, 0, 0))
+        .to_timestamp(day.at(0, 0, 0, 0))
         .expect("a calendar date");
     let maps = (0..=12)
         .map(|step| {
@@ -94,7 +92,7 @@ pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
         EnvironmentArchive::IonosphericTec.day_insert_registration(day),
         |archive| {
             archive.insert_or_replace_day(
-                tec_day,
+                day,
                 "host",
                 Timestamp::now(),
                 gt_ionex::IonexProduct::Final,
@@ -110,14 +108,13 @@ pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
 
 /// The flares of the May 2024 storm, as the fetch worker archives a day:
 /// classes spread across the scale so each marker colour is drawn.
-pub fn archive_flare_day(store: &SolarFlareArchive, day: NaiveDate, peaks: &[(u32, &str)]) {
-    let flare_day = civil_date::to_jiff(day);
+pub fn archive_flare_day(store: &SolarFlareArchive, day: Date, peaks: &[(u32, &str)]) {
     let flares: Vec<gt_flare::SolarFlare> = peaks
         .iter()
         .map(|&(hour, class_type)| {
             let hour = i8::try_from(hour).expect("hour of day");
             let peak = Offset::UTC
-                .to_timestamp(flare_day.at(hour, 13, 0, 0))
+                .to_timestamp(day.at(hour, 13, 0, 0))
                 .expect("peak timestamp");
             gt_flare::SolarFlare {
                 id: format!("{peak}-FLR-001"),
@@ -138,6 +135,6 @@ pub fn archive_flare_day(store: &SolarFlareArchive, day: NaiveDate, peaks: &[(u3
     environment_storage::archive_one_day(
         store,
         EnvironmentArchive::SolarFlares.day_insert_registration(day),
-        |archive| archive.insert_or_replace_day(flare_day, "host", Timestamp::now(), &flares),
+        |archive| archive.insert_or_replace_day(day, "host", Timestamp::now(), &flares),
     );
 }

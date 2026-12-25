@@ -5,7 +5,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Display;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use super::backfill::{BackfillProgress, PendingBackfill};
 use super::day_failures::DayFailure;
@@ -22,9 +22,9 @@ use super::environment_storage::PrunedDays;
 /// again until the scheduler is pointed at another host.
 #[derive(Default)]
 pub struct DayFetchQueue {
-    queue: VecDeque<NaiveDate>,
-    requested: HashSet<NaiveDate>,
-    in_flight: Option<NaiveDate>,
+    queue: VecDeque<Date>,
+    requested: HashSet<Date>,
+    in_flight: Option<Date>,
     failures: Vec<DayFailure>,
     recording_days: DayArchiveCoverage,
     /// Days fetched only to place the recording days against the archive
@@ -36,11 +36,7 @@ pub struct DayFetchQueue {
 impl DayFetchQueue {
     /// Queue `day` for a loaded recording, and record what the archive holds
     /// for it.
-    pub fn request_recording_day<E: Display>(
-        &mut self,
-        day: NaiveDate,
-        needs_fetch: Result<bool, E>,
-    ) {
+    pub fn request_recording_day<E: Display>(&mut self, day: Date, needs_fetch: Result<bool, E>) {
         let state = self.queue_counted_day(day, needs_fetch);
         self.background_days.forget(day);
         self.recording_days.record(day, state);
@@ -50,11 +46,7 @@ impl DayFetchQueue {
     ///
     /// A day a loaded recording spans keeps its recording-day count and is
     /// left alone here.
-    pub fn request_background_day<E: Display>(
-        &mut self,
-        day: NaiveDate,
-        needs_fetch: Result<bool, E>,
-    ) {
+    pub fn request_background_day<E: Display>(&mut self, day: Date, needs_fetch: Result<bool, E>) {
         if self.recording_days.holds(day) {
             return;
         }
@@ -67,7 +59,7 @@ impl DayFetchQueue {
     /// day awaited and reports that the archive could not be read.
     fn queue_counted_day<E: Display>(
         &mut self,
-        day: NaiveDate,
+        day: Date,
         needs_fetch: Result<bool, E>,
     ) -> DayArchiveState {
         match needs_fetch {
@@ -92,8 +84,8 @@ impl DayFetchQueue {
     /// running. Returns how many days were queued.
     pub fn start_backfill<E: Display>(
         &mut self,
-        days: impl IntoIterator<Item = NaiveDate>,
-        mut needs_fetch: impl FnMut(NaiveDate) -> Result<bool, E>,
+        days: impl IntoIterator<Item = Date>,
+        mut needs_fetch: impl FnMut(Date) -> Result<bool, E>,
     ) -> usize {
         self.cancel_backfill();
         let mut pending = HashSet::new();
@@ -160,7 +152,7 @@ impl DayFetchQueue {
     ///
     /// An auto-prune keeps such a day until the session ends: it stays counted
     /// after its recording is closed.
-    pub fn oldest_needed_day(&self) -> Option<NaiveDate> {
+    pub fn oldest_needed_day(&self) -> Option<Date> {
         self.recording_days
             .oldest_day()
             .into_iter()
@@ -173,19 +165,19 @@ impl DayFetchQueue {
         &self.failures
     }
 
-    pub fn report_failure(&mut self, day: NaiveDate, detail: String) {
+    pub fn report_failure(&mut self, day: Date, detail: String) {
         self.failures.push(DayFailure { day, detail });
     }
 
     /// Report `day` as holding everything the source publishes for it.
-    pub fn mark_archived(&mut self, day: NaiveDate) {
+    pub fn mark_archived(&mut self, day: Date) {
         self.recording_days.mark_archived(day);
         self.background_days.mark_archived(day);
     }
 
     /// The next day to dispatch, or [`None`] while one is already in flight or
     /// nothing waits. The day it returns counts as in flight.
-    pub fn take_next_day(&mut self) -> Option<NaiveDate> {
+    pub fn take_next_day(&mut self) -> Option<Date> {
         if self.in_flight.is_some() {
             return None;
         }
@@ -196,7 +188,7 @@ impl DayFetchQueue {
 
     /// Retire the day a worker reported on, ending the backfill with its last
     /// day.
-    pub fn finish_day(&mut self, day: NaiveDate) {
+    pub fn finish_day(&mut self, day: Date) {
         self.in_flight = None;
         let Some(backfill) = self.backfill.as_mut() else {
             return;
@@ -232,13 +224,13 @@ impl DayFetchQueue {
         self.background_days.mark_pruned_days_awaited(pruned);
     }
 
-    fn queue_day(&mut self, day: NaiveDate) {
+    fn queue_day(&mut self, day: Date) {
         if self.requested.insert(day) {
             self.queue.push_back(day);
         }
     }
 
-    fn report_unreadable_archive(&mut self, day: NaiveDate, err: &impl Display) {
+    fn report_unreadable_archive(&mut self, day: Date, err: &impl Display) {
         let detail = format!("reading the archive: {err}");
         log::error!("Cannot determine whether {day} is archived: {detail}");
         self.report_failure(day, detail);
@@ -256,14 +248,14 @@ impl DayFetchQueue {
 
     /// The days requested this session, whatever they reported back.
     #[cfg(test)]
-    pub fn requested_days(&self) -> &HashSet<NaiveDate> {
+    pub fn requested_days(&self) -> &HashSet<Date> {
         &self.requested
     }
 
     /// Queue `days` as a running backfill without dispatching any of them, so
     /// a test does not depend on whether a transport can be built.
     #[cfg(test)]
-    pub fn queue_backfill_of(&mut self, days: &[NaiveDate]) {
+    pub fn queue_backfill_of(&mut self, days: &[Date]) {
         for day in days {
             self.queue_day(*day);
         }
@@ -272,13 +264,13 @@ impl DayFetchQueue {
 
     /// Queue `day` the way a track load does.
     #[cfg(test)]
-    pub fn queue_track_day(&mut self, day: NaiveDate) {
+    pub fn queue_track_day(&mut self, day: Date) {
         self.queue_day(day);
     }
 
     /// Record `day` as a loaded recording's day the archive lacks.
     #[cfg(test)]
-    pub fn await_recording_day(&mut self, day: NaiveDate) {
+    pub fn await_recording_day(&mut self, day: Date) {
         self.recording_days.record(day, DayArchiveState::Awaited);
     }
 }

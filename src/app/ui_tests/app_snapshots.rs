@@ -8,9 +8,12 @@ use gt_types::{FileIdx, FixRef, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
     CalloutBadge, CalloutLifetime, CalloutTarget, MapElementRef, MapEligibility, SeriesValue,
 };
+use jiff::Span;
+use jiff::tz::Offset;
 use strum::IntoEnumIterator as _;
 
 use crate::app::App;
+use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::harness::TestDroppedFile;
 use crate::app::test_util::recordings;
@@ -61,7 +64,11 @@ fn snapshot_space_weather_warning_toast() {
         .files()
         .first()
         .and_then(|file| file.metadata.time_range)
-        .map(|range| range.start.date_naive())
+        .map(|range| {
+            Offset::UTC
+                .to_datetime(tec::jiff_timestamp(range.start))
+                .date()
+        })
         .expect("the gold recording is loaded");
     let dir = tempfile::tempdir().expect("temp dir");
     let store = gt_store::Store::open_in(dir.path())
@@ -701,9 +708,13 @@ fn snapshot_app_plot_context_line_spans_the_archived_days() {
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<SolarStore>()
         .expect("archive");
-    let recorded = ui_tests::base_time().date_naive();
+    let recorded = Offset::UTC
+        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .date();
     for offset in [-1_i64, 0, 2, 3, 4] {
-        let day = recorded + chrono::TimeDelta::days(offset);
+        let day = recorded
+            .checked_add(Span::new().days(offset))
+            .expect("date");
         test_util::day_archive::archive_kp_day(&store, day, 2.0);
     }
     let ctx = harness.ctx.clone();
@@ -765,7 +776,13 @@ fn a_storm_day_archived_after_the_load_warns_on_the_map() {
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<SolarStore>()
         .expect("archive");
-    test_util::day_archive::archive_kp_day(&store, ui_tests::base_time().date_naive(), 2.0);
+    test_util::day_archive::archive_kp_day(
+        &store,
+        Offset::UTC
+            .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+            .date(),
+        2.0,
+    );
     let ctx = harness.ctx.clone();
     harness.state_mut().geomagnetic_indices = crate::app::solar::GeomagneticIndexScheduler::new(
         ctx,
@@ -822,12 +839,16 @@ fn a_tec_window_archived_after_the_load_warns_on_the_map() {
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<IonexStore>()
         .expect("archive");
-    let recorded = ui_tests::base_time().date_naive();
+    let recorded = Offset::UTC
+        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .date();
     test_util::day_archive::archive_tec_day(&store, recorded, 35.0);
     for days_before in 1..=gt_ionex::quiet_time::BACKGROUND_WINDOW_DAYS as i64 {
         test_util::day_archive::archive_tec_day(
             &store,
-            recorded - chrono::TimeDelta::days(days_before),
+            recorded
+                .checked_sub(Span::new().days(days_before))
+                .expect("date"),
             20.0,
         );
     }
@@ -868,7 +889,11 @@ fn a_tec_window_archived_after_the_load_warns_on_the_map() {
     let indices = gt_store::Store::open_in(indices_dir.path())
         .open_or_create_archive::<SolarStore>()
         .expect("archive");
-    test_util::day_archive::archive_kp_day(&indices, recorded - chrono::TimeDelta::days(1), 5.0);
+    test_util::day_archive::archive_kp_day(
+        &indices,
+        recorded.yesterday().expect("day before"),
+        5.0,
+    );
     let ctx = harness.ctx.clone();
     harness.state_mut().geomagnetic_indices = crate::app::solar::GeomagneticIndexScheduler::new(
         ctx,
@@ -926,11 +951,15 @@ fn harness_with_archived_flares<'a>(
     let store = gt_store::Store::open_in(dir.path())
         .open_or_create_archive::<FlareStore>()
         .expect("archive");
-    let recorded = ui_tests::base_time().date_naive();
+    let recorded = Offset::UTC
+        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .date();
     for &(offset, peaks) in archived {
         test_util::day_archive::archive_flare_day(
             &store,
-            recorded + chrono::TimeDelta::days(offset),
+            recorded
+                .checked_add(Span::new().days(offset))
+                .expect("date"),
             peaks,
         );
     }

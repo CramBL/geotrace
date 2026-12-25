@@ -7,17 +7,17 @@
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use chrono::{Datelike as _, Days, NaiveDate, Utc};
 use egui::{Button, ProgressBar, RichText, Ui};
 use egui_extras::DatePickerButton;
 use egui_phosphor::regular::CLOUD_ARROW_DOWN as ICON_DOWNLOAD;
 use egui_phosphor::regular::X as ICON_CANCEL;
 use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 
 use super::archive_recovery::ArchiveUnavailable;
 use super::archives_unreachable::ArchivesUnreachable;
 use super::backfill::BackfillProgress;
-use super::civil_date;
 
 /// One range preset, offered as a button beside the pickers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,10 +48,10 @@ pub trait BackfillDataset {
     const PRESETS: [BackfillPreset; 3];
 
     /// First UTC day the host publishes, the earliest the pickers offer.
-    fn coverage_start() -> NaiveDate;
+    fn coverage_start() -> Date;
 
     /// The days in `from..=to` the host can serve.
-    fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate>;
+    fn fetchable_days(from: Date, to: Date, today_utc: Date) -> Vec<Date>;
 
     /// A rough wall-clock and disk estimate for downloading `count` days.
     fn estimate(count: usize) -> String {
@@ -103,19 +103,12 @@ impl BackfillDataset for InterferenceBackfill {
         },
     ];
 
-    fn coverage_start() -> NaiveDate {
-        civil_date::to_chrono(gt_jam::calendar::COVERAGE_START).unwrap_or_default()
+    fn coverage_start() -> Date {
+        gt_jam::calendar::COVERAGE_START
     }
 
-    fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_jam::calendar::fetchable_days(
-            civil_date::to_jiff(from),
-            civil_date::to_jiff(to),
-            civil_date::to_jiff(today_utc),
-        )
-        .into_iter()
-        .filter_map(civil_date::to_chrono)
-        .collect()
+    fn fetchable_days(from: Date, to: Date, today_utc: Date) -> Vec<Date> {
+        gt_jam::calendar::fetchable_days(from, to, today_utc)
     }
 }
 
@@ -147,19 +140,12 @@ impl BackfillDataset for GeomagneticIndexBackfill {
         },
     ];
 
-    fn coverage_start() -> NaiveDate {
-        civil_date::to_chrono(gt_solar::calendar::COVERAGE_START).unwrap_or_default()
+    fn coverage_start() -> Date {
+        gt_solar::calendar::COVERAGE_START
     }
 
-    fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_solar::calendar::fetchable_days(
-            civil_date::to_jiff(from),
-            civil_date::to_jiff(to),
-            civil_date::to_jiff(today_utc),
-        )
-        .into_iter()
-        .filter_map(civil_date::to_chrono)
-        .collect()
+    fn fetchable_days(from: Date, to: Date, today_utc: Date) -> Vec<Date> {
+        gt_solar::calendar::fetchable_days(from, to, today_utc)
     }
 }
 
@@ -194,19 +180,12 @@ impl BackfillDataset for TecMapBackfill {
         },
     ];
 
-    fn coverage_start() -> NaiveDate {
-        civil_date::to_chrono(gt_ionex::calendar::COVERAGE_START).unwrap_or_default()
+    fn coverage_start() -> Date {
+        gt_ionex::calendar::COVERAGE_START
     }
 
-    fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_ionex::calendar::fetchable_days(
-            civil_date::to_jiff(from),
-            civil_date::to_jiff(to),
-            civil_date::to_jiff(today_utc),
-        )
-        .into_iter()
-        .filter_map(civil_date::to_chrono)
-        .collect()
+    fn fetchable_days(from: Date, to: Date, today_utc: Date) -> Vec<Date> {
+        gt_ionex::calendar::fetchable_days(from, to, today_utc)
     }
 }
 
@@ -239,19 +218,12 @@ impl BackfillDataset for SolarFlareBackfill {
         },
     ];
 
-    fn coverage_start() -> NaiveDate {
-        civil_date::to_chrono(gt_flare::calendar::COVERAGE_START).unwrap_or_default()
+    fn coverage_start() -> Date {
+        gt_flare::calendar::COVERAGE_START
     }
 
-    fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_flare::calendar::fetchable_days(
-            civil_date::to_jiff(from),
-            civil_date::to_jiff(to),
-            civil_date::to_jiff(today_utc),
-        )
-        .into_iter()
-        .filter_map(civil_date::to_chrono)
-        .collect()
+    fn fetchable_days(from: Date, to: Date, today_utc: Date) -> Vec<Date> {
+        gt_flare::calendar::fetchable_days(from, to, today_utc)
     }
 }
 
@@ -275,13 +247,10 @@ pub enum BackfillReadiness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackfillAction {
     Cancel,
-    Start { from: NaiveDate, to: NaiveDate },
+    Start { from: Date, to: Date },
 }
 
 /// Session state of the control: the two ends of the range.
-///
-/// Held as [`jiff::civil::Date`], which is what [`DatePickerButton`] edits.
-/// The rest of the app is on [`chrono`], so the two convert here.
 pub struct BackfillUi<D: BackfillDataset> {
     from: Date,
     to: Date,
@@ -292,7 +261,7 @@ pub struct BackfillUi<D: BackfillDataset> {
 
 impl<D: BackfillDataset> Default for BackfillUi<D> {
     fn default() -> Self {
-        Self::with_today(Utc::now().date_naive())
+        Self::with_today(Offset::UTC.to_datetime(Timestamp::now()).date())
     }
 }
 
@@ -301,10 +270,10 @@ impl<D: BackfillDataset> BackfillUi<D> {
     ///
     /// `today` is a parameter so a snapshot of the settings window does not
     /// change every day.
-    pub fn with_today(today: NaiveDate) -> Self {
+    pub fn with_today(today: Date) -> Self {
         Self {
-            from: civil_date::to_jiff(Self::preset_start(today, Some(DEFAULT_RANGE_DAYS))),
-            to: civil_date::to_jiff(today),
+            from: Self::preset_start(today, Some(DEFAULT_RANGE_DAYS)),
+            to: today,
             outcome: None,
             dataset: PhantomData,
         }
@@ -312,21 +281,19 @@ impl<D: BackfillDataset> BackfillUi<D> {
 
     /// The start of a preset range: `days_back` before `today`, or the start
     /// of coverage when the preset is the whole window.
-    fn preset_start(today: NaiveDate, days_back: Option<u64>) -> NaiveDate {
+    fn preset_start(today: Date, days_back: Option<u64>) -> Date {
         days_back
-            .and_then(|back| today.checked_sub_days(Days::new(back)))
+            .and_then(|back| i64::try_from(back).ok())
+            .and_then(|back| Span::new().try_days(back).ok())
+            .and_then(|span| today.checked_sub(span).ok())
             .unwrap_or_else(D::coverage_start)
             .max(D::coverage_start())
     }
 
     /// The selected range, or [`None`] when it runs backwards. The pickers
     /// only produce real dates, so that is the one unusable state.
-    fn range(&self) -> Option<(NaiveDate, NaiveDate)> {
-        let (from, to) = (
-            civil_date::to_chrono(self.from)?,
-            civil_date::to_chrono(self.to)?,
-        );
-        (from <= to).then_some((from, to))
+    fn range(&self) -> Option<(Date, Date)> {
+        (self.from <= self.to).then_some((self.from, self.to))
     }
 
     /// Sets the outcome line shown under the range controls.
@@ -348,11 +315,10 @@ impl<D: BackfillDataset> BackfillUi<D> {
     ) -> Option<BackfillAction> {
         let mut action = None;
         let running = progress.is_some();
-        let today = Utc::now().date_naive();
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         // The host serves nothing outside this window, so the calendar does
         // not offer it.
-        let years = i16::try_from(D::coverage_start().year()).unwrap_or(i16::MIN)
-            ..=i16::try_from(today.year()).unwrap_or(i16::MAX);
+        let years = D::coverage_start().year()..=today.year();
 
         ui.horizontal(|ui| {
             ui.label("Range")
@@ -379,8 +345,8 @@ impl<D: BackfillDataset> BackfillUi<D> {
                     .add_enabled(!running, Button::new(preset.label).small())
                     .clicked()
                 {
-                    self.from = civil_date::to_jiff(Self::preset_start(today, preset.days_back));
-                    self.to = civil_date::to_jiff(today);
+                    self.from = Self::preset_start(today, preset.days_back);
+                    self.to = today;
                 }
             }
         });
@@ -499,28 +465,13 @@ mod tests {
     /// constants, and the geomagnetic ones are covered where they differ.
     type TestBackfillUi = BackfillUi<InterferenceBackfill>;
 
-    fn state(from: NaiveDate, to: NaiveDate) -> TestBackfillUi {
+    fn state(from: Date, to: Date) -> TestBackfillUi {
         TestBackfillUi {
-            from: civil_date::to_jiff(from),
-            to: civil_date::to_jiff(to),
+            from,
+            to,
             outcome: None,
             dataset: PhantomData,
         }
-    }
-
-    /// Pinned at both ends of the coverage window and across a leap day.
-    #[rstest]
-    #[case::coverage_start(
-        civil_date::to_chrono(gt_jam::calendar::COVERAGE_START).expect("coverage start")
-    )]
-    #[case::a_leap_day(fixtures::date(2024, 2, 29))]
-    #[case::new_years_eve(fixtures::date(2026, 12, 31))]
-    #[case::the_first_of_a_month(fixtures::date(2026, 8, 1))]
-    fn dates_survive_the_round_trip_through_jiff(#[case] original: NaiveDate) {
-        assert_eq!(
-            civil_date::to_chrono(civil_date::to_jiff(original)),
-            Some(original)
-        );
     }
 
     #[rstest]
@@ -528,8 +479,8 @@ mod tests {
     #[case::one_day(fixtures::date(2026, 7, 20), fixtures::date(2026, 7, 20), true)]
     #[case::reversed(fixtures::date(2026, 7, 26), fixtures::date(2026, 7, 20), false)]
     fn range_accepts_only_an_ascending_range(
-        #[case] from: NaiveDate,
-        #[case] to: NaiveDate,
+        #[case] from: Date,
+        #[case] to: Date,
         #[case] usable: bool,
     ) {
         assert_eq!(state(from, to).range(), usable.then_some((from, to)));
@@ -539,16 +490,15 @@ mod tests {
     fn the_default_range_is_the_last_thirty_days() {
         let state = TestBackfillUi::default();
         let (from, to) = state.range().expect("the default range is usable");
-        assert_eq!(to, Utc::now().date_naive());
-        assert_eq!((to - from).num_days(), 30);
+        assert_eq!(to, Offset::UTC.to_datetime(Timestamp::now()).date());
+        assert_eq!(from.until(to).expect("span").get_days(), 30);
     }
 
     /// A preset never reaches back past the first published day.
     #[test]
     fn presets_stay_inside_the_coverage_window() {
-        let today = Utc::now().date_naive();
-        let coverage_start =
-            civil_date::to_chrono(gt_jam::calendar::COVERAGE_START).expect("coverage start");
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+        let coverage_start = gt_jam::calendar::COVERAGE_START;
         for preset in InterferenceBackfill::PRESETS {
             assert!(TestBackfillUi::preset_start(today, preset.days_back) >= coverage_start);
         }
@@ -556,14 +506,17 @@ mod tests {
     }
 
     /// The widest preset of a bounded dataset and where it starts today.
-    fn widest_preset<D: BackfillDataset>() -> (Option<u64>, NaiveDate) {
+    fn widest_preset<D: BackfillDataset>() -> (Option<u64>, Date) {
         let days_back = D::PRESETS
             .into_iter()
             .filter_map(|preset| preset.days_back)
             .max();
         (
             days_back,
-            BackfillUi::<D>::preset_start(Utc::now().date_naive(), days_back),
+            BackfillUi::<D>::preset_start(
+                Offset::UTC.to_datetime(Timestamp::now()).date(),
+                days_back,
+            ),
         )
     }
 
@@ -574,11 +527,11 @@ mod tests {
         for ((widest, start), coverage_start) in [
             (
                 widest_preset::<GeomagneticIndexBackfill>(),
-                civil_date::to_chrono(gt_solar::calendar::COVERAGE_START).expect("coverage start"),
+                gt_solar::calendar::COVERAGE_START,
             ),
             (
                 widest_preset::<TecMapBackfill>(),
-                civil_date::to_chrono(gt_ionex::calendar::COVERAGE_START).expect("coverage start"),
+                gt_ionex::calendar::COVERAGE_START,
             ),
         ] {
             assert_eq!(widest, Some(5 * 365));

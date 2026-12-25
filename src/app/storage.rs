@@ -642,7 +642,6 @@ pub(in crate::app) const OPENING_DATABASES: &str = "Opening the databases";
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
     use gt_fetch::TransportSource;
     use gt_ionex::IonexProduct;
     use gt_jam_store::schema;
@@ -650,13 +649,14 @@ mod tests {
     use gt_store::{EnvironmentArchive, ReadOnlyDayArchive as _, ReadOnlyJamStore};
     use gt_test_utils::day_archive::{self, GroupPath};
     use gt_test_utils::ionex_fixtures;
-    use jiff::Timestamp;
+    use jiff::civil::Date;
+    use jiff::{Span, Timestamp};
     use rstest::rstest;
     use strum::IntoEnumIterator as _;
     use tempfile::TempDir;
 
     use crate::app::environment_storage::PrunedDays;
-    use crate::app::{civil_date, flares, jamming, solar, tec, test_util};
+    use crate::app::{flares, jamming, solar, tec, test_util};
 
     use super::*;
 
@@ -765,19 +765,13 @@ mod tests {
                 .writer(&PendingWrites::default())
                 .expect("an owner session opens the archive writable");
             for offset in 0..2 {
-                let day = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap_or_default()
-                    + chrono::TimeDelta::days(offset);
+                let day = Date::constant(2026, 7, 20)
+                    .checked_add(Span::new().days(offset))
+                    .expect("valid date");
                 archive
                     .write(
                         EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-                        |interference| {
-                            interference.insert_day(
-                                civil_date::to_jiff(day),
-                                "host",
-                                Timestamp::now(),
-                                &[],
-                            )
-                        },
+                        |interference| interference.insert_day(day, "host", Timestamp::now(), &[]),
                     )
                     .expect("the registry takes the write")
                     .expect("insert interference");
@@ -917,12 +911,11 @@ mod tests {
 
     /// Archive `day` in each of the four day archives `opened` holds, through
     /// the handles it already has open.
-    fn archive_one_day_in_each(opened: &OpenStorage, day: NaiveDate) {
+    fn archive_one_day_in_each(opened: &OpenStorage, day: Date) {
         test_util::day_archive::archive_an_empty_interference_day(
             opened.archive.as_ref().expect("interference archive"),
             day,
         );
-        let jiff_day = civil_date::to_jiff(day);
         environment_storage::archive_one_day(
             opened
                 .geomagnetic_indices
@@ -931,7 +924,7 @@ mod tests {
             EnvironmentArchive::GeomagneticIndices.day_insert_registration(day),
             |indices| {
                 indices.insert_or_replace_kp_day(
-                    jiff_day,
+                    day,
                     "host",
                     Timestamp::now(),
                     &KpSeries {
@@ -945,18 +938,18 @@ mod tests {
             EnvironmentArchive::IonosphericTec.day_insert_registration(day),
             |maps| {
                 maps.insert_or_replace_day(
-                    jiff_day,
+                    day,
                     "host",
                     Timestamp::now(),
                     IonexProduct::Final,
-                    &ionex_fixtures::uniform_maps(jiff_day, &[(0, 10.0)]),
+                    &ionex_fixtures::uniform_maps(day, &[(0, 10.0)]),
                 )
             },
         );
         environment_storage::archive_one_day(
             opened.solar_flares.as_ref().expect("solar flare archive"),
             EnvironmentArchive::SolarFlares.day_insert_registration(day),
-            |flares| flares.insert_or_replace_day(jiff_day, "host", Timestamp::now(), &[]),
+            |flares| flares.insert_or_replace_day(day, "host", Timestamp::now(), &[]),
         );
     }
 
@@ -969,7 +962,7 @@ mod tests {
     #[test]
     fn a_scheduler_adopting_an_archive_reports_the_days_it_holds() {
         let (_dir, store) = store();
-        let archived = NaiveDate::from_ymd_opt(2026, 7, 20).expect("valid date");
+        let archived = Date::constant(2026, 7, 20);
         let opened = open_in(
             &store,
             &Context::default(),

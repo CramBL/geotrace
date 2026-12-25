@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use geotrace_sdk_units::ChannelUnit;
+use jiff::civil::Date;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Velocity};
 use uom::si::velocity::kilometer_per_hour;
@@ -610,7 +611,8 @@ fn fixture_start() -> DateTime<Utc> {
 /// Panics on a month, a day, an hour or a minute out of range.
 #[expect(clippy::expect_used, reason = "an instant written out in a test")]
 pub fn utc_instant(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-    date(year, month, day)
+    NaiveDate::from_ymd_opt(year, month, day)
+        .expect("a calendar date")
         .and_hms_opt(hour, minute, 0)
         .expect("a time of day")
         .and_utc()
@@ -618,8 +620,8 @@ pub fn utc_instant(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> D
 
 /// Panics on a month or a day out of range.
 #[expect(clippy::expect_used, reason = "a date written out in a test")]
-pub fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).expect("a calendar date")
+pub fn date(year: i16, month: i8, day: i8) -> Date {
+    Date::new(year, month, day).expect("a calendar date")
 }
 
 /// The heading of every fixture fix that has one.

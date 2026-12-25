@@ -1,8 +1,10 @@
 //! Day builders, row values and assertions over an archive operation, for the
 //! tests of this crate and of the archives built on it.
 
-use chrono::{NaiveDate, TimeDelta};
+use jiff::Span;
+use jiff::civil::Date;
 
+use crate::dates;
 use crate::prune::PruneProgress;
 
 /// Fails unless the delete `reported` before it rewrote a column, never went
@@ -37,20 +39,23 @@ pub fn assert_progress_ran_to_completion(reported: &[PruneProgress]) {
     );
 }
 
-pub const fn day_at(offset: u32) -> NaiveDate {
-    match NaiveDate::from_ymd_opt(2026, 8, 10 + offset) {
-        Some(day) => day,
-        None => NaiveDate::MIN,
-    }
+pub const fn day_at(offset: i8) -> Date {
+    Date::constant(2026, 8, 10 + offset)
 }
 
-pub fn day(offset: i64) -> NaiveDate {
-    day_at(0) + TimeDelta::days(offset)
+pub fn day(offset: i64) -> Date {
+    Span::new()
+        .try_days(offset)
+        .and_then(|span| day_at(0).checked_add(span))
+        .unwrap_or(day_at(0))
 }
 
 /// Values whose file size follows the rows they fill: they do not compress.
-pub fn values_of(day: NaiveDate, rows: usize) -> Vec<u64> {
-    let seed = u64::try_from(day.to_epoch_days()).unwrap_or_default();
+pub fn values_of(day: Date, rows: usize) -> Vec<u64> {
+    let seed = dates::epoch_days_from_date(day)
+        .ok()
+        .and_then(|days| u64::try_from(days).ok())
+        .unwrap_or_default();
     (0..rows)
         .map(|row| (seed * 1_000 + row as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
         .collect()

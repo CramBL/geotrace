@@ -2,20 +2,19 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, Utc};
-use hdf5::types::VarLenUnicode;
-use hdf5::{File, Group};
-use rstest::rstest;
-use tempfile::TempDir;
-
 use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeleteState, ExtentColumns, InterruptedDelete, PruneProgress, RowLevel,
 };
-use gt_hdf5_archive::test_util;
-use gt_hdf5_archive::{ArchiveError, Column, ColumnFormat};
+use gt_hdf5_archive::{ArchiveError, Column, ColumnFormat, dates, test_util};
+use hdf5::types::VarLenUnicode;
+use hdf5::{File, Group};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use rstest::rstest;
+use tempfile::TempDir;
 
-fn labels_of(day: NaiveDate, rows: usize) -> Vec<String> {
+fn labels_of(day: Date, rows: usize) -> Vec<String> {
     (0..rows).map(|row| format!("{day}-{row}")).collect()
 }
 
@@ -39,7 +38,7 @@ struct StoredRows {
 
 impl StoredRows {
     /// What [`TestArchive::insert_day`] stored for `day`.
-    fn of(day: NaiveDate, rows: usize) -> Self {
+    fn of(day: Date, rows: usize) -> Self {
         Self {
             values: test_util::values_of(day, rows),
             labels: labels_of(day, rows),
@@ -117,14 +116,14 @@ impl TestArchive {
     }
 
     /// Append the rows of each day and index it, in the order given.
-    fn insert_days(&self, days: &[(NaiveDate, usize)]) -> Result<(), String> {
+    fn insert_days(&self, days: &[(Date, usize)]) -> Result<(), String> {
         for &(day, rows) in days {
             self.insert_day(day, rows)?;
         }
         Ok(())
     }
 
-    fn insert_day(&self, day: NaiveDate, rows: usize) -> Result<(), String> {
+    fn insert_day(&self, day: Date, rows: usize) -> Result<(), String> {
         let group = self.group(ROWS)?;
         let value = Column::new(&group, VALUE);
         let offset = value.rows().map_err(|err| format!("row count: {err}"))?;
@@ -138,8 +137,10 @@ impl TestArchive {
         }
 
         let days = self.group(DAYS)?;
+        let epoch_days =
+            dates::epoch_days_from_date(day).map_err(|err| format!("epoch days: {err}"))?;
         Column::new(&days, NOTE)
-            .append(&[i64::from(day.to_epoch_days())])
+            .append(&[i64::from(epoch_days)])
             .map_err(|err| format!("append note: {err}"))?;
         DayIndex::new(&days)
             .insert_or_replace(
@@ -148,7 +149,7 @@ impl TestArchive {
                     offset: u64::try_from(offset).map_err(|err| format!("offset: {err}"))?,
                     rows: u32::try_from(rows).map_err(|err| format!("rows: {err}"))?,
                 },
-                DateTime::<Utc>::default(),
+                Timestamp::UNIX_EPOCH,
                 HOST,
             )
             .map_err(|err| format!("index {day}: {err}"))
@@ -175,7 +176,7 @@ impl TestArchive {
     }
 
     /// The days the archive holds, oldest first.
-    fn archived_days(&self) -> Result<Vec<NaiveDate>, String> {
+    fn archived_days(&self) -> Result<Vec<Date>, String> {
         let days = self.group(DAYS)?;
         Ok(DayIndex::new(&days)
             .entries()
@@ -186,7 +187,7 @@ impl TestArchive {
     }
 
     /// The rows the index names for `day`, or [`None`] when it is not indexed.
-    fn day_rows(&self, day: NaiveDate) -> Result<Option<StoredRows>, String> {
+    fn day_rows(&self, day: Date) -> Result<Option<StoredRows>, String> {
         let days = self.group(DAYS)?;
         let Some(extent) = DayIndex::new(&days)
             .extent_of(day)
@@ -215,7 +216,7 @@ impl TestArchive {
     }
 
     /// The note stored beside the day's index entry.
-    fn day_note(&self, day: NaiveDate) -> Result<Option<i64>, String> {
+    fn day_note(&self, day: Date) -> Result<Option<i64>, String> {
         let days = self.group(DAYS)?;
         let Some(row) = DayIndex::new(&days)
             .row_of(day)
@@ -248,7 +249,7 @@ impl TestArchive {
     }
 }
 
-fn rows_of(day: NaiveDate) -> usize {
+fn rows_of(day: Date) -> usize {
     STORED_DAYS
         .iter()
         .find(|(stored, _)| *stored == day)
@@ -269,8 +270,8 @@ fn rows_of(day: NaiveDate) -> usize {
 #[case::past_all_but_the_newest(test_util::day(3), vec![test_util::day(3)])]
 #[case::past_every_day(test_util::day(4), vec![])]
 fn deleting_days_before_a_cutoff_keeps_the_rest_whole(
-    #[case] cutoff: NaiveDate,
-    #[case] expected: Vec<NaiveDate>,
+    #[case] cutoff: Date,
+    #[case] expected: Vec<Date>,
 ) {
     let archive = TestArchive::create().expect("archive");
     archive.insert_days(&STORED_DAYS).expect("insert");
@@ -290,7 +291,9 @@ fn deleting_days_before_a_cutoff_keeps_the_rest_whole(
         );
         assert_eq!(
             archive.day_note(*day).expect("note"),
-            Some(i64::from(day.to_epoch_days()))
+            Some(i64::from(
+                dates::epoch_days_from_date(*day).expect("epoch days")
+            ))
         );
     }
     assert_eq!(
@@ -601,7 +604,7 @@ impl NestedArchive {
     }
 
     /// Append `maps` maps of [`NODES`] nodes each, valued from `day`.
-    fn insert_day(&self, day: NaiveDate, maps: usize) -> Result<(), String> {
+    fn insert_day(&self, day: Date, maps: usize) -> Result<(), String> {
         let value_group = self.group(VALUES)?;
         let map_group = self.group(MAPS)?;
         let first_map = Column::new(&map_group, EPOCH)
@@ -611,12 +614,14 @@ impl NestedArchive {
             .rows()
             .map_err(|err| format!("value count: {err}"))?;
 
+        let epoch_days =
+            dates::epoch_days_from_date(day).map_err(|err| format!("epoch days: {err}"))?;
         for map in 0..maps {
             Column::new(&value_group, TECU)
                 .append(&nodes_of(day, map))
                 .map_err(|err| format!("append nodes: {err}"))?;
             Column::new(&map_group, EPOCH)
-                .append(&[i64::from(day.to_epoch_days()) * 100 + map as i64])
+                .append(&[i64::from(epoch_days) * 100 + map as i64])
                 .map_err(|err| format!("append epoch: {err}"))?;
             Column::new(&map_group, VALUE_OFFSET)
                 .append(&[next_value as u64])
@@ -635,7 +640,7 @@ impl NestedArchive {
                     offset: first_map as u64,
                     rows: u32::try_from(maps).map_err(|err| format!("maps: {err}"))?,
                 },
-                DateTime::<Utc>::default(),
+                Timestamp::UNIX_EPOCH,
                 HOST,
             )
             .map_err(|err| format!("index {day}: {err}"))
@@ -673,7 +678,7 @@ impl NestedArchive {
 
     /// The nodes of every map of `day`, read the way a store reads them:
     /// through the day entry, then through each map's own extent.
-    fn day_nodes(&self, day: NaiveDate) -> Result<Option<Vec<Vec<f64>>>, String> {
+    fn day_nodes(&self, day: Date) -> Result<Option<Vec<Vec<f64>>>, String> {
         let days = self.group(DAYS)?;
         let Some(map_rows) = DayIndex::new(&days)
             .extent_of(day)
@@ -711,9 +716,10 @@ impl NestedArchive {
     }
 }
 
-fn nodes_of(day: NaiveDate, map: usize) -> Vec<f64> {
+fn nodes_of(day: Date, map: usize) -> Vec<f64> {
+    let epoch_day = f64::from(dates::epoch_days_from_date(day).unwrap_or_default());
     (0..NODES)
-        .map(|node| f64::from(day.to_epoch_days()) + map as f64 / 10.0 + node as f64 / 100.0)
+        .map(|node| epoch_day + map as f64 / 10.0 + node as f64 / 100.0)
         .collect()
 }
 
@@ -772,7 +778,7 @@ const ROW_COLUMNS: [&str; 2] = [VALUE, LABEL];
 
 /// Days stored out of the order they fall in, which is what a backfill does:
 /// the index rows are not in day order.
-const STORED_DAYS: [(NaiveDate, usize); 4] = [
+const STORED_DAYS: [(Date, usize); 4] = [
     (test_util::day_at(2), 5),
     (test_util::day_at(0), 3),
     (test_util::day_at(3), 6),

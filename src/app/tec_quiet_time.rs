@@ -34,7 +34,6 @@ use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::civil_date;
 use super::environment_storage::PrunedDays;
 use super::tec;
 
@@ -135,15 +134,9 @@ impl QuietTimeDeviationCache {
 
     /// Drop what was read for every day a delete removed from the archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.samples.retain(|sample, _| {
-            !pruned.covers(civil_date::to_chrono(sample.day).unwrap_or_default())
-        });
-        self.peaks.retain(|_, peak| {
-            !peak
-                .resolved_from
-                .iter()
-                .any(|day| pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()))
-        });
+        self.samples.retain(|sample, _| !pruned.covers(sample.day));
+        self.peaks
+            .retain(|_, peak| !peak.resolved_from.iter().any(|day| pruned.covers(*day)));
     }
 
     /// Read every loaded track whose archived days moved, and report the peak
@@ -358,9 +351,13 @@ impl QuietTimeDeviationCache {
 /// in and the quiet-time window before that day, oldest first.
 fn days_read_for_track(track: &LoadedTrack) -> BTreeSet<Date> {
     let range = track.metadata.time_range;
-    let end = civil_date::to_jiff(range.end.date_naive());
+    let end = Offset::UTC
+        .to_datetime(tec::jiff_timestamp(range.end))
+        .date();
     let mut days = BTreeSet::new();
-    let mut day = civil_date::to_jiff(range.start.date_naive());
+    let mut day = Offset::UTC
+        .to_datetime(tec::jiff_timestamp(range.start))
+        .date();
     while day <= end {
         days.extend(days_read_for_day(day));
         let Ok(next) = day.tomorrow() else {

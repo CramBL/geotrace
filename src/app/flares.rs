@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use chrono::NaiveDate;
 use egui::Context;
 use gt_fetch::{Transport, TransportSource};
 use gt_flare::{ApiKey, DateWindow, MarkedFlare, SolarFlare, calendar, transport, wire};
@@ -29,7 +28,6 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 
-use super::civil_date;
 use super::context_line::{ContextSampleCache, ContextSource, ContextSpan};
 use super::day_fetch_dispatch::{self, DayFetch};
 use super::day_fetch_queue::DayFetchQueue;
@@ -55,7 +53,7 @@ impl FlareDayMessage {
     fn day(&self) -> Date {
         match self {
             Self::Stored { day, .. } => *day,
-            Self::Unarchived(unarchived) => civil_date::to_jiff(unarchived.day()),
+            Self::Unarchived(unarchived) => unarchived.day(),
         }
     }
 }
@@ -169,12 +167,11 @@ impl SolarFlareScheduler {
         };
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         for day in days {
-            let flare_day = civil_date::to_jiff(day);
-            if calendar::day_outlook(flare_day, today) != calendar::DayOutlook::Fetchable {
+            if calendar::day_outlook(day, today) != calendar::DayOutlook::Fetchable {
                 continue;
             }
             self.days
-                .request_recording_day(day, day_needs_fetch(store.read(), flare_day, today));
+                .request_recording_day(day, day_needs_fetch(store.read(), day, today));
         }
         self.start_next();
     }
@@ -184,15 +181,14 @@ impl SolarFlareScheduler {
     ///
     /// Returns how many days were queued, or [`None`] when there is nothing to
     /// fetch with: no archive to write to, or no API key to request with.
-    pub fn backfill(&mut self, from: NaiveDate, to: NaiveDate) -> Option<usize> {
+    pub fn backfill(&mut self, from: Date, to: Date) -> Option<usize> {
         let store = self.fetchable_archive()?;
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-        let total = self.days.start_backfill(
-            calendar::fetchable_days(civil_date::to_jiff(from), civil_date::to_jiff(to), today)
-                .into_iter()
-                .filter_map(civil_date::to_chrono),
-            |day| day_needs_fetch(store.read(), civil_date::to_jiff(day), today),
-        );
+        let total = self
+            .days
+            .start_backfill(calendar::fetchable_days(from, to, today), |day| {
+                day_needs_fetch(store.read(), day, today)
+            });
         log::info!("Backfilling solar flares for {total} days between {from} and {to}");
         self.start_next();
         Some(total)
@@ -216,28 +212,19 @@ impl SolarFlareScheduler {
         let store = self.store.as_ref()?;
         Some(ArchiveUsage::measure(
             store.read().path(),
-            self.archived_days
-                .iter()
-                .copied()
-                .filter_map(civil_date::to_chrono),
+            self.archived_days.iter().copied(),
         ))
     }
 
     /// How many archived days a delete of `pruned` would remove.
     pub fn archived_days_covered(&self, pruned: PrunedDays) -> usize {
-        pruned.count_covered(
-            self.archived_days
-                .iter()
-                .copied()
-                .filter_map(civil_date::to_chrono),
-        )
+        pruned.count_covered(self.archived_days.iter().copied())
     }
 
     /// Drop what this scheduler holds for the days a delete removed from the
     /// archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.archived_days
-            .retain(|day| !pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()));
+        self.archived_days.retain(|day| !pruned.covers(*day));
         self.markers.forget_pruned_days(pruned);
         self.days.forget_pruned_days(pruned);
     }
@@ -262,14 +249,12 @@ impl SolarFlareScheduler {
     pub fn poll(&mut self) {
         self.reread_the_day_index_when_due(Instant::now());
         while let Ok(message) = self.rx.try_recv() {
-            self.days
-                .finish_day(civil_date::to_chrono(message.day()).unwrap_or_default());
+            self.days.finish_day(message.day());
             match message {
                 FlareDayMessage::Stored { day, flares } => {
                     self.archived_days.insert(day);
-                    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
-                    self.days.mark_archived(chrono_day);
-                    self.markers.forget(chrono_day);
+                    self.days.mark_archived(day);
+                    self.markers.forget(day);
                     log::info!(
                         "Archived {flares} {} for {day}",
                         gt_fmt::pluralize(flares, "solar flare", "solar flares")
@@ -317,17 +302,9 @@ impl SolarFlareScheduler {
         span: ContextSpan,
         positions: &Arc<FixPositionTimeline>,
     ) -> Arc<Vec<MarkedFlare>> {
-        let span_days = span.days();
         let source = ContextSource {
             span,
-            archived_days: self
-                .archived_days
-                .range(
-                    civil_date::to_jiff(*span_days.start())..=civil_date::to_jiff(*span_days.end()),
-                )
-                .copied()
-                .filter_map(civil_date::to_chrono)
-                .collect(),
+            archived_days: self.archived_days.range(span.days()).copied().collect(),
             positions: Some(ArcIdentity::of(positions)),
         };
         let store = self.store.clone();
@@ -337,7 +314,7 @@ impl SolarFlareScheduler {
             |day| {
                 store
                     .as_ref()
-                    .and_then(|store| read_archived_flares(store.read(), civil_date::to_jiff(day)))
+                    .and_then(|store| read_archived_flares(store.read(), day))
                     .unwrap_or_default()
                     .into_iter()
                     .map(|flare| mark_with_receiver_side(flare, &positions))
@@ -353,8 +330,12 @@ impl SolarFlareScheduler {
     /// The catalog files a flare under the day it began, so a flare peaking
     /// just after midnight belongs to the day before its peak.
     pub fn archived_days_for(&self, range: TimeRange) -> Vec<Date> {
-        let start = civil_date::to_jiff(range.start.date_naive());
-        let end = civil_date::to_jiff(range.end.date_naive());
+        let start = Offset::UTC
+            .to_datetime(tec::jiff_timestamp(range.start))
+            .date();
+        let end = Offset::UTC
+            .to_datetime(tec::jiff_timestamp(range.end))
+            .date();
         if end < start {
             return Vec::new();
         }
@@ -418,7 +399,7 @@ impl SolarFlareScheduler {
                     fetch.transport.as_ref(),
                     &fetch.archive,
                     &endpoint,
-                    civil_date::to_jiff(fetch.day),
+                    fetch.day,
                 )
             },
         );
@@ -489,13 +470,12 @@ fn ingest(
     endpoint: &Endpoint,
     day: Date,
 ) -> FlareDayMessage {
-    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
     let window = DateWindow::covering_utc_day(day);
     let body =
         match transport::fetch_flare_window(transport, &endpoint.base_url, &endpoint.key, window) {
             Ok(body) => body,
             Err(failure) => {
-                return UnarchivedDay::failed(chrono_day, failure.to_string()).into();
+                return UnarchivedDay::failed(day, failure.to_string()).into();
             }
         };
     let flares: Vec<SolarFlare> = match wire::parse_flares(&body) {
@@ -504,13 +484,13 @@ fn ingest(
             .filter(|flare| flare.begin_day() == day)
             .collect(),
         Err(err) => {
-            return UnarchivedDay::failed(chrono_day, err.to_string()).into();
+            return UnarchivedDay::failed(day, err.to_string()).into();
         }
     };
 
     archive
         .write(
-            EnvironmentArchive::SolarFlares.day_insert_registration(chrono_day),
+            EnvironmentArchive::SolarFlares.day_insert_registration(day),
             |store| {
                 // The key is never part of what the archive records.
                 match store.insert_or_replace_day(
@@ -523,11 +503,11 @@ fn ingest(
                         day,
                         flares: flares.len(),
                     },
-                    Err(err) => UnarchivedDay::failed(chrono_day, err.to_string()).into(),
+                    Err(err) => UnarchivedDay::failed(day, err.to_string()).into(),
                 }
             },
         )
-        .unwrap_or_else(|rejection| UnarchivedDay::rejected(chrono_day, rejection).into())
+        .unwrap_or_else(|rejection| UnarchivedDay::rejected(day, rejection).into())
 }
 
 #[cfg(test)]
@@ -575,10 +555,9 @@ mod tests {
 
     /// Archive `day` as the fetch worker does, with the write registered.
     fn archive_day(store: &SolarFlareArchive, day: Date, flares: &[SolarFlare]) {
-        let chrono_day = civil_date::to_chrono(day).expect("a calendar date");
         writable(store)
             .write(
-                EnvironmentArchive::SolarFlares.day_insert_registration(chrono_day),
+                EnvironmentArchive::SolarFlares.day_insert_registration(day),
                 |archive| archive.insert_or_replace_day(day, "host", Timestamp::now(), flares),
             )
             .expect("the registry takes the write")

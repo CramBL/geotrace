@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// A backfill's progress, for the panel's bar and count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,12 +32,12 @@ impl BackfillProgress {
 
 /// The queued days of a running backfill.
 pub struct PendingBackfill {
-    pending: HashSet<NaiveDate>,
+    pending: HashSet<Date>,
     total: usize,
 }
 
 impl PendingBackfill {
-    pub fn new(pending: HashSet<NaiveDate>) -> Self {
+    pub fn new(pending: HashSet<Date>) -> Self {
         Self {
             total: pending.len(),
             pending,
@@ -53,12 +53,12 @@ impl PendingBackfill {
 
     /// Whether the backfill queued `day`, which distinguishes it from a day
     /// a track load queued.
-    pub fn queued(&self, day: NaiveDate) -> bool {
+    pub fn queued(&self, day: Date) -> bool {
         self.pending.contains(&day)
     }
 
     /// Drop `day` from what the backfill waits on.
-    pub fn retire(&mut self, day: NaiveDate) {
+    pub fn retire(&mut self, day: Date) {
         self.pending.remove(&day);
     }
 
@@ -67,7 +67,7 @@ impl PendingBackfill {
     }
 
     /// The days that never went out, for a cancelling scheduler to release.
-    pub fn into_pending_days(self) -> impl Iterator<Item = NaiveDate> {
+    pub fn into_pending_days(self) -> impl Iterator<Item = Date> {
         self.pending.into_iter()
     }
 }

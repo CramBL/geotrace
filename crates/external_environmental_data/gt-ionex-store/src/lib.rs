@@ -14,7 +14,6 @@
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, ExtentColumns, InterruptedDelete, PruneProgressSink, RowLevel,
@@ -157,10 +156,10 @@ impl ReadOnlyIonexStore {
                     IonexStoreError::Corrupt(format!("{} has product code {code}", entry.day))
                 })?;
                 Ok(ArchivedMapDay {
-                    day: jiff_date(entry.day)?,
+                    day: entry.day,
                     map_count: entry.rows,
                     product: product.into(),
-                    fetched_at: jiff_timestamp(entry.fetched_at)?,
+                    fetched_at: entry.fetched_at,
                     host: entry.host,
                 })
             })
@@ -172,7 +171,7 @@ impl ReadOnlyIonexStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        Ok(DayIndex::new(&days).row_of(chrono_date(day)?)?.is_some())
+        Ok(DayIndex::new(&days).row_of(day)?.is_some())
     }
 
     /// Which product `day` was archived from, or [`None`] if it is not
@@ -181,7 +180,7 @@ impl ReadOnlyIonexStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        let Some(row) = DayIndex::new(&days).row_of(chrono_date(day)?)? else {
+        let Some(row) = DayIndex::new(&days).row_of(day)? else {
             return Ok(None);
         };
         let products: Vec<u8> = Column::new(&days, schema::DAY_PRODUCT).read()?;
@@ -199,10 +198,7 @@ impl ReadOnlyIonexStore {
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
         let index = DayIndex::new(&days);
-        let indexed_day = chrono_date(day)?;
-        let (Some(map_rows), Some(row)) =
-            (index.extent_of(indexed_day)?, index.row_of(indexed_day)?)
-        else {
+        let (Some(map_rows), Some(row)) = (index.extent_of(day)?, index.row_of(day)?) else {
             return Ok(None);
         };
 
@@ -363,7 +359,7 @@ impl WritableDayArchive for IonexStore {
 
     fn delete_days_before(
         &self,
-        cutoff: NaiveDate,
+        cutoff: Date,
         report: PruneProgressSink<'_>,
     ) -> Result<usize, IonexStoreError> {
         let mut archive = self.inner.archive.lock();
@@ -432,8 +428,7 @@ impl IonexStore {
         Column::new(&map_group, schema::MAP_VALUE_COUNT).append(&value_counts)?;
 
         let index = DayIndex::new(&days);
-        let indexed_day = chrono_date(day)?;
-        let row = match index.row_of(indexed_day)? {
+        let row = match index.row_of(day)? {
             Some(row) => row,
             None => Column::new(&days, day_index::DAY).rows()?,
         };
@@ -461,7 +456,7 @@ impl IonexStore {
         };
         // The day index goes last: rows an interrupted store leaves behind
         // stay unindexed, and the next open cuts them.
-        index.insert_or_replace(indexed_day, placement, chrono_timestamp(fetched_at)?, host)?;
+        index.insert_or_replace(day, placement, fetched_at, host)?;
         Ok(())
     }
 }
@@ -670,53 +665,6 @@ impl StoredValueExtent {
 fn row_index(rows: usize, what: &str) -> Result<u64, IonexStoreError> {
     u64::try_from(rows).map_err(|err| IonexStoreError::Corrupt(format!("{what} {rows}: {err}")))
 }
-
-fn chrono_date(day: Date) -> Result<NaiveDate, IonexStoreError> {
-    NaiveDate::from_ymd_opt(
-        i32::from(day.year()),
-        u32::from(day.month().cast_unsigned()),
-        u32::from(day.day().cast_unsigned()),
-    )
-    .ok_or_else(|| IonexStoreError::Corrupt(format!("{day} is out of date range")))
-}
-
-fn jiff_date(day: NaiveDate) -> Result<Date, IonexStoreError> {
-    let year = i16::try_from(day.year())
-        .map_err(|err| IonexStoreError::Corrupt(format!("{day} year: {err}")))?;
-    let month = i8::try_from(day.month())
-        .map_err(|err| IonexStoreError::Corrupt(format!("{day} month: {err}")))?;
-    let day_of_month = i8::try_from(day.day())
-        .map_err(|err| IonexStoreError::Corrupt(format!("{day} day: {err}")))?;
-    Date::new(year, month, day_of_month)
-        .map_err(|err| IonexStoreError::Corrupt(format!("{day}: {err}")))
-}
-
-fn chrono_timestamp(timestamp: Timestamp) -> Result<DateTime<Utc>, IonexStoreError> {
-    let nanos = timestamp.subsec_nanosecond();
-    let (seconds, subsec_nanos) = if nanos < 0 {
-        (
-            timestamp.as_second() - 1,
-            (nanos + NANOS_PER_SECOND).cast_unsigned(),
-        )
-    } else {
-        (timestamp.as_second(), nanos.cast_unsigned())
-    };
-    DateTime::from_timestamp(seconds, subsec_nanos)
-        .ok_or_else(|| IonexStoreError::Corrupt(format!("{timestamp} is out of timestamp range")))
-}
-
-fn jiff_timestamp(timestamp: DateTime<Utc>) -> Result<Timestamp, IonexStoreError> {
-    Timestamp::new(
-        timestamp.timestamp(),
-        timestamp
-            .timestamp_subsec_nanos()
-            .min((NANOS_PER_SECOND - 1).cast_unsigned())
-            .cast_signed(),
-    )
-    .map_err(|err| IonexStoreError::Corrupt(format!("{timestamp}: {err}")))
-}
-
-const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 /// Name of the archive file, joined to the data directory by the caller.
 pub const FILE_NAME: &str = "tec.h5";

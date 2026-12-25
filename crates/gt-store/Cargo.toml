@@ -29,6 +29,7 @@ gt-jam = { path = "../external_environmental_data/gt-jam" }
 gt-jam-store = { path = "../external_environmental_data/gt-jam-store" }
 gt-pending-writes = { path = "../gt-pending-writes" }
 gt-solar-store = { path = "../external_environmental_data/gt-solar-store" }
+jiff.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 strum.workspace = true

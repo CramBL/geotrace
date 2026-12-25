@@ -9,6 +9,8 @@ use gt_store::{
 };
 use gt_test_utils::day_archive::{self, GroupPath};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
+use jiff::Span;
+use jiff::civil::Date;
 
 use crate::app::App;
 use crate::app::archive_recovery::{
@@ -41,8 +43,9 @@ fn data_directory_with_an_interrupted_interference_delete() -> tempfile::TempDir
             .open_or_create_archive::<JamStore>()
             .expect("the interference archive");
         for offset in 0..2 {
-            let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 20).unwrap_or_default()
-                + chrono::TimeDelta::days(offset);
+            let day = Date::constant(2026, 7, 20)
+                .checked_add(Span::new().days(offset))
+                .expect("date");
             test_util::day_archive::archive_an_empty_interference_day(&archive, day);
         }
     }
@@ -426,7 +429,7 @@ fn the_environment_controls_are_grayed_while_the_archives_open() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = gt_store::Store::open_in(dir.path());
     // A day to delete, or the control stays grayed for having nothing to act on.
-    let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+    let day = Date::constant(2026, 7, 20);
     test_util::day_archive::archive_an_empty_interference_day(
         &store
             .open_or_create_archive::<JamStore>()
@@ -462,7 +465,7 @@ fn the_environment_controls_are_grayed_in_a_read_only_session() {
     let store = gt_store::Store::open_in(dir.path());
     // A day to delete, or the controls stay grayed for having nothing to act
     // on, whatever the session may write.
-    let day = chrono::NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+    let day = Date::constant(2026, 7, 20);
     test_util::day_archive::archive_an_empty_interference_day(
         &store
             .open_or_create_archive::<JamStore>()

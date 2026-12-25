@@ -6,9 +6,10 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, NaiveDate, Utc};
 use hdf5::Group;
 use hdf5::types::VarLenUnicode;
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use crate::prune::DeleteState;
 use crate::{ArchiveError, Column, ColumnFormat, dates};
@@ -16,9 +17,9 @@ use crate::{ArchiveError, Column, ColumnFormat, dates};
 /// One stored day, as the index holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayEntry {
-    pub day: NaiveDate,
+    pub day: Date,
     pub rows: u32,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     pub host: String,
 }
 
@@ -85,15 +86,14 @@ impl<'a> DayIndex<'a> {
     }
 
     /// Which row of the index holds `day`.
-    pub fn row_of(&self, day: NaiveDate) -> Result<Option<usize>, ArchiveError> {
+    pub fn row_of(&self, day: Date) -> Result<Option<usize>, ArchiveError> {
+        let target = dates::epoch_days_from_date(day)?;
         let stored: Vec<i32> = Column::new(self.group, DAY).read()?;
-        Ok(stored
-            .iter()
-            .position(|&indexed| indexed == day.to_epoch_days()))
+        Ok(stored.iter().position(|&indexed| indexed == target))
     }
 
     /// Which rows of the data columns belong to `day`.
-    pub fn extent_of(&self, day: NaiveDate) -> Result<Option<Range<usize>>, ArchiveError> {
+    pub fn extent_of(&self, day: Date) -> Result<Option<Range<usize>>, ArchiveError> {
         let Some(row) = self.row_of(day)? else {
             return Ok(None);
         };
@@ -118,9 +118,9 @@ impl<'a> DayIndex<'a> {
     /// referring to them.
     pub fn insert_or_replace(
         &self,
-        day: NaiveDate,
+        day: Date,
         placement: RowPlacement,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Timestamp,
         host: &str,
     ) -> Result<(), ArchiveError> {
         let stored_host = host
@@ -130,14 +130,14 @@ impl<'a> DayIndex<'a> {
             Some(row) => {
                 Column::new(self.group, OFFSET).write_row(row, placement.offset)?;
                 Column::new(self.group, COUNT).write_row(row, placement.rows)?;
-                Column::new(self.group, FETCHED_AT).write_row(row, fetched_at.timestamp())?;
+                Column::new(self.group, FETCHED_AT).write_row(row, fetched_at.as_second())?;
                 Column::new(self.group, HOST).write_row(row, stored_host)
             }
             None => {
-                Column::new(self.group, DAY).append(&[day.to_epoch_days()])?;
+                Column::new(self.group, DAY).append(&[dates::epoch_days_from_date(day)?])?;
                 Column::new(self.group, OFFSET).append(&[placement.offset])?;
                 Column::new(self.group, COUNT).append(&[placement.rows])?;
-                Column::new(self.group, FETCHED_AT).append(&[fetched_at.timestamp()])?;
+                Column::new(self.group, FETCHED_AT).append(&[fetched_at.as_second()])?;
                 Column::new(self.group, HOST).append(&[stored_host])
             }
         }

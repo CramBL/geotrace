@@ -18,7 +18,6 @@ use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use chrono::DateTime;
 use egui::RichText;
 use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_fmt::UTC_MINUTE_FORMAT;
@@ -28,6 +27,8 @@ use gt_store::{
     InterruptedDeleteRecovery, IonexStore, JamStore, PerArchive, ReadOnlyDayArchive as _,
     SolarStore, Store, StoredDayArchive,
 };
+use jiff::Timestamp;
+use jiff::tz::Offset;
 
 use super::anchored_dialog::AnchoredDialogKind;
 use super::storage::StorageOpen;
@@ -85,8 +86,15 @@ impl TakeOverAfterTheArchiveWasLastWritten {
             .0
             .written_at
             .and_then(|written_at| i64::try_from(written_at).ok())
-            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-            .map(|written_at| format!(" on {} UTC", written_at.format(UTC_MINUTE_FORMAT)))
+            .and_then(|seconds| Timestamp::from_second(seconds).ok())
+            .map(|written_at| {
+                format!(
+                    " on {} UTC",
+                    Offset::UTC
+                        .to_datetime(written_at)
+                        .strftime(UTC_MINUTE_FORMAT)
+                )
+            })
             .unwrap_or_default();
         format!("{WRITE_ACCESS_TAKEN_FROM} {taken_from}{when}.")
     }

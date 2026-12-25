@@ -8,11 +8,13 @@ use gt_snap::request_plan::SnapParams;
 use gt_snap::wire::Costing;
 use gt_store::{SolarStore, Store};
 use gt_types::{FileIdx, TrackIdx, TrackRef};
+use jiff::tz::Offset;
 use rstest::rstest;
 
 use crate::app::settings_autosave::SettingsAutosaver;
 use crate::app::snap::{SnapActivity, SnapPriority, SnapScheduler};
 use crate::app::solar::TEST_KP_WORKER_NAME_PREFIX;
+use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::session;
 use crate::app::{App, ui_tests};
@@ -104,7 +106,11 @@ fn a_minimized_app_uses_new_query_inputs(
         QueryInput::Kp => harness
             .state()
             .geomagnetic_indices
-            .archive_kp_from_test_worker(ui_tests::base_time().date_naive()),
+            .archive_kp_from_test_worker(
+                Offset::UTC
+                    .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+                    .date(),
+            ),
         QueryInput::Snap => test_util::snap::report_completed_run(
             &harness,
             TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
@@ -151,9 +157,11 @@ fn a_close_request_prevents_a_queued_archive_fetch_from_starting() {
         .unwrap();
     let scheduler = &mut harness.state_mut().geomagnetic_indices;
     scheduler.adopt_store(Some(archive));
-    scheduler
-        .fetch_queue_mut()
-        .queue_track_day(ui_tests::base_time().date_naive());
+    scheduler.fetch_queue_mut().queue_track_day(
+        Offset::UTC
+            .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+            .date(),
+    );
     assert_eq!(scheduler.fetch_queue().queued(), 1);
 
     ui_tests::request_window_close(&mut harness);

@@ -32,10 +32,10 @@
 
 use std::ops::Range;
 
-use chrono::NaiveDate;
 use hdf5::filters::Filter;
 use hdf5::types::VarLenUnicode;
 use hdf5::{Dataset, Extents, Group, SimpleExtents};
+use jiff::civil::Date;
 
 use crate::day_index;
 use crate::{ArchiveError, Column, attributes, dates};
@@ -215,7 +215,7 @@ impl ArchiveLayout<'_> {
     /// Remove every day before `cutoff`, reporting how many days went.
     pub fn delete_days_before(
         &self,
-        cutoff: NaiveDate,
+        cutoff: Date,
         report: PruneProgressSink<'_>,
     ) -> Result<usize, ArchiveError> {
         self.retain_days(|day| day >= cutoff, report)
@@ -281,7 +281,7 @@ impl ArchiveLayout<'_> {
     /// went.
     fn retain_days(
         &self,
-        keep: impl Fn(NaiveDate) -> bool,
+        keep: impl Fn(Date) -> bool,
         report: PruneProgressSink<'_>,
     ) -> Result<usize, ArchiveError> {
         let index = self.parent.group(self.index_name)?;

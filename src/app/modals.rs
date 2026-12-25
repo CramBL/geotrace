@@ -1708,13 +1708,17 @@ mod tests {
     use gt_loaded_files::{FileHistory, LoadedFiles, RecordingNames};
     use gt_side_panel::tree::CheckState;
     use gt_side_panel::{ShelveConfirmState, TreeState};
+    use jiff::Span;
+    use jiff::civil::Date;
 
     use crate::app::history_db::{DbOp, DeleteShelvedTracksScope, HistoryWorker, Response};
     use crate::app::test_util::recordings;
 
-    fn day(offset: i64) -> chrono::NaiveDate {
-        chrono::NaiveDate::from_ymd_opt(2026, 7, 5).unwrap_or_default()
-            + chrono::TimeDelta::days(offset)
+    fn day(offset: i64) -> Date {
+        Span::new()
+            .try_days(offset)
+            .and_then(|span| Date::constant(2026, 7, 5).checked_add(span))
+            .unwrap_or(Date::constant(2026, 7, 5))
     }
 
     pub(super) fn prune_request(scope: PruneScope) -> PruneRequest {

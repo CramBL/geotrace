@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, InterruptedDelete, PruneProgress, PruneProgressSink, RowLevel,
@@ -154,18 +153,16 @@ impl ReadOnlySolarStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(&index.days_group_path())?;
-        DayIndex::new(&days)
+        Ok(DayIndex::new(&days)
             .entries()?
             .into_iter()
-            .map(|entry| {
-                Ok(ArchivedIndexDay {
-                    day: jiff_date(entry.day)?,
-                    samples: entry.rows,
-                    fetched_at: jiff_timestamp(entry.fetched_at)?,
-                    host: entry.host,
-                })
+            .map(|entry| ArchivedIndexDay {
+                day: entry.day,
+                samples: entry.rows,
+                fetched_at: entry.fetched_at,
+                host: entry.host,
             })
-            .collect()
+            .collect())
     }
 
     /// Whether `day` is archived for `index`.
@@ -173,7 +170,7 @@ impl ReadOnlySolarStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(&index.days_group_path())?;
-        Ok(DayIndex::new(&days).row_of(chrono_date(day)?)?.is_some())
+        Ok(DayIndex::new(&days).row_of(day)?.is_some())
     }
 
     /// The Kp archived for `day`, or [`None`] if the day is not archived.
@@ -193,7 +190,7 @@ impl ReadOnlySolarStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(&S::INDEX.days_group_path())?;
-        let Some(rows) = DayIndex::new(&days).extent_of(chrono_date(day)?)? else {
+        let Some(rows) = DayIndex::new(&days).extent_of(day)? else {
             return Ok(None);
         };
         let group = file.group(&S::INDEX.samples_group_path())?;
@@ -291,7 +288,7 @@ impl WritableDayArchive for SolarStore {
 
     fn delete_days_before(
         &self,
-        cutoff: NaiveDate,
+        cutoff: Date,
         report: PruneProgressSink<'_>,
     ) -> Result<usize, SolarStoreError> {
         self.delete_from_both_indices(DeletedDays::Before(cutoff), report)
@@ -325,7 +322,7 @@ impl SolarStore {
         let columns_total: usize = columns_of_index.iter().map(|(_, columns)| columns).sum();
 
         let mut columns_before = 0;
-        let mut removed: BTreeSet<NaiveDate> = BTreeSet::new();
+        let mut removed: BTreeSet<Date> = BTreeSet::new();
         for (index, columns) in columns_of_index {
             let days = file.group(&index.days_group_path())?;
             removed.extend(
@@ -407,12 +404,7 @@ impl SolarStore {
         // The day index goes last: samples an interrupted store leaves
         // behind stay unindexed, and the next open cuts them.
         let days = file.group(&index.days_group_path())?;
-        DayIndex::new(&days).insert_or_replace(
-            chrono_date(day)?,
-            placement,
-            chrono_timestamp(fetched_at)?,
-            host,
-        )?;
+        DayIndex::new(&days).insert_or_replace(day, placement, fetched_at, host)?;
         Ok(())
     }
 }
@@ -557,12 +549,12 @@ fn read_period_columns(
 /// The days one delete removes from an index.
 #[derive(Debug, Clone, Copy)]
 enum DeletedDays {
-    Before(NaiveDate),
+    Before(Date),
     Every,
 }
 
 impl DeletedDays {
-    fn covers(self, day: NaiveDate) -> bool {
+    fn covers(self, day: Date) -> bool {
         match self {
             Self::Before(cutoff) => day < cutoff,
             Self::Every => true,
@@ -611,53 +603,6 @@ fn timestamp_from_seconds(seconds: i64) -> Result<Timestamp, SolarStoreError> {
     Timestamp::from_second(seconds)
         .map_err(|err| SolarStoreError::Corrupt(format!("timestamp {seconds}: {err}")))
 }
-
-fn chrono_date(day: Date) -> Result<NaiveDate, SolarStoreError> {
-    NaiveDate::from_ymd_opt(
-        i32::from(day.year()),
-        u32::from(day.month().cast_unsigned()),
-        u32::from(day.day().cast_unsigned()),
-    )
-    .ok_or_else(|| SolarStoreError::Corrupt(format!("{day} is out of date range")))
-}
-
-fn jiff_date(day: NaiveDate) -> Result<Date, SolarStoreError> {
-    let year = i16::try_from(day.year())
-        .map_err(|err| SolarStoreError::Corrupt(format!("{day} year: {err}")))?;
-    let month = i8::try_from(day.month())
-        .map_err(|err| SolarStoreError::Corrupt(format!("{day} month: {err}")))?;
-    let day_of_month = i8::try_from(day.day())
-        .map_err(|err| SolarStoreError::Corrupt(format!("{day} day: {err}")))?;
-    Date::new(year, month, day_of_month)
-        .map_err(|err| SolarStoreError::Corrupt(format!("{day}: {err}")))
-}
-
-fn chrono_timestamp(timestamp: Timestamp) -> Result<DateTime<Utc>, SolarStoreError> {
-    let nanos = timestamp.subsec_nanosecond();
-    let (seconds, subsec_nanos) = if nanos < 0 {
-        (
-            timestamp.as_second() - 1,
-            (nanos + NANOS_PER_SECOND).cast_unsigned(),
-        )
-    } else {
-        (timestamp.as_second(), nanos.cast_unsigned())
-    };
-    DateTime::from_timestamp(seconds, subsec_nanos)
-        .ok_or_else(|| SolarStoreError::Corrupt(format!("{timestamp} is out of timestamp range")))
-}
-
-fn jiff_timestamp(timestamp: DateTime<Utc>) -> Result<Timestamp, SolarStoreError> {
-    Timestamp::new(
-        timestamp.timestamp(),
-        timestamp
-            .timestamp_subsec_nanos()
-            .min((NANOS_PER_SECOND - 1).cast_unsigned())
-            .cast_signed(),
-    )
-    .map_err(|err| SolarStoreError::Corrupt(format!("{timestamp}: {err}")))
-}
-
-const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 /// Name of the archive file, joined to the data directory by the caller.
 pub const FILE_NAME: &str = "geomagnetic.h5";

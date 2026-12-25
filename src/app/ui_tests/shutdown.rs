@@ -13,6 +13,7 @@ use gt_instance_lock::{
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::RecordingsHandle;
 use gt_test_utils::{HarnessInteraction as _, TestHarness};
+use jiff::civil::Date;
 
 use crate::app::App;
 use crate::app::test_util;
@@ -640,7 +641,7 @@ fn the_auto_snap_sweep_is_paused_once_the_close_began() {
 /// the same columns.
 #[test]
 fn environment_auto_pruning_waits_for_a_running_delete() {
-    let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or_default();
+    let old = Date::constant(2020, 1, 1);
     let (mut harness, _dir, _store) = ui_tests::app_with_interference_days(&[old]);
     ui_tests::enable_environment_auto_prune(&mut harness, 12);
     let request = harness

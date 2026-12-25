@@ -6,6 +6,7 @@ use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable as _};
 use gt_map::{DoubleClickBehavior, DragPanButton, MapControls, ScrollBehavior};
 use gt_session_bridge::test_util::TestEndpoint;
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness, recording_fixtures};
+use jiff::civil::Date;
 use strum::IntoEnumIterator as _;
 
 use crate::app::App;
@@ -69,7 +70,7 @@ fn harness_with_settings_window_open<'a>() -> (TestHarness<'a, App>, PathBuf) {
 /// Fixes every date the settings window seeds from today, or its snapshots
 /// would redate every day.
 fn pin_settings_dates(app: &mut App) {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 8, 2).unwrap_or_default();
+    let today = Date::constant(2026, 8, 2);
     app.interference_backfill_ui = crate::app::backfill_ui::BackfillUi::with_today(today);
     app.geomagnetic_index_backfill_ui = crate::app::backfill_ui::BackfillUi::with_today(today);
     app.tec_map_backfill_ui = crate::app::backfill_ui::BackfillUi::with_today(today);

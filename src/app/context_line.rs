@@ -9,8 +9,10 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike as _, NaiveDate, NaiveTime, Utc};
 use gt_ui_types::ArcIdentity;
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 
 use super::environment_storage::PrunedDays;
 
@@ -18,8 +20,8 @@ use super::environment_storage::PrunedDays;
 /// widened to whole buckets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextSpan {
-    first: NaiveDate,
-    last: NaiveDate,
+    first: Date,
+    last: Date,
 }
 
 impl ContextSpan {
@@ -32,7 +34,7 @@ impl ContextSpan {
         } else {
             (end, start)
         };
-        let bucket = (i64::from(high.num_days_from_ce() - low.num_days_from_ce()) + 1)
+        let bucket = (days_from_ce(high) - days_from_ce(low) + 1)
             .div_euclid(BUCKETS_PER_SPAN)
             .max(1);
         Self {
@@ -41,55 +43,52 @@ impl ContextSpan {
         }
     }
 
-    pub fn days(self) -> RangeInclusive<NaiveDate> {
+    pub fn days(self) -> RangeInclusive<Date> {
         self.first..=self.last
     }
 }
 
 /// The UTC day a plot x coordinate falls in. A coordinate outside the
 /// representable range lands on the calendar's own end.
-fn day_at(x_secs: f64) -> NaiveDate {
+fn day_at(x_secs: f64) -> Date {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a float-to-integer cast saturates, which the out-of-range fallback then handles"
     )]
     let secs = x_secs as i64;
-    DateTime::<Utc>::from_timestamp(secs, 0).map_or(
-        if secs < 0 {
-            NaiveDate::MIN
-        } else {
-            NaiveDate::MAX
-        },
-        |time| time.date_naive(),
-    )
+    Timestamp::from_second(secs).map_or(if secs < 0 { Date::MIN } else { Date::MAX }, |time| {
+        Offset::UTC.to_datetime(time).date()
+    })
 }
 
-fn snap_down(day: NaiveDate, bucket: i64) -> NaiveDate {
-    let days_from_ce = i64::from(day.num_days_from_ce());
-    day_from_ce(
-        days_from_ce - days_from_ce.rem_euclid(bucket),
-        NaiveDate::MIN,
-    )
+fn days_from_ce(day: Date) -> i64 {
+    COMMON_ERA_DAY_ZERO
+        .until(day)
+        .map_or(0, |span| i64::from(span.get_days()))
 }
 
-fn snap_up(day: NaiveDate, bucket: i64) -> NaiveDate {
-    let days_from_ce = i64::from(day.num_days_from_ce());
-    day_from_ce(
-        days_from_ce + bucket - 1 - days_from_ce.rem_euclid(bucket),
-        NaiveDate::MAX,
-    )
+fn snap_down(day: Date, bucket: i64) -> Date {
+    let ordinal = days_from_ce(day);
+    day_from_ce(ordinal - ordinal.rem_euclid(bucket), Date::MIN)
 }
 
-fn day_from_ce(days_from_ce: i64, beyond_the_calendar: NaiveDate) -> NaiveDate {
-    i32::try_from(days_from_ce)
-        .ok()
-        .and_then(NaiveDate::from_num_days_from_ce_opt)
+fn snap_up(day: Date, bucket: i64) -> Date {
+    let ordinal = days_from_ce(day);
+    day_from_ce(ordinal + bucket - 1 - ordinal.rem_euclid(bucket), Date::MAX)
+}
+
+fn day_from_ce(days_from_ce: i64, beyond_the_calendar: Date) -> Date {
+    Span::new()
+        .try_days(days_from_ce)
+        .and_then(|span| COMMON_ERA_DAY_ZERO.checked_add(span))
         .unwrap_or(beyond_the_calendar)
 }
 
 /// A UTC day's midnight as a plot x coordinate.
-pub fn midnight_secs(day: NaiveDate) -> f64 {
-    day.and_time(NaiveTime::MIN).and_utc().timestamp() as f64
+pub fn midnight_secs(day: Date) -> f64 {
+    UNIX_EPOCH_DATE
+        .until(day)
+        .map_or(0, |span| i64::from(span.get_days()) * SECONDS_PER_DAY) as f64
 }
 
 /// What a context line was resolved from. It is rebuilt exactly when this
@@ -98,7 +97,7 @@ pub fn midnight_secs(day: NaiveDate) -> f64 {
 pub struct ContextSource {
     pub span: ContextSpan,
     /// The archived days inside the span, oldest first.
-    pub archived_days: Vec<NaiveDate>,
+    pub archived_days: Vec<Date>,
     /// The fix positions the values were read at, absent for a planetary
     /// index, whose values do not depend on where the receiver was.
     pub positions: Option<ArcIdentity>,
@@ -111,7 +110,7 @@ pub struct ContextSampleCache<S> {
     /// The samples each archived day contributed, kept so a pan reads only
     /// the days entering the span. One entry per archived day the plot has
     /// shown.
-    days: BTreeMap<NaiveDate, Vec<S>>,
+    days: BTreeMap<Date, Vec<S>>,
     resolved_from: Option<ContextSource>,
     line: Arc<Vec<S>>,
 }
@@ -129,7 +128,7 @@ impl<S> Default for ContextSampleCache<S> {
 impl<S: Clone> ContextSampleCache<S> {
     /// Drop what was read for `day`, so an archive the fetch worker revised
     /// is read again.
-    pub fn forget(&mut self, day: NaiveDate) {
+    pub fn forget(&mut self, day: Date) {
         if self.days.remove(&day).is_some() {
             self.resolved_from = None;
         }
@@ -155,8 +154,8 @@ impl<S: Clone> ContextSampleCache<S> {
     pub fn resolve(
         &mut self,
         source: ContextSource,
-        mut read_day: impl FnMut(NaiveDate) -> Vec<S>,
-        gap_at: impl Fn(NaiveDate) -> Option<S>,
+        mut read_day: impl FnMut(Date) -> Vec<S>,
+        gap_at: impl Fn(Date) -> Option<S>,
     ) -> Arc<Vec<S>> {
         if self
             .resolved_from
@@ -170,7 +169,7 @@ impl<S: Clone> ContextSampleCache<S> {
         }
 
         let mut samples: Vec<S> = Vec::new();
-        let mut previous: Option<NaiveDate> = None;
+        let mut previous: Option<Date> = None;
         for &day in &source.archived_days {
             let read = self
                 .days
@@ -181,7 +180,7 @@ impl<S: Clone> ContextSampleCache<S> {
                 continue;
             }
             if let Some(uncovered) = previous
-                .and_then(|previous| previous.succ_opt())
+                .and_then(|previous| previous.tomorrow().ok())
                 .filter(|uncovered| *uncovered != day)
             {
                 samples.extend(gap_at(uncovered));
@@ -200,6 +199,10 @@ impl<S: Clone> ContextSampleCache<S> {
 /// out to bucket boundaries, so panning re-resolves the lines only once the
 /// view has moved by this fraction of what it shows.
 const BUCKETS_PER_SPAN: i64 = 8;
+
+const COMMON_ERA_DAY_ZERO: Date = Date::constant(0, 12, 31);
+const UNIX_EPOCH_DATE: Date = Date::constant(1970, 1, 1);
+const SECONDS_PER_DAY: i64 = 86_400;
 
 #[cfg(test)]
 mod tests {
@@ -253,13 +256,22 @@ mod tests {
         assert!(span.days().contains(&fixtures::date(2026, 7, 20)));
     }
 
+    #[rstest]
+    #[case::calendar_min(Date::MIN, -377_705_116_800.0)]
+    #[case::day_after_calendar_min(Date::constant(-9999, 1, 2), -377_705_030_400.0)]
+    #[case::unix_epoch(UNIX_EPOCH_DATE, 0.0)]
+    #[case::calendar_max(Date::MAX, 253_402_214_400.0)]
+    fn midnight_secs_covers_every_calendar_boundary(#[case] day: Date, #[case] expected: f64) {
+        assert_eq!(midnight_secs(day), expected);
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct Sample {
-        day: NaiveDate,
+        day: Date,
         value: Option<u32>,
     }
 
-    fn source(days: &[NaiveDate]) -> ContextSource {
+    fn source(days: &[Date]) -> ContextSource {
         ContextSource {
             span: ContextSpan::covering(at(2026, 7, 20, 0)..=at(2026, 7, 27, 0)),
             archived_days: days.to_vec(),
@@ -267,14 +279,14 @@ mod tests {
         }
     }
 
-    fn valued(day: NaiveDate) -> Vec<Sample> {
+    fn valued(day: Date) -> Vec<Sample> {
         vec![Sample {
             day,
             value: Some(1),
         }]
     }
 
-    fn gap(day: NaiveDate) -> Option<Sample> {
+    fn gap(day: Date) -> Option<Sample> {
         Some(Sample { day, value: None })
     }
 
@@ -369,7 +381,7 @@ mod tests {
     fn a_day_already_read_is_not_read_again() {
         let mut cache = ContextSampleCache::default();
         let mut reads = Vec::new();
-        let mut read_day = |read: NaiveDate| {
+        let mut read_day = |read: Date| {
             reads.push(read);
             valued(read)
         };
@@ -393,7 +405,7 @@ mod tests {
     fn changed_positions_drop_the_days_already_read() {
         let mut cache = ContextSampleCache::default();
         let mut reads = Vec::new();
-        let mut read_day = |read: NaiveDate| {
+        let mut read_day = |read: Date| {
             reads.push(read);
             valued(read)
         };

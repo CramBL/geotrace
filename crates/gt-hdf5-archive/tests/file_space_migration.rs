@@ -4,17 +4,17 @@
 use std::fs;
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, Utc};
-use hdf5::filters::Filter;
-use hdf5::plist::file_create::FileSpaceStrategy;
-use hdf5::{Dataset, File, Group};
-use rstest::rstest;
-use tempfile::TempDir;
-
 use gt_hdf5_archive::day_index::{DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{ArchiveLayout, RowLevel};
 use gt_hdf5_archive::test_util;
 use gt_hdf5_archive::{ArchiveFile, Column, ColumnFormat, FileSpaceMigration, attributes};
+use hdf5::filters::Filter;
+use hdf5::plist::file_create::FileSpaceStrategy;
+use hdf5::{Dataset, File, Group};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use rstest::rstest;
+use tempfile::TempDir;
 
 /// A day-keyed archive of one row column, left closed between operations the
 /// way a store leaves it.
@@ -63,7 +63,7 @@ impl TestArchive {
             .len())
     }
 
-    fn insert_days(&self, days: &[(NaiveDate, usize)]) -> Result<(), String> {
+    fn insert_days(&self, days: &[(Date, usize)]) -> Result<(), String> {
         let file = File::open_rw(&self.path).map_err(|err| format!("open: {err}"))?;
         for &(day, rows) in days {
             let group = group_of(&file, ROWS)?;
@@ -81,7 +81,7 @@ impl TestArchive {
                         offset: u64::try_from(offset).map_err(|err| format!("offset: {err}"))?,
                         rows: u32::try_from(rows).map_err(|err| format!("rows: {err}"))?,
                     },
-                    DateTime::<Utc>::default(),
+                    Timestamp::UNIX_EPOCH,
                     HOST,
                 )
                 .map_err(|err| format!("index {day}: {err}"))?;
@@ -89,7 +89,7 @@ impl TestArchive {
         Ok(())
     }
 
-    fn delete_days_before(&self, cutoff: NaiveDate) -> Result<usize, String> {
+    fn delete_days_before(&self, cutoff: Date) -> Result<usize, String> {
         let file = File::open_rw(&self.path).map_err(|err| format!("open: {err}"))?;
         let rows = group_of(&file, ROWS)?;
         let levels = [RowLevel {
@@ -108,7 +108,7 @@ impl TestArchive {
     }
 
     /// The days the archive holds, oldest first.
-    fn archived_days(&self) -> Result<Vec<NaiveDate>, String> {
+    fn archived_days(&self) -> Result<Vec<Date>, String> {
         let file = File::open(&self.path).map_err(|err| format!("open: {err}"))?;
         let days = group_of(&file, DAYS)?;
         Ok(DayIndex::new(&days)
@@ -120,7 +120,7 @@ impl TestArchive {
     }
 
     /// The rows the index names for `day`, or [`None`] when it is not indexed.
-    fn day_rows(&self, day: NaiveDate) -> Result<Option<Vec<u64>>, String> {
+    fn day_rows(&self, day: Date) -> Result<Option<Vec<u64>>, String> {
         let file = File::open(&self.path).map_err(|err| format!("open: {err}"))?;
         let days = group_of(&file, DAYS)?;
         let Some(extent) = DayIndex::new(&days)
@@ -315,7 +315,7 @@ const SCHEMA_VERSION: i64 = 3;
 
 /// The days the tests that read an archive back store, out of the order they
 /// fall in.
-const STORED_DAYS: [(NaiveDate, usize); 3] = [
+const STORED_DAYS: [(Date, usize); 3] = [
     (test_util::day_at(2), 5),
     (test_util::day_at(0), 3),
     (test_util::day_at(1), 4),
