@@ -17,5 +17,6 @@ find sdk/c \( -name "*.c" -o -name "*.h" \) -not -path '*/build/*' -not -path 's
     | sort | xargs clang-format --dry-run --Werror
 
 echo "==> clang-tidy (C SDK)"
+jobs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
 find sdk/c -name "*.c" -not -path '*/build/*' \
-    | sort | xargs clang-tidy -p sdk/c/build/lint
+    | sort | xargs -P "$jobs" -n 1 clang-tidy -p sdk/c/build/lint
