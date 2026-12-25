@@ -27,7 +27,6 @@ win-custody = "0.1.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gt-filter = { path = "../gt-filter" }
 gt-fmt = { path = "../gt-fmt" }
@@ -38,9 +37,10 @@ gt-query-run = { path = "../gt-query-run" }
 gt-types = { path = "../gt-types" }
 gt-ui-types = { path = "../gt-ui-types" }
 interprocess = { version = "2.4.9", features = ["tokio"] }
+jiff = { workspace = true, features = ["serde"] }
 log.workspace = true
 parking_lot.workspace = true
-schemars = { version = "1", features = ["chrono04", "uuid1"], optional = true }
+schemars = { version = "1", features = ["uuid1"], optional = true }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 strum.workspace = true
@@ -51,6 +51,7 @@ uuid = { workspace = true, features = ["serde"] }
 xxhash-rust.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 geotrace-sdk = { path = "../../sdk/rust/geotrace-sdk" }
 gt-loader = { path = "../gt-loader" }
 gt-query-run = { path = "../gt-query-run", features = ["test-util"] }

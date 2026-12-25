@@ -96,7 +96,10 @@ impl PlotPresentation {
             },
             None => CalloutTarget::PlotRange {
                 track: self.target.track,
-                time: LoadedTimeRange::new(self.time_range.start, self.time_range.end),
+                time: LoadedTimeRange::new(
+                    gt_types::chrono_timestamp(self.time_range.start),
+                    gt_types::chrono_timestamp(self.time_range.end),
+                ),
             },
         }
     }
@@ -173,8 +176,7 @@ impl PlotPresentation {
                 if let Some(value) = target_value {
                     view = view.with_target(value);
                 }
-                let time_range = TimeRange::from(sample_range)
-                    .rfc3339()
+                let time_range = TimeRange::from_loaded_rfc3339(sample_range)
                     .ok_or(ErrorCode::PlotTimeUnrepresentable)?;
                 Ok((view, time_range))
             },
@@ -334,7 +336,7 @@ impl App {
                 let target_value = match (named_series.as_ref(), span) {
                     (Some(PlotSeries::Metric(kind)), DataSpaceSpan::Time(moment)) => shared
                         .plot_state
-                        .resolve_metric_value(resolved, *kind, moment),
+                        .resolve_metric_value(resolved, *kind, gt_types::chrono_timestamp(moment)),
                     (
                         Some(PlotSeries::Channel { name, component }),
                         DataSpaceSpan::Time(moment),
@@ -342,7 +344,7 @@ impl App {
                         resolved,
                         name,
                         component.as_deref(),
-                        moment,
+                        gt_types::chrono_timestamp(moment),
                     ),
                     _ => None,
                 };

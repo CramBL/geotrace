@@ -355,8 +355,8 @@ impl App {
             None => CalloutTarget::PlotRange {
                 track,
                 time: LoadedTimeRange::new(
-                    presentation.time_range.start,
-                    presentation.time_range.end,
+                    gt_types::chrono_timestamp(presentation.time_range.start),
+                    gt_types::chrono_timestamp(presentation.time_range.end),
                 ),
             },
         };

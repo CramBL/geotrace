@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use chrono::TimeDelta;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use gt_loaded_files::FileHistory;
@@ -12,6 +11,7 @@ use gt_session_bridge::{
 use gt_test_utils::{Queryable as _, fixtures};
 use gt_types::{FileIdx, MetricKind, TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
 use gt_ui_types::{CalloutBadge, CalloutPane, CalloutTarget};
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::app::test_util::{harness, recordings, session};
@@ -20,12 +20,16 @@ use crate::app::{App, SharedAppState, ui_tests};
 #[test]
 fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
     let mut harness = ui_tests::app_with_a_recording();
-    let base = ui_tests::base_time();
-    let fraction = TimeDelta::nanoseconds(123);
+    let base = ui_tests::sdk_base_time();
+    let fraction = SignedDuration::from_nanos(123);
     let points = [23_500, 40_000, 21_250, 24_750, 22_500]
         .into_iter()
         .flat_map(|offset| {
-            fixtures::nav_points_from(base + TimeDelta::milliseconds(offset) + fraction, 1, 1)
+            fixtures::nav_points_from(
+                gt_types::chrono_timestamp(base + SignedDuration::from_millis(offset) + fraction),
+                1,
+                1,
+            )
         })
         .collect();
     let mut track = gt_test_utils::loaded_track_with_points(points);
@@ -40,8 +44,12 @@ fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
             .loaded_files
             .replace_file(0, recording, FileHistory::None);
         shared.filter.set_time_bounds(
-            Some(base + TimeDelta::seconds(21)),
-            Some(base + TimeDelta::seconds(30)),
+            Some(gt_types::chrono_timestamp(
+                base + SignedDuration::from_secs(21),
+            )),
+            Some(gt_types::chrono_timestamp(
+                base + SignedDuration::from_secs(30),
+            )),
         );
         let SharedAppState {
             loaded_files,
@@ -68,8 +76,8 @@ fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::milliseconds(21_250) + fraction,
-                end: base + TimeDelta::milliseconds(24_750) + fraction,
+                start: base + SignedDuration::from_millis(21_250) + fraction,
+                end: base + SignedDuration::from_millis(24_750) + fraction,
             },
         }
     );
@@ -87,7 +95,7 @@ fn the_plot_frames_filtered_fix_times_across_a_clock_reversal() {
     );
     let shared = harness.state().shared.borrow();
     let state = &shared.plot_state;
-    let base = base.timestamp() as f64 + fraction.as_seconds_f64();
+    let base = base.as_second() as f64 + fraction.as_secs_f64();
     assert_eq!(state.visible_x_range(), Some(base + 20.25..=base + 25.75));
     assert!(state.sync_to_map);
     assert!(state.show_advanced_metrics);
@@ -106,17 +114,17 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
         end: Some(24),
     };
     let frame = Request::ShowOnPlot(session::show_on_plot(target, Vec::new()));
-    let time = ui_tests::base_time();
+    let time = ui_tests::sdk_base_time();
     let reply = Reply::PlotFramed {
         track,
         time_range: TimeRange {
-            start: time + TimeDelta::seconds(20),
-            end: time + TimeDelta::seconds(23),
+            start: time + SignedDuration::from_secs(20),
+            end: time + SignedDuration::from_secs(23),
         },
     };
     assert_eq!(session::execute(&mut harness, frame.clone()), reply);
     harness.run_steps(3);
-    let base = ui_tests::base_time().timestamp() as f64;
+    let base = ui_tests::sdk_base_time().as_second() as f64;
     let framed = base + 19.0..=base + 24.0;
     assert_eq!(
         harness.state().shared.borrow().plot_state.visible_x_range(),
@@ -179,12 +187,13 @@ fn the_plot_syncs_again_when_the_map_time_range_changes() {
 #[case::replaced_job(true)]
 fn a_query_plot_request_waits_for_a_drawable_pane(#[case] replace_job: bool) {
     let mut harness = ui_tests::app_with_a_recording();
-    let point_at = ui_tests::base_time() + TimeDelta::seconds(20);
+    let point_at = ui_tests::sdk_base_time() + SignedDuration::from_secs(20);
     {
         let mut shared = harness.state_mut().shared.borrow_mut();
+        let chrono_point_at = gt_types::chrono_timestamp(point_at);
         shared
             .filter
-            .set_time_bounds(Some(point_at), Some(point_at));
+            .set_time_bounds(Some(chrono_point_at), Some(chrono_point_at));
         shared.plot_state.metric_vis.set(MetricKind::Eph, false);
     }
     let job = session::start_query(&mut harness, "points | where velocity > 1 km/h");
@@ -256,7 +265,7 @@ fn a_query_plot_request_waits_for_a_drawable_pane(#[case] replace_job: bool) {
         !replace_job
     );
     let shared = harness.state().shared.borrow();
-    let point = point_at.timestamp() as f64;
+    let point = point_at.as_second() as f64;
     let extent = point - 1.0..=point + 1.0;
     assert_eq!(
         shared.plot_state.metric_vis.field(MetricKind::Eph),
@@ -424,14 +433,14 @@ fn only_the_newer_pending_plot_request_is_framed() {
     );
     assert_eq!(second.try_recv().unwrap(), None);
     harness.step();
-    let time = ui_tests::base_time();
+    let time = ui_tests::sdk_base_time();
     assert_eq!(
         second.try_recv().unwrap(),
         Some(Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: time + TimeDelta::seconds(40),
-                end: time + TimeDelta::seconds(43),
+                start: time + SignedDuration::from_secs(40),
+                end: time + SignedDuration::from_secs(43),
             },
         })
     );
@@ -502,22 +511,22 @@ fn plot_navigation_supersedes_framing_with_plot_owned_input(#[case] input: Compe
     };
     harness.input_mut().events.push(event);
     harness.step();
-    let time = ui_tests::base_time();
+    let time = ui_tests::sdk_base_time();
     let expected = if in_plot {
         ErrorCode::PlotPresentationSuperseded.into()
     } else {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: time + TimeDelta::seconds(40),
-                end: time + TimeDelta::seconds(43),
+                start: time + SignedDuration::from_secs(40),
+                end: time + SignedDuration::from_secs(43),
             },
         }
     };
     assert_eq!(reply.try_recv().unwrap(), Some(expected));
     let shared = harness.state().shared.borrow();
     let range = shared.plot_state.visible_x_range().unwrap();
-    let start = time.timestamp() as f64;
+    let start = time.as_second() as f64;
     if in_plot {
         assert_ne!(range, start + 19.0..=start + 24.0);
         assert!(*range.end() < start + 30.0);
@@ -545,14 +554,14 @@ fn request(track: TrackReference, points: Range<usize>, metrics: &[&str]) -> Req
 fn a_plot_presentation_marks_a_callout() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(&mut harness, self::request(track, 1..5, &[])),
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(1),
-                end: base + TimeDelta::seconds(4),
+                start: base + SignedDuration::from_secs(1),
+                end: base + SignedDuration::from_secs(4),
             },
         }
     );
@@ -560,7 +569,10 @@ fn a_plot_presentation_marks_a_callout() {
         super::callouts(&harness, CalloutPane::Plot),
         [CalloutTarget::PlotRange {
             track: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
-            time: LoadedTimeRange::new(base + TimeDelta::seconds(1), base + TimeDelta::seconds(4),),
+            time: LoadedTimeRange::new(
+                gt_types::chrono_timestamp(base + SignedDuration::from_secs(1)),
+                gt_types::chrono_timestamp(base + SignedDuration::from_secs(4)),
+            ),
         }]
     );
 }
@@ -659,8 +671,8 @@ fn a_plot_callout_keeps_the_earlier_one_only_when_the_request_asks(
             Reply::PlotFramed {
                 track,
                 time_range: TimeRange {
-                    start: ui_tests::base_time() + TimeDelta::seconds(start as i64),
-                    end: ui_tests::base_time() + TimeDelta::seconds(end as i64 - 1),
+                    start: ui_tests::sdk_base_time() + SignedDuration::from_secs(start as i64),
+                    end: ui_tests::sdk_base_time() + SignedDuration::from_secs(end as i64 - 1),
                 },
             }
         );
@@ -724,14 +736,14 @@ fn show_on_plot_enables_and_frames_derived_accel() {
         .metric_vis
         .set(MetricKind::Accel, false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(&mut harness, self::request(track, 1..5, &["accel"])),
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(1),
-                end: base + TimeDelta::seconds(4),
+                start: base + SignedDuration::from_secs(1),
+                end: base + SignedDuration::from_secs(4),
             },
         }
     );
@@ -751,14 +763,14 @@ fn show_on_plot_enables_and_frames_a_channel_of_the_recording() {
         .channel_vis
         .set("accel", false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(&mut harness, self::request(track, 1..5, &["@accel"])),
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(1),
-                end: base + TimeDelta::seconds(4),
+                start: base + SignedDuration::from_secs(1),
+                end: base + SignedDuration::from_secs(4),
             },
         }
     );
@@ -778,14 +790,14 @@ fn data_space_request(target: DataSpaceTarget, metrics: &[&str]) -> Request {
 fn show_on_plot_frames_a_moment_of_the_recording() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::seconds(2)),
+                    time: Some(base + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: None,
@@ -796,8 +808,8 @@ fn show_on_plot_frames_a_moment_of_the_recording() {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(2),
-                end: base + TimeDelta::seconds(2),
+                start: base + SignedDuration::from_secs(2),
+                end: base + SignedDuration::from_secs(2),
             },
         }
     );
@@ -807,7 +819,7 @@ fn show_on_plot_frames_a_moment_of_the_recording() {
 fn show_on_plot_frames_a_span_of_the_recording() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -815,8 +827,8 @@ fn show_on_plot_frames_a_span_of_the_recording() {
                 DataSpaceTarget {
                     track,
                     time: None,
-                    start: Some(base + TimeDelta::seconds(2)),
-                    end: Some(base + TimeDelta::seconds(4)),
+                    start: Some(base + SignedDuration::from_secs(2)),
+                    end: Some(base + SignedDuration::from_secs(4)),
                     series: None,
                 },
                 &[],
@@ -825,8 +837,8 @@ fn show_on_plot_frames_a_span_of_the_recording() {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(2),
-                end: base + TimeDelta::seconds(4),
+                start: base + SignedDuration::from_secs(2),
+                end: base + SignedDuration::from_secs(4),
             },
         }
     );
@@ -836,14 +848,14 @@ fn show_on_plot_frames_a_span_of_the_recording() {
 fn show_on_plot_frames_the_fixes_that_enclose_a_moment_between_them() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::milliseconds(2_500)),
+                    time: Some(base + SignedDuration::from_millis(2_500)),
                     start: None,
                     end: None,
                     series: None,
@@ -854,8 +866,8 @@ fn show_on_plot_frames_the_fixes_that_enclose_a_moment_between_them() {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(2),
-                end: base + TimeDelta::seconds(3),
+                start: base + SignedDuration::from_secs(2),
+                end: base + SignedDuration::from_secs(3),
             },
         }
     );
@@ -872,14 +884,14 @@ fn show_on_plot_enables_the_series_a_data_space_target_points_at() {
         .channel_vis
         .set("accel", false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::seconds(2)),
+                    time: Some(base + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: Some("@accel".to_owned()),
@@ -890,8 +902,8 @@ fn show_on_plot_enables_the_series_a_data_space_target_points_at() {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(2),
-                end: base + TimeDelta::seconds(2),
+                start: base + SignedDuration::from_secs(2),
+                end: base + SignedDuration::from_secs(2),
             },
         }
     );
@@ -911,14 +923,14 @@ fn show_on_plot_enables_the_metric_and_the_series_of_a_data_space_target() {
         .channel_vis
         .set("accel", false);
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::seconds(2)),
+                    time: Some(base + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: Some("@accel".to_owned()),
@@ -929,8 +941,8 @@ fn show_on_plot_enables_the_metric_and_the_series_of_a_data_space_target() {
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(2),
-                end: base + TimeDelta::seconds(2),
+                start: base + SignedDuration::from_secs(2),
+                end: base + SignedDuration::from_secs(2),
             },
         }
     );
@@ -948,14 +960,14 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
 ) {
     let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::seconds(2)),
+                    time: Some(base + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: Some(series.to_owned()),
@@ -966,11 +978,12 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
         Reply::PlotFramed {
             track,
             time_range: TimeRange {
-                start: base + TimeDelta::seconds(2),
-                end: base + TimeDelta::seconds(2),
+                start: base + SignedDuration::from_secs(2),
+                end: base + SignedDuration::from_secs(2),
             },
         }
     );
+    let expected_time = gt_types::chrono_timestamp(base + SignedDuration::from_secs(2));
     {
         let shared = harness.state().shared.borrow();
         let target = shared
@@ -978,14 +991,14 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
             .target_value()
             .expect("the value the target points at");
         assert_eq!(target.value, expected);
-        assert_eq!(target.time, base + TimeDelta::seconds(2));
+        assert_eq!(target.time, expected_time);
     }
     assert_eq!(
         super::callouts(&harness, CalloutPane::Plot),
         [CalloutTarget::PlotPoint {
             track: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
             series_value: SeriesValue {
-                time: base + TimeDelta::seconds(2),
+                time: expected_time,
                 value: expected,
             },
         }]
@@ -996,13 +1009,13 @@ fn show_on_plot_marks_the_value_of_the_series_a_data_space_target_points_at(
 fn unloading_the_recording_takes_the_marked_point_with_it() {
     let mut harness = ui_tests::app_with_recording_bytes(recordings::accel_channel_gtd_bytes(28.0));
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     session::execute(
         &mut harness,
         data_space_request(
             DataSpaceTarget {
                 track,
-                time: Some(base + TimeDelta::seconds(2)),
+                time: Some(base + SignedDuration::from_secs(2)),
                 start: None,
                 end: None,
                 series: Some("@accel.x".to_owned()),
@@ -1041,7 +1054,7 @@ fn unloading_the_recording_takes_the_marked_point_with_it() {
 fn show_on_plot_rejects_a_data_space_target_without_a_span() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1049,7 +1062,7 @@ fn show_on_plot_rejects_a_data_space_target_without_a_span() {
                 DataSpaceTarget {
                     track,
                     time: None,
-                    start: Some(base + TimeDelta::seconds(2)),
+                    start: Some(base + SignedDuration::from_secs(2)),
                     end: None,
                     series: None,
                 },
@@ -1064,14 +1077,14 @@ fn show_on_plot_rejects_a_data_space_target_without_a_span() {
 fn show_on_plot_rejects_a_data_space_target_the_recording_does_not_cover() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::hours(1)),
+                    time: Some(base + SignedDuration::from_hours(1)),
                     start: None,
                     end: None,
                     series: None,
@@ -1091,14 +1104,14 @@ fn show_on_plot_rejects_a_data_space_target_naming_a_series_missing_from_the_tra
         harness::TestDroppedFile::bytes(recordings::accel_channel_gtd_bytes(28.0), "accel.gtd"),
     );
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::seconds(2)),
+                    time: Some(base + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: Some("@accel".to_owned()),
@@ -1114,14 +1127,14 @@ fn show_on_plot_rejects_a_data_space_target_naming_a_series_missing_from_the_tra
 fn show_on_plot_rejects_a_data_space_target_naming_a_series_without_samples() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
             data_space_request(
                 DataSpaceTarget {
                     track,
-                    time: Some(base + TimeDelta::seconds(2)),
+                    time: Some(base + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: Some("clock_delta".to_owned()),
@@ -1141,7 +1154,7 @@ fn show_on_plot_rejects_a_span_target_naming_a_series_missing_from_the_track() {
         harness::TestDroppedFile::bytes(recordings::accel_channel_gtd_bytes(28.0), "accel.gtd"),
     );
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time();
+    let base = ui_tests::sdk_base_time();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -1149,8 +1162,8 @@ fn show_on_plot_rejects_a_span_target_naming_a_series_missing_from_the_track() {
                 DataSpaceTarget {
                     track,
                     time: None,
-                    start: Some(base + TimeDelta::seconds(2)),
-                    end: Some(base + TimeDelta::seconds(4)),
+                    start: Some(base + SignedDuration::from_secs(2)),
+                    end: Some(base + SignedDuration::from_secs(4)),
                     series: Some("@accel".to_owned()),
                 },
                 &[],
@@ -1182,7 +1195,7 @@ fn show_on_plot_rejects_a_channel_the_recording_does_not_hold() {
 fn show_on_plot_transitions_smoothly_over_sync_to_map_and_signals_settled() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time().timestamp() as f64;
+    let base = ui_tests::sdk_base_time().as_second() as f64;
     let framed = base + 19.0..=base + 24.0;
 
     harness
@@ -1288,7 +1301,7 @@ fn user_scroll_aborts_active_transition_and_keeps_plot_presentation() {
 fn zero_animation_time_snaps_plot_viewport_and_preserves_manual_y_lock() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let base = ui_tests::base_time().timestamp() as f64;
+    let base = ui_tests::sdk_base_time().as_second() as f64;
     let framed = base + 19.0..=base + 24.0;
     harness
         .state_mut()

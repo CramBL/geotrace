@@ -1,7 +1,6 @@
 use std::fs;
 use std::ops::Range;
 
-use chrono::TimeDelta;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gt_filter::TimeWindow;
@@ -13,6 +12,7 @@ use gt_types::{FileIdx, FixRef, MarkerRequirement, PointIdx, TimeRange, TrackIdx
 use gt_ui_types::{
     DisplayCategory, EligibilityWithheld, MapElementRef, MapEligibility, MapEligibilityResult,
 };
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::app::settings_autosave::SettingsAutosaver;
@@ -32,7 +32,7 @@ fn a_view_update_applies_without_painting_and_saves_map_settings() {
         .state_mut()
         .map
         .set_mapbox_token("configured".to_owned());
-    let start = ui_tests::base_time() + TimeDelta::nanoseconds(123_456_789);
+    let start = ui_tests::sdk_base_time() + SignedDuration::from_nanos(123_456_789);
     let app = harness.state_mut();
     app.config = SettingsAutosaver::new(app.collect_snapshot());
     let change = SetSessionView {
@@ -60,7 +60,10 @@ fn a_view_update_applies_without_painting_and_saves_map_settings() {
             .visible_categories
             .contains(&DisplayCategory::Tracks)
     );
-    assert_eq!(state.time_filter, TimeWindow::From(start).into());
+    assert_eq!(
+        state.time_filter,
+        TimeWindow::From(gt_types::chrono_timestamp(start)).into()
+    );
     assert_eq!(
         session::execute(&mut harness, Request::GetSessionState),
         Reply::SessionState {
@@ -91,17 +94,21 @@ fn a_view_update_applies_without_painting_and_saves_map_settings() {
 #[test]
 fn clearing_the_time_filter_preserves_the_other_filters_and_map() {
     let mut harness = ui_tests::app_with_a_recording();
-    let start = ui_tests::base_time();
-    let min_duration = Some(TimeDelta::seconds(8));
+    let start = ui_tests::sdk_base_time();
+    let min_duration = Some(gt_types::chrono_duration(SignedDuration::from_secs(8)));
     {
         let mut shared = harness.state_mut().shared.borrow_mut();
-        shared.filter.set_time_window(TimeWindow::From(start));
+        shared
+            .filter
+            .set_time_window(TimeWindow::From(gt_types::chrono_timestamp(start)));
         shared.filter.set_minimum_duration(min_duration);
         shared
             .filter
             .set_marker_requirement(MarkerRequirement::AnyMarker);
-        shared.filter_state.secondary_zoom =
-            Some(TimeRange::new(start, start + TimeDelta::seconds(1)));
+        shared.filter_state.secondary_zoom = Some(TimeRange::new(
+            gt_types::chrono_timestamp(start),
+            gt_types::chrono_timestamp(start + SignedDuration::from_secs(1)),
+        ));
     }
     let app = harness.state_mut();
     app.config = SettingsAutosaver::new(app.collect_snapshot());
@@ -130,7 +137,7 @@ fn a_rejected_view_update_leaves_all_owners_unchanged() {
     let mut harness = ui_tests::app_with_a_recording();
     let before = session::execute(&mut harness, Request::GetSessionState);
     let notice_count = harness.state().toasts.len();
-    let start = ui_tests::base_time();
+    let start = ui_tests::sdk_base_time();
     let hidden = DisplayCategoryChange {
         category: DisplayCategory::Tracks,
         visible: false,
@@ -155,7 +162,7 @@ fn a_rejected_view_update_leaves_all_owners_unchanged() {
             SetSessionView {
                 time_filter: Some(TimeFilterChange::Set {
                     start: Some(start),
-                    end: Some(start - TimeDelta::nanoseconds(1)),
+                    end: Some(start - SignedDuration::from_nanos(1)),
                 }),
                 ..change.clone()
             },
@@ -224,7 +231,7 @@ fn only_the_time_filter_change_makes_query_results_stale() {
     );
     assert_eq!(session::query_status(&mut harness, first), completed);
 
-    let instant = ui_tests::base_time() + TimeDelta::seconds(1);
+    let instant = ui_tests::sdk_base_time() + SignedDuration::from_secs(1);
     self::update_view(
         &mut harness,
         SetSessionView {
@@ -258,13 +265,13 @@ fn map_plot_and_query_use_the_same_exact_session_time_bound(
     #[case] expected_match: Option<Range<usize>>,
 ) {
     let mut harness = ui_tests::app_with_a_recording();
-    let base = ui_tests::base_time();
-    let end = base + TimeDelta::nanoseconds(1);
+    let base = ui_tests::sdk_base_time();
+    let end = base + SignedDuration::from_nanos(1);
     self::update_view(
         &mut harness,
         SetSessionView {
             time_filter: Some(TimeFilterChange::Set {
-                start: Some(base + TimeDelta::nanoseconds(start_offset_ns)),
+                start: Some(base + SignedDuration::from_nanos(start_offset_ns)),
                 end: Some(end),
             }),
             ..SetSessionView::default()

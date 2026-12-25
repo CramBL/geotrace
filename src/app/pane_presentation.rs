@@ -1,25 +1,16 @@
-use chrono::{DateTime, Utc};
 use egui::{Label, Role, WidgetInfo};
 use gt_loaded_files::RecordingNames;
 use gt_session_bridge::QueryJobId;
 use gt_types::{LoadedFile, PointIdx, TrackRef};
+use jiff::Timestamp;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 pub(super) enum PresentationDetail {
     Point(PointIdx),
-    Points {
-        start: usize,
-        end: usize,
-    },
-    QueryMatch {
-        query: usize,
-        match_ordinal: usize,
-    },
-    Times {
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    },
+    Points { start: usize, end: usize },
+    QueryMatch { query: usize, match_ordinal: usize },
+    Times { start: Timestamp, end: Timestamp },
 }
 
 #[derive(Clone, Copy)]
@@ -61,13 +52,16 @@ impl PanePresentation {
                 format!("Query {} match {}", query + 1, match_ordinal + 1)
             }
             PresentationDetail::Times { start, end } if start == end => {
-                format!("Time {}", gt_fmt::format_utc_subsecond(start))
+                format!(
+                    "Time {}",
+                    gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(start))
+                )
             }
             PresentationDetail::Times { start, end } => {
                 format!(
                     "Times {} to {} UTC",
-                    start.format(gt_fmt::UTC_SUBSECOND_FORMAT),
-                    end.format(gt_fmt::UTC_SUBSECOND_FORMAT)
+                    gt_types::chrono_timestamp(start).format(gt_fmt::UTC_SUBSECOND_FORMAT),
+                    gt_types::chrono_timestamp(end).format(gt_fmt::UTC_SUBSECOND_FORMAT)
                 )
             }
         };

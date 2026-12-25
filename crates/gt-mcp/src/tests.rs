@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use gt_query::{Diagnostic, Span};
 use gt_session_bridge::{
     AnalysisSettingKey, ApplyProcessing, CalloutScope, ClearCallouts, DataSpaceTarget, ErrorCode,
@@ -23,6 +22,9 @@ use gt_session_bridge::{
 };
 use gt_types::PointIdx;
 use gt_ui_types::CalloutPane;
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rmcp::ServiceExt as _;
 use rmcp::model::ErrorCode as McpErrorCode;
 use rstest::rstest;
@@ -1509,8 +1511,10 @@ fn inspection_fixture(request: &Request) -> Result<Reply, RequestError> {
                     through: None,
                 }),
             limit: Some(NonZeroUsize::MIN),
-        }) if Some(*from) == NaiveDate::from_ymd_opt(2025, 2, 2) => {
-            let midnight = from.and_time(NaiveTime::MIN).and_utc();
+        }) if *from == Date::constant(2025, 2, 2) => {
+            let midnight = Offset::UTC
+                .to_timestamp(from.at(0, 0, 0, 0))
+                .map_err(|error| RequestError::BeforeSend(io::Error::other(error)))?;
             Ok(Reply::HistoryRecordings {
                 page: HistoryRecordings {
                     recordings: vec![HistoryRecording {
@@ -1520,8 +1524,8 @@ fn inspection_fixture(request: &Request) -> Result<Reply, RequestError> {
                         title: None,
                         metadata_truncated: false,
                         time_range: Some(TimeRange {
-                            start: midnight + TimeDelta::microseconds(1),
-                            end: midnight + TimeDelta::microseconds(1_234_567),
+                            start: midnight + SignedDuration::from_micros(1),
+                            end: midnight + SignedDuration::from_micros(1_234_567),
                         }),
                         time_range_unrepresentable: false,
                         nav_points: 2,
@@ -1541,7 +1545,7 @@ fn inspection_fixture(request: &Request) -> Result<Reply, RequestError> {
             details: RangeDetails {
                 points: vec![PointDetails {
                     index: PointIdx::new(0),
-                    time: DateTime::UNIX_EPOCH + TimeDelta::nanoseconds(21),
+                    time: Timestamp::UNIX_EPOCH + SignedDuration::from_nanos(21),
                     gps_time: None,
                     system_time: None,
                     position: None,
@@ -1643,7 +1647,7 @@ const HISTORY_OPEN: HistoryOpenId = HistoryOpenId {
     id: Uuid::from_u128(8),
 };
 
-fn plot_time() -> DateTime<Utc> {
+fn plot_time() -> Timestamp {
     "2026-05-29T18:48:26.125Z".parse().unwrap()
 }
 

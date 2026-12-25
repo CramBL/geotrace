@@ -1,6 +1,5 @@
 use std::num::NonZeroUsize;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
@@ -16,6 +15,7 @@ use gt_session_bridge::{
 use gt_test_utils::fixtures;
 use gt_types::{DataCategory, FileIdx, GpsTime, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ enum PresentationPane {
 
 /// The offset between the accelerometer channel's samples and the
 /// recording's fixes.
-const ACCEL_SAMPLE_OFFSET: TimeDelta = TimeDelta::milliseconds(125);
+const ACCEL_SAMPLE_OFFSET: SignedDuration = SignedDuration::from_millis(125);
 
 /// The callouts of a pane that the session shows, with their badge and their
 /// lifetime.
@@ -98,13 +98,13 @@ fn callout_badges(harness: &Harness<'_, App>, pane: CalloutPane) -> Vec<CalloutB
 /// completed query over it.
 fn channel_match_harness(bytes: Vec<u8>) -> (Harness<'static, App>, QueryJobId) {
     let mut harness = ui_tests::app_with_recording_bytes(bytes);
-    let time = ui_tests::base_time() + TimeDelta::seconds(100) + ACCEL_SAMPLE_OFFSET;
+    let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(100) + ACCEL_SAMPLE_OFFSET;
     harness
         .state_mut()
         .shared
         .borrow_mut()
         .filter
-        .set_time_bounds(Some(time), None);
+        .set_time_bounds(Some(gt_types::chrono_timestamp(time)), None);
     let job = session::start_query(
         &mut harness,
         "@accel | window 2 | where min(@accel.x) > 1 g | table max(@accel.x)",
@@ -172,8 +172,8 @@ fn releasing_dismiss_keeps_a_replacement_with_the_same_caption(#[case] pane: Pre
             Reply::PlotFramed {
                 track,
                 time_range: TimeRange {
-                    start: points[20].tpv.time().utc(),
-                    end: points[23].tpv.time().utc(),
+                    start: gt_types::jiff_timestamp(points[20].tpv.time().utc()),
+                    end: gt_types::jiff_timestamp(points[23].tpv.time().utc()),
                 },
             }
         }
@@ -278,7 +278,7 @@ fn session_inspection_uses_the_loaded_recording() {
         panic!("expected one point");
     };
     assert_eq!(point.index, PointIdx::new(0));
-    assert_eq!(point.time, ui_tests::base_time());
+    assert_eq!(point.time, ui_tests::sdk_base_time());
     assert_eq!(details.next_start, Some(PointIdx::new(1)));
 }
 
@@ -645,7 +645,12 @@ fn session_query_uses_current_filter_and_visibility() {
         .shared
         .borrow_mut()
         .filter
-        .set_time_bounds(Some(ui_tests::base_time() + TimeDelta::minutes(10)), None);
+        .set_time_bounds(
+            Some(gt_types::chrono_timestamp(
+                ui_tests::sdk_base_time() + SignedDuration::from_mins(10),
+            )),
+            None,
+        );
     assert_eq!(
         session::query_status(&mut harness, first),
         QueryJobState::Stale
@@ -825,13 +830,13 @@ fn session_query_cancellation_drains_the_worker_and_retains_its_job() {
 #[test]
 fn session_query_pages_point_matches_and_absolute_table_rows() {
     let mut harness = ui_tests::harness_with_three_files_loaded();
-    let time = ui_tests::base_time() + TimeDelta::seconds(20);
+    let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(20);
     harness
         .state_mut()
         .shared
         .borrow_mut()
         .filter
-        .set_time_bounds(Some(time), None);
+        .set_time_bounds(Some(gt_types::chrono_timestamp(time)), None);
     let job = session::start_query(
         &mut harness,
         "points | window 2 | where max(velocity) > 1 km/h | table time, accel, max(velocity), velocity\n\npoints | where velocity > 300 km/h",
@@ -857,7 +862,7 @@ fn session_query_pages_point_matches_and_absolute_table_rows() {
     assert_eq!(
         matched.last_time,
         Some(QueryResultTime::Utc(
-            ui_tests::base_time() + TimeDelta::seconds(239)
+            ui_tests::sdk_base_time() + SignedDuration::from_secs(239)
         ))
     );
     assert_eq!(
@@ -945,10 +950,10 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
     let (mut harness, job) = self::channel_match_harness(
         test_util::recordings::accel_channel_gtd_bytes_with_sample_offset(
             28.0,
-            ACCEL_SAMPLE_OFFSET,
+            gt_types::chrono_duration(ACCEL_SAMPLE_OFFSET),
         ),
     );
-    let time = ui_tests::base_time() + TimeDelta::seconds(100) + ACCEL_SAMPLE_OFFSET;
+    let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(100) + ACCEL_SAMPLE_OFFSET;
     let request = session::first_query_match_request(job);
     let results = session::results(&mut harness, request);
     assert_eq!(
@@ -967,7 +972,7 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
     assert_eq!(
         matches[0].first_time,
         Some(QueryResultTime::UnixSeconds(
-            time.timestamp() as f64 + ACCEL_SAMPLE_OFFSET.as_seconds_f64()
+            time.as_second() as f64 + ACCEL_SAMPLE_OFFSET.as_secs_f64()
         ))
     );
     assert_eq!(
@@ -986,8 +991,8 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
     assert_eq!(
         matches[0].last_time,
         Some(QueryResultTime::UnixSeconds(
-            (time + TimeDelta::seconds(19)).timestamp() as f64
-                + ACCEL_SAMPLE_OFFSET.as_seconds_f64()
+            (time + SignedDuration::from_secs(19)).as_second() as f64
+                + ACCEL_SAMPLE_OFFSET.as_secs_f64()
         ))
     );
     self::assert_channel_rows(&mut harness, request, &matches[0]);
@@ -1018,7 +1023,7 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
 fn assert_channel_plot(
     harness: &mut Harness<'_, App>,
     frame: &ShowOnPlot,
-    start: DateTime<Utc>,
+    start: Timestamp,
     track: TrackReference,
 ) {
     {
@@ -1027,7 +1032,7 @@ fn assert_channel_plot(
         shared.plot_state.channel_vis.set("accel", false);
     }
     let receipt = session::execute(harness, Request::ShowOnPlot(frame.clone()));
-    let end = start + TimeDelta::seconds(19);
+    let end = start + SignedDuration::from_secs(19);
     assert_eq!(
         receipt,
         Reply::PlotFramed {
@@ -1044,7 +1049,8 @@ fn assert_channel_plot(
     let shared = harness.state().shared.borrow();
     assert!(shared.plot_state.show_channels);
     assert!(shared.plot_state.channel_vis.is_visible("accel"));
-    let seconds = GpsTime::from_utc(start).as_secs_f64_with_subseconds();
+    let seconds =
+        GpsTime::from_utc(gt_types::chrono_timestamp(start)).as_secs_f64_with_subseconds();
     assert_eq!(
         shared.plot_state.visible_x_range(),
         Some(seconds - 1.0..=seconds + 20.0)

@@ -1,6 +1,5 @@
 use std::fs;
 
-use chrono::Duration;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -10,6 +9,7 @@ use gt_session_bridge::{
     SettingInput, SettingKey, SettingSelection, SettingUnit, SettingValue,
 };
 use gt_test_utils::{HarnessInteraction as _, TestHarness};
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::app::settings_ui::search::QUERY_FIELD_ID;
@@ -204,7 +204,7 @@ fn processing_edits_keep_full_precision_and_defer_reprocessing() {
     let app = harness.state();
     assert_eq!(
         app.processing_config.track_layout.track_split_gap,
-        Duration::seconds(432)
+        gt_types::chrono_duration(SignedDuration::from_secs(432))
     );
     assert_eq!(
         app.processing_config
@@ -396,7 +396,7 @@ fn a_session_edit_uses_the_settings_write_access(#[case] access: WriteAccess) {
             .processing_config
             .track_layout
             .track_split_gap,
-        Duration::seconds(765)
+        gt_types::chrono_duration(SignedDuration::from_secs(765))
     );
     assert!(harness.inner.state().config.time_until_flush().is_some());
     assert!(

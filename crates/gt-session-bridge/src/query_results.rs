@@ -1,17 +1,18 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_query::{AggregateColumn, Quantity, Unit};
 use gt_query_run::{
     CurrentRetainedResults, MatchPosition, ResultTime, RetainedQuery, RetainedResultError,
     RowColumn,
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::framing::{Frame, MAX_REPLY_BYTES};
 use crate::protocol::{ErrorCode, NumericObservation, TrackReference};
 use crate::query_job::QueryJobId;
+use crate::rfc3339;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -164,14 +165,14 @@ pub struct QueryResultRow {
 #[serde(untagged)]
 pub enum QueryResultTime {
     UnixSeconds(f64),
-    Utc(DateTime<Utc>),
+    Utc(#[serde(with = "rfc3339")] Timestamp),
 }
 
 impl From<ResultTime> for QueryResultTime {
     fn from(time: ResultTime) -> Self {
         match time {
             ResultTime::ChannelSeconds(seconds) => Self::UnixSeconds(seconds),
-            ResultTime::PointUtc(time) => Self::Utc(time),
+            ResultTime::PointUtc(time) => Self::Utc(gt_types::jiff_timestamp(time)),
         }
     }
 }

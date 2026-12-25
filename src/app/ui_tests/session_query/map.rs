@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use chrono::TimeDelta;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::NodeT as _;
@@ -19,6 +18,7 @@ use gt_ui_types::{
     CalloutBadge, CalloutPane, CalloutTarget, DisplayCategory, MapElementRef, MatchHighlight,
     MatchRevealTarget,
 };
+use jiff::SignedDuration;
 use rstest::rstest;
 use uuid::Uuid;
 
@@ -247,7 +247,7 @@ fn session_map_rejects_a_data_space_target() {
             Request::ShowOnMap(session::show_on_map(RangeTarget::DataSpace(
                 DataSpaceTarget {
                     track: reference,
-                    time: Some(ui_tests::base_time() + TimeDelta::seconds(2)),
+                    time: Some(ui_tests::sdk_base_time() + SignedDuration::from_secs(2)),
                     start: None,
                     end: None,
                     series: None,
@@ -265,10 +265,12 @@ fn session_map_frames_a_range_when_the_map_draws() {
     let initial = harness.state().map.viewport_geo_bounds().unwrap();
     let app = harness.state_mut();
     app.tiles_tree.set_visible(app.map_tile_id, false);
-    app.shared
-        .borrow_mut()
-        .filter
-        .set_time_bounds(Some(ui_tests::base_time() + TimeDelta::seconds(30)), None);
+    app.shared.borrow_mut().filter.set_time_bounds(
+        Some(gt_types::chrono_timestamp(
+            ui_tests::sdk_base_time() + SignedDuration::from_secs(30),
+        )),
+        None,
+    );
 
     let mut reply = session::begin(
         &mut harness,
@@ -356,7 +358,12 @@ fn session_map_discards_a_query_match_without_a_status_request(
         .shared
         .borrow_mut()
         .filter
-        .set_time_bounds(Some(ui_tests::base_time() + TimeDelta::seconds(20)), None);
+        .set_time_bounds(
+            Some(gt_types::chrono_timestamp(
+                ui_tests::sdk_base_time() + SignedDuration::from_secs(20),
+            )),
+            None,
+        );
     let job = session::start_query(
         &mut harness,
         "points | where velocity > 300 km/h\n\npoints | where velocity > 1 km/h",
@@ -529,9 +536,11 @@ fn session_map_validates_query_match_indices_and_geometry() {
 
 #[test]
 fn a_channel_match_frames_the_fixes_the_channel_samples_lie_among() {
-    let (mut harness, job) = super::channel_match_harness(
-        recordings::accel_channel_gtd_bytes_with_sample_offset(28.0, super::ACCEL_SAMPLE_OFFSET),
-    );
+    let (mut harness, job) =
+        super::channel_match_harness(recordings::accel_channel_gtd_bytes_with_sample_offset(
+            28.0,
+            gt_types::chrono_duration(super::ACCEL_SAMPLE_OFFSET),
+        ));
     let (track, target) = super::first_channel_match(&mut harness, job);
 
     assert_eq!(
@@ -561,12 +570,15 @@ fn a_channel_match_without_visible_geometry_is_rejected(#[case] rejection: Chann
         ChannelMatchRejection::HiddenTrack => (
             recordings::accel_channel_gtd_bytes_with_sample_offset(
                 28.0,
-                super::ACCEL_SAMPLE_OFFSET,
+                gt_types::chrono_duration(super::ACCEL_SAMPLE_OFFSET),
             ),
             true,
         ),
         ChannelMatchRejection::TrackWithoutPositions => (
-            recordings::accel_channel_gtd_bytes_without_positions(28.0, super::ACCEL_SAMPLE_OFFSET),
+            recordings::accel_channel_gtd_bytes_without_positions(
+                28.0,
+                gt_types::chrono_duration(super::ACCEL_SAMPLE_OFFSET),
+            ),
             false,
         ),
     };
@@ -1541,7 +1553,10 @@ fn a_repeated_desktop_fit_takes_precedence_over_a_queued_point() {
 
 fn exclude_recording_times(harness: &mut Harness<'_, App>) {
     let mut shared = harness.state_mut().shared.borrow_mut();
-    shared
-        .filter
-        .set_time_bounds(Some(ui_tests::base_time() + TimeDelta::minutes(2)), None);
+    shared.filter.set_time_bounds(
+        Some(gt_types::chrono_timestamp(
+            ui_tests::sdk_base_time() + SignedDuration::from_mins(2),
+        )),
+        None,
+    );
 }

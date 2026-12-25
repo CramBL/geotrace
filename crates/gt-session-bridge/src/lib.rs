@@ -70,6 +70,7 @@ mod query_job;
 mod query_results;
 mod query_validation;
 mod recording_control;
+mod rfc3339;
 mod session_reply;
 mod session_state;
 mod session_view;

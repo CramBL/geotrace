@@ -1,4 +1,3 @@
-use chrono::Duration;
 use egui::accesskit::Role;
 use egui::emath::GuiRounding as _;
 use egui_kittest::Harness;
@@ -8,6 +7,7 @@ use gt_session_bridge::{
     SettingSelection, SettingUnit, SettingValue,
 };
 use gt_test_utils::HarnessInteraction as _;
+use jiff::SignedDuration;
 use rstest::rstest;
 use strum::IntoEnumIterator as _;
 
@@ -529,8 +529,9 @@ fn opening_a_disabled_processing_control_preserves_settings_and_loaded_data() {
     let mut harness = ui_tests::app_with_a_recording();
     harness.set_size(egui::vec2(520.0, 155.0));
     let app = harness.state_mut();
-    app.processing_config.track_layout.track_split_gap =
-        Duration::days(8) + Duration::milliseconds(750);
+    app.processing_config.track_layout.track_split_gap = gt_types::chrono_duration(
+        SignedDuration::from_hours(8 * 24) + SignedDuration::from_millis(750),
+    );
     app.processing_config
         .generated_markers
         .detect_clock_discontinuities = false;
@@ -685,7 +686,7 @@ fn processing_settings_report_edits_with_the_control_bounds() {
             .processing_config
             .track_layout
             .track_split_gap,
-        Duration::seconds(30)
+        gt_types::chrono_duration(SignedDuration::from_secs(30))
     );
     assert_eq!(
         harness

@@ -1,4 +1,5 @@
 use gt_history_types::{NavPointTimeRange, RecordingMeta};
+use jiff::tz::Offset;
 use serde_json::{Value, json};
 
 use super::*;
@@ -7,16 +8,18 @@ use crate::protocol::Reply;
 
 #[test]
 fn history_time_ranges_encode_exact_rfc3339_bounds_and_distinguish_unavailable_ranges() {
-    let extended_year = NaiveDate::from_ymd_opt(10_000, 1, 1)
+    let max_timestamp_us = Timestamp::MAX.as_microsecond();
+    let past_max_us = max_timestamp_us + 1;
+    let negative_year = Offset::UTC
+        .to_timestamp(Date::constant(-1, 12, 31).at(23, 59, 59, 0))
         .unwrap()
-        .and_time(NaiveTime::MIN)
-        .and_utc()
-        .timestamp_micros();
-    let cases: [(&str, &[i64]); 5] = [
-        ("extended year", &[extended_year - 1, extended_year]),
-        ("last four-digit year", &[extended_year - 1]),
+        .as_microsecond();
+    let cases: [(&str, &[i64]); 6] = [
+        ("past maximum", &[max_timestamp_us, past_max_us]),
+        ("maximum timestamp", &[max_timestamp_us]),
         ("epoch crossing", &[-123_456, 654_321]),
-        ("outside chrono", &[i64::MIN, -1]),
+        ("negative year", &[negative_year, -1]),
+        ("outside range", &[i64::MIN, -1]),
         ("untimed", &[]),
     ];
     let entries = HistoryEntries::new(
@@ -44,12 +47,12 @@ fn history_time_ranges_encode_exact_rfc3339_bounds_and_distinguish_unavailable_r
     .unwrap();
     let wire = serde_json::to_value(&page).unwrap();
     let rows = wire["recordings"].as_array().unwrap();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 6);
     assert_eq!(
         rows[1]["time_range"],
         json!({
-            "start": "9999-12-31T23:59:59.999999Z",
-            "end": "9999-12-31T23:59:59.999999Z",
+            "start": "9999-12-30T22:00:00.999999Z",
+            "end": "9999-12-30T22:00:00.999999Z",
         })
     );
     assert_eq!(
@@ -59,12 +62,12 @@ fn history_time_ranges_encode_exact_rfc3339_bounds_and_distinguish_unavailable_r
             "end": "1970-01-01T00:00:00.654321Z",
         })
     );
-    for row in [&rows[0], &rows[3]] {
+    for row in [&rows[0], &rows[3], &rows[4]] {
         assert_eq!(row["time_range"], Value::Null);
         assert_eq!(row["time_range_unrepresentable"], json!(true));
     }
-    assert_eq!(rows[4]["time_range"], Value::Null);
-    assert!(rows[4].get("time_range_unrepresentable").is_none());
+    assert_eq!(rows[5]["time_range"], Value::Null);
+    assert!(rows[5].get("time_range_unrepresentable").is_none());
     assert_eq!(
         serde_json::from_value::<HistoryRecordings>(wire).unwrap(),
         page
@@ -73,7 +76,7 @@ fn history_time_ranges_encode_exact_rfc3339_bounds_and_distinguish_unavailable_r
 
 #[test]
 fn a_cursor_continues_only_the_same_snapshot_and_dates() {
-    let day = NaiveDate::from_ymd_opt(1970, 1, 2).unwrap();
+    let day = Date::constant(1970, 1, 2);
     let dates = Some(HistoryDates {
         from: Some(day),
         through: Some(day),
@@ -108,7 +111,7 @@ fn a_cursor_continues_only_the_same_snapshot_and_dates() {
     let inverted = ListHistoryRecordings {
         cursor: None,
         dates: Some(HistoryDates {
-            from: day.succ_opt(),
+            from: day.tomorrow().ok(),
             through: Some(day),
         }),
         ..request
@@ -265,7 +268,7 @@ fn select_for_open_returns_expired_for_each_id_of_a_repeated_group() {
         );
     }
 
-    let day = NaiveDate::from_ymd_opt(1970, 1, 2).unwrap();
+    let day = Date::constant(1970, 1, 2);
     let filtered = listing
         .page(ListHistoryRecordings {
             dates: Some(HistoryDates {

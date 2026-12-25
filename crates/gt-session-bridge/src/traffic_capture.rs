@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 
 /// In-memory capture for a single session bridge server.
@@ -69,7 +69,7 @@ pub struct TrafficFrame {
     /// Identifies the exchange within its server, even across capture resets.
     pub exchange_id: u64,
     pub direction: TrafficDirection,
-    pub observed_at: DateTime<Utc>,
+    pub observed_at: Timestamp,
     payload: Arc<Vec<u8>>,
 }
 
@@ -118,7 +118,7 @@ impl ExchangeCapture<'_> {
         state.frames.push_back(TrafficFrame {
             exchange_id: self.exchange_id,
             direction,
-            observed_at: Utc::now(),
+            observed_at: Timestamp::now(),
             payload: Arc::new(payload),
         });
     }

@@ -96,7 +96,7 @@ impl SessionTrafficWindow {
             .show(ui, |ui| {
                 for frame in frames.iter().rev() {
                     let id = FrameId::from(frame);
-                    let time = frame.observed_at.format(gt_fmt::UTC_SECOND_FORMAT);
+                    let time = frame.observed_at.strftime(gt_fmt::UTC_SECOND_FORMAT);
                     let direction = id.direction_label();
                     let label = format!("{time} UTC   #{}   {direction}", id.exchange_id);
                     ui.push_id(id.widget_key(), |ui| {

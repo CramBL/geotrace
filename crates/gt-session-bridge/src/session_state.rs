@@ -1,14 +1,15 @@
 use std::num::NonZeroUsize;
 
-use chrono::{DateTime, Utc};
 use gt_filter::TimeWindow;
 use gt_loaded_files::{ListRecordings, LoadedFilesView};
 use gt_ui_types::DisplayCategory;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::protocol::{self, OpenPoint, Recordings, TrackReference};
+use crate::protocol::{OpenPoint, Recordings, TrackReference};
 use crate::query_job::QueryJobId;
+use crate::rfc3339;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct SessionState {
@@ -90,8 +91,18 @@ impl PanelOpenState {
 pub enum SessionTimeFilter {
     All,
     Bounds {
-        start: Option<DateTime<Utc>>,
-        end: Option<DateTime<Utc>>,
+        #[serde(
+            default,
+            serialize_with = "rfc3339::serialize_option",
+            deserialize_with = "rfc3339::deserialize_option"
+        )]
+        start: Option<Timestamp>,
+        #[serde(
+            default,
+            serialize_with = "rfc3339::serialize_option",
+            deserialize_with = "rfc3339::deserialize_option"
+        )]
+        end: Option<Timestamp>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         start_unrepresentable: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -106,8 +117,12 @@ impl From<TimeWindow> for SessionTimeFilter {
             None => Self::Empty,
             Some((None, None)) => Self::All,
             Some((start, end)) => {
-                let checked_start = start.and_then(protocol::rfc3339_bound);
-                let checked_end = end.and_then(protocol::rfc3339_bound);
+                let checked_start = start
+                    .and_then(gt_types::try_jiff_timestamp)
+                    .and_then(rfc3339::rfc3339_bound);
+                let checked_end = end
+                    .and_then(gt_types::try_jiff_timestamp)
+                    .and_then(rfc3339::rfc3339_bound);
                 Self::Bounds {
                     start: checked_start,
                     end: checked_end,
