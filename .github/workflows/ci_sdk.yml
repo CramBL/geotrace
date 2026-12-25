@@ -21,11 +21,6 @@ env:
   JUST_VERBOSE: 1
   JUST_TIMESTAMP: true
   RUST_BACKTRACE: 1
-  # Must match the LLVM major the SDK dev image installs (`Dockerfile`, sdk-dev
-  # stage): clang-format output differs between majors. setup-cpp installs
-  # clang-format and clang-tidy from apt.llvm.org by major, ignoring any minor
-  # or patch given here.
-  LLVM_CLANG_MAJOR: "22"
 
 # Use bash on every runner (Git Bash on Windows), so every run block below is
 # written in one shell.
@@ -51,6 +46,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       sdk: ${{ steps.decide.outputs.sdk }}
+      sdk-image: ${{ steps.filter.outputs.sdk-image == 'true' }}
       build-c-lib-matrix: ${{ steps.matrices.outputs.build-c-lib }}
       c-sdk-matrix: ${{ steps.matrices.outputs.c-sdk }}
       cpp-sdk-matrix: ${{ steps.matrices.outputs.cpp-sdk }}
@@ -72,15 +68,27 @@ jobs:
               - 'sdk/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'Dockerfile'
               - 'rust-toolchain.toml'
               - 'tests/fixtures/gold_dataset/**'
               - 'scripts/lint-c.sh'
               - 'scripts/lint-cpp.sh'
+              - 'scripts/test-install-vcpkg.sh'
+              - 'scripts/ci/dev-image.sh'
               - 'scripts/ci/install-mold.sh'
+              - 'scripts/ci/run-in-image.sh'
+              - '.github/actions/select-docker-image/**'
               - '.github/actions/setup-mold/**'
               - '.github/actions/setup-sdk-toolchain/**'
               - '.github/ci-sdk-matrices.json'
+              - '.github/workflows/ci-images.yml'
               - '.github/workflows/ci_sdk.yml'
+            sdk-image:
+              - 'Dockerfile'
+              - 'rust-toolchain.toml'
+              - 'scripts/ci/install-mold.sh'
+              - 'scripts/ci/dev-image.sh'
+              - '.github/actions/select-docker-image/**'
 
       # Expansions go through `env`. An inline `${{ }}` in a run block is a
       # template-injection sink, which zizmor flags.
@@ -242,16 +250,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install clang tools and cmake
-        uses: aminya/setup-cpp@3006fc52cbd7f8c3cfe211a20e77b9c096d0a010 # v1.11.0
+      - &select-sdk-dev-image
+        name: Select the SDK dev image
+        id: image
+        uses: $/.github/actions/select-docker-image
         with:
-          clang-format: ${{ env.LLVM_CLANG_MAJOR }}
-          clang-tidy: ${{ env.LLVM_CLANG_MAJOR }}
-          cmake: true
-          ninja: true
-
-      - name: Install criterion
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcriterion-dev
+          script: scripts/ci/dev-image.sh
+          args: sdk-dev
+          candidate-image: geotrace-sdk-dev:candidate
+          force-build: ${{ needs.changes.outputs.sdk-image }}
 
       - name: Download geotrace-c
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -260,14 +267,13 @@ jobs:
 
       - name: Lint C SDK
         env:
+          CI_IMAGE: ${{ steps.image.outputs.image }}
           GEOTRACE_C_LIB_DIR: ${{ github.workspace }}/target/release
-        run: bash scripts/lint-c.sh
+        run: bash scripts/ci/run-in-image.sh bash scripts/lint-c.sh
 
   # clang-format and clang-tidy over the C++ SDK. This job needs the `geotrace_c`
   # library too: scripts/lint-cpp.sh installs the C SDK to a temporary prefix
-  # for find_package(GeoTraceC). The clang toolchain is the only package it
-  # installs: that C SDK install configures tests off, and the C++ tests take
-  # doctest from FetchContent.
+  # for find_package(GeoTraceC).
   lint-cpp:
     name: C++ SDK Lint
     runs-on: ubuntu-latest
@@ -281,13 +287,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install clang tools and cmake
-        uses: aminya/setup-cpp@3006fc52cbd7f8c3cfe211a20e77b9c096d0a010 # v1.11.0
-        with:
-          clang-format: ${{ env.LLVM_CLANG_MAJOR }}
-          clang-tidy: ${{ env.LLVM_CLANG_MAJOR }}
-          cmake: true
-          ninja: true
+      - *select-sdk-dev-image
 
       - name: Download geotrace-c
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -296,8 +296,9 @@ jobs:
 
       - name: Lint C++ SDK
         env:
+          CI_IMAGE: ${{ steps.image.outputs.image }}
           GEOTRACE_C_LIB_DIR: ${{ github.workspace }}/target/release
-        run: bash scripts/lint-cpp.sh
+        run: bash scripts/ci/run-in-image.sh bash scripts/lint-cpp.sh
 
   # rustfmt and clippy over the two isolated cargo workspaces, geotrace-py and
   # the fuzz targets: ci.yml runs its cargo commands over the root workspace
@@ -402,8 +403,7 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install --profile minimal
 
-      - &setup-mold
-        name: Install and select mold
+      - name: Install and select mold
         id: mold
         uses: $/.github/actions/setup-mold
 
@@ -776,8 +776,6 @@ jobs:
     timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
-    env:
-      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -785,52 +783,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust
-        run: rustup toolchain install --profile minimal
-
-      - *setup-mold
+      - *select-sdk-dev-image
 
       # The overlay port runs its own `cargo build`.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env: &vcpkg-docker-env
+          CI_IMAGE: ${{ steps.image.outputs.image }}
+          CARGO_HOME: ${{ github.workspace }}/../vcpkg-cargo
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
         with:
-          shared-key: ${{ format('sdk-c-{0}', steps.mold.outputs.identity) }}
+          shared-key: sdk-c-${{ steps.image.outputs.identity }}-${{ hashFiles('scripts/ci/run-in-image.sh') }}
+          cmd-format: env -u CARGO_ENCODED_RUSTFLAGS bash scripts/ci/run-in-image.sh {0}
           cache-bin: false
-          save-if: false
+          cache-targets: ${{ steps.image.outputs.candidate != 'true' }}
+          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          cache-on-failure: true
 
-      - name: Set up SDK toolchain
-        uses: $/.github/actions/setup-sdk-toolchain
-        with:
-          cmake: true
-          ninja: true
-
-      - name: Bootstrap vcpkg
-        run: |
-          git clone --depth=1 https://github.com/microsoft/vcpkg "${{ github.workspace }}/vcpkg"
-          "${{ github.workspace }}/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
-
-      - name: Install geotrace-c via overlay port
-        env:
-          VCPKG_ROOT: ${{ github.workspace }}/vcpkg
-        run: |
-          "${{ github.workspace }}/vcpkg/vcpkg" install geotrace-c \
-            --overlay-ports=sdk/integration-tests/vcpkg-port \
-            --triplet x64-linux \
-            --no-print-usage
-
-      - name: Configure vcpkg consumer
-        run: |
-          cmake -S sdk/integration-tests/vcpkg -B build/vcpkg-smoke \
-            -GNinja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_TARGET_TRIPLET=x64-linux
-
-      - name: Build vcpkg consumer
-        run: cmake --build build/vcpkg-smoke
-
-      - name: Run vcpkg smoke test
-        run: build/vcpkg-smoke/smoke_c
+      - name: Install and test via vcpkg overlay port
+        env: *vcpkg-docker-env
+        run: bash scripts/ci/run-in-image.sh bash scripts/test-install-vcpkg.sh
 
   ci-sdk:
     runs-on: ubuntu-latest

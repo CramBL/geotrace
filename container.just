@@ -4,7 +4,7 @@ CACHE_DIR := ".just-cache/images"
 
 # Switch to just's `which()` for the runner once it stabilizes.
 [private]
-RUNNER := `if command -v podman >/dev/null 2>&1; then printf "podman"; elif command -v docker >/dev/null 2>&1; then printf "docker"; fi`
+RUNNER := `if [ -n "${CONTAINER_RUNNER:-}" ]; then printf "%s" "$CONTAINER_RUNNER"; elif command -v podman >/dev/null 2>&1; then printf "podman"; elif command -v docker >/dev/null 2>&1; then printf "docker"; fi`
 
 [private]
 _require-runner:
