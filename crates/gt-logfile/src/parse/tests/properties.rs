@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Datelike as _, Utc};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use proptest::prelude::*;
 use proptest::proptest;
 
@@ -242,7 +243,7 @@ proptest! {
                     );
                 }
                 for (session_index, session) in parsed.boot_sessions().iter().enumerate() {
-                    let anchored: Vec<DateTime<Utc>> = (session.first_synchronised_entry
+                    let anchored: Vec<Timestamp> = (session.first_synchronised_entry
                         ..session.entry_range.end)
                         .filter(|&index| entries.get(index).is_some_and(LogEntry::is_anchored))
                         .filter_map(|index| resolved.timestamp(index))
@@ -297,7 +298,9 @@ proptest! {
             chosen.format().writes_years(),
         ) {
             prop_assert_eq!(
-                resolved.timestamp(entry_index).map(|timestamp| timestamp.year()),
+                resolved
+                    .timestamp(entry_index)
+                    .map(|timestamp| i32::from(Offset::UTC.to_datetime(timestamp).year())),
                 Some(year)
             );
         }

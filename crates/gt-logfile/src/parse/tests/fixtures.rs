@@ -1,11 +1,11 @@
 use std::num::NonZeroUsize;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::parse::{self, ParsedLog, TimestampKind};
 use crate::{LogChronology, ResolvedChronology, UnresolvedYear, test_util};
 
-pub fn now() -> DateTime<Utc> {
+pub fn now() -> Timestamp {
     test_util::utc(2026, 5, 23, 0, 0, 0)
 }
 
@@ -29,14 +29,14 @@ pub fn resolved(parsed: &ParsedLog) -> &ResolvedChronology {
 }
 
 /// The resolved timestamps, or why the years of the log cannot be resolved.
-pub fn resolved_timestamps(parsed: &ParsedLog) -> Result<Vec<DateTime<Utc>>, UnresolvedYear> {
+pub fn resolved_timestamps(parsed: &ParsedLog) -> Result<Vec<Timestamp>, UnresolvedYear> {
     match parsed.chronology() {
         LogChronology::Resolved(resolved) => Ok(resolved.timestamps().to_vec()),
         LogChronology::Unresolved(unresolved) => Err(unresolved.unresolved_year().clone()),
     }
 }
 
-pub fn timestamps(parsed: &ParsedLog) -> Vec<DateTime<Utc>> {
+pub fn timestamps(parsed: &ParsedLog) -> Vec<Timestamp> {
     resolved(parsed).timestamps().to_vec()
 }
 

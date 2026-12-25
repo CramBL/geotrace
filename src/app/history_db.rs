@@ -1684,7 +1684,7 @@ fn purge_tracks_with_stored(
 mod tests {
     use std::sync::mpsc::TryRecvError;
 
-    use chrono::{DateTime, Duration};
+    use chrono::Duration;
     use geotrace_sdk::{DebugTimeRepair, NavFile, NavFileOpenMode, SignedDuration};
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_log_view::{AttachmentSettingsState, AttachmentSettingsStatus, LoadedLog, LoadedLogs};
@@ -1692,6 +1692,7 @@ mod tests {
     use gt_store::{StoredYearResolution, TrackRange};
     use gt_test_utils::pending_writes;
     use gt_types::AssociationWindow;
+    use jiff::Timestamp;
     use rstest::rstest;
 
     use crate::app::test_util::recordings;
@@ -2390,7 +2391,7 @@ mod tests {
         );
         let target = files.view().entries().next().unwrap().id();
         let parsed =
-            gt_logfile::parse_log("2026-01-01 00:00:00 one line".into(), DateTime::UNIX_EPOCH)
+            gt_logfile::parse_log("2026-01-01 00:00:00 one line".into(), Timestamp::UNIX_EPOCH)
                 .unwrap();
         let mut logs = LoadedLogs::default();
         let id = logs
@@ -2716,7 +2717,7 @@ mod tests {
             },
         );
         let mut desired = state.desired().clone();
-        desired.year_reference = Some(DateTime::UNIX_EPOCH);
+        desired.year_reference = Some(Timestamp::UNIX_EPOCH);
         state.set_desired(desired);
         state
     }

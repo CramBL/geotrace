@@ -1,13 +1,15 @@
 #![cfg(test)]
 //! Logs and recordings the crate's tests associate against each other.
 
-use chrono::{DateTime, Duration, TimeZone as _, Utc};
 use gt_history_types::{DatabaseRef, RecordingMeta};
 use gt_loaded_files::{FileHistory, LoadedFileId, LoadedFiles, RecordingNames};
 use gt_logfile::ParsedLog;
 use gt_test_utils::fixtures;
 use gt_types::{AssociationConfig, AssociationWindow, Latitude, LoadedFile, Longitude, NavPoint};
 use gt_ui_types::LogMatches;
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::{LoadedLog, LoadedLogs, RecordingKey};
 
@@ -18,9 +20,9 @@ pub(crate) fn association_window() -> AssociationWindow {
 
 /// The moment the fixture log's first entry is written at, and the fixture
 /// recordings' first fix.
-pub(crate) fn start() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, 1, 14, 2, 11)
-        .single()
+pub(crate) fn start() -> Timestamp {
+    Offset::UTC
+        .to_timestamp(Date::constant(2026, 1, 1).at(14, 2, 11, 0))
         .expect("valid timestamp")
 }
 
@@ -35,10 +37,10 @@ pub(crate) fn parsed_log(count: usize) -> ParsedLog {
 pub(crate) fn parsed_log_of_service(service: &str, count: usize) -> ParsedLog {
     let text: String = (0..count)
         .map(|second| {
-            let time = start() + Duration::seconds(second as i64);
+            let time = start() + SignedDuration::from_secs(second as i64);
             format!(
                 "{} {service}: entry {second}\n",
-                time.format("%Y-%m-%d %H:%M:%S")
+                time.strftime("%Y-%m-%d %H:%M:%S")
             )
         })
         .collect();
@@ -82,7 +84,7 @@ pub(crate) fn log_of_service(service: &str, count: usize) -> LoadedLog {
 /// landed.
 pub(crate) fn recording_at(first_lat_deg: f64, count: usize) -> LoadedFile {
     recording_of(fixtures::nav_points_walking_from(
-        start(),
+        gt_types::chrono_timestamp(start()),
         count,
         1,
         Latitude::new(first_lat_deg),
@@ -100,9 +102,9 @@ pub(crate) fn recording_named(filename: &str, first_lat_deg: f64, count: usize) 
 
 /// A recording of `count` fixes, one per second, starting `offset` after the
 /// fixture log does.
-pub(crate) fn recording_from(offset: Duration, count: usize) -> LoadedFile {
+pub(crate) fn recording_from(offset: SignedDuration, count: usize) -> LoadedFile {
     recording_of(fixtures::nav_points_walking_from(
-        start() + offset,
+        gt_types::chrono_timestamp(start() + offset),
         count,
         1,
         Latitude::new(55.0),
@@ -114,7 +116,7 @@ pub(crate) fn recording_from(offset: Duration, count: usize) -> LoadedFile {
 /// [`start`], cut into two tracks at `first_track`.
 pub(crate) fn recording_in_two_tracks(first_track: usize, second_track: usize) -> LoadedFile {
     let points = fixtures::nav_points_walking_from(
-        start(),
+        gt_types::chrono_timestamp(start()),
         first_track + second_track,
         1,
         Latitude::new(55.0),
@@ -124,13 +126,13 @@ pub(crate) fn recording_in_two_tracks(first_track: usize, second_track: usize) -
     recording_of_tracks(vec![first.to_vec(), second.to_vec()])
 }
 
-pub(crate) fn recording_with_track_offsets(tracks: &[(Duration, usize)]) -> LoadedFile {
+pub(crate) fn recording_with_track_offsets(tracks: &[(SignedDuration, usize)]) -> LoadedFile {
     recording_of_tracks(
         tracks
             .iter()
             .map(|(offset, count)| {
                 fixtures::nav_points_walking_from(
-                    start() + *offset,
+                    gt_types::chrono_timestamp(start() + *offset),
                     *count,
                     1,
                     Latitude::new(55.0),

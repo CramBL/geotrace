@@ -2,9 +2,9 @@
 
 use std::cmp::Reverse;
 
-use chrono::Duration;
 use gt_loaded_files::{LoadedFileId, LoadedFilesView};
 use gt_types::TimeRange;
+use jiff::SignedDuration;
 
 /// The recordings a log could associate against, ranked by how much of the log
 /// each of them covers, longest overlap first.
@@ -90,7 +90,7 @@ pub struct AssociationCandidate {
     pub recording: LoadedFileId,
 
     /// How long the recording and the log ran at the same time.
-    pub overlap: Duration,
+    pub overlap: SignedDuration,
 
     /// The share of the log's time span the overlap covers, 0.0 to 1.0.
     pub fraction_of_log: f64,
@@ -100,7 +100,7 @@ impl AssociationCandidate {
     fn without_overlap(recording: LoadedFileId) -> Self {
         Self {
             recording,
-            overlap: Duration::zero(),
+            overlap: SignedDuration::ZERO,
             fraction_of_log: 0.0,
         }
     }
@@ -119,20 +119,20 @@ impl AssociationCandidate {
             return Self::without_overlap(recording);
         };
 
-        let mut overlap = Duration::zero();
+        let mut overlap = SignedDuration::ZERO;
         for range in shared_ranges {
             if range.start <= covered_range.end {
                 covered_range = covered_range.union(range);
             } else {
-                overlap += covered_range.duration();
+                overlap += gt_types::jiff_duration(covered_range.duration());
                 covered_range = range;
             }
         }
-        overlap += covered_range.duration();
+        overlap += gt_types::jiff_duration(covered_range.duration());
 
         let log_micros = log_range.duration().num_microseconds().unwrap_or(0);
         let fraction_of_log = if log_micros > 0 {
-            overlap.num_microseconds().unwrap_or(0) as f64 / log_micros as f64
+            overlap.as_micros() as f64 / log_micros as f64
         } else {
             // A single-instant log has full coverage when a track contains that instant.
             1.0
@@ -161,10 +161,10 @@ mod tests {
     #[test]
     fn recordings_rank_by_overlap_and_the_ones_missing_the_log_stay_listed() {
         let files = test_util::loaded(vec![
-            test_util::recording_from(Duration::seconds(5), 10),
-            test_util::recording_from(Duration::zero(), 10),
-            test_util::recording_from(Duration::seconds(100), 5),
-            test_util::recording_from(Duration::seconds(5), 10),
+            test_util::recording_from(SignedDuration::from_secs(5), 10),
+            test_util::recording_from(SignedDuration::ZERO, 10),
+            test_util::recording_from(SignedDuration::from_secs(100), 5),
+            test_util::recording_from(SignedDuration::from_secs(5), 10),
         ]);
         let log = test_util::log_of(10);
 
@@ -189,10 +189,10 @@ mod tests {
                 .map(|candidate| candidate.overlap)
                 .collect::<Vec<_>>(),
             vec![
-                Duration::seconds(LOG_SPAN_SECS),
-                Duration::seconds(4),
-                Duration::seconds(4),
-                Duration::zero()
+                SignedDuration::from_secs(LOG_SPAN_SECS),
+                SignedDuration::from_secs(4),
+                SignedDuration::from_secs(4),
+                SignedDuration::ZERO
             ]
         );
         assert_eq!(
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn a_log_with_unresolved_years_lists_every_recording_without_overlap() {
         let files = test_util::loaded(vec![
-            test_util::recording_from(Duration::seconds(5), 10),
-            test_util::recording_from(Duration::zero(), 10),
+            test_util::recording_from(SignedDuration::from_secs(5), 10),
+            test_util::recording_from(SignedDuration::ZERO, 10),
         ]);
 
         let candidates =
@@ -225,7 +225,7 @@ mod tests {
             candidates.ranked(),
             [0, 1].map(|index| AssociationCandidate {
                 recording: test_util::id_of(&files, index),
-                overlap: Duration::zero(),
+                overlap: SignedDuration::ZERO,
                 fraction_of_log: 0.0,
             })
         );
@@ -235,10 +235,10 @@ mod tests {
     #[test]
     fn scoped_ranking_uses_overlap_then_the_supplied_recording_order() {
         let files = test_util::loaded(vec![
-            test_util::recording_from(Duration::seconds(5), 10),
-            test_util::recording_from(Duration::zero(), 10),
-            test_util::recording_from(Duration::seconds(5), 10),
-            test_util::recording_from(Duration::zero(), 10),
+            test_util::recording_from(SignedDuration::from_secs(5), 10),
+            test_util::recording_from(SignedDuration::ZERO, 10),
+            test_util::recording_from(SignedDuration::from_secs(5), 10),
+            test_util::recording_from(SignedDuration::ZERO, 10),
         ]);
         let scope = [
             test_util::id_of(&files, 2),
@@ -266,7 +266,7 @@ mod tests {
     fn a_recording_with_no_track_is_listed_but_is_no_candidate() {
         let files = test_util::loaded(vec![
             test_util::recording_with_no_track(),
-            test_util::recording_from(Duration::zero(), 10),
+            test_util::recording_from(SignedDuration::ZERO, 10),
         ]);
         let log = test_util::log_of(10);
 
@@ -308,7 +308,7 @@ mod tests {
     ) {
         let tracks: Vec<_> = tracks
             .iter()
-            .map(|(offset, count)| (Duration::seconds(*offset), *count))
+            .map(|(offset, count)| (SignedDuration::from_secs(*offset), *count))
             .collect();
         let files = test_util::loaded(vec![test_util::recording_with_track_offsets(&tracks)]);
         let log = test_util::log_of(log_entries);
@@ -320,7 +320,7 @@ mod tests {
             candidates.ranked(),
             &[AssociationCandidate {
                 recording,
-                overlap: Duration::seconds(overlap_seconds),
+                overlap: SignedDuration::from_secs(overlap_seconds),
                 fraction_of_log,
             }]
         );
@@ -362,7 +362,7 @@ mod tests {
             };
             let tracks: Vec<_> = tracks
                 .iter()
-                .map(|(offset, count)| (Duration::seconds(*offset), *count))
+                .map(|(offset, count)| (SignedDuration::from_secs(*offset), *count))
                 .collect();
             let files = test_util::loaded(vec![test_util::recording_with_track_offsets(&tracks)]);
             let candidates = test_util::log_of(log_entries)
@@ -372,7 +372,7 @@ mod tests {
                 candidates.ranked(),
                 &[AssociationCandidate {
                     recording: test_util::id_of(&files, 0),
-                    overlap: Duration::seconds(overlap_seconds),
+                    overlap: SignedDuration::from_secs(overlap_seconds),
                     fraction_of_log,
                 }]
             );
@@ -390,7 +390,7 @@ mod tests {
         let files = test_util::loaded(
             recording_offsets_secs
                 .iter()
-                .map(|offset| test_util::recording_from(Duration::seconds(*offset), 10))
+                .map(|offset| test_util::recording_from(SignedDuration::from_secs(*offset), 10))
                 .collect(),
         );
         let log = test_util::log_of(10);

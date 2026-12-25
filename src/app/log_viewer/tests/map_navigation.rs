@@ -92,8 +92,8 @@ fn visible_first_glyph_entries_scroll_to_exact_source_rows(
             };
             format!(
                 "{separator}{} navsyncd: entry {index}\n",
-                (log_start() + Duration::hours(index as i64))
-                    .format(super::super::TIMESTAMP_FORMAT)
+                (log_start() + SignedDuration::from_hours(index as i64))
+                    .strftime(super::super::TIMESTAMP_FORMAT)
             )
         })
         .collect();
@@ -126,8 +126,8 @@ fn visible_first_glyph_entries_scroll_to_exact_source_rows(
 
     let target_time = format!(
         " {}",
-        (log_start() + Duration::hours(CLICKED_ENTRY as i64))
-            .format(super::super::TIMESTAMP_FORMAT)
+        (log_start() + SignedDuration::from_hours(CLICKED_ENTRY as i64))
+            .strftime(super::super::TIMESTAMP_FORMAT)
     );
     let target_y = harness.get_by_label(&target_time).rect().top();
     assert!(

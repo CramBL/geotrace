@@ -2597,6 +2597,7 @@ dependencies = [
  "gt-logfile",
  "gt-types",
  "gt-ui-types",
+ "jiff",
  "trybuild",
  "uuid",
 ]
@@ -2752,8 +2753,8 @@ dependencies = [
 name = "gt-history-types"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-types",
+ "jiff",
  "log",
  "parking_lot 0.13.0",
  "proptest",
@@ -2921,6 +2922,7 @@ dependencies = [
  "gt-test-utils",
  "gt-types",
  "gt-ui-types",
+ "jiff",
  "log",
  "memchr",
  "parking_lot 0.13.0",
@@ -2945,6 +2947,7 @@ dependencies = [
  "gt-loaded-files",
  "gt-test-utils",
  "gt-types",
+ "jiff",
  "log",
  "memchr",
  "proptest",

@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::{
     format::{self, RawTimestamp},
@@ -48,13 +48,13 @@ impl BootSession {
 /// come from the reset clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnchoredBounds {
-    pub first: DateTime<Utc>,
-    pub last: DateTime<Utc>,
+    pub first: Timestamp,
+    pub last: Timestamp,
 }
 
 impl AnchoredBounds {
     /// `None` for anchors without a timestamp.
-    pub(crate) fn of_anchors(anchors: &[Option<DateTime<Utc>>]) -> Option<Self> {
+    pub(crate) fn of_anchors(anchors: &[Option<Timestamp>]) -> Option<Self> {
         let mut anchored = anchors.iter().flatten().copied();
         let first = anchored.next()?;
         Some(Self {
@@ -63,8 +63,8 @@ impl AnchoredBounds {
         })
     }
 
-    pub fn uptime(self) -> Duration {
-        self.last - self.first
+    pub fn uptime(self) -> SignedDuration {
+        self.last.duration_since(self.first)
     }
 }
 
@@ -75,7 +75,7 @@ pub struct OrderAnomaly {
     pub line_number: u32,
 
     /// Step from the previous anchored entry, negative for a step backwards.
-    pub timestamp_step: Duration,
+    pub timestamp_step: SignedDuration,
 }
 
 /// The entries of one boot session, cut before their years resolve.
@@ -149,10 +149,10 @@ pub(crate) fn number_boot_sessions(ranges: &[BootSessionRange]) -> Vec<BootSessi
 pub(crate) fn scan_for_order_anomalies(
     text: &str,
     entries: &[PendingLogEntry],
-    anchors: &[Option<DateTime<Utc>>],
+    anchors: &[Option<Timestamp>],
     anomalies: &mut Vec<OrderAnomaly>,
 ) {
-    let mut previous: Option<DateTime<Utc>> = None;
+    let mut previous: Option<Timestamp> = None;
     for (index, (entry, anchor)) in entries.iter().zip(anchors).enumerate() {
         let Some(timestamp) = *anchor else {
             continue;
@@ -168,7 +168,7 @@ pub(crate) fn scan_for_order_anomalies(
         {
             anomalies.push(OrderAnomaly {
                 line_number: entry.line_number,
-                timestamp_step: timestamp - previous,
+                timestamp_step: timestamp.duration_since(previous),
             });
         }
         previous = Some(timestamp);
@@ -227,27 +227,27 @@ fn any_reports_a_clock_adjustment(
 enum RunTimestamps {
     /// Spread over the open span between the anchors either side of the run.
     Between {
-        previous: DateTime<Utc>,
-        next: DateTime<Utc>,
+        previous: Timestamp,
+        next: Timestamp,
     },
 
     /// Taken whole from the one anchor the run has, at a session's start or end.
-    Copied(DateTime<Utc>),
+    Copied(Timestamp),
 }
 
 impl RunTimestamps {
-    fn timestamps_of_run(self, run_length: usize) -> impl Iterator<Item = DateTime<Utc>> {
+    fn timestamps_of_run(self, run_length: usize) -> impl Iterator<Item = Timestamp> {
         let steps = i128::try_from(run_length)
             .unwrap_or(i128::MAX)
             .saturating_add(1);
         (1..=run_length).map(move |position| match self {
             Self::Copied(anchor) => anchor,
             Self::Between { previous, next } => {
-                let span_micros = i128::from((next - previous).num_microseconds().unwrap_or(0));
+                let span_micros = next.duration_since(previous).as_micros();
                 let step = i128::try_from(position).unwrap_or(i128::MAX);
                 let micros = i64::try_from(span_micros.saturating_mul(step) / steps).unwrap_or(0);
-                duration_of_micros(micros)
-                    .and_then(|elapsed| previous.checked_add_signed(elapsed))
+                previous
+                    .checked_add(SignedDuration::from_micros(micros))
                     .unwrap_or(previous)
             }
         })
@@ -258,11 +258,11 @@ impl RunTimestamps {
 /// entry one derived from the anchors around it. `no_anchor_fallback` timestamps a session
 /// whose lines all arrived without one.
 pub(crate) fn interpolate_timestamps(
-    anchors: &[Option<DateTime<Utc>>],
-    no_anchor_fallback: DateTime<Utc>,
-) -> Vec<DateTime<Utc>> {
+    anchors: &[Option<Timestamp>],
+    no_anchor_fallback: Timestamp,
+) -> Vec<Timestamp> {
     let mut timestamps = Vec::with_capacity(anchors.len());
-    let mut previous_anchor: Option<DateTime<Utc>> = None;
+    let mut previous_anchor: Option<Timestamp> = None;
     let mut run_length = 0;
     for anchor in anchors {
         let Some(anchor) = *anchor else {
@@ -288,23 +288,8 @@ pub(crate) fn interpolate_timestamps(
     timestamps
 }
 
-/// A signed microsecond count as a [`Duration`]. [`Duration::microseconds`]
-/// panics on a count it cannot represent.
-fn duration_of_micros(micros: i64) -> Option<Duration> {
-    let nanos = micros
-        .rem_euclid(MICROSECONDS_PER_SECOND)
-        .saturating_mul(NANOSECONDS_PER_MICROSECOND);
-    Duration::new(
-        micros.div_euclid(MICROSECONDS_PER_SECOND),
-        u32::try_from(nanos).ok()?,
-    )
-}
-
 /// Entries either side of a backwards timestamp step that are read for a clock
 /// adjustment explaining it. A 622,286-line journald export logs an adjustment
 /// within one entry of every one of its 31 backwards steps. Three leaves room
 /// for an exporter that interleaves more between the two.
 const CLOCK_ADJUSTMENT_NEIGHBOUR_ENTRIES: usize = 3;
-
-const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
-const NANOSECONDS_PER_MICROSECOND: i64 = 1_000;

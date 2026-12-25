@@ -443,7 +443,7 @@ fn recording_alongside_the_log(name: &str, start_lat_deg: f64) -> TestDroppedFil
 /// that stores the same recording in a database of its own instead.
 fn recording_bytes_alongside_the_log(start_lat_deg: f64) -> Vec<u8> {
     gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-        start: gt_test_utils::synthetic_log_start(),
+        start: gt_types::chrono_timestamp(gt_test_utils::synthetic_log_start()),
         point_count: 600,
         step_secs: 1,
         start_lat_deg,

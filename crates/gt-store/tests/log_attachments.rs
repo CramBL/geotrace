@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use chrono::{DateTime, Duration};
+use chrono::Duration;
 use gt_history_types::{
     self as history_types, LogAttachmentReadError, StoredLogFilterCondition, fixtures,
 };
@@ -20,6 +20,7 @@ use gt_store::{
 };
 use gt_types::AssociationWindow;
 use hdf5_pure::AttrValue;
+use jiff::Timestamp;
 use rstest::rstest;
 use serde_json::Value;
 
@@ -257,7 +258,7 @@ fn read_only_loading_preserves_raw_settings_and_resolves_a_missing_reference(
     assert_eq!(attached.text, LOG_TEXT);
     assert_eq!(attached.settings, settings);
     assert_eq!(
-        attached.parse_year_reference.timestamp_micros(),
+        attached.parse_year_reference.as_microsecond(),
         1_000_000_019
     );
     assert_eq!(
@@ -269,9 +270,7 @@ fn read_only_loading_preserves_raw_settings_and_resolves_a_missing_reference(
 #[test_log::test]
 fn a_saved_year_reference_and_year_resolution_survive_filter_updates_and_reopening() {
     let mut recorded = RecordedStore::new();
-    let year_reference = DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")
-        .expect("reference date")
-        .to_utc();
+    let year_reference: Timestamp = "2026-10-01T00:00:00Z".parse().expect("reference date");
     let attached = recorded
         .recordings
         .attach_log(
@@ -330,7 +329,7 @@ fn complete_settings_can_restore_the_recording_end_reference() {
     let mut settings = StoredLogSettings {
         association_window: None,
         filters: StoredLogFilterStack::default(),
-        year_reference: Some(DateTime::UNIX_EPOCH),
+        year_reference: Some(Timestamp::UNIX_EPOCH),
         year_resolution: StoredYearResolution::IgnoreSummaryBounds,
     };
     recorded
@@ -362,7 +361,7 @@ fn complete_settings_can_restore_the_recording_end_reference() {
             .load_attached_log(&recorded.recording, id)
             .expect("load")
             .parse_year_reference
-            .timestamp_micros(),
+            .as_microsecond(),
         1_000_000_019
     );
 }
@@ -392,7 +391,7 @@ fn a_settings_write_failure_preserves_the_complete_metadata_and_log() {
         StoredLogSettings {
             association_window: None,
             filters: StoredLogFilterStack::default(),
-            year_reference: Some(DateTime::UNIX_EPOCH),
+            year_reference: Some(Timestamp::UNIX_EPOCH),
             year_resolution: StoredYearResolution::IgnoreSummaryBounds,
         },
     );
@@ -417,7 +416,7 @@ fn a_settings_write_failure_preserves_the_complete_metadata_and_log() {
         StoredYearResolution::Infer
     );
     assert_eq!(
-        restored.parse_year_reference.timestamp_micros(),
+        restored.parse_year_reference.as_microsecond(),
         1_000_000_019
     );
 }
@@ -444,9 +443,9 @@ fn legacy_settings_upgrade_during_store_updates(
         mut recordings,
         recording,
     } = RecordedStore::new();
-    let reference = DateTime::parse_from_rfc3339("2026-10-01T00:00:00.123456789Z")
-        .expect("reference date")
-        .to_utc();
+    let reference: Timestamp = "2026-10-01T00:00:00.123456789Z"
+        .parse()
+        .expect("reference date");
     let entry = recordings
         .attach_log(
             &recording,
@@ -532,7 +531,7 @@ fn legacy_settings_upgrade_during_store_updates(
                         .expect("window"),
                 ),
                 filters: StoredLogFilterStack::default(),
-                year_reference: DateTime::from_timestamp(1, 987_654_321),
+                year_reference: Timestamp::new(1, 987_654_321).ok(),
                 year_resolution: StoredYearResolution::IgnoreSummaryBounds,
             };
             recordings
@@ -702,7 +701,7 @@ fn unreadable_metadata_rejects_updates_and_survives_other_attachment_updates() {
             StoredLogSettings {
                 association_window: Some(AssociationWindow::ZERO),
                 filters: StoredLogFilterStack::default(),
-                year_reference: Some(DateTime::UNIX_EPOCH),
+                year_reference: Some(Timestamp::UNIX_EPOCH),
                 year_resolution: StoredYearResolution::IgnoreSummaryBounds,
             },
         )

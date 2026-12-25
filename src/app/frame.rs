@@ -42,7 +42,6 @@ use super::space_weather_warning::{
     self, RecordingUnderAssessment, TecDeviationEvidence, TrackSeries, TrackUnderAssessment,
 };
 use super::storage::{DatabasesPending, OPENING_DATABASES, QueuedLoad};
-use super::tec;
 #[cfg(feature = "self-update")]
 use super::update;
 use super::{App, SharedAppState, modals};
@@ -860,7 +859,7 @@ impl App {
                 self.tec_maps.follow_instant(
                     map_hover_time
                         .or(s.plot_state.hovered_time)
-                        .map(tec::jiff_timestamp),
+                        .map(gt_types::jiff_timestamp),
                 );
                 let gt_map::TecLayer {
                     snapshot: tec_snapshot,

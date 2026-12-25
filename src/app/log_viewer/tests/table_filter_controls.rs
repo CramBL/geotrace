@@ -263,10 +263,7 @@ fn pausing_an_unchanged_table_preserves_the_entry_below_a_divider(#[case] entry_
 
 #[test]
 fn pause_and_resume_preserve_a_midnight_reboot_entry_after_a_hidden_first_entry() {
-    let start = Utc
-        .with_ymd_and_hms(2026, 5, 29, 23, 59, 58)
-        .single()
-        .unwrap();
+    let start: Timestamp = "2026-05-29T23:59:58Z".parse().unwrap();
     let text: String = (0..126)
         .map(|index| {
             let separator = if index == 1 {
@@ -281,8 +278,8 @@ fn pause_and_resume_preserve_a_midnight_reboot_entry_after_a_hidden_first_entry(
             };
             format!(
                 "{separator}{} navsyncd: {message}\n",
-                (start + Duration::seconds(i64::from(index) * 2))
-                    .format(super::super::TIMESTAMP_FORMAT)
+                (start + SignedDuration::from_secs(i64::from(index) * 2))
+                    .strftime(super::super::TIMESTAMP_FORMAT)
             )
         })
         .collect();
@@ -352,7 +349,8 @@ fn changing_inspector_sections_preserves_the_source_reading_position() {
         .unwrap()
         .parsed()
         .year_reference();
-    harness.get_by_label(gt_fmt::format_utc_subsecond(reference).as_str());
+    harness
+        .get_by_label(gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(reference)).as_str());
     open_date_inspector(&mut harness);
     position.assert_retained(&harness);
 }

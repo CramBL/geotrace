@@ -22,7 +22,6 @@ use super::background_thread;
 use super::day_fetch_queue::DayFetchQueue;
 use super::environment_storage_ui::DeleteBlocker;
 use super::modals::{self, EnvironmentPruneChoice, EnvironmentPrunePrompt};
-use super::tec;
 
 /// Archive one day through `handle` with the write registered, as a fetch
 /// worker archives one.
@@ -442,7 +441,7 @@ impl App {
                 file.tracks.iter().any(|track| {
                     pruned.covers(
                         Offset::UTC
-                            .to_datetime(tec::jiff_timestamp(track.metadata.time_range.start))
+                            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
                             .date(),
                     )
                 })

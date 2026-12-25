@@ -12,7 +12,7 @@ use crate::{LoadedLog, test_util};
 #[case::fraction("2026-01-01T10:00:05.123456789Z", "2026-01-01T10:00:05.123456789Z".parse().unwrap())]
 fn time_requests_normalize_explicit_zones_and_preserve_subseconds(
     #[case] text: &str,
-    #[case] expected: DateTime<Utc>,
+    #[case] expected: Timestamp,
 ) {
     let LogJumpRequest::GoToTime(time) = LogJumpRequest::parse_time(text).unwrap() else {
         panic!("time request");
@@ -45,6 +45,7 @@ fn invalid_line_input_remains_separate_from_source_targets(#[case] text: &str) {
 #[case::missing_date("10:00 UTC")]
 #[case::invalid_date("2026-02-30 10:00 UTC")]
 #[case::named_zone("2026-01-01 10:00 Europe/Copenhagen")]
+#[case::bracketed_zone("2026-01-01T10:00:05Z[Europe/Copenhagen]")]
 fn incomplete_or_invalid_time_input_has_no_request(#[case] text: &str) {
     assert_eq!(
         LogJumpRequest::parse_time(text).unwrap_err(),

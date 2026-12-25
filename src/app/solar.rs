@@ -42,7 +42,6 @@ use super::day_fetch_transport::DayFetchTransport;
 use super::day_index_read_retry::DayIndexReadRetry;
 use super::environment_storage::PrunedDays;
 use super::space_weather_warning::{self, ArchivedIndexPeriod, GeomagneticActivityBeforePeak};
-use super::tec;
 use super::track_day_values::{ArchivedTrackValues, TrackValuesByArchivedDays};
 use super::unarchived_day::UnarchivedDay;
 
@@ -514,10 +513,10 @@ impl GeomagneticIndexScheduler {
     fn archived_days_spanned_by(&self, track: &LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
         let start = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(range.start))
+            .to_datetime(gt_types::jiff_timestamp(range.start))
             .date();
         let end = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(range.end))
+            .to_datetime(gt_types::jiff_timestamp(range.end))
             .date();
         if end < start {
             return Vec::new();
@@ -537,7 +536,7 @@ impl GeomagneticIndexScheduler {
             .points
             .iter()
             .map(|point| {
-                let time = tec::jiff_timestamp(point.tpv.time().utc());
+                let time = gt_types::jiff_timestamp(point.tpv.time().utc());
                 let day = Offset::UTC.to_datetime(time).date();
                 let day_series = archived
                     .entry(day)

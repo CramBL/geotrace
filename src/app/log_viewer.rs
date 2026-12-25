@@ -655,7 +655,9 @@ impl LogViewerWindow {
                             let hover = if overlapping {
                                 format!(
                                     "Ran alongside {} of the log, {} of its span",
-                                    gt_fmt::format_human_terse_duration(candidate.overlap),
+                                    gt_fmt::format_human_terse_duration(gt_types::chrono_duration(
+                                        candidate.overlap
+                                    )),
                                     gt_fmt::format_fraction_percent(candidate.fraction_of_log)
                                 )
                             } else {

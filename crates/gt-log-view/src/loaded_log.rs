@@ -17,6 +17,7 @@ use gt_types::{AssociationWindow, TimeRange, mercator};
 use gt_ui_types::{
     LoadedLogId, LogMatch, LogMatchColor, LogMatchLayer, LogMatchSource, LogMatches,
 };
+use jiff::tz::Offset;
 
 use crate::anchor::{RecordingKey, RecordingLookup};
 use crate::association::AssociationCandidates;
@@ -1344,7 +1345,11 @@ impl LoadedLogs {
 
 fn name_from_first_anchored_entry(parsed: &ParsedLog) -> String {
     let first_anchored_time = match parsed.chronology() {
-        LogChronology::Resolved(resolved) => Some(resolved.first_anchored_timestamp().time()),
+        LogChronology::Resolved(resolved) => Some(
+            Offset::UTC
+                .to_datetime(resolved.first_anchored_timestamp())
+                .time(),
+        ),
         LogChronology::Unresolved(unresolved) => unresolved
             .first_written_timestamp()
             .map(YearlessTimestamp::time),
@@ -1352,7 +1357,7 @@ fn name_from_first_anchored_entry(parsed: &ParsedLog) -> String {
     match first_anchored_time {
         Some(time) => format!(
             "{UNNAMED_LOG_NAME_PREFIX} {}",
-            time.format(UNNAMED_LOG_NAME_TIME_FORMAT)
+            time.strftime(UNNAMED_LOG_NAME_TIME_FORMAT)
         ),
         None => UNNAMED_LOG_NAME_PREFIX.to_owned(),
     }

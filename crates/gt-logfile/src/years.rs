@@ -1,7 +1,8 @@
 use std::fmt;
 use std::ops::Range;
 
-use chrono::{DateTime, Datelike as _, Utc};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 
 use crate::{
     format::{self, RawTimestamp, YearlessTimestamp},
@@ -59,23 +60,23 @@ impl fmt::Display for UnresolvedYear {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum YearConflict {
     FollowLogsEndAt {
-        candidate: DateTime<Utc>,
-        logs_end_at: DateTime<Utc>,
+        candidate: Timestamp,
+        logs_end_at: Timestamp,
     },
 
     /// Compared only for the last entry when no exporter bound applies, including when the only
     /// bound is a "Logs begin at" dropped for a first entry without a synchronised clock.
     FollowYearReference {
-        candidate: DateTime<Utc>,
-        year_reference: DateTime<Utc>,
+        candidate: Timestamp,
+        year_reference: Timestamp,
     },
 
-    /// February 29 in a non-leap year, or a year outside the range of [`DateTime`].
+    /// February 29 in a non-leap year, or a year outside the range of [`Timestamp`].
     LackDate { year: i32 },
 
     PrecedeLogsBeginAt {
-        candidate: DateTime<Utc>,
-        logs_begin_at: DateTime<Utc>,
+        candidate: Timestamp,
+        logs_begin_at: Timestamp,
     },
 }
 
@@ -87,7 +88,9 @@ impl YearConflict {
             Self::FollowLogsEndAt { .. } => format!("After the summary block's \"{LOGS_END_AT}\""),
             Self::FollowYearReference { .. } => format!(
                 "More than {} after the {}",
-                gt_fmt::format_human_terse_duration(format::YEAR_REFERENCE_FUTURE_TOLERANCE),
+                gt_fmt::format_human_terse_duration(gt_types::chrono_duration(
+                    format::YEAR_REFERENCE_FUTURE_TOLERANCE
+                )),
                 with_lowercase_first_char(REFERENCE_DATE)
             ),
             Self::LackDate { year } => format!("The date does not exist in {year}"),
@@ -138,8 +141,8 @@ impl fmt::Display for YearConflict {
             }) => write!(
                 f,
                 "{} is {lowercase_reason} {}",
-                gt_fmt::format_utc_subsecond(candidate),
-                gt_fmt::format_utc_subsecond(bound)
+                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(candidate)),
+                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(bound))
             ),
             None => f.write_str(&lowercase_reason),
         }
@@ -149,9 +152,9 @@ impl fmt::Display for YearConflict {
 /// The candidate instant of a [`YearConflict`] and the instant it conflicts with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoundComparison {
-    pub candidate: DateTime<Utc>,
+    pub candidate: Timestamp,
     pub bound_name: &'static str,
-    pub bound: DateTime<Utc>,
+    pub bound: Timestamp,
 }
 
 fn with_lowercase_first_char(phrase: &str) -> String {
@@ -168,9 +171,9 @@ pub(crate) fn resolve_entry_anchors(
     entries: &[PendingLogEntry],
     boot_session_ranges: &[BootSessionRange],
     summary: Option<&SummaryBlock>,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     year_resolution: YearResolution,
-) -> Result<Vec<Option<DateTime<Utc>>>, UnresolvedYear> {
+) -> Result<Vec<Option<Timestamp>>, UnresolvedYear> {
     let unsynchronised_ranges: Vec<Range<usize>> = boot_session_ranges
         .iter()
         .map(BootSessionRange::unsynchronised_entries)
@@ -220,9 +223,9 @@ pub(crate) fn resolve_entry_anchors(
 fn resolve_anchors(
     anchors: &[YearlessAnchor],
     summary: Option<&SummaryBlock>,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     year_resolution: YearResolution,
-) -> Result<Vec<DateTime<Utc>>, YearResolutionFailure> {
+) -> Result<Vec<Timestamp>, YearResolutionFailure> {
     let synchronised: Vec<YearlessAnchor> = anchors
         .iter()
         .copied()
@@ -273,7 +276,7 @@ fn resolve_anchors(
 fn resolve_backward_from_last_entry_year(
     anchors: &[YearlessAnchor],
     year: i32,
-) -> Result<Vec<DateTime<Utc>>, YearResolutionFailure> {
+) -> Result<Vec<Timestamp>, YearResolutionFailure> {
     let Some((last, earlier)) = anchors.split_last() else {
         return Ok(Vec::new());
     };
@@ -286,14 +289,15 @@ fn resolve_backward_from_last_entry_year(
     let mut resolved = Vec::with_capacity(anchors.len());
     resolved.push(following);
     for anchor in earlier.iter().rev().copied() {
-        let calendar_step = anchor.timestamp.in_year(following.year()).map_or_else(
+        let following_year = utc_year(following);
+        let calendar_step = anchor.timestamp.in_year(following_year).map_or_else(
             || anchor.timestamp.calendar_step_from(adjacent.timestamp),
-            |candidate| candidate - following,
+            |candidate| candidate.duration_since(following),
         );
         let anchor_year = if calendar_step > format::YEAR_ROLLOVER_THRESHOLD {
-            following.year().saturating_sub(1)
+            following_year.saturating_sub(1)
         } else {
-            following.year()
+            following_year
         };
         following = anchor
             .timestamp
@@ -321,15 +325,15 @@ struct YearlessAnchor {
 impl YearlessAnchor {
     fn place_at_or_before(
         self,
-        ceiling: DateTime<Utc>,
+        ceiling: Timestamp,
         resolved_entry_count: usize,
-    ) -> Result<DateTime<Utc>, YearResolutionFailure> {
+    ) -> Result<Timestamp, YearResolutionFailure> {
         self.timestamp
             .latest_at_or_before(ceiling)
             .ok_or(YearResolutionFailure {
                 anchor: self,
                 conflict: YearConflict::LackDate {
-                    year: ceiling.year(),
+                    year: utc_year(ceiling),
                 },
                 resolved_entry_count,
             })
@@ -365,15 +369,12 @@ impl YearResolutionFailure {
 /// Both bound the years of those two entries, and of a middle entry when one of its candidate
 /// years is within them.
 struct ExporterBounds {
-    begin: Option<DateTime<Utc>>,
-    end: Option<DateTime<Utc>>,
+    begin: Option<Timestamp>,
+    end: Option<Timestamp>,
 }
 
 impl ExporterBounds {
-    fn date_in_year(
-        timestamp: YearlessTimestamp,
-        year: i32,
-    ) -> Result<DateTime<Utc>, YearConflict> {
+    fn date_in_year(timestamp: YearlessTimestamp, year: i32) -> Result<Timestamp, YearConflict> {
         timestamp
             .in_year(year)
             .ok_or(YearConflict::LackDate { year })
@@ -382,14 +383,14 @@ impl ExporterBounds {
     fn resolve_sequence(
         &self,
         anchors: &[YearlessAnchor],
-        year_reference: DateTime<Utc>,
-    ) -> Result<Vec<DateTime<Utc>>, YearResolutionFailure> {
+        year_reference: Timestamp,
+    ) -> Result<Vec<Timestamp>, YearResolutionFailure> {
         let direction = if self.begin.is_some() {
             FileDirection::Forward
         } else {
             FileDirection::Backward
         };
-        let reference_year = self.begin.or(self.end).unwrap_or(year_reference).year();
+        let reference_year = utc_year(self.begin.or(self.end).unwrap_or(year_reference));
         let pivot_ceiling = match self.end {
             Some(logs_end_at) => PivotCeiling::CapAtLogsEndAt(logs_end_at),
             None => PivotCeiling::CapAtYearReference(year_reference),
@@ -427,7 +428,7 @@ impl ExporterBounds {
         year: i32,
         direction: FileDirection,
         pivot_ceiling: PivotCeiling,
-    ) -> Result<Vec<DateTime<Utc>>, YearResolutionFailure> {
+    ) -> Result<Vec<Timestamp>, YearResolutionFailure> {
         let mut ordered = (0..anchors.len()).filter_map(|index| {
             anchors.get(match direction {
                 FileDirection::Forward => index,
@@ -452,10 +453,11 @@ impl ExporterBounds {
         let mut resolved = Vec::with_capacity(anchors.len());
         resolved.push(previous);
         for entry in ordered.copied() {
-            let same_year = entry.timestamp.in_year(previous.year());
+            let previous_year = utc_year(previous);
+            let same_year = entry.timestamp.in_year(previous_year);
             let calendar_step = same_year.map_or_else(
                 || entry.timestamp.calendar_step_from(adjacent.timestamp),
-                |candidate| candidate - previous,
+                |candidate| candidate.duration_since(previous),
             );
             let rollover = match direction {
                 FileDirection::Forward => calendar_step < -format::YEAR_ROLLOVER_THRESHOLD,
@@ -479,7 +481,7 @@ impl ExporterBounds {
                 Some(exact_logs_end_at) => self.within_bounds(exact_logs_end_at),
                 None => self.place_chronologically(
                     entry.timestamp,
-                    previous.year(),
+                    previous_year,
                     direction,
                     rollover,
                     bounds_constraint,
@@ -503,7 +505,7 @@ impl ExporterBounds {
         &self,
         timestamp: YearlessTimestamp,
         year: i32,
-    ) -> Result<DateTime<Utc>, YearConflict> {
+    ) -> Result<Timestamp, YearConflict> {
         self.within_bounds(Self::date_in_year(timestamp, year)?)
     }
 
@@ -518,7 +520,7 @@ impl ExporterBounds {
         direction: FileDirection,
         rollover: bool,
         bounds_constraint: BoundsConstraint,
-    ) -> Result<DateTime<Utc>, YearConflict> {
+    ) -> Result<Timestamp, YearConflict> {
         let next_year = previous_year.saturating_add(direction.year_step());
         let (first_year, second_year) = if rollover {
             (next_year, previous_year)
@@ -546,15 +548,15 @@ impl ExporterBounds {
         }
     }
 
-    fn in_the_second_of_logs_end_at(&self, timestamp: YearlessTimestamp) -> Option<DateTime<Utc>> {
+    fn in_the_second_of_logs_end_at(&self, timestamp: YearlessTimestamp) -> Option<Timestamp> {
         let end = self.end?;
-        timestamp
-            .in_year(end.year())
-            .filter(|candidate| candidate.timestamp() == end.timestamp())
+        timestamp.in_year(utc_year(end)).filter(|candidate| {
+            gt_types::floored_unix_second(*candidate) == gt_types::floored_unix_second(end)
+        })
     }
 
     /// "Logs end at" admits every timestamp inside its own second.
-    fn within_bounds(&self, candidate: DateTime<Utc>) -> Result<DateTime<Utc>, YearConflict> {
+    fn within_bounds(&self, candidate: Timestamp) -> Result<Timestamp, YearConflict> {
         if let Some(logs_begin_at) = self.begin.filter(|begin| candidate < *begin) {
             return Err(YearConflict::PrecedeLogsBeginAt {
                 candidate,
@@ -563,7 +565,9 @@ impl ExporterBounds {
         }
         match self.end {
             Some(logs_end_at)
-                if candidate > logs_end_at && candidate.timestamp() != logs_end_at.timestamp() =>
+                if candidate > logs_end_at
+                    && gt_types::floored_unix_second(candidate)
+                        != gt_types::floored_unix_second(logs_end_at) =>
             {
                 Err(YearConflict::FollowLogsEndAt {
                     candidate,
@@ -588,14 +592,14 @@ enum BoundsConstraint {
 /// entry.
 #[derive(Clone, Copy)]
 enum PivotCeiling {
-    CapAtLogsEndAt(DateTime<Utc>),
+    CapAtLogsEndAt(Timestamp),
 
     /// Allows [`format::YEAR_REFERENCE_FUTURE_TOLERANCE`] after the year reference.
-    CapAtYearReference(DateTime<Utc>),
+    CapAtYearReference(Timestamp),
 }
 
 impl PivotCeiling {
-    fn within_ceiling(self, candidate: DateTime<Utc>) -> Result<DateTime<Utc>, YearConflict> {
+    fn within_ceiling(self, candidate: Timestamp) -> Result<Timestamp, YearConflict> {
         match self {
             Self::CapAtLogsEndAt(logs_end_at) if candidate > logs_end_at => {
                 Err(YearConflict::FollowLogsEndAt {
@@ -606,7 +610,7 @@ impl PivotCeiling {
             Self::CapAtYearReference(year_reference)
                 if candidate
                     > year_reference
-                        .checked_add_signed(format::YEAR_REFERENCE_FUTURE_TOLERANCE)
+                        .checked_add(format::YEAR_REFERENCE_FUTURE_TOLERANCE)
                         .unwrap_or(year_reference) =>
             {
                 Err(YearConflict::FollowYearReference {
@@ -617,6 +621,10 @@ impl PivotCeiling {
             Self::CapAtLogsEndAt(_) | Self::CapAtYearReference(_) => Ok(candidate),
         }
     }
+}
+
+fn utc_year(timestamp: Timestamp) -> i32 {
+    i32::from(Offset::UTC.to_datetime(timestamp).year())
 }
 
 #[derive(Clone, Copy)]

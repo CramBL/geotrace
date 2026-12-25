@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
 use egui::Context;
 
 use gt_fetch::{SecretToken, Transport, TransportSource};
@@ -219,7 +218,8 @@ impl TecMapScheduler {
             return;
         };
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-        self.selection.adopt_default(jiff_timestamp(range.start));
+        self.selection
+            .adopt_default(gt_types::jiff_timestamp(range.start));
         let recording_days: Vec<Date> = days
             .into_iter()
             .filter(|day| !calendar::fetchable_products(*day, today).is_empty())
@@ -548,8 +548,12 @@ impl TecMapScheduler {
 
     fn archived_days_spanned_by(&self, track: &LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
-        let start = Offset::UTC.to_datetime(jiff_timestamp(range.start)).date();
-        let end = Offset::UTC.to_datetime(jiff_timestamp(range.end)).date();
+        let start = Offset::UTC
+            .to_datetime(gt_types::jiff_timestamp(range.start))
+            .date();
+        let end = Offset::UTC
+            .to_datetime(gt_types::jiff_timestamp(range.end))
+            .date();
         if end < start {
             return Vec::new();
         }
@@ -571,7 +575,7 @@ impl TecMapScheduler {
             .iter()
             .enumerate()
             .map(|(index, point)| {
-                let time = jiff_timestamp(point.tpv.time().utc());
+                let time = gt_types::jiff_timestamp(point.tpv.time().utc());
                 let day = Offset::UTC.to_datetime(time).date();
                 let maps = archived
                     .entry(day)
@@ -654,7 +658,7 @@ fn context_day(
             TecContextSample {
                 x_secs: epoch.as_second() as f64,
                 tecu: positions
-                    .nearest_position(chrono_timestamp(epoch))
+                    .nearest_position(gt_types::chrono_timestamp(epoch))
                     .and_then(|(latitude, longitude)| {
                         maps.total_electron_content_at(latitude, longitude, epoch)
                     })
@@ -745,45 +749,13 @@ fn ingest(
         .unwrap_or_else(|rejection| UnarchivedDay::rejected(day, rejection).into())
 }
 
-pub(super) fn chrono_timestamp(timestamp: Timestamp) -> DateTime<Utc> {
-    let nanos = timestamp.subsec_nanosecond();
-    let (seconds, subsec_nanos) = if nanos < 0 {
-        (
-            timestamp.as_second() - 1,
-            (nanos + NANOS_PER_SECOND).cast_unsigned(),
-        )
-    } else {
-        (timestamp.as_second(), nanos.cast_unsigned())
-    };
-    DateTime::from_timestamp(seconds, subsec_nanos).unwrap_or(DateTime::UNIX_EPOCH)
-}
-
-pub(super) fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
-    Timestamp::new(
-        timestamp.timestamp(),
-        timestamp
-            .timestamp_subsec_nanos()
-            .min((NANOS_PER_SECOND - 1).cast_unsigned())
-            .cast_signed(),
-    )
-    .unwrap_or_else(|_| {
-        if timestamp.timestamp() < 0 {
-            Timestamp::MIN
-        } else {
-            Timestamp::MAX
-        }
-    })
-}
-
-const NANOS_PER_SECOND: i32 = 1_000_000_000;
-
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
     use std::ops::RangeInclusive;
     use std::time::Duration;
 
-    use chrono::{DateTime, TimeDelta};
+    use chrono::{DateTime, TimeDelta, Utc};
     use gt_fetch::BytesResponse;
     use gt_fetch::test_util::{ScriptedTransport, UrlPrefixResponses};
     use gt_ionex::quiet_time::{IonosphericStormGrade, QuietTimeDeviation};
@@ -2606,24 +2578,6 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(scheduler.days.failures(), failures);
-    }
-
-    #[rstest]
-    #[case::before_epoch_with_subseconds("1969-12-31T23:59:59.5Z".parse().unwrap())]
-    #[case::unix_epoch(Timestamp::UNIX_EPOCH)]
-    #[case::after_epoch_with_subseconds("2024-05-10T18:30:00.25Z".parse().unwrap())]
-    fn timestamps_survive_the_round_trip_through_chrono(#[case] original: Timestamp) {
-        assert_eq!(jiff_timestamp(chrono_timestamp(original)), original);
-    }
-
-    #[rstest]
-    #[case::before_min(fixtures::utc_instant(-10_000, 1, 1, 0, 0), Timestamp::MIN)]
-    #[case::after_max(fixtures::utc_instant(10_000, 1, 1, 0, 0), Timestamp::MAX)]
-    fn out_of_range_chrono_timestamps_clamp_to_jiff_bounds(
-        #[case] input: DateTime<Utc>,
-        #[case] expected: Timestamp,
-    ) {
-        assert_eq!(jiff_timestamp(input), expected);
     }
 
     /// Column the record label starts at.

@@ -44,7 +44,6 @@ use super::day_fetch_transport::DayFetchTransport;
 use super::day_index_read_retry::DayIndexReadRetry;
 use super::environment_storage::PrunedDays;
 use super::fix_positions::FixPositionTimeline;
-use super::tec;
 use super::track_day_values::{ArchivedTrackValues, TrackValuesByArchivedDays};
 use super::unarchived_day::UnarchivedDay;
 
@@ -106,7 +105,9 @@ impl ResolvedTrackInterference {
             .enumerate()
             .map(|(index, point)| {
                 let time = point.tpv.time().utc();
-                let day = Offset::UTC.to_datetime(tec::jiff_timestamp(time)).date();
+                let day = Offset::UTC
+                    .to_datetime(gt_types::jiff_timestamp(time))
+                    .date();
                 let dataset = datasets.entry(day).or_insert_with(|| {
                     store.and_then(|store| {
                         store
@@ -276,8 +277,8 @@ impl JammingScheduler {
             return;
         };
         let Some(days) = calendar::days_spanned(
-            tec::jiff_timestamp(range.start),
-            tec::jiff_timestamp(range.end),
+            gt_types::jiff_timestamp(range.start),
+            gt_types::jiff_timestamp(range.end),
         ) else {
             log::info!(
                 "A recording spanning {} is past the {}-day limit; no interference days queued",
@@ -518,8 +519,8 @@ impl JammingScheduler {
     fn days_available_for(&self, track: &gt_types::LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
         calendar::days_spanned(
-            tec::jiff_timestamp(range.start),
-            tec::jiff_timestamp(range.end),
+            gt_types::jiff_timestamp(range.start),
+            gt_types::jiff_timestamp(range.end),
         )
         .unwrap_or_default()
         .into_iter()
@@ -629,7 +630,8 @@ fn context_day(
     let midpoint = start
         .checked_add(SignedDuration::from_hours(12))
         .unwrap_or(start);
-    let Some((latitude, longitude)) = positions.nearest_position(tec::chrono_timestamp(midpoint))
+    let Some((latitude, longitude)) =
+        positions.nearest_position(gt_types::chrono_timestamp(midpoint))
     else {
         return Vec::new();
     };
@@ -1338,7 +1340,7 @@ mod tests {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         let track = track_with_time_range();
         let day = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
             .date();
         let (latitude, longitude) = track
             .resolved_position_at(0)
@@ -1384,12 +1386,12 @@ mod tests {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         let mut track = track_with_time_range();
         let recorded = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
             .date();
         let next = recorded.tomorrow().expect("the day after the recording");
         track.metadata.time_range = TimeRange::new(
             track.metadata.time_range.start,
-            tec::chrono_timestamp(
+            gt_types::chrono_timestamp(
                 Offset::UTC
                     .to_timestamp(next.at(0, 0, 0, 0))
                     .expect("a calendar date"),
@@ -1465,7 +1467,7 @@ mod tests {
             .expect("the fixture track is placed");
         let cell = gt_jam::dataset::cell_at(latitude, longitude).expect("cell");
         let recorded = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
             .date();
         let later = recorded
             .checked_add(Span::new().days(3))
@@ -1539,7 +1541,7 @@ mod tests {
             .expect("the fixture track is placed");
         let cell = dataset::cell_at(latitude, longitude).expect("cell");
         let archived = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(track.metadata.time_range.start))
+            .to_datetime(gt_types::jiff_timestamp(track.metadata.time_range.start))
             .date();
         archive_day(
             &store,

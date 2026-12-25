@@ -13,7 +13,6 @@ doctest = false
 test-util = []
 
 [dependencies]
-chrono.workspace = true
 gt-fmt = { path = "../gt-fmt" }
 gt-history-types = { path = "../gt-history-types" }
 gt-loaded-files = { path = "../gt-loaded-files" }
@@ -21,6 +20,7 @@ gt-logfile = { path = "../gt-logfile" }
 gt-pending-writes = { path = "../gt-pending-writes" }
 gt-types = { path = "../gt-types" }
 gt-ui-types = { path = "../gt-ui-types" }
+jiff.workspace = true
 log.workspace = true
 memchr.workspace = true
 parking_lot.workspace = true
@@ -31,6 +31,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 criterion.workspace = true
 gt-test-utils = { path = "../gt-test-utils" }
 proptest.workspace = true

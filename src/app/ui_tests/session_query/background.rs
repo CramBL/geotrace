@@ -14,7 +14,6 @@ use rstest::rstest;
 use crate::app::settings_autosave::SettingsAutosaver;
 use crate::app::snap::{SnapActivity, SnapPriority, SnapScheduler};
 use crate::app::solar::TEST_KP_WORKER_NAME_PREFIX;
-use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::session;
 use crate::app::{App, ui_tests};
@@ -108,7 +107,7 @@ fn a_minimized_app_uses_new_query_inputs(
             .geomagnetic_indices
             .archive_kp_from_test_worker(
                 Offset::UTC
-                    .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+                    .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
                     .date(),
             ),
         QueryInput::Snap => test_util::snap::report_completed_run(
@@ -159,7 +158,7 @@ fn a_close_request_prevents_a_queued_archive_fetch_from_starting() {
     scheduler.adopt_store(Some(archive));
     scheduler.fetch_queue_mut().queue_track_day(
         Offset::UTC
-            .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+            .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
             .date(),
     );
     assert_eq!(scheduler.fetch_queue().queued(), 1);

@@ -17,6 +17,9 @@ pub use highlight::{
     EventMarkerRef, FileIdx, FixRef, GeneratedMarkerIdx, GeneratedMarkerRef, PointIdx, TrackIdx,
     TrackRef,
 };
+pub use jiff_compat::{
+    chrono_duration, chrono_timestamp, floored_unix_second, jiff_duration, jiff_timestamp,
+};
 pub use markers::{
     CustomMarker, EventMarker, EventMarkerStyle, GeneratedMarker, GeneratedMarkerKind,
     GeneratedMarkerKindSet, GeneratedMarkerKindTag, MarkerColor, MarkerIcon,
@@ -66,6 +69,7 @@ pub mod extent;
 pub mod fixtures;
 pub mod geo_bounds;
 pub mod highlight;
+mod jiff_compat;
 pub mod load_warning;
 pub mod markers;
 pub mod mercator;

@@ -10,8 +10,8 @@ use gt_ionex::TecInstantSelection;
 use gt_types::mercator::MercPoint;
 use gt_types::{DataCategory, DisplayMode, FileIdx, FixRef, PointIdx};
 use gt_ui_types::{DisplayCategory, DisplayMask};
-use jiff::Timestamp;
 use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 
 use super::*;
@@ -776,10 +776,10 @@ fn snapshot_log_source(entry_count: usize) -> gt_ui_types::LogMatchSource {
     let start = gt_test_utils::synthetic_log_start();
     let text: String = (0..entry_count)
         .map(|index| {
-            let time = start + chrono::Duration::seconds(index as i64);
+            let time = start + SignedDuration::from_secs(index as i64);
             format!(
                 "{} navsyncd[770]: gnss fix acquired, {} satellites in view\n",
-                time.format("%Y-%m-%d %H:%M:%S"),
+                time.strftime("%Y-%m-%d %H:%M:%S"),
                 4 + index % 8
             )
         })

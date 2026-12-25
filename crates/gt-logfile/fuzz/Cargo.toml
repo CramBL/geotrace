@@ -25,8 +25,8 @@ doc = false
 bench = false
 
 [dependencies]
-chrono = "0.4"
 gt-logfile = { path = ".." }
+jiff = "1.1.1"
 libfuzzer-sys = "0.4"
 
 [patch.crates-io]

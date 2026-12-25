@@ -244,7 +244,7 @@ impl LogHexagonLabel {
                 .map(|(entry, timestamp)| {
                     format!(
                         "{}  {}",
-                        timestamp.format(HOVER_TIME_FORMAT),
+                        timestamp.strftime(HOVER_TIME_FORMAT),
                         gt_fmt::truncate_with_ellipsis(
                             parsed.message(entry),
                             HOVER_MESSAGE_MAX_CHARS

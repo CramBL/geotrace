@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::Duration;
 use egui::Context;
 use gt_loaded_files::{FileHistory, LoadedFileId, RecordingLoadOrigin};
 use gt_loader::{BundledLog, StoredGtdBytes};
@@ -24,6 +24,7 @@ use gt_track_builder::{
     FixPlacementRule, GeneratedMarkerConfig, SegmentationConfig, TrackLayoutConfig, TrackSplitRule,
 };
 use gt_types::{LoadedFile, TrackAggregates};
+use jiff::Timestamp;
 
 use super::association_batches::{LogArrival, RecordingOperationOrigin};
 use super::load_failures::{
@@ -128,7 +129,7 @@ pub(super) struct AttachedLogRestore {
     pub attachment: LogAttachmentRef,
     pub settings: StoredLogSettings,
     pub requested_by: AttachedLogRequester,
-    pub parse_year_reference: DateTime<Utc>,
+    pub parse_year_reference: Timestamp,
 }
 
 /// What requested an attachment to be read back. The app opens the viewer on
@@ -762,7 +763,7 @@ impl LoadJobs {
             let result = parse_loaded_log(
                 LoadSource::Filename(filename),
                 text,
-                Utc::now(),
+                Timestamp::now(),
                 YearResolution::Infer,
                 report,
             )
@@ -993,7 +994,13 @@ impl LoadJobs {
             let report = progress_reporter(id, tx.clone(), ctx.clone());
             report(0.20, STAGE_READING);
             let text = decode();
-            let result = parse_loaded_log(source, text, Utc::now(), YearResolution::Infer, report);
+            let result = parse_loaded_log(
+                source,
+                text,
+                Timestamp::now(),
+                YearResolution::Infer,
+                report,
+            );
             tx.send(LoadMessage::Completed {
                 id,
                 completion: LoadCompletion::LooseLog { arrival, result },
@@ -1048,7 +1055,7 @@ fn progress_reporter(
 fn parse_loaded_log(
     source: LoadSource,
     text: LogText,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     year_resolution: YearResolution,
     report: impl Fn(f32, &'static str),
 ) -> Result<LooseLogResult, LoadFailure> {
@@ -1388,7 +1395,7 @@ impl ParsedRecording<'_> {
         let bundled_log_year_reference = file
             .metadata
             .time_range
-            .map_or_else(Utc::now, |range| range.end);
+            .map_or_else(Timestamp::now, |range| gt_types::jiff_timestamp(range.end));
         let bundled_logs =
             parse_bundled_logs(loaded.bundled_logs, bundled_log_year_reference, filename);
         let meta = match gt_store::extract_meta(bytes) {
@@ -1538,7 +1545,7 @@ impl ParsedRecording<'_> {
 
 fn parse_bundled_logs(
     bundled_logs: Vec<BundledLog>,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     filename: &str,
 ) -> Vec<ParsedBundledLog> {
     bundled_logs
@@ -1747,8 +1754,7 @@ mod tests {
     use std::sync::LazyLock;
     use std::time::{Duration, Instant};
 
-    use chrono::{DateTime, Datelike as _, Duration as ChronoDuration};
-    use geotrace_sdk::jiff::Timestamp;
+    use chrono::{DateTime, Duration as ChronoDuration};
     use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
     use gt_logfile::{LogChronology, LogParseError};
     use gt_store::{
@@ -1756,6 +1762,7 @@ mod tests {
         StoredYearResolution,
     };
     use gt_test_utils::SyntheticGtdSpec;
+    use jiff::tz::Offset;
     use rstest::rstest;
 
     use super::*;
@@ -2038,11 +2045,9 @@ mod tests {
         #[case] text: &str,
         #[case] year_resolution: YearResolution,
         #[case] years_resolve: bool,
-        #[values(None, Some(DateTime::UNIX_EPOCH))] stored_reference: Option<DateTime<Utc>>,
+        #[values(None, Some(Timestamp::UNIX_EPOCH))] stored_reference: Option<Timestamp>,
     ) {
-        let reference = DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")
-            .expect("reference date")
-            .to_utc();
+        let reference: Timestamp = "2026-10-01T00:00:00Z".parse().expect("reference date");
         let reference = stored_reference.unwrap_or(reference);
         let settings = StoredLogSettings {
             association_window: None,
@@ -2164,7 +2169,7 @@ mod tests {
                                 year_reference: None,
                                 year_resolution: StoredYearResolution::Infer,
                             },
-                            parse_year_reference: Utc::now(),
+                            parse_year_reference: Timestamp::now(),
                         },
                         FAILING_ATTACHMENT.clone(),
                         AttachedLogRequester::RecordingLoad,
@@ -2785,8 +2790,7 @@ mod tests {
             panic!("expected a recording completion");
         };
 
-        let expected_end =
-            DateTime::from_timestamp(start.as_second(), 0).unwrap() + ChronoDuration::seconds(4);
+        let expected_end = start + SignedDuration::from_secs(4);
         assert_eq!(file.tracks.len(), 1);
         assert_eq!(bundled_logs.len(), 1);
         let parsed_bundled = bundled_logs.first().expect("one parsed bundled log");
@@ -2795,7 +2799,12 @@ mod tests {
         let LogChronology::Resolved(resolved) = parsed_bundled.parsed.chronology() else {
             panic!("expected resolved chronology for bundled syslog");
         };
-        assert_eq!(resolved.first_anchored_timestamp().year(), 2025);
+        assert_eq!(
+            Offset::UTC
+                .to_datetime(resolved.first_anchored_timestamp())
+                .year(),
+            2025
+        );
     }
 
     static FAILING_ATTACHMENT: LazyLock<LogAttachmentRef> = LazyLock::new(|| LogAttachmentRef {

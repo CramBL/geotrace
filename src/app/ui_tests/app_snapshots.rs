@@ -13,7 +13,6 @@ use jiff::tz::Offset;
 use strum::IntoEnumIterator as _;
 
 use crate::app::App;
-use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::harness::TestDroppedFile;
 use crate::app::test_util::recordings;
@@ -66,7 +65,7 @@ fn snapshot_space_weather_warning_toast() {
         .and_then(|file| file.metadata.time_range)
         .map(|range| {
             Offset::UTC
-                .to_datetime(tec::jiff_timestamp(range.start))
+                .to_datetime(gt_types::jiff_timestamp(range.start))
                 .date()
         })
         .expect("the gold recording is loaded");
@@ -709,7 +708,7 @@ fn snapshot_app_plot_context_line_spans_the_archived_days() {
         .open_or_create_archive::<SolarStore>()
         .expect("archive");
     let recorded = Offset::UTC
-        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
         .date();
     for offset in [-1_i64, 0, 2, 3, 4] {
         let day = recorded
@@ -779,7 +778,7 @@ fn a_storm_day_archived_after_the_load_warns_on_the_map() {
     test_util::day_archive::archive_kp_day(
         &store,
         Offset::UTC
-            .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+            .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
             .date(),
         2.0,
     );
@@ -840,7 +839,7 @@ fn a_tec_window_archived_after_the_load_warns_on_the_map() {
         .open_or_create_archive::<IonexStore>()
         .expect("archive");
     let recorded = Offset::UTC
-        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
         .date();
     test_util::day_archive::archive_tec_day(&store, recorded, 35.0);
     for days_before in 1..=gt_ionex::quiet_time::BACKGROUND_WINDOW_DAYS as i64 {
@@ -952,7 +951,7 @@ fn harness_with_archived_flares<'a>(
         .open_or_create_archive::<FlareStore>()
         .expect("archive");
     let recorded = Offset::UTC
-        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
         .date();
     for &(offset, peaks) in archived {
         test_util::day_archive::archive_flare_day(

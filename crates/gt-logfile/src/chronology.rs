@@ -1,7 +1,7 @@
 //! The absolute times of a log's entries, or why its years cannot be resolved.
 
-use chrono::{DateTime, Duration, Utc};
 use gt_types::TimeRange;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::{
     format::{RawTimestamp, YearlessTimestamp},
@@ -19,10 +19,10 @@ pub enum ClockEligibility {
 
 /// Constructed by [`ResolvedChronology::eligible_time`] outside recognized reset-clock spans.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EligibleLogTime(DateTime<Utc>);
+pub struct EligibleLogTime(Timestamp);
 
 impl EligibleLogTime {
-    pub fn timestamp(self) -> DateTime<Utc> {
+    pub fn timestamp(self) -> Timestamp {
         self.0
     }
 }
@@ -42,7 +42,7 @@ impl LogChronology {
         entries: &[PendingLogEntry],
         boot_session_ranges: &[BootSessionRange],
         summary: Option<&SummaryBlock>,
-        year_reference: DateTime<Utc>,
+        year_reference: Timestamp,
         year_resolution: YearResolution,
     ) -> Option<Self> {
         Some(
@@ -103,7 +103,7 @@ impl LogChronology {
     }
 
     /// `None` for a log whose years are unresolved.
-    pub fn session_uptime(&self, session_index: usize) -> Option<Duration> {
+    pub fn session_uptime(&self, session_index: usize) -> Option<SignedDuration> {
         self.resolved()
             .and_then(|resolved| resolved.session_uptime(session_index))
     }
@@ -119,9 +119,9 @@ impl LogChronology {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedChronology {
-    timestamps: Vec<DateTime<Utc>>,
+    timestamps: Vec<Timestamp>,
     clock_eligibility: Vec<ClockEligibility>,
-    first_anchored_timestamp: DateTime<Utc>,
+    first_anchored_timestamp: Timestamp,
     interpolated_entry_count: usize,
 
     /// One per boot session of [`crate::ParsedLog::boot_sessions`], `None` for a session with no
@@ -140,7 +140,7 @@ impl ResolvedChronology {
         text: &str,
         entries: &[PendingLogEntry],
         boot_session_ranges: &[BootSessionRange],
-        anchors: &[Option<DateTime<Utc>>],
+        anchors: &[Option<Timestamp>],
     ) -> Option<Self> {
         let first_anchored_timestamp = anchors.iter().flatten().next().copied()?;
         let mut timestamps = Vec::with_capacity(anchors.len());
@@ -195,11 +195,11 @@ impl ResolvedChronology {
 
     /// Calendar-resolved timestamps, including recognized reset-clock readings.
     /// Use [`Self::eligible_time`] for absolute-time operations.
-    pub fn timestamps(&self) -> &[DateTime<Utc>] {
+    pub fn timestamps(&self) -> &[Timestamp] {
         &self.timestamps
     }
 
-    pub fn timestamp(&self, entry_index: usize) -> Option<DateTime<Utc>> {
+    pub fn timestamp(&self, entry_index: usize) -> Option<Timestamp> {
         self.timestamps.get(entry_index).copied()
     }
 
@@ -218,13 +218,13 @@ impl ResolvedChronology {
     pub fn time_range(&self) -> Option<TimeRange> {
         let mut timestamps = (0..self.timestamps.len())
             .filter_map(|entry_index| self.eligible_time(entry_index))
-            .map(EligibleLogTime::timestamp);
+            .map(|time| gt_types::chrono_timestamp(time.timestamp()));
         let first = timestamps.next()?;
         Some(TimeRange::spanning(first, timestamps))
     }
 
     /// The timestamp of the first entry with a timestamp of its own.
-    pub fn first_anchored_timestamp(&self) -> DateTime<Utc> {
+    pub fn first_anchored_timestamp(&self) -> Timestamp {
         self.first_anchored_timestamp
     }
 
@@ -241,10 +241,10 @@ impl ResolvedChronology {
     /// with a synchronised clock to its last. `None` for a session with no anchored entry from its
     /// first entry with a synchronised clock, and for one whose clock was adjusted back past the
     /// moment the session started.
-    pub fn session_uptime(&self, session_index: usize) -> Option<Duration> {
+    pub fn session_uptime(&self, session_index: usize) -> Option<SignedDuration> {
         self.session_bounds(session_index)
             .map(AnchoredBounds::uptime)
-            .filter(|uptime| *uptime >= Duration::zero())
+            .filter(|uptime| *uptime >= SignedDuration::ZERO)
     }
 
     /// Backwards timestamp steps no logged clock adjustment explains, in file order.
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn a_session_without_a_synchronized_anchor_has_no_eligible_time_or_coverage() {
         let first = test_util::utc(2026, 1, 1, 0, 0, 5);
-        let last = first + Duration::seconds(35);
+        let last = first + SignedDuration::from_secs(35);
         let anchors = [Some(first), None, Some(last)];
         let entries: Vec<PendingLogEntry> = anchors
             .iter()

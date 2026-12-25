@@ -9,8 +9,7 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::{ARTICLE as ICON_ARTICLE, WARNING as ICON_WARNING};
-use geotrace_sdk::jiff::Timestamp;
-use geotrace_sdk::{Angle, BundledLog, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
+use geotrace_sdk::{Angle, BundledLog, NavFileBuilder, NavFix, NavFixTime};
 use gt_loaded_files::{FileHistory, LoadedFiles};
 use gt_log_view::{
     AttachmentSettingsStatus, FilterEffect, FilterGroupOperator, FilterPattern, LoadedLog,
@@ -33,6 +32,7 @@ use gt_test_utils::{
 };
 use gt_track_builder::SegmentationConfig;
 use gt_types::{AssociationWindow, FileIdx, Latitude, Longitude};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::app::App;
 use crate::app::history_db::{HistoryWorker, RestoredLogAttachment};
@@ -1286,7 +1286,7 @@ fn saving_a_duplicate_log_preserves_attachment_identity_and_updates_complete_set
         .unwrap()
         .attachment
         .settings;
-    persisted.year_reference = Some(DateTime::UNIX_EPOCH);
+    persisted.year_reference = Some(Timestamp::UNIX_EPOCH);
     persisted.year_resolution = StoredYearResolution::IgnoreSummaryBounds;
     Recordings::open_or_create(&db_path)
         .unwrap()
@@ -1592,7 +1592,7 @@ fn saved_window_edits_survive_reopening_with_a_different_global_default(
     harness.state_mut().logs.remove_by_id(loose);
     let text = format!(
         "{} fractional entry\n",
-        (gt_test_utils::synthetic_log_start() + Duration::milliseconds(250)).to_rfc3339()
+        gt_test_utils::synthetic_log_start() + SignedDuration::from_millis(250)
     );
     let window = AssociationWindow::try_from(duration).unwrap();
     let settings = StoredLogSettings {
@@ -2143,17 +2143,15 @@ fn the_footer_changes_a_saved_logs_recording_only_after_attachment_removal(
         .attachment()
         .cloned();
     let target = shown_log_target(&harness);
+    let next_day = gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24);
     let points = gt_test_utils::fixtures::nav_points_walking_from(
-        gt_test_utils::synthetic_log_start() + Duration::days(1),
+        gt_types::chrono_timestamp(next_day),
         600,
         1,
         Latitude::new(60.0),
         Longitude::new(12.0),
     );
-    let bytes = test_util::recordings::bytes_starting_at(
-        (gt_test_utils::synthetic_log_start() + Duration::days(1)).timestamp(),
-        600,
-    );
+    let bytes = test_util::recordings::bytes_starting_at(next_day.as_second(), 600);
     let meta = gt_store::extract_meta(&bytes).unwrap();
     let other_recording = test_util::recordings::store_recording(
         &db_path,
@@ -2568,7 +2566,9 @@ fn identical_attachments_in_two_recordings_load_with_independent_sources_and_fil
     let db_path = dir.path().join("geotrace.h5");
     let (first_recording, first_attachment) = seed_a_recording_and_the_log_stored_with_it(&db_path);
     let bytes = gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-        start: gt_test_utils::synthetic_log_start() + Duration::days(1),
+        start: gt_types::chrono_timestamp(
+            gt_test_utils::synthetic_log_start() + SignedDuration::from_hours(24),
+        ),
         point_count: 600,
         step_secs: 1,
         start_lat_deg: 60.0,
@@ -2949,9 +2949,7 @@ fn date_resolution_preserves_applied_dates_when_position_selection_is_deferred(
 }
 
 fn recording_bytes_with_bundled_logs(bundled_logs: &[(&str, &str)]) -> Vec<u8> {
-    let start =
-        Timestamp::from_microsecond(gt_test_utils::synthetic_log_start().timestamp_micros())
-            .expect("synthetic log start in jiff range");
+    let start = gt_test_utils::synthetic_log_start();
     let mut recorder = NavFileBuilder::new().open();
     for second in 0..600_i64 {
         recorder.add_nav_fix(

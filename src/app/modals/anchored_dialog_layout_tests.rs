@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 
-use chrono::Duration;
 use egui_kittest::Harness;
 use gt_pending_writes::WriteKind;
 use gt_test_utils::window_fit::NARROW_VIEWPORT;
 use gt_test_utils::{By, HarnessInteraction as _, Queryable as _};
+use jiff::SignedDuration;
 
 use crate::app::log_viewer::association_dialog::{
     self, LogAssociationChoice, SAVE_CONFIRM_LABEL as CONFIRM_LABEL,
@@ -240,11 +240,19 @@ fn association_dialog() -> Harness<'static, DialogState> {
     let mut harness = association_dialog::tests::harness_over_sized(
         vec![
             (
-                association_dialog::tests::recording("alongside.gtd", Duration::zero(), FIX_COUNT),
+                association_dialog::tests::recording(
+                    "alongside.gtd",
+                    SignedDuration::ZERO,
+                    FIX_COUNT,
+                ),
                 association_dialog::tests::stored_in_history("nav-devkit-mk2"),
             ),
             (
-                association_dialog::tests::recording("late.gtd", Duration::seconds(5), FIX_COUNT),
+                association_dialog::tests::recording(
+                    "late.gtd",
+                    SignedDuration::from_secs(5),
+                    FIX_COUNT,
+                ),
                 association_dialog::tests::stored_in_history("nav-devkit-mk4"),
             ),
         ],

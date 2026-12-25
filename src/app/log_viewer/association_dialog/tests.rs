@@ -3,16 +3,11 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, TimeZone as _, Utc};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gt_loaded_files::{FileHistory, LoadedFileId, LoadedFiles, RecordingNames};
 use gt_log_view::{LoadedLog, LoadedLogs, LogAttachmentRef, PositionSourceSelection};
 use gt_pending_writes::WriteAccess;
-
-use crate::app::history_db::ExistingLogAttachment;
-use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
-use crate::settings::InitialPositionSourcePolicy;
 use gt_store::{
     DatabaseRef, LogAttachmentId, RecordingMeta, StoredLogSettings, StoredYearResolution,
 };
@@ -25,17 +20,24 @@ use gt_test_utils::{
 use gt_track_builder::{FileMeta, SegmentationConfig};
 use gt_types::{AssociationWindow, FileSource, Latitude, Longitude};
 use gt_ui_types::LoadedLogId;
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
+
+use crate::app::history_db::ExistingLogAttachment;
+use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
+use crate::settings::InitialPositionSourcePolicy;
 
 use super::{
     AUTOMATIC_POSITION_SOURCE_LABEL, CANCEL_LABEL, CONFIRM_LABEL, LogAssociationChoice,
     LogAssociationDialog, LogAssociationRequest, SAVE_CONFIRM_LABEL, SAVE_TITLE, TITLE,
 };
 
-fn log_start() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 5, 29, 18, 48, 25)
-        .single()
-        .unwrap_or_default()
+fn log_start() -> Timestamp {
+    Offset::UTC
+        .to_timestamp(Date::constant(2026, 5, 29).at(18, 48, 25, 0))
+        .expect("valid timestamp")
 }
 
 pub(in crate::app) struct DialogState {
@@ -59,11 +61,11 @@ impl DialogState {
 /// A recording of `seconds` fixes starting `offset` after the log does.
 pub(in crate::app) fn recording(
     filename: &str,
-    offset: Duration,
+    offset: SignedDuration,
     seconds: usize,
 ) -> gt_types::LoadedFile {
     let points = gt_test_utils::fixtures::nav_points_walking_from(
-        log_start() + offset,
+        gt_types::chrono_timestamp(log_start() + offset),
         seconds,
         1,
         Latitude::new(55.0),
@@ -252,7 +254,7 @@ fn unresolved_save_destinations_have_focusable_unavailable_overlap(
     let mut state = dialog_state(
         gt_test_utils::UNRESOLVED_YEARS_LOG,
         vec![(
-            recording("stored.gtd", Duration::zero(), 10),
+            recording("stored.gtd", SignedDuration::ZERO, 10),
             stored_in_history("nav-devkit-mk2"),
         )],
     );
@@ -294,15 +296,15 @@ fn unresolved_save_destinations_have_focusable_unavailable_overlap(
 fn every_loaded_recording_is_listed_with_the_share_of_the_log_it_covers() {
     let harness = harness_over(vec![
         (
-            recording("late.gtd", Duration::seconds(5), 10),
+            recording("late.gtd", SignedDuration::from_secs(5), 10),
             FileHistory::None,
         ),
         (
-            recording("alongside.gtd", Duration::zero(), 10),
+            recording("alongside.gtd", SignedDuration::ZERO, 10),
             FileHistory::None,
         ),
         (
-            recording("elsewhen.gtd", Duration::seconds(600), 10),
+            recording("elsewhen.gtd", SignedDuration::from_secs(600), 10),
             FileHistory::None,
         ),
     ]);
@@ -319,7 +321,7 @@ fn every_loaded_recording_is_listed_with_the_share_of_the_log_it_covers() {
 #[test]
 fn a_recording_that_missed_the_log_says_why_it_is_grayed() {
     let mut harness = harness_over(vec![(
-        recording("elsewhen.gtd", Duration::seconds(600), 10),
+        recording("elsewhen.gtd", SignedDuration::from_secs(600), 10),
         FileHistory::None,
     )]);
 
@@ -333,7 +335,7 @@ fn a_recording_that_missed_the_log_says_why_it_is_grayed() {
 #[test]
 fn confirming_reports_the_chosen_recording_as_the_target() {
     let mut harness = harness_over(vec![(
-        recording("alongside.gtd", Duration::zero(), 10),
+        recording("alongside.gtd", SignedDuration::ZERO, 10),
         FileHistory::None,
     )]);
 
@@ -352,7 +354,7 @@ fn confirming_reports_the_chosen_recording_as_the_target() {
 #[test]
 fn cancelling_reports_that_nothing_was_decided() {
     let mut harness = harness_over(vec![(
-        recording("alongside.gtd", Duration::zero(), 10),
+        recording("alongside.gtd", SignedDuration::ZERO, 10),
         FileHistory::None,
     )]);
     select(&mut harness, "alongside.gtd");
@@ -370,11 +372,11 @@ fn cancelling_reports_that_nothing_was_decided() {
 fn saving_requires_a_stored_destination() {
     let mut harness = harness_for_saving(vec![
         (
-            recording("dropped.gtd", Duration::zero(), 10),
+            recording("dropped.gtd", SignedDuration::ZERO, 10),
             FileHistory::None,
         ),
         (
-            recording("stored.gtd", Duration::zero(), 10),
+            recording("stored.gtd", SignedDuration::ZERO, 10),
             stored_in_history("nav-devkit-mk2"),
         ),
     ]);
@@ -410,7 +412,7 @@ fn saving_requires_a_stored_destination() {
 #[test]
 fn saving_is_disabled_in_a_read_only_session() {
     let mut harness = harness_for_saving(vec![(
-        recording("stored.gtd", Duration::zero(), 10),
+        recording("stored.gtd", SignedDuration::ZERO, 10),
         stored_in_history("nav-devkit-mk2"),
     )]);
     harness.state_mut().write_access = WriteAccess::ReadOnly;
@@ -428,7 +430,7 @@ fn saved_log_save_action_has_the_capability_restriction_hover() {
     let mut state = dialog_state(
         LOG,
         vec![(
-            recording("stored.gtd", Duration::zero(), 10),
+            recording("stored.gtd", SignedDuration::ZERO, 10),
             stored_in_history("nav-devkit-mk2"),
         )],
     );
@@ -463,7 +465,7 @@ fn saved_log_save_action_has_the_capability_restriction_hover() {
 #[test]
 fn a_recording_that_already_holds_this_log_offers_that_attachment_for_reuse() {
     let mut harness = harness_for_saving(vec![(
-        recording("stored.gtd", Duration::zero(), 10),
+        recording("stored.gtd", SignedDuration::ZERO, 10),
         stored_in_history("nav-devkit-mk2"),
     )]);
     select(&mut harness, "stored.gtd");
@@ -515,7 +517,7 @@ fn a_recording_that_already_holds_this_log_offers_that_attachment_for_reuse() {
 #[test]
 fn confirming_as_the_stored_attachment_line_appears_reports_the_decision() {
     let mut harness = harness_for_saving(vec![(
-        recording("stored.gtd", Duration::zero(), 10),
+        recording("stored.gtd", SignedDuration::ZERO, 10),
         stored_in_history("nav-devkit-mk2"),
     )]);
     select(&mut harness, "stored.gtd");
@@ -542,7 +544,7 @@ fn confirming_as_the_stored_attachment_line_appears_reports_the_decision() {
 #[test]
 fn the_duplicate_query_is_sent_once_per_chosen_recording() {
     let mut harness = harness_for_saving(vec![(
-        recording("stored.gtd", Duration::zero(), 10),
+        recording("stored.gtd", SignedDuration::ZERO, 10),
         stored_in_history("nav-devkit-mk2"),
     )]);
     select(&mut harness, "stored.gtd");
@@ -611,11 +613,11 @@ fn snapshot_log_save_and_position_source_dialogs(
         LOG,
         vec![
             (
-                recording("alongside.gtd", Duration::zero(), 10),
+                recording("alongside.gtd", SignedDuration::ZERO, 10),
                 stored_in_history("nav-devkit-mk2"),
             ),
             (
-                recording("late.gtd", Duration::seconds(5), 10),
+                recording("late.gtd", SignedDuration::from_secs(5), 10),
                 stored_in_history("nav-devkit-mk4"),
             ),
         ],
@@ -669,7 +671,11 @@ fn the_dialog_fits_every_viewport(
     let recordings = (0..OVERSIZED_ROW_COUNT)
         .map(|index| {
             (
-                recording(&format!("{long}{index}.gtd"), Duration::seconds(0), 9),
+                recording(
+                    &format!("{long}{index}.gtd"),
+                    SignedDuration::from_secs(0),
+                    9,
+                ),
                 stored_in_history(&format!("{long}{index}")),
             )
         })

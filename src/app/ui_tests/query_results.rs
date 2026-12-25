@@ -28,7 +28,6 @@ use crate::app::App;
 use crate::app::environment_storage;
 use crate::app::query;
 use crate::app::query_run::QuerySeries;
-use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::harness::{self, QUERY_WINDOW_TITLE, ResultsTable, TestDroppedFile};
 use crate::app::test_util::recordings;
@@ -279,7 +278,7 @@ fn install_interference_archive_covering_loaded_fixes(
                     let observations = observations_by_day
                         .entry(
                             Offset::UTC
-                                .to_datetime(tec::jiff_timestamp(point.fix.tpv.time().utc()))
+                                .to_datetime(gt_types::jiff_timestamp(point.fix.tpv.time().utc()))
                                 .date(),
                         )
                         .or_default();
@@ -383,7 +382,9 @@ fn query_capture_resolves_interference_for_a_replacement_on_the_same_day() {
     let _archive = self::install_interference_archive(
         &mut harness,
         BTreeMap::from([(
-            Offset::UTC.to_datetime(tec::jiff_timestamp(start)).date(),
+            Offset::UTC
+                .to_datetime(gt_types::jiff_timestamp(start))
+                .date(),
             vec![
                 HexObservation {
                     cell: original_cell,

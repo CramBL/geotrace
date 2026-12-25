@@ -1,8 +1,8 @@
 //! The unit the footer's association-window value is entered and shown in.
 
-use chrono::Duration;
 use gt_types::{AssociationWindow, InvalidAssociationWindow};
 use gt_ui_types::LoadedLogId;
+use jiff::SignedDuration;
 use strum::EnumIter;
 
 pub(super) struct AssociationWindowEdit {
@@ -39,7 +39,8 @@ impl AssociationWindowUnit {
     }
 
     pub(super) fn measure(self, window: AssociationWindow) -> f64 {
-        Duration::from(window).as_seconds_f64() * NANOS_PER_SECOND / self.nanoseconds_each()
+        gt_types::jiff_duration(window.into()).as_secs_f64() * NANOS_PER_SECOND
+            / self.nanoseconds_each()
     }
 
     pub(super) fn window_of(
@@ -50,7 +51,9 @@ impl AssociationWindowUnit {
             return Err(InvalidAssociationWindow);
         }
         let nanos = (value * self.nanoseconds_each()).round();
-        AssociationWindow::try_from(Duration::nanoseconds(nanos as i64))
+        AssociationWindow::try_from(gt_types::chrono_duration(SignedDuration::from_nanos(
+            nanos as i64,
+        )))
     }
 
     pub(super) fn largest_value(self) -> f64 {
@@ -100,38 +103,42 @@ mod tests {
     #[case::nanoseconds(
         AssociationWindowUnit::Nanoseconds,
         1_500.0,
-        Duration::nanoseconds(1_500)
+        SignedDuration::from_nanos(1_500)
     )]
     #[case::microseconds(
         AssociationWindowUnit::Microseconds,
         1_500.0,
-        Duration::microseconds(1_500)
+        SignedDuration::from_micros(1_500)
     )]
     #[case::milliseconds(
         AssociationWindowUnit::Milliseconds,
         250.0,
-        Duration::milliseconds(250)
+        SignedDuration::from_millis(250)
     )]
-    #[case::seconds(AssociationWindowUnit::Seconds, 60.0, Duration::seconds(60))]
+    #[case::seconds(AssociationWindowUnit::Seconds, 60.0, SignedDuration::from_secs(60))]
     #[case::round_down(
         AssociationWindowUnit::Seconds,
         0.000_000_001_4,
-        Duration::nanoseconds(1)
+        SignedDuration::from_nanos(1)
     )]
     #[case::round_up(
         AssociationWindowUnit::Seconds,
         0.000_000_001_6,
-        Duration::nanoseconds(2)
+        SignedDuration::from_nanos(2)
     )]
-    #[case::minutes(AssociationWindowUnit::Minutes, 1.5, Duration::seconds(90))]
-    #[case::hours(AssociationWindowUnit::Hours, 2.0, Duration::hours(2))]
-    #[case::days(AssociationWindowUnit::Days, 0.5, Duration::hours(12))]
+    #[case::minutes(AssociationWindowUnit::Minutes, 1.5, SignedDuration::from_secs(90))]
+    #[case::hours(AssociationWindowUnit::Hours, 2.0, SignedDuration::from_hours(2))]
+    #[case::days(AssociationWindowUnit::Days, 0.5, SignedDuration::from_hours(12))]
     fn a_value_in_a_unit_is_the_window_that_unit_counts(
         #[case] unit: AssociationWindowUnit,
         #[case] value: f64,
-        #[case] expected: Duration,
+        #[case] expected: SignedDuration,
     ) {
-        assert_eq!(unit.window_of(value).map(Duration::from), Ok(expected));
+        assert_eq!(
+            unit.window_of(value)
+                .map(|window| gt_types::jiff_duration(window.into())),
+            Ok(expected)
+        );
     }
 
     #[rstest]

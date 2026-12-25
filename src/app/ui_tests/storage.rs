@@ -23,7 +23,6 @@ use crate::app::instance_wait::TakenOverInstance;
 use crate::app::settings_ui::SettingsPage;
 use crate::app::storage::{DatabasesPending, OPENING_DATABASES};
 use crate::app::storage_controls::AUTO_STORE_LABEL;
-use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::harness::{self, TestDroppedFile};
 use crate::app::ui_tests;
@@ -294,7 +293,7 @@ fn environment_auto_pruning_deletes_the_days_past_the_configured_age() {
 #[test]
 fn environment_auto_pruning_keeps_the_days_the_loaded_recording_needs() {
     let recorded = Offset::UTC
-        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
         .date();
     let before_the_recording = recorded.yesterday().expect("day before");
     let (mut harness, _dir, store) =

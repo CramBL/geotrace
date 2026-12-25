@@ -35,7 +35,6 @@ use super::day_fetch_transport::DayFetchTransport;
 use super::day_index_read_retry::DayIndexReadRetry;
 use super::environment_storage::PrunedDays;
 use super::fix_positions::FixPositionTimeline;
-use super::tec;
 use super::unarchived_day::UnarchivedDay;
 
 /// What one day's fetch produced.
@@ -331,10 +330,10 @@ impl SolarFlareScheduler {
     /// just after midnight belongs to the day before its peak.
     pub fn archived_days_for(&self, range: TimeRange) -> Vec<Date> {
         let start = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(range.start))
+            .to_datetime(gt_types::jiff_timestamp(range.start))
             .date();
         let end = Offset::UTC
-            .to_datetime(tec::jiff_timestamp(range.end))
+            .to_datetime(gt_types::jiff_timestamp(range.end))
             .date();
         if end < start {
             return Vec::new();
@@ -357,7 +356,7 @@ impl SolarFlareScheduler {
             .into_iter()
             .filter_map(|day| read_archived_flares(store, day))
             .flatten()
-            .filter(|flare| range.contains(tec::chrono_timestamp(flare.peak)))
+            .filter(|flare| range.contains(gt_types::chrono_timestamp(flare.peak)))
             .map(|flare| mark_with_receiver_side(flare, positions))
             .collect()
     }
@@ -430,7 +429,7 @@ fn day_needs_fetch(
 /// the position of the fix nearest that instant. A flare no loaded recording
 /// places the receiver at is marked without a side.
 fn mark_with_receiver_side(flare: SolarFlare, positions: &FixPositionTimeline) -> MarkedFlare {
-    let peak = tec::chrono_timestamp(flare.peak);
+    let peak = gt_types::chrono_timestamp(flare.peak);
     let receiver_side = positions
         .nearest_position(peak)
         .map(|(latitude, longitude)| SunlitSide::at_position(latitude, longitude, peak));

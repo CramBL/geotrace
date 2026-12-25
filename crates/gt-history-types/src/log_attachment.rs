@@ -15,8 +15,8 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, Utc};
 use gt_types::AssociationWindow;
+use jiff::Timestamp;
 use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -457,7 +457,7 @@ pub struct StoredLogSettings {
     pub filters: StoredLogFilterStack,
 
     /// The loader uses the recording's end time for `None`.
-    pub year_reference: Option<DateTime<Utc>>,
+    pub year_reference: Option<Timestamp>,
     pub year_resolution: StoredYearResolution,
 }
 
@@ -699,7 +699,7 @@ impl LogAttachmentEnvelope {
             name: String,
             content_hash: LogContentHash,
             filters: StoredLogFilterStack,
-            year_reference: Option<DateTime<Utc>>,
+            year_reference: Option<Timestamp>,
             #[serde(default)]
             association_window_ns: AssociationWindowJson,
             #[serde(default)]
@@ -804,7 +804,6 @@ const ASSOCIATION_WINDOW_FORMAT_VERSION: u32 = 7;
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
     use proptest::prelude::*;
     use rstest::rstest;
     use serde_json::Value;
@@ -893,7 +892,7 @@ mod tests {
             name: String,
             content_hash: LogContentHash,
             filters: StoredLogFilterStack,
-            year_reference: Option<DateTime<Utc>>,
+            year_reference: Option<Timestamp>,
         }
         let mut current = attachment();
         current.settings.year_resolution = policy;
@@ -933,7 +932,7 @@ mod tests {
     ) {
         let mut expected = attachment();
         expected.settings.year_resolution = policy;
-        expected.settings.year_reference = DateTime::from_timestamp(1_767_312_000, 123_456_789);
+        expected.settings.year_reference = Timestamp::new(1_767_312_000, 123_456_789).ok();
         let mut legacy = serde_json::to_value(&expected).expect("settings");
         legacy["format_version"] = serde_json::json!(5);
         assert_eq!(
@@ -1024,7 +1023,7 @@ mod tests {
     fn legacy_flat_filters_restore_as_all_and_upgrade_on_write() {
         let legacy = r#"{"format_version":1,"name":"navsyncd.log","content_hash":"b3e7a3594637c2fbf4655e82bcf507d6","filters":[{"text":"gnss","regex":false,"enabled":true,"mode":"layer","color_slot":2},{"text":"hal-powerd|navsyncd","regex":true,"enabled":false,"mode":"refine"}],"year_reference":"2026-01-02T00:00:00Z"}"#;
         let mut expected = attachment();
-        expected.settings.year_reference = DateTime::from_timestamp(1_767_312_000, 0);
+        expected.settings.year_reference = Timestamp::from_second(1_767_312_000).ok();
         let restored = LogAttachment::from_attribute_json(legacy).expect("legacy attachment");
         assert_eq!(restored, expected);
         let rewritten = restored
@@ -1271,9 +1270,9 @@ mod tests {
                 chip.group_id = groups.get(index.wrapping_add(membership_offset) % operators.len()).expect("chip group").id;
             }
             attachment.settings.filters = StoredLogFilterStack::try_from_parts(StoredLogFilterStackParts { groups, selected_group_id, chips }).expect("valid memberships");
-            attachment.settings.year_reference = reference_seconds.and_then(|seconds| DateTime::from_timestamp(seconds, 0));
+            attachment.settings.year_reference = reference_seconds.and_then(|seconds| Timestamp::from_second(seconds).ok());
             attachment.settings.year_resolution = year_resolution;
-            attachment.settings.association_window = window_nanoseconds.map(|nanoseconds| AssociationWindow::try_from(Duration::nanoseconds(nanoseconds)).expect("valid window"));
+            attachment.settings.association_window = window_nanoseconds.map(|nanoseconds| serde_json::from_str(&nanoseconds.to_string()).expect("valid window"));
             let json = attachment.to_attribute_json().expect("encode");
             prop_assert_eq!(LogAttachment::from_attribute_json(&json).expect("decode"), attachment);
         }

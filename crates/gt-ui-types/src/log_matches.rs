@@ -184,7 +184,12 @@ impl<'a> LogMatchScope<'a> {
             .chronology()
             .resolved()
             .and_then(|resolved| resolved.eligible_time(log_match.entry_index))
-            .is_some_and(|time| gt_filter::point_passes_time_filter(time.timestamp(), self.filter))
+            .is_some_and(|time| {
+                gt_filter::point_passes_time_filter(
+                    gt_types::chrono_timestamp(time.timestamp()),
+                    self.filter,
+                )
+            })
             && log_match
                 .fix
                 .track
@@ -267,7 +272,7 @@ mod tests {
         LogMatchSource {
             id: LoadedLogId::new(0),
             parsed: Arc::new(
-                gt_logfile::parse_log(text.into(), test_util::start())
+                gt_logfile::parse_log(text.into(), gt_types::jiff_timestamp(test_util::start()))
                     .expect("the fixture log parses"),
             ),
             display_name: None,
@@ -402,7 +407,7 @@ mod tests {
              Jan 01 00:00:40 host systemd-timesyncd[1]: Initial clock synchronization\n\
              Nov 09 09:00:00 host svc: synced\n"
                     .into(),
-                test_util::start(),
+                gt_types::jiff_timestamp(test_util::start()),
             )
             .expect("clock reset fixture parses"),
         );

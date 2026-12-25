@@ -1,5 +1,5 @@
-use chrono::Duration;
 use gt_types::TimeRange;
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::parse;
@@ -17,8 +17,8 @@ fn the_time_range_spans_the_earliest_and_latest_entry_across_a_reboot() {
     assert_eq!(
         fixtures::resolved(&parsed).time_range(),
         Some(TimeRange::new(
-            test_util::utc(2026, 5, 23, 10, 0, 0),
-            test_util::utc(2026, 5, 23, 12, 0, 0)
+            gt_types::chrono_timestamp(test_util::utc(2026, 5, 23, 10, 0, 0)),
+            gt_types::chrono_timestamp(test_util::utc(2026, 5, 23, 12, 0, 0))
         ))
     );
 }
@@ -65,10 +65,10 @@ fn a_boot_session_spans_its_own_anchors() {
          2026-01-01 00:04:00 systemd-timedated: Time has been changed\n"
     ));
     let resolved = fixtures::resolved(&parsed);
-    let uptimes: Vec<Option<Duration>> = (0..parsed.boot_sessions().len())
+    let uptimes: Vec<Option<SignedDuration>> = (0..parsed.boot_sessions().len())
         .map(|session_index| resolved.session_uptime(session_index))
         .collect();
-    assert_eq!(uptimes, [Some(Duration::minutes(150)), None]);
+    assert_eq!(uptimes, [Some(SignedDuration::from_mins(150)), None]);
 }
 
 #[test]
@@ -83,7 +83,10 @@ fn the_uptime_of_a_boot_session_starts_at_its_first_entry_after_a_clock_jump() {
     let parsed = parse::parse_log(text.as_str().into(), test_util::utc(2026, 11, 10, 0, 0, 0))
         .expect("parse the clock reset");
     let resolved = fixtures::resolved(&parsed);
-    assert_eq!(resolved.session_uptime(1), Some(Duration::minutes(30)));
+    assert_eq!(
+        resolved.session_uptime(1),
+        Some(SignedDuration::from_mins(30))
+    );
     assert_eq!(
         resolved.session_bounds(1).map(|bounds| bounds.first),
         Some(test_util::utc(2026, 11, 9, 12, 0, 0))
@@ -129,7 +132,7 @@ fn an_order_anomaly_names_the_line_it_steps_back_on_and_how_far() {
         fixtures::resolved(&parsed).order_anomalies(),
         [OrderAnomaly {
             line_number: 3,
-            timestamp_step: -Duration::minutes(192),
+            timestamp_step: -SignedDuration::from_mins(192),
         }]
     );
 }
