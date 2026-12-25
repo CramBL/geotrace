@@ -136,9 +136,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo clippy --workspace --no-deps -- -D warnings
-          cargo clippy --workspace --no-deps --tests -- -D warnings
-          cargo clippy --workspace --no-deps --examples -- -D warnings
-          cargo clippy --workspace --no-deps --features geotrace/self-update --tests -- -D warnings
+          cargo clippy --workspace --no-deps --all-targets --features geotrace/self-update -- -D warnings
 
       - name: Examples
         if: ${{ !cancelled() }}
