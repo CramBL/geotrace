@@ -3239,13 +3239,12 @@ dependencies = [
 name = "gt-solar"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-fetch",
  "gt-fmt",
  "gt-solar",
- "gt-types",
  "gt-ui-types",
  "insta",
+ "jiff",
  "proptest",
  "reqwest",
  "rstest",
@@ -3264,6 +3263,7 @@ dependencies = [
  "gt-solar",
  "gt-test-utils",
  "hdf5-metno",
+ "jiff",
  "parking_lot 0.13.0",
  "rstest",
  "strum",

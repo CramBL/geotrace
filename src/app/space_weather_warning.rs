@@ -10,9 +10,9 @@
 //! over the recording the track belongs to.
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use chrono::{DateTime, TimeDelta, Utc};
 use gt_flare::{FlareClassification, MarkedFlare, RadioBlackoutClass};
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_ionex::quiet_time::{self, QuietTimeDeviation, QuietTimeDeviationPeak};
@@ -24,8 +24,8 @@ use gt_ui_types::{
     ArcIdentity, GeomagneticPoint, GeomagneticSeries, JammingPoint, JammingSeries, TecPoint,
     TecSeries, TrackSpaceWeatherWarning, WarningLevelExplanation, WeakArcIdentity,
 };
-use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::tec;
@@ -278,7 +278,7 @@ impl DisturbanceEvidence {
 /// peak epoch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArchivedIndexPeriod {
-    pub end: DateTime<Utc>,
+    pub end: Timestamp,
     pub activity: GeomagneticActivity,
 }
 
@@ -304,7 +304,7 @@ pub enum GeomagneticActivityBeforePeak {
 impl GeomagneticActivityBeforePeak {
     /// The strongest storm-level period of `periods`, which are the archived
     /// index periods of both indices overlapping the window before `peak`.
-    pub fn of(peak: DateTime<Utc>, periods: &[ArchivedIndexPeriod]) -> Self {
+    pub fn of(peak: Timestamp, periods: &[ArchivedIndexPeriod]) -> Self {
         let strongest = periods
             .iter()
             .filter_map(|period| Some((period.activity.storm_class()?, period.end)))
@@ -316,7 +316,7 @@ impl GeomagneticActivityBeforePeak {
         };
         Self::Storm {
             class,
-            hours_before_peak: peak.signed_duration_since(end).num_hours().max(0),
+            hours_before_peak: peak.duration_since(end).as_hours().max(0),
         }
     }
 
@@ -338,12 +338,11 @@ impl GeomagneticActivityBeforePeak {
 }
 
 /// The window before `peak` the archived geomagnetic indices are read over.
-pub fn geomagnetic_lookback_window(peak: DateTime<Utc>) -> TimeRange {
-    TimeRange::new(
-        peak.checked_sub_signed(TimeDelta::hours(GEOMAGNETIC_LOOKBACK_HOURS))
-            .unwrap_or(peak),
-        peak,
-    )
+pub fn geomagnetic_lookback_window(peak: Timestamp) -> Range<Timestamp> {
+    let start = peak
+        .checked_sub(SignedDuration::from_hours(GEOMAGNETIC_LOOKBACK_HOURS))
+        .unwrap_or(peak);
+    start..peak
 }
 
 /// One track's peak TEC deviation and what the archives say about it.
@@ -797,12 +796,12 @@ pub static WARNING_LEVELS: LazyLock<Vec<WarningLevelExplanation>> = LazyLock::ne
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Utc};
     use gt_flare::SolarFlare;
     use gt_ionex::quiet_time::StormGradeRun;
     use gt_ionex::tec::TotalElectronContent;
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_types::{FileSource, LoadedFile};
-    use jiff::SignedDuration;
     use jiff::tz::Offset;
     use rstest::rstest;
 
@@ -951,7 +950,7 @@ mod tests {
 
     /// One archived index period ending at `end` and carrying `value` on the
     /// scale both indices are published on.
-    fn archived_period(end: DateTime<Utc>, value: f64) -> ArchivedIndexPeriod {
+    fn archived_period(end: Timestamp, value: f64) -> ArchivedIndexPeriod {
         ArchivedIndexPeriod {
             end,
             activity: GeomagneticActivity::from_published_value(GeomagneticIndex::Kp, value)
@@ -1263,23 +1262,23 @@ mod tests {
     /// The strongest storm class the window holds is the one named, and a
     /// period the peak falls inside is stated as no hours before it.
     #[rstest]
-    #[case::before_the_peak(at(4, 0), Some(GeomagneticActivityBeforePeak::Storm {
+    #[case::before_the_peak(jiff_at(4, 0), Some(GeomagneticActivityBeforePeak::Storm {
         class: GeomagneticStormClass::Severe,
         hours_before_peak: 2,
     }))]
-    #[case::overlapping_the_peak(at(1, 0), Some(GeomagneticActivityBeforePeak::Storm {
+    #[case::overlapping_the_peak(jiff_at(1, 0), Some(GeomagneticActivityBeforePeak::Storm {
         class: GeomagneticStormClass::Severe,
         hours_before_peak: 0,
     }))]
     fn the_strongest_archived_storm_is_the_one_named(
-        #[case] peak: DateTime<Utc>,
+        #[case] peak: Timestamp,
         #[case] expected: Option<GeomagneticActivityBeforePeak>,
     ) {
         let periods = [
-            archived_period(at(1, 0), 5.0),
-            archived_period(at(2, 0), 8.0),
-            archived_period(at(3, 0), 6.0),
-            archived_period(at(3, 30), 4.667),
+            archived_period(jiff_at(1, 0), 5.0),
+            archived_period(jiff_at(2, 0), 8.0),
+            archived_period(jiff_at(3, 0), 6.0),
+            archived_period(jiff_at(3, 30), 4.667),
         ];
 
         assert_eq!(
@@ -1291,10 +1290,10 @@ mod tests {
     /// A window in which the archive holds only quiet periods has no storm.
     #[test]
     fn an_archived_window_without_a_storm_names_none() {
-        let periods = [archived_period(at(2, 0), 4.667)];
+        let periods = [archived_period(jiff_at(2, 0), 4.667)];
 
         assert_eq!(
-            GeomagneticActivityBeforePeak::of(at(4, 0), &periods),
+            GeomagneticActivityBeforePeak::of(jiff_at(4, 0), &periods),
             GeomagneticActivityBeforePeak::NoStorm
         );
     }

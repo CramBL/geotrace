@@ -642,7 +642,7 @@ pub(in crate::app) const OPENING_DATABASES: &str = "Opening the databases";
 
 #[cfg(test)]
 mod tests {
-    use chrono::{NaiveDate, Utc};
+    use chrono::NaiveDate;
     use gt_fetch::TransportSource;
     use gt_ionex::IonexProduct;
     use gt_jam_store::schema;
@@ -918,11 +918,11 @@ mod tests {
     /// Archive `day` in each of the four day archives `opened` holds, through
     /// the handles it already has open.
     fn archive_one_day_in_each(opened: &OpenStorage, day: NaiveDate) {
-        let fetched_at = Utc::now();
         test_util::day_archive::archive_an_empty_interference_day(
             opened.archive.as_ref().expect("interference archive"),
             day,
         );
+        let jiff_day = civil_date::to_jiff(day);
         environment_storage::archive_one_day(
             opened
                 .geomagnetic_indices
@@ -931,40 +931,32 @@ mod tests {
             EnvironmentArchive::GeomagneticIndices.day_insert_registration(day),
             |indices| {
                 indices.insert_or_replace_kp_day(
-                    day,
+                    jiff_day,
                     "host",
-                    fetched_at,
+                    Timestamp::now(),
                     &KpSeries {
                         samples: Vec::new(),
                     },
                 )
             },
         );
-        let tec_day = civil_date::to_jiff(day);
         environment_storage::archive_one_day(
             opened.tec_maps.as_ref().expect("TEC map archive"),
             EnvironmentArchive::IonosphericTec.day_insert_registration(day),
             |maps| {
                 maps.insert_or_replace_day(
-                    tec_day,
+                    jiff_day,
                     "host",
                     Timestamp::now(),
                     IonexProduct::Final,
-                    &ionex_fixtures::uniform_maps(tec_day, &[(0, 10.0)]),
+                    &ionex_fixtures::uniform_maps(jiff_day, &[(0, 10.0)]),
                 )
             },
         );
         environment_storage::archive_one_day(
             opened.solar_flares.as_ref().expect("solar flare archive"),
             EnvironmentArchive::SolarFlares.day_insert_registration(day),
-            |flares| {
-                flares.insert_or_replace_day(
-                    civil_date::to_jiff(day),
-                    "host",
-                    Timestamp::now(),
-                    &[],
-                )
-            },
+            |flares| flares.insert_or_replace_day(jiff_day, "host", Timestamp::now(), &[]),
         );
     }
 

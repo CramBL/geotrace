@@ -270,7 +270,7 @@ fn snapshot_the_plot_labels_the_period_the_pointer_rests_in(
     #[case] expected_label: &str,
     #[case] snapshot_name: &str,
 ) {
-    let period_secs = index.period_length().num_seconds();
+    let period_secs = index.period_length().as_secs();
     let samples: Vec<IndexContextSample> = [2.0, 4.667, 6.0, 3.0]
         .into_iter()
         .enumerate()

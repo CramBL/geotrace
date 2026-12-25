@@ -10,19 +10,21 @@ use std::collections::BTreeSet;
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, InterruptedDelete, PruneProgress, PruneProgressSink, RowLevel,
 };
 use gt_hdf5_archive::{
     ArchiveError, ArchiveFile, ArchiveFileBeingOpened, Column, OpenArchive, ReadOnlyDayArchive,
-    StoredPresence, WritableDayArchive, attributes, dates,
+    StoredPresence, WritableDayArchive, attributes,
 };
 use gt_solar::GeomagneticIndex;
 use gt_solar::activity::GeomagneticActivity;
 use gt_solar::series::{Hp30Sample, Hp30Series, IndexSample, IndexSeries, KpSample, KpSeries};
 use hdf5::Group;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use parking_lot::Mutex;
 use strum::IntoEnumIterator as _;
 
@@ -76,10 +78,10 @@ impl From<hdf5::Error> for SolarStoreError {
 /// One index's entry for one day in the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedIndexDay {
-    pub day: NaiveDate,
+    pub day: Date,
     /// Samples stored for the day, periods without a value included.
     pub samples: u32,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     /// Host that served it.
     pub host: String,
 }
@@ -152,48 +154,46 @@ impl ReadOnlySolarStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(&index.days_group_path())?;
-        Ok(DayIndex::new(&days)
+        DayIndex::new(&days)
             .entries()?
             .into_iter()
-            .map(|entry| ArchivedIndexDay {
-                day: entry.day,
-                samples: entry.rows,
-                fetched_at: entry.fetched_at,
-                host: entry.host,
+            .map(|entry| {
+                Ok(ArchivedIndexDay {
+                    day: jiff_date(entry.day)?,
+                    samples: entry.rows,
+                    fetched_at: jiff_timestamp(entry.fetched_at)?,
+                    host: entry.host,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Whether `day` is archived for `index`.
-    pub fn contains(
-        &self,
-        index: GeomagneticIndex,
-        day: NaiveDate,
-    ) -> Result<bool, SolarStoreError> {
+    pub fn contains(&self, index: GeomagneticIndex, day: Date) -> Result<bool, SolarStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(&index.days_group_path())?;
-        Ok(DayIndex::new(&days).row_of(day)?.is_some())
+        Ok(DayIndex::new(&days).row_of(chrono_date(day)?)?.is_some())
     }
 
     /// The Kp archived for `day`, or [`None`] if the day is not archived.
-    pub fn kp_series(&self, day: NaiveDate) -> Result<Option<KpSeries>, SolarStoreError> {
+    pub fn kp_series(&self, day: Date) -> Result<Option<KpSeries>, SolarStoreError> {
         self.day_series(day)
     }
 
     /// The Hp30 archived for `day`, or [`None`] if the day is not archived.
-    pub fn hp30_series(&self, day: NaiveDate) -> Result<Option<Hp30Series>, SolarStoreError> {
+    pub fn hp30_series(&self, day: Date) -> Result<Option<Hp30Series>, SolarStoreError> {
         self.day_series(day)
     }
 
     fn day_series<S: ArchivedSample>(
         &self,
-        day: NaiveDate,
+        day: Date,
     ) -> Result<Option<IndexSeries<S>>, SolarStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(&S::INDEX.days_group_path())?;
-        let Some(rows) = DayIndex::new(&days).extent_of(day)? else {
+        let Some(rows) = DayIndex::new(&days).extent_of(chrono_date(day)?)? else {
             return Ok(None);
         };
         let group = file.group(&S::INDEX.samples_group_path())?;
@@ -360,9 +360,9 @@ impl SolarStore {
     /// and the archive stores whichever samples it is given.
     pub fn insert_or_replace_kp_day(
         &self,
-        day: NaiveDate,
+        day: Date,
         host: &str,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Timestamp,
         series: &KpSeries,
     ) -> Result<(), SolarStoreError> {
         self.insert_or_replace_day(day, host, fetched_at, &series.samples)
@@ -372,9 +372,9 @@ impl SolarStore {
     /// whatever was archived for that day.
     pub fn insert_or_replace_hp30_day(
         &self,
-        day: NaiveDate,
+        day: Date,
         host: &str,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Timestamp,
         series: &Hp30Series,
     ) -> Result<(), SolarStoreError> {
         self.insert_or_replace_day(day, host, fetched_at, &series.samples)
@@ -382,9 +382,9 @@ impl SolarStore {
 
     fn insert_or_replace_day<S: ArchivedSample>(
         &self,
-        day: NaiveDate,
+        day: Date,
         host: &str,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Timestamp,
         samples: &[S],
     ) -> Result<(), SolarStoreError> {
         let index = S::INDEX;
@@ -407,7 +407,12 @@ impl SolarStore {
         // The day index goes last: samples an interrupted store leaves
         // behind stay unindexed, and the next open cuts them.
         let days = file.group(&index.days_group_path())?;
-        DayIndex::new(&days).insert_or_replace(day, placement, fetched_at, host)?;
+        DayIndex::new(&days).insert_or_replace(
+            chrono_date(day)?,
+            placement,
+            chrono_timestamp(fetched_at)?,
+            host,
+        )?;
         Ok(())
     }
 }
@@ -473,7 +478,7 @@ impl ArchivedSample for Hp30Sample {
 /// One period as the columns every index shares hold it.
 #[derive(Debug, Clone, Copy)]
 struct StoredPeriod {
-    start: DateTime<Utc>,
+    start: Timestamp,
     activity: Option<GeomagneticActivity>,
 }
 
@@ -483,7 +488,7 @@ fn append_period_columns<S: IndexSample>(
 ) -> Result<(), SolarStoreError> {
     let starts: Vec<i64> = samples
         .iter()
-        .map(|sample| sample.period_start().timestamp())
+        .map(|sample| sample.period_start().as_second())
         .collect();
     let activities: Vec<f64> = samples
         .iter()
@@ -542,7 +547,7 @@ fn read_period_columns(
                 ),
             };
             Ok(StoredPeriod {
-                start: dates::timestamp_from_seconds(start)?,
+                start: timestamp_from_seconds(start)?,
                 activity,
             })
         })
@@ -601,6 +606,58 @@ fn with_layout<T>(
         levels: &levels,
     })?)
 }
+
+fn timestamp_from_seconds(seconds: i64) -> Result<Timestamp, SolarStoreError> {
+    Timestamp::from_second(seconds)
+        .map_err(|err| SolarStoreError::Corrupt(format!("timestamp {seconds}: {err}")))
+}
+
+fn chrono_date(day: Date) -> Result<NaiveDate, SolarStoreError> {
+    NaiveDate::from_ymd_opt(
+        i32::from(day.year()),
+        u32::from(day.month().cast_unsigned()),
+        u32::from(day.day().cast_unsigned()),
+    )
+    .ok_or_else(|| SolarStoreError::Corrupt(format!("{day} is out of date range")))
+}
+
+fn jiff_date(day: NaiveDate) -> Result<Date, SolarStoreError> {
+    let year = i16::try_from(day.year())
+        .map_err(|err| SolarStoreError::Corrupt(format!("{day} year: {err}")))?;
+    let month = i8::try_from(day.month())
+        .map_err(|err| SolarStoreError::Corrupt(format!("{day} month: {err}")))?;
+    let day_of_month = i8::try_from(day.day())
+        .map_err(|err| SolarStoreError::Corrupt(format!("{day} day: {err}")))?;
+    Date::new(year, month, day_of_month)
+        .map_err(|err| SolarStoreError::Corrupt(format!("{day}: {err}")))
+}
+
+fn chrono_timestamp(timestamp: Timestamp) -> Result<DateTime<Utc>, SolarStoreError> {
+    let nanos = timestamp.subsec_nanosecond();
+    let (seconds, subsec_nanos) = if nanos < 0 {
+        (
+            timestamp.as_second() - 1,
+            (nanos + NANOS_PER_SECOND).cast_unsigned(),
+        )
+    } else {
+        (timestamp.as_second(), nanos.cast_unsigned())
+    };
+    DateTime::from_timestamp(seconds, subsec_nanos)
+        .ok_or_else(|| SolarStoreError::Corrupt(format!("{timestamp} is out of timestamp range")))
+}
+
+fn jiff_timestamp(timestamp: DateTime<Utc>) -> Result<Timestamp, SolarStoreError> {
+    Timestamp::new(
+        timestamp.timestamp(),
+        timestamp
+            .timestamp_subsec_nanos()
+            .min((NANOS_PER_SECOND - 1).cast_unsigned())
+            .cast_signed(),
+    )
+    .map_err(|err| SolarStoreError::Corrupt(format!("{timestamp}: {err}")))
+}
+
+const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 /// Name of the archive file, joined to the data directory by the caller.
 pub const FILE_NAME: &str = "geomagnetic.h5";

@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::str::FromStr as _;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 use strum::VariantNames as _;
@@ -98,7 +98,7 @@ struct ResponseBody {
 /// built from them.
 #[derive(Debug, Clone, Copy)]
 struct Period {
-    start: DateTime<Utc>,
+    start: Timestamp,
     activity: Option<GeomagneticActivity>,
 }
 
@@ -235,7 +235,7 @@ mod tests {
         GeomagneticActivity::from_published_value(GeomagneticIndex::Kp, value)
     }
 
-    fn timestamp(text: &str) -> DateTime<Utc> {
+    fn timestamp(text: &str) -> Timestamp {
         crate::parse_timestamp(text).unwrap()
     }
 
@@ -355,7 +355,8 @@ mod tests {
     )]
     #[case::a_worded_timestamp(
         r#"{"Kp":[2.667],"datetime":["yesterday"],"status":["def"]}"#,
-        "timestamp 0 (\"yesterday\") is not an RFC 3339 time: premature end of input"
+        "timestamp 0 (\"yesterday\") is not an RFC 3339 time: failed to parse four digit integer \
+         as year: invalid digit, expected 0-9 but got y"
     )]
     #[case::no_status_array(
         r#"{"Kp":[2.667],"datetime":["2024-05-10T00:00:00Z"]}"#,

@@ -1,6 +1,6 @@
 //! The parsed index series: one sample per published period.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::GeomagneticIndex;
 use crate::activity::GeomagneticActivity;
@@ -12,7 +12,7 @@ pub trait IndexSample {
 
     /// Start of the period this sample covers. It runs for
     /// [`GeomagneticIndex::period_length`](crate::GeomagneticIndex::period_length).
-    fn period_start(&self) -> DateTime<Utc>;
+    fn period_start(&self) -> Timestamp;
 
     /// The period's value, or [`None`] where the service published no value
     /// for it.
@@ -46,7 +46,7 @@ impl KpStatus {
 /// One three-hour Kp period.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KpSample {
-    pub period_start: DateTime<Utc>,
+    pub period_start: Timestamp,
     pub activity: Option<GeomagneticActivity>,
     pub status: KpStatus,
 }
@@ -54,7 +54,7 @@ pub struct KpSample {
 impl IndexSample for KpSample {
     const INDEX: GeomagneticIndex = GeomagneticIndex::Kp;
 
-    fn period_start(&self) -> DateTime<Utc> {
+    fn period_start(&self) -> Timestamp {
         self.period_start
     }
 
@@ -66,14 +66,14 @@ impl IndexSample for KpSample {
 /// One 30-minute Hp30 period. The service publishes no status for Hp30.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hp30Sample {
-    pub period_start: DateTime<Utc>,
+    pub period_start: Timestamp,
     pub activity: Option<GeomagneticActivity>,
 }
 
 impl IndexSample for Hp30Sample {
     const INDEX: GeomagneticIndex = GeomagneticIndex::Hp30;
 
-    fn period_start(&self) -> DateTime<Utc> {
+    fn period_start(&self) -> Timestamp {
         self.period_start
     }
 
@@ -117,7 +117,7 @@ impl<S: IndexSample> IndexSeries<S> {
     }
 
     /// The period start times, oldest first.
-    pub fn period_starts(&self) -> impl Iterator<Item = DateTime<Utc>> {
+    pub fn period_starts(&self) -> impl Iterator<Item = Timestamp> {
         self.samples.iter().map(IndexSample::period_start)
     }
 
@@ -133,7 +133,7 @@ impl<S: IndexSample> IndexSeries<S> {
     /// length: the series is a step function, not a curve to interpolate
     /// along. Found by binary search over the period starts, which the series
     /// holds in published order.
-    pub fn activity_at(&self, time: DateTime<Utc>) -> Option<GeomagneticActivity> {
+    pub fn activity_at(&self, time: Timestamp) -> Option<GeomagneticActivity> {
         let position = self
             .samples
             .partition_point(|sample| sample.period_start() <= time)
@@ -141,7 +141,8 @@ impl<S: IndexSample> IndexSeries<S> {
         let sample = self.samples.get(position)?;
         let period_end = sample
             .period_start()
-            .checked_add_signed(S::INDEX.period_length())?;
+            .checked_add(S::INDEX.period_length())
+            .ok()?;
         (time < period_end).then(|| sample.activity()).flatten()
     }
 }

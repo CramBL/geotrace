@@ -6,7 +6,7 @@
 //! included: GFZ publishes a nowcast value for the running period and replaces
 //! it with a definitive one once every station has reported.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use strum::IntoEnumIterator as _;
 
 use crate::GeomagneticIndex;
@@ -26,7 +26,7 @@ pub enum DayOutlook {
 }
 
 /// The calendar's verdict on `index` for `day`.
-pub fn day_outlook(index: GeomagneticIndex, day: NaiveDate, today_utc: NaiveDate) -> DayOutlook {
+pub fn day_outlook(index: GeomagneticIndex, day: Date, today_utc: Date) -> DayOutlook {
     if day < index.coverage_start() {
         DayOutlook::BeforeCoverage
     } else if day > today_utc {
@@ -42,25 +42,31 @@ pub fn day_outlook(index: GeomagneticIndex, day: NaiveDate, today_utc: NaiveDate
 /// The two indices can differ per day, not only per recording: a receiver
 /// without time lock timestamps its fixes in 1970, which is inside Kp's
 /// coverage but before Hp30's.
-pub fn fetchable_indices(
-    day: NaiveDate,
-    today_utc: NaiveDate,
-) -> impl Iterator<Item = GeomagneticIndex> {
+pub fn fetchable_indices(day: Date, today_utc: Date) -> impl Iterator<Item = GeomagneticIndex> {
     GeomagneticIndex::iter()
         .filter(move |index| day_outlook(*index, day, today_utc) == DayOutlook::Fetchable)
 }
 
 /// Every day in `from..=to` at least one index covers, oldest first.
-pub fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
+pub fn fetchable_days(from: Date, to: Date, today_utc: Date) -> Vec<Date> {
+    let mut days = Vec::new();
     // The lower bound keeps a range starting in the year 1 out of the walk.
-    gt_types::utc_days::days_in_range(from.max(COVERAGE_START)..=to, |day| {
-        fetchable_indices(day, today_utc).next().is_some()
-    })
+    let mut day = from.max(COVERAGE_START);
+    while day <= to {
+        if fetchable_indices(day, today_utc).next().is_some() {
+            days.push(day);
+        }
+        let Ok(next) = day.tomorrow() else {
+            break;
+        };
+        day = next;
+    }
+    days
 }
 
 /// First day any index has values for, and so the earliest day worth
 /// requesting. Kp reaches furthest back.
-pub const COVERAGE_START: NaiveDate = GeomagneticIndex::Kp.coverage_start();
+pub const COVERAGE_START: Date = GeomagneticIndex::Kp.coverage_start();
 
 /// Most UTC days one recording is allowed to pull in.
 ///
@@ -72,54 +78,53 @@ pub const MAX_DAYS_PER_TRACK: usize = 7;
 mod tests {
     use std::collections::HashSet;
 
-    use gt_types::fixtures;
     use rstest::rstest;
 
     use super::*;
 
-    fn today() -> NaiveDate {
-        fixtures::date(2026, 7, 29)
+    fn today() -> Date {
+        Date::constant(2026, 7, 29)
     }
 
     #[rstest]
     #[case::before_kp(
         GeomagneticIndex::Kp,
-        fixtures::date(1931, 12, 31),
+        Date::constant(1931, 12, 31),
         DayOutlook::BeforeCoverage
     )]
     #[case::the_first_kp_day(
         GeomagneticIndex::Kp,
-        fixtures::date(1932, 1, 1),
+        Date::constant(1932, 1, 1),
         DayOutlook::Fetchable
     )]
     #[case::before_hp30(
         GeomagneticIndex::Hp30,
-        fixtures::date(1984, 12, 31),
+        Date::constant(1984, 12, 31),
         DayOutlook::BeforeCoverage
     )]
     #[case::the_first_hp30_day(
         GeomagneticIndex::Hp30,
-        fixtures::date(1985, 1, 1),
+        Date::constant(1985, 1, 1),
         DayOutlook::Fetchable
     )]
     #[case::a_settled_day(
         GeomagneticIndex::Hp30,
-        fixtures::date(2026, 7, 20),
+        Date::constant(2026, 7, 20),
         DayOutlook::Fetchable
     )]
     #[case::today(
         GeomagneticIndex::Kp,
-        fixtures::date(2026, 7, 29),
+        Date::constant(2026, 7, 29),
         DayOutlook::Fetchable
     )]
     #[case::tomorrow(
         GeomagneticIndex::Kp,
-        fixtures::date(2026, 7, 30),
+        Date::constant(2026, 7, 30),
         DayOutlook::InFuture
     )]
     fn day_outlook_covers_every_calendar_boundary(
         #[case] index: GeomagneticIndex,
-        #[case] day: NaiveDate,
+        #[case] day: Date,
         #[case] expected: DayOutlook,
     ) {
         assert_eq!(day_outlook(index, day, today()), expected);
@@ -129,9 +134,9 @@ mod tests {
     #[test]
     fn every_outlook_is_reachable() {
         let reached: HashSet<DayOutlook> = [
-            day_outlook(GeomagneticIndex::Kp, fixtures::date(1900, 1, 1), today()),
+            day_outlook(GeomagneticIndex::Kp, Date::constant(1900, 1, 1), today()),
             day_outlook(GeomagneticIndex::Kp, today(), today()),
-            day_outlook(GeomagneticIndex::Kp, fixtures::date(2030, 1, 1), today()),
+            day_outlook(GeomagneticIndex::Kp, Date::constant(2030, 1, 1), today()),
         ]
         .into_iter()
         .collect();
@@ -142,14 +147,14 @@ mod tests {
     /// Hp30.
     #[rstest]
     #[case::both_indices(
-        fixtures::date(2026, 7, 20),
+        Date::constant(2026, 7, 20),
         vec![GeomagneticIndex::Kp, GeomagneticIndex::Hp30]
     )]
-    #[case::kp_only(fixtures::date(1970, 1, 1), vec![GeomagneticIndex::Kp])]
-    #[case::in_the_future(fixtures::date(2026, 7, 30), vec![])]
-    #[case::before_every_index(fixtures::date(1900, 1, 1), vec![])]
+    #[case::kp_only(Date::constant(1970, 1, 1), vec![GeomagneticIndex::Kp])]
+    #[case::in_the_future(Date::constant(2026, 7, 30), vec![])]
+    #[case::before_every_index(Date::constant(1900, 1, 1), vec![])]
     fn fetchable_indices_drops_what_the_service_cannot_have(
-        #[case] day: NaiveDate,
+        #[case] day: Date,
         #[case] expected: Vec<GeomagneticIndex>,
     ) {
         assert_eq!(
@@ -167,24 +172,29 @@ mod tests {
                 .map(GeomagneticIndex::coverage_start)
                 .min()
         );
-        assert_eq!(COVERAGE_START, fixtures::date(1932, 1, 1));
+        assert_eq!(COVERAGE_START, Date::constant(1932, 1, 1));
     }
 
     #[rstest]
-    #[case::a_week(fixtures::date(2026, 7, 20), fixtures::date(2026, 7, 26), 7)]
-    #[case::one_day(fixtures::date(2026, 7, 20), fixtures::date(2026, 7, 20), 1)]
-    #[case::reversed(fixtures::date(2026, 7, 26), fixtures::date(2026, 7, 20), 0)]
-    #[case::clamped_to_coverage(fixtures::date(1900, 1, 1), COVERAGE_START, 1)]
-    #[case::stops_at_today(fixtures::date(2026, 7, 27), fixtures::date(2026, 8, 10), 3)]
-    #[case::entirely_in_the_future(fixtures::date(2026, 8, 1), fixtures::date(2026, 8, 10), 0)]
+    #[case::a_week(Date::constant(2026, 7, 20), Date::constant(2026, 7, 26), 7)]
+    #[case::one_day(Date::constant(2026, 7, 20), Date::constant(2026, 7, 20), 1)]
+    #[case::reversed(Date::constant(2026, 7, 26), Date::constant(2026, 7, 20), 0)]
+    #[case::clamped_to_coverage(Date::constant(1900, 1, 1), COVERAGE_START, 1)]
+    #[case::stops_at_today(Date::constant(2026, 7, 27), Date::constant(2026, 8, 10), 3)]
+    #[case::entirely_in_the_future(Date::constant(2026, 8, 1), Date::constant(2026, 8, 10), 0)]
     fn fetchable_days_covers_the_range_the_service_can_serve(
-        #[case] from: NaiveDate,
-        #[case] to: NaiveDate,
+        #[case] from: Date,
+        #[case] to: Date,
         #[case] expected: usize,
     ) {
         let days = fetchable_days(from, to, today());
         assert_eq!(days.len(), expected);
         assert!(days.iter().all(|day| *day >= COVERAGE_START));
         assert!(days.iter().all(|day| *day <= today()));
+    }
+
+    #[test]
+    fn fetchable_days_terminates_at_the_end_of_the_calendar() {
+        assert_eq!(fetchable_days(Date::MAX, Date::MAX, Date::MAX), [Date::MAX]);
     }
 }
