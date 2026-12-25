@@ -1,12 +1,13 @@
-use chrono::{DateTime, Utc};
 use gt_filter::TimeWindow;
 use gt_ui_types::DisplayCategory;
+use jiff::Timestamp;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(feature = "schema")]
 use strum::EnumCount as _;
 
-use crate::protocol::{self, ErrorCode};
+use crate::protocol::ErrorCode;
+use crate::rfc3339;
 use crate::session_state::SessionMapLayer;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -34,10 +35,26 @@ pub struct DisplayCategoryChange {
 pub enum TimeFilterChange {
     Clear {},
     Set {
-        #[serde(default, deserialize_with = "self::deserialize_utc_bound")]
-        start: Option<DateTime<Utc>>,
-        #[serde(default, deserialize_with = "self::deserialize_utc_bound")]
-        end: Option<DateTime<Utc>>,
+        #[serde(
+            default,
+            serialize_with = "rfc3339::serialize_option",
+            deserialize_with = "self::deserialize_utc_bound"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<rfc3339::TimestampSchema>")
+        )]
+        start: Option<Timestamp>,
+        #[serde(
+            default,
+            serialize_with = "rfc3339::serialize_option",
+            deserialize_with = "self::deserialize_utc_bound"
+        )]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(with = "Option<rfc3339::TimestampSchema>")
+        )]
+        end: Option<Timestamp>,
     },
 }
 
@@ -49,11 +66,14 @@ impl TimeFilterChange {
                 if [start, end]
                     .into_iter()
                     .flatten()
-                    .any(|bound| protocol::rfc3339_bound(bound).is_none())
+                    .any(|bound| rfc3339::rfc3339_bound(bound).is_none())
                 {
                     return Err(ErrorCode::InvalidTimeFilter);
                 }
-                match TimeWindow::from_bounds(start, end) {
+                match TimeWindow::from_bounds(
+                    start.map(gt_types::chrono_timestamp),
+                    end.map(gt_types::chrono_timestamp),
+                ) {
                     TimeWindow::All | TimeWindow::Empty => Err(ErrorCode::InvalidTimeFilter),
                     window => Ok(window),
                 }
@@ -64,7 +84,7 @@ impl TimeFilterChange {
 
 fn deserialize_utc_bound<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<DateTime<Utc>>, D::Error> {
+) -> Result<Option<Timestamp>, D::Error> {
     let value = Option::<String>::deserialize(deserializer)?;
     value
         .map(|time| {
@@ -73,15 +93,11 @@ fn deserialize_utc_bound<'de, D: Deserializer<'de>>(
             })?;
             if utc
                 .split_once('.')
-                .is_some_and(|(_, fraction)| fraction.len() > FRACTIONAL_SECOND_DIGITS)
+                .is_some_and(|(_, fraction)| fraction.len() > rfc3339::MAX_FRACTIONAL_DIGITS)
             {
                 return Err(D::Error::custom("Time bounds support nanosecond precision"));
             }
-            DateTime::parse_from_rfc3339(&time)
-                .map(|instant| instant.to_utc())
-                .map_err(D::Error::custom)
+            rfc3339::parse_timestamp(&time).map_err(D::Error::custom)
         })
         .transpose()
 }
-
-const FRACTIONAL_SECOND_DIGITS: usize = 9;

@@ -5,8 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, TimeZone as _, Utc};
-use geotrace_sdk::jiff::Timestamp;
-use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration, Velocity};
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Velocity};
 use gt_filter::TimeWindow;
 use gt_history_types::RecordingMeta;
 use gt_loaded_files::{FileHistory, LoadedFiles, MAX_RECORDINGS_PER_PAGE};
@@ -15,6 +14,7 @@ use gt_query::{ConstructKind, Diagnostic, MetricSource, Span};
 use gt_test_utils::fixtures;
 use gt_types::{FileIdx, PointIdx, TimeRange, TrackIdx, TrackRef};
 use gt_ui_types::DisplayCategory;
+use jiff::{SignedDuration, Timestamp};
 use proptest::strategy::Strategy as _;
 use proptest::{arbitrary, collection, prop_assert_eq, prop_oneof, proptest};
 use serde_json::{Value, json};
@@ -1455,10 +1455,11 @@ async fn query_diagnostics_exceeding_the_frame_limit_return_an_error() {
 
 #[test]
 fn point_pages_keep_recorded_order_and_missing_values() {
-    let start = DateTime::UNIX_EPOCH + TimeDelta::nanoseconds(739);
+    let start = Timestamp::UNIX_EPOCH + SignedDuration::from_nanos(739);
     let mut points =
         gt_test_utils::fixtures::nav_points_without_a_valid_position(MAX_POINTS_PER_PAGE + 1);
-    let mut earlier = gt_test_utils::fixtures::nav_points_from(start, 1, 1);
+    let mut earlier =
+        gt_test_utils::fixtures::nav_points_from(gt_types::chrono_timestamp(start), 1, 1);
     points.append(&mut earlier);
     let mut files = LoadedFiles::new();
     files.push(

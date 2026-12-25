@@ -3,12 +3,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use egui_phosphor::regular::CLOCK_COUNTER_CLOCKWISE as ICON_CLOCK_COUNTER_CLOCKWISE;
-use geotrace_sdk::jiff::Timestamp;
-use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
+use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime};
 use gt_loaded_files::FileHistory;
 use gt_pending_writes::WriteAccess;
 use gt_session_bridge::{
@@ -28,6 +26,9 @@ use gt_test_utils::{By, HarnessInteraction as _, recording_fixtures};
 use gt_track_builder::SegmentationConfig;
 use gt_types::{FileIdx, TrackIdx, TrackRef};
 use hdf5_pure::{AttrValue, File as Hdf5File};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 use crate::app::archive_recovery::UnavailableArchives;
@@ -197,7 +198,7 @@ fn a_history_status_reply_returns_the_pending_desktop_decision_immediately() {
         .state_mut()
         .processing_config
         .track_layout
-        .track_split_gap = TimeDelta::hours(2);
+        .track_split_gap = gt_types::chrono_duration(SignedDuration::from_hours(2));
     let page = self::await_page(&mut harness, UNFILTERED);
     let initial = self::open_status(&session::execute(
         &mut harness,
@@ -492,7 +493,7 @@ fn a_disk_copy_with_different_track_ranges_keeps_its_visibility_local() {
         end: 20,
         state: TrackState::Live,
     }];
-    let longer_gap = TimeDelta::hours(2);
+    let longer_gap = gt_types::chrono_duration(SignedDuration::from_hours(2));
     let stored = StoredSegmentation {
         track_split_gap_us: longer_gap.num_microseconds().unwrap(),
         ..recordings::segmentation()
@@ -604,7 +605,7 @@ fn desktop_history_recalculation_clears_visibility_before_reopening() {
         session::completed_single_track_query(1)
     );
 
-    let merge_gap = TimeDelta::hours(2);
+    let merge_gap = gt_types::chrono_duration(SignedDuration::from_hours(2));
     harness
         .state_mut()
         .processing_config
@@ -695,7 +696,7 @@ fn reopening_after_a_middle_track_purge_uses_the_selected_layout(#[case] recalcu
             .state_mut()
             .processing_config
             .track_layout
-            .track_split_gap = TimeDelta::seconds(30);
+            .track_split_gap = gt_types::chrono_duration(SignedDuration::from_secs(30));
     }
     self::await_page(&mut harness, UNFILTERED);
     harness.state().history.open(recording);
@@ -1047,10 +1048,10 @@ enum ZeroFixTrackTable {
 }
 
 #[rstest]
-#[case::unchanged_layout(TimeDelta::minutes(5), 2)]
-#[case::merged_layout(TimeDelta::hours(2), 1)]
+#[case::unchanged_layout(SignedDuration::from_mins(5), 2)]
+#[case::merged_layout(SignedDuration::from_hours(2), 1)]
 fn history_open_status_checks_the_layout_after_apply_processing(
-    #[case] split_gap: TimeDelta,
+    #[case] split_gap: SignedDuration,
     #[case] tracks_after_processing: usize,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -1074,7 +1075,7 @@ fn history_open_status_checks_the_layout_after_apply_processing(
         .state_mut()
         .processing_config
         .track_layout
-        .track_split_gap = split_gap;
+        .track_split_gap = gt_types::chrono_duration(split_gap);
     assert_eq!(
         session::execute(&mut harness, Request::ApplyProcessing(ApplyProcessing {})),
         Reply::ProcessingApplied,
@@ -1738,8 +1739,8 @@ fn invalid_history_dates_and_pending_listing_cursors_reject_without_waiting() {
     let (mut opening, _databases) = harness::app_with_the_databases_still_opening(&[]);
     let inverted = ListHistoryRecordings {
         dates: Some(HistoryDates {
-            from: NaiveDate::from_ymd_opt(2025, 2, 3),
-            through: NaiveDate::from_ymd_opt(2025, 2, 2),
+            from: Some(Date::constant(2025, 2, 3)),
+            through: Some(Date::constant(2025, 2, 2)),
         }),
         ..UNFILTERED
     };
@@ -1833,7 +1834,7 @@ fn history_pages_list_latest_starts_first_and_missing_ranges_last() {
         };
         assert_eq!(entry.identity, identity);
         assert_eq!(
-            entry.time_range.map(|range| range.start.timestamp_micros()),
+            entry.time_range.map(|range| range.start.as_microsecond()),
             start_us
         );
         request.cursor = page.next_cursor;
@@ -1845,8 +1846,8 @@ fn history_pages_list_latest_starts_first_and_missing_ranges_last() {
 fn a_stored_recording_spanning_midnight_is_discoverable_after_reopening_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in(dir.path());
-    let day = NaiveDate::from_ymd_opt(2025, 2, 2).unwrap();
-    let midnight = day.and_hms_opt(0, 0, 0).unwrap().and_utc();
+    let day = Date::constant(2025, 2, 2);
+    let midnight = Offset::UTC.to_timestamp(day.at(0, 0, 0, 0)).unwrap();
     self::store_recording_across_midnight(&store, midnight);
     let request = ListHistoryRecordings {
         dates: Some(HistoryDates {
@@ -1871,8 +1872,8 @@ fn a_stored_recording_spanning_midnight_is_discoverable_after_reopening_read_onl
         (2, 1, 1)
     );
     let range = restored.time_range.unwrap();
-    assert_eq!(range.start, midnight - TimeDelta::microseconds(500_001));
-    assert_eq!(range.end, midnight + TimeDelta::microseconds(500_001));
+    assert_eq!(range.start, midnight - SignedDuration::from_micros(500_001));
+    assert_eq!(range.end, midnight + SignedDuration::from_micros(500_001));
     assert!(!owner.state().history_window.open);
     assert!(owner.state().shared.borrow().loaded_files.is_empty());
     drop(owner);
@@ -2052,8 +2053,7 @@ fn an_import_with_a_failed_history_write_refreshes_the_listing() {
     assert_eq!(refreshed.recordings[0].identity, "imported");
 }
 
-fn store_recording_across_midnight(store: &Store, midnight: DateTime<Utc>) {
-    let midnight = Timestamp::from_microsecond(midnight.timestamp_micros()).unwrap();
+fn store_recording_across_midnight(store: &Store, midnight: Timestamp) {
     let mut recorder = NavFileBuilder::new()
         .with_title("Nattur 🌙")
         .unwrap()

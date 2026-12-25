@@ -1,11 +1,11 @@
 use std::num::NonZeroUsize;
 
-use chrono::{DateTime, Utc};
 use gt_history_types::{StoredTrackSnapshot, TrackState};
 use gt_loaded_files::{
     ListRecordings as ListLoadedRecordings, LoadedFileEntry, LoadedFilesView, RecordingSummary,
 };
 use gt_types::{GeoBounds, GpsTime, LoadedTrack, NavPoint, PointIdx, SysTime, TrackIdx, TrackRef};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uom::si::length::meter;
 use uom::si::velocity::meter_per_second;
@@ -17,6 +17,7 @@ use crate::protocol::{
     NumericObservation, QueryText, Recording, Recordings, Reply, TimeRange, TrackReference,
 };
 use crate::query_validation::QueryValidation;
+use crate::rfc3339;
 
 pub enum InspectionRequest {
     CheckQuery(QueryText),
@@ -366,9 +367,20 @@ pub struct RangeDetails {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PointDetails {
     pub index: PointIdx,
-    pub time: DateTime<Utc>,
-    pub gps_time: Option<DateTime<Utc>>,
-    pub system_time: Option<DateTime<Utc>>,
+    #[serde(with = "rfc3339")]
+    pub time: Timestamp,
+    #[serde(
+        default,
+        serialize_with = "rfc3339::serialize_option",
+        deserialize_with = "rfc3339::deserialize_option"
+    )]
+    pub gps_time: Option<Timestamp>,
+    #[serde(
+        default,
+        serialize_with = "rfc3339::serialize_option",
+        deserialize_with = "rfc3339::deserialize_option"
+    )]
+    pub system_time: Option<Timestamp>,
     pub position: Option<Position>,
     pub eph_m: NumericObservation,
     pub velocity_mps: NumericObservation,
@@ -379,9 +391,15 @@ impl PointDetails {
         let tpv = &point.tpv;
         Self {
             index,
-            time: tpv.time().utc(),
-            gps_time: tpv.gps_time().map(GpsTime::utc),
-            system_time: tpv.sys_time().map(SysTime::utc),
+            time: gt_types::jiff_timestamp(tpv.time().utc()),
+            gps_time: tpv
+                .gps_time()
+                .map(GpsTime::utc)
+                .map(gt_types::jiff_timestamp),
+            system_time: tpv
+                .sys_time()
+                .map(SysTime::utc)
+                .map(gt_types::jiff_timestamp),
             position: tpv.position().map(|(latitude, longitude)| Position {
                 latitude_deg: latitude.as_degrees(),
                 longitude_deg: longitude.as_degrees(),

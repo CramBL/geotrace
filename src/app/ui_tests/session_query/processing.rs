@@ -1,7 +1,6 @@
-use chrono::{DateTime, Duration};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime};
 use gt_loaded_files::FileHistory;
 use gt_pending_writes::WriteKind;
 use gt_session_bridge::{
@@ -17,6 +16,7 @@ use gt_store::{
 use gt_test_utils::{HarnessInteraction as _, recording_fixtures};
 use gt_types::{FileIdx, FixRef, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::MapElementRef;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 use crate::app::history_db::Response;
@@ -59,8 +59,7 @@ fn applying_processing_rebuilds_tracks_and_expires_old_query_and_view_requests()
             .presented_match
             .is_some()
     );
-    let start =
-        DateTime::from_timestamp(recording_fixtures::RECORDING_FIXTURE_START_SECS, 0).unwrap();
+    let start = Timestamp::from_second(recording_fixtures::RECORDING_FIXTURE_START_SECS).unwrap();
     assert_eq!(
         session::execute(
             &mut harness,
@@ -70,11 +69,11 @@ fn applying_processing_rebuilds_tracks_and_expires_old_query_and_view_requests()
             track: old_track,
             time_range: TimeRange {
                 start,
-                end: start + Duration::seconds(9),
+                end: start + SignedDuration::from_secs(9),
             },
         }
     );
-    self::set_track_split_gap(&mut harness, Duration::hours(2));
+    self::set_track_split_gap(&mut harness, SignedDuration::from_hours(2));
     assert_eq!(
         harness.state().shared.borrow().loaded_files[0].tracks.len(),
         2
@@ -135,7 +134,7 @@ fn applying_processing_rebuilds_tracks_and_expires_old_query_and_view_requests()
 fn a_waiting_point_request_expires_when_processing_replaces_its_track() {
     let mut harness = ui_tests::app_with_recording_bytes(recording_fixtures::two_track_gtd_bytes());
     let track = session::first_track_reference(&mut harness);
-    self::set_track_split_gap(&mut harness, Duration::hours(2));
+    self::set_track_split_gap(&mut harness, SignedDuration::from_hours(2));
     let mut reply = session::begin(
         &mut harness,
         Request::OpenPoint(OpenPoint { track, point: 1 }),
@@ -174,7 +173,7 @@ fn fresh_map_requests_use_the_rebuilt_tracks_before_the_next_frame() {
         }
     );
 
-    self::set_track_split_gap(&mut harness, Duration::seconds(30));
+    self::set_track_split_gap(&mut harness, SignedDuration::from_secs(30));
     assert_eq!(
         session::execute(&mut harness, Request::ApplyProcessing(ApplyProcessing {})),
         Reply::ProcessingApplied
@@ -235,7 +234,7 @@ fn reprocessing_dismisses_a_gui_pin_before_the_track_index_addresses_another_fix
         Some(pin)
     );
 
-    self::set_track_split_gap(&mut harness, Duration::seconds(30));
+    self::set_track_split_gap(&mut harness, SignedDuration::from_secs(30));
     assert_eq!(
         session::execute(&mut harness, Request::ApplyProcessing(ApplyProcessing {})),
         Reply::ProcessingApplied
@@ -248,7 +247,7 @@ fn reprocessing_dismisses_a_gui_pin_before_the_track_index_addresses_another_fix
 #[test]
 fn a_later_settings_input_takes_effect_on_the_next_apply() {
     let mut harness = ui_tests::app_with_recording_bytes(recording_fixtures::two_track_gtd_bytes());
-    let key = self::set_track_split_gap(&mut harness, Duration::hours(2));
+    let key = self::set_track_split_gap(&mut harness, SignedDuration::from_hours(2));
     assert_eq!(
         session::execute(&mut harness, Request::OpenSetting(SettingSelection { key })),
         Reply::SettingOpened { key }
@@ -270,7 +269,7 @@ fn a_later_settings_input_takes_effect_on_the_next_apply() {
             .processing_config
             .track_layout
             .track_split_gap,
-        Duration::seconds(30)
+        gt_types::chrono_duration(SignedDuration::from_secs(30))
     );
     assert_eq!(
         harness.state().shared.borrow().loaded_files[0].tracks.len(),
@@ -382,7 +381,7 @@ fn applying_processing_to_a_stored_recording_keeps_its_history_track_table() {
     };
     let before = read_history();
     assert_eq!(before.track_rows(), ui_tests::two_live_track_ranges());
-    self::set_track_split_gap(&mut harness, Duration::hours(2));
+    self::set_track_split_gap(&mut harness, SignedDuration::from_hours(2));
     assert_eq!(
         session::execute(&mut harness, Request::ApplyProcessing(ApplyProcessing {})),
         Reply::ProcessingApplied
@@ -582,14 +581,14 @@ fn processing_visibility_persists_through_shutdown_without_painting(
     }
 }
 
-fn set_track_split_gap(harness: &mut Harness<'_, App>, gap: Duration) -> SettingKey {
+fn set_track_split_gap(harness: &mut Harness<'_, App>, gap: SignedDuration) -> SettingKey {
     let key = SettingKey::Processing(ProcessingSettingKey::TrackSplitGap);
     assert!(matches!(
         session::execute(
             harness,
             Request::SetSetting(SetSetting {
                 key,
-                value: SettingInput::Number(gap.as_seconds_f64()),
+                value: SettingInput::Number(gap.as_secs_f64()),
             }),
         ),
         Reply::Setting { .. }

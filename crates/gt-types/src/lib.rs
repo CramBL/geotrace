@@ -19,6 +19,7 @@ pub use highlight::{
 };
 pub use jiff_compat::{
     chrono_duration, chrono_timestamp, floored_unix_second, jiff_duration, jiff_timestamp,
+    try_jiff_timestamp,
 };
 pub use markers::{
     CustomMarker, EventMarker, EventMarkerStyle, GeneratedMarker, GeneratedMarkerKind,

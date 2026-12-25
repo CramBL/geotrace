@@ -1,14 +1,13 @@
 use std::num::NonZeroUsize;
 use std::ops::{Range, RangeInclusive};
-use std::time::Duration;
 
-use chrono::{DateTime, Datelike as _, TimeDelta, Utc};
 use gt_loaded_files::{
     LoadedFileEntry, LoadedFilesView, MAX_RECORDINGS_PER_PAGE, RecordingPage, RecordingSummary,
     SessionTrackRef,
 };
 use gt_types::{TimeRange as LoadedTimeRange, TrackIdx, TrackRef};
 use gt_ui_types::{CalloutPane, CalloutScope};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,6 +22,7 @@ use crate::query_job::{GetQueryStatus, QueryJobId, QueryJobRequest, QueryJobStat
 use crate::query_results::{GetQueryResults, QueryMatchPosition, QueryResults};
 use crate::query_validation::QueryValidation;
 use crate::recording_control::{ManageRecordings, OpenedFile};
+use crate::rfc3339;
 use crate::session_state::{OpenPanel, PanelOpenState, SessionPanel, SessionState};
 use crate::session_view::SetSessionView;
 use crate::settings::{SetSetting, SettingInfo, SettingKey, SettingSelection};
@@ -219,15 +219,21 @@ pub enum PingTarget {
     /// A moment of a track on the plot.
     PlotTime {
         track: TrackReference,
-        time: DateTime<Utc>,
+        #[serde(with = "rfc3339")]
+        #[cfg_attr(feature = "schema", schemars(with = "rfc3339::TimestampSchema"))]
+        time: Timestamp,
         /// The series the moment points at.
         series: Option<String>,
     },
     /// A span of the time of a track on the plot.
     PlotTimeRange {
         track: TrackReference,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
+        #[serde(with = "rfc3339")]
+        #[cfg_attr(feature = "schema", schemars(with = "rfc3339::TimestampSchema"))]
+        start: Timestamp,
+        #[serde(with = "rfc3339")]
+        #[cfg_attr(feature = "schema", schemars(with = "rfc3339::TimestampSchema"))]
+        end: Timestamp,
         /// The series the span points at.
         series: Option<String>,
     },
@@ -268,14 +274,38 @@ pub enum RangeTarget {
 pub struct DataSpaceTarget {
     pub track: TrackReference,
     /// The moment to point at. A span uses `start` and `end` instead.
-    #[serde(default)]
-    pub time: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        serialize_with = "rfc3339::serialize_option",
+        deserialize_with = "rfc3339::deserialize_option"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<rfc3339::TimestampSchema>")
+    )]
+    pub time: Option<Timestamp>,
     /// The first moment of the span.
-    #[serde(default)]
-    pub start: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        serialize_with = "rfc3339::serialize_option",
+        deserialize_with = "rfc3339::deserialize_option"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<rfc3339::TimestampSchema>")
+    )]
+    pub start: Option<Timestamp>,
     /// The last moment of the span.
-    #[serde(default)]
-    pub end: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        serialize_with = "rfc3339::serialize_option",
+        deserialize_with = "rfc3339::deserialize_option"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<rfc3339::TimestampSchema>")
+    )]
+    pub end: Option<Timestamp>,
     /// The series the target points at.
     /// The plot enables it beside the metrics the request lists.
     #[serde(default)]
@@ -285,11 +315,8 @@ pub struct DataSpaceTarget {
 /// The span of a data-space target: one moment, or a span of moments.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataSpaceSpan {
-    Range {
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    },
-    Time(DateTime<Utc>),
+    Range { start: Timestamp, end: Timestamp },
+    Time(Timestamp),
 }
 
 impl DataSpaceTarget {
@@ -447,7 +474,9 @@ impl TrackReference {
             DataSpaceSpan::Range { start, end } => (start, end),
         };
         let points = loaded
-            .points_covering_instant_span(start..=end)
+            .points_covering_instant_span(
+                gt_types::chrono_timestamp(start)..=gt_types::chrono_timestamp(end),
+            )
             .ok_or(ErrorCode::DataSpaceTargetOutsideTrack)?;
         Ok((track, points))
     }
@@ -686,21 +715,34 @@ pub struct Recording {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TimeRange {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    #[serde(with = "rfc3339")]
+    pub start: Timestamp,
+    #[serde(with = "rfc3339")]
+    pub end: Timestamp,
 }
 
 impl From<LoadedTimeRange> for TimeRange {
     fn from(LoadedTimeRange { start, end }: LoadedTimeRange) -> Self {
-        Self { start, end }
+        Self {
+            start: gt_types::jiff_timestamp(start),
+            end: gt_types::jiff_timestamp(end),
+        }
     }
 }
 
 impl TimeRange {
+    pub fn from_loaded_rfc3339(LoadedTimeRange { start, end }: LoadedTimeRange) -> Option<Self> {
+        Self {
+            start: gt_types::try_jiff_timestamp(start)?,
+            end: gt_types::try_jiff_timestamp(end)?,
+        }
+        .rfc3339()
+    }
+
     pub fn rfc3339(self) -> Option<Self> {
         Some(Self {
-            start: self::rfc3339_bound(self.start)?,
-            end: self::rfc3339_bound(self.end)?,
+            start: rfc3339::rfc3339_bound(self.start)?,
+            end: rfc3339::rfc3339_bound(self.end)?,
         })
     }
 
@@ -709,14 +751,8 @@ impl TimeRange {
             return None;
         }
         let from_seconds = |seconds: f64| {
-            let elapsed =
-                TimeDelta::from_std(Duration::try_from_secs_f64(seconds.abs()).ok()?).ok()?;
-            let offset = if seconds.is_sign_negative() {
-                -elapsed
-            } else {
-                elapsed
-            };
-            DateTime::UNIX_EPOCH.checked_add_signed(offset)
+            let offset = SignedDuration::try_from_secs_f64(seconds).ok()?;
+            Timestamp::UNIX_EPOCH.checked_add(offset).ok()
         };
         Self {
             start: from_seconds(*range.start())?,
@@ -724,11 +760,6 @@ impl TimeRange {
         }
         .rfc3339()
     }
-}
-
-pub(crate) fn rfc3339_bound(time: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    const RFC3339_YEARS: RangeInclusive<i32> = 0..=9_999;
-    RFC3339_YEARS.contains(&time.year()).then_some(time)
 }
 
 /// The camera of a pane moves to the target of a request that does not say
@@ -756,8 +787,7 @@ impl Recording {
         let device = fields.device.map(|value| metadata.prefix(value).to_owned());
         let time_range = recording
             .time_range
-            .map(TimeRange::from)
-            .and_then(TimeRange::rfc3339);
+            .and_then(TimeRange::from_loaded_rfc3339);
         Self {
             id: RecordingReference {
                 session,
@@ -815,10 +845,10 @@ pub const MAX_VISIBILITY_TRACKS: usize = 24;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_test_utils::{fixtures, track_fixtures};
     use gt_types::{FileIdx, TrackIdx, TrackRef};
+    use jiff::{SignedDuration, Timestamp};
     use uuid::Uuid;
 
     use super::{
@@ -892,8 +922,8 @@ mod tests {
     /// recording holds no such match, and the track here is built by hand.
     #[test]
     fn a_channel_match_outside_the_track_answers_that_the_track_holds_no_point() {
-        let base = DateTime::<Utc>::UNIX_EPOCH;
-        let points = fixtures::nav_points_from(base, 4, 60);
+        let base = Timestamp::UNIX_EPOCH;
+        let points = fixtures::nav_points_from(gt_types::chrono_timestamp(base), 4, 60);
         let track = track_fixtures::loaded_track_with_points(points);
         let mut files = LoadedFiles::new();
         files.push(
@@ -908,7 +938,7 @@ mod tests {
             .session_track_ref(track_ref)
             .expect("the loaded file holds the track");
         let reference = TrackReference::new(session, session_ref);
-        let outside = (base + TimeDelta::hours(1)).timestamp() as f64;
+        let outside = (base + SignedDuration::from_hours(1)).as_second() as f64;
 
         assert_eq!(
             reference
@@ -918,14 +948,14 @@ mod tests {
         );
     }
 
-    fn base() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_705_320_000, 0).unwrap()
+    fn base() -> Timestamp {
+        Timestamp::from_second(1_705_320_000).unwrap()
     }
 
     #[test]
     fn a_data_space_target_covers_a_moment_or_a_span() {
-        let moment = base() + TimeDelta::seconds(2);
-        let later = base() + TimeDelta::seconds(4);
+        let moment = base() + SignedDuration::from_secs(2);
+        let later = base() + SignedDuration::from_secs(4);
         let target = |time, start, end| DataSpaceTarget {
             track: track(),
             time,
@@ -949,8 +979,8 @@ mod tests {
 
     #[test]
     fn a_data_space_target_without_one_span_is_rejected() {
-        let moment = base() + TimeDelta::seconds(2);
-        let later = base() + TimeDelta::seconds(4);
+        let moment = base() + SignedDuration::from_secs(2);
+        let later = base() + SignedDuration::from_secs(4);
         let target = |time, start, end| DataSpaceTarget {
             track: track(),
             time,

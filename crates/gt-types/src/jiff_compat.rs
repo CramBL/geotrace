@@ -14,7 +14,7 @@ pub fn chrono_timestamp(timestamp: Timestamp) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, subsec_nanos).unwrap_or(DateTime::UNIX_EPOCH)
 }
 
-pub fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
+pub fn try_jiff_timestamp(timestamp: DateTime<Utc>) -> Option<Timestamp> {
     Timestamp::new(
         timestamp.timestamp(),
         timestamp
@@ -22,7 +22,11 @@ pub fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
             .min((NANOS_PER_SECOND - 1).cast_unsigned())
             .cast_signed(),
     )
-    .unwrap_or_else(|_| {
+    .ok()
+}
+
+pub fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
+    try_jiff_timestamp(timestamp).unwrap_or_else(|| {
         if timestamp.timestamp() < 0 {
             Timestamp::MIN
         } else {
@@ -70,7 +74,9 @@ mod tests {
     #[case::unix_epoch(Timestamp::UNIX_EPOCH)]
     #[case::after_epoch_with_subseconds("2024-05-10T18:30:00.25Z".parse().unwrap())]
     fn timestamps_survive_the_round_trip_through_chrono(#[case] original: Timestamp) {
-        assert_eq!(jiff_timestamp(chrono_timestamp(original)), original);
+        let converted = chrono_timestamp(original);
+        assert_eq!(try_jiff_timestamp(converted), Some(original));
+        assert_eq!(jiff_timestamp(converted), original);
     }
 
     #[rstest]
@@ -80,6 +86,7 @@ mod tests {
         #[case] input: DateTime<Utc>,
         #[case] expected: Timestamp,
     ) {
+        assert_eq!(try_jiff_timestamp(input), None);
         assert_eq!(jiff_timestamp(input), expected);
     }
 

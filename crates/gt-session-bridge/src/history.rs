@@ -2,16 +2,18 @@ use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use chrono::{DateTime, NaiveDate, NaiveTime};
 use gt_history_types::{
     DatabaseRef, HistoryEntries, HistoryOpenSelection, HistoryOpenSelectionError, RecordingEntry,
 };
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use uuid::{Builder, Uuid};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::StatusWait;
 use crate::protocol::{ErrorCode, RecordingReference, TimeRange};
+use crate::rfc3339;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -27,14 +29,19 @@ pub struct ListHistoryRecordings {
 #[serde(deny_unknown_fields)]
 pub struct HistoryDates {
     /// Inclusive lower UTC date for overlap with the recording's time range.
-    pub from: Option<NaiveDate>,
+    #[serde(default, deserialize_with = "rfc3339::deserialize_option_date")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<rfc3339::DateSchema>"))]
+    pub from: Option<Date>,
     /// Inclusive upper UTC date for overlap with the recording's time range.
-    pub through: Option<NaiveDate>,
+    #[serde(default, deserialize_with = "rfc3339::deserialize_option_date")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<rfc3339::DateSchema>"))]
+    pub through: Option<Date>,
 }
 
 impl HistoryDates {
     pub fn timestamps(self) -> Result<Option<RangeInclusive<i64>>, ErrorCode> {
-        let midnight = |date: NaiveDate| date.and_time(NaiveTime::MIN).and_utc().timestamp_micros();
+        let midnight =
+            |date: Date| date.duration_since(UNIX_EPOCH_DATE).as_secs() * MICROS_PER_SECOND;
         match (self.from, self.through) {
             (None, None) => Ok(None),
             (Some(from), Some(through)) if from > through => {
@@ -252,8 +259,8 @@ impl HistoryRecording {
         let (identity, _) = gt_loaded_files::display_identity(&entry.db_ref.identity);
         let title = entry.title.as_deref();
         let time_range = entry.meta.time_range.and_then(|range| {
-            let start = DateTime::from_timestamp_micros(range.start_us())?;
-            let end = DateTime::from_timestamp_micros(range.end_us())?;
+            let start = Timestamp::from_microsecond(range.start_us()).ok()?;
+            let end = Timestamp::from_microsecond(range.end_us()).ok()?;
             TimeRange { start, end }.rfc3339()
         });
         Self {
@@ -279,7 +286,9 @@ fn metadata_preview(text: &str) -> String {
 
 const MAX_PER_PAGE: usize = 32;
 const MAX_METADATA_BYTES: usize = 512;
-const UTC_DAY_MICROS: i64 = 86_400_000_000;
+const MICROS_PER_SECOND: i64 = 1_000_000;
+const UTC_DAY_MICROS: i64 = 86_400 * MICROS_PER_SECOND;
+const UNIX_EPOCH_DATE: Date = Date::constant(1970, 1, 1);
 
 #[cfg(test)]
 mod tests;
