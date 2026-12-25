@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # `just ci` runs the prose gate, which diffs against origin/trunk and
@@ -54,7 +54,7 @@ jobs:
       # The dev image ships neither cargo-msrv nor lychee, so the `msrv`,
       # `sdk-msrv` and `lychee` recipes run natively on this host.
       - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Set up software GPU rendering
         run: |
