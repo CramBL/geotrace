@@ -291,9 +291,9 @@ fn channel_line(channel: &str, steps: &[PlacedBackwardTimeStep]) -> String {
             };
             format!(
                 "{channel} - {} {} {}, {largest_step_back} back",
-                only.previous_time.format(time_format),
+                only.previous_time.strftime(time_format),
                 gt_fmt::RIGHTWARDS_ARROW,
-                only.time.format(time_format),
+                only.time.strftime(time_format),
             )
         }
         _ => format!(
@@ -351,29 +351,29 @@ const MIN_MARK_HEIGHT_ABOVE_EDGE: f32 = DROP_BELOW_ANCHOR + MARK_STROKE_WIDTH;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeDelta, Utc};
     use egui_plot::{Line, PlotBounds, PlotPoints};
     use gt_test_utils::TestHarness;
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::*;
 
-    fn at(offset: TimeDelta) -> DateTime<Utc> {
-        DateTime::from_timestamp(T as i64, 0).unwrap_or_default() + offset
+    fn at(offset: SignedDuration) -> Timestamp {
+        Timestamp::from_second(T as i64).unwrap_or(Timestamp::UNIX_EPOCH) + offset
     }
 
     /// Where a step sits, and how far its sample clock stepped back.
     #[derive(Clone, Copy)]
     struct StepSpec {
-        offset: TimeDelta,
-        back: TimeDelta,
+        offset: SignedDuration,
+        back: SignedDuration,
     }
 
     fn step(spec: StepSpec) -> PlacedBackwardTimeStep {
         PlacedBackwardTimeStep {
             previous_time: at(spec.offset + spec.back),
             time: at(spec.offset),
-            x_secs: T + spec.offset.as_seconds_f64(),
+            x_secs: T + spec.offset.as_secs_f64(),
         }
     }
 
@@ -421,8 +421,8 @@ mod tests {
                 channel_step(
                     "accel",
                     step(StepSpec {
-                        offset: TimeDelta::milliseconds(i64::from(i) * 200),
-                        back: TimeDelta::seconds(1),
+                        offset: SignedDuration::from_millis(i64::from(i) * 200),
+                        back: SignedDuration::from_secs(1),
                     }),
                 )
             })
@@ -437,8 +437,8 @@ mod tests {
     #[test]
     fn a_step_past_the_pitch_opens_the_next_mark() {
         let one_second_back = |offset_secs: i64| StepSpec {
-            offset: TimeDelta::seconds(offset_secs),
-            back: TimeDelta::seconds(1),
+            offset: SignedDuration::from_secs(offset_secs),
+            back: SignedDuration::from_secs(1),
         };
         let pitch = MARK_PITCH_PX as i64;
         let steps = [
@@ -462,15 +462,15 @@ mod tests {
             channel_step(
                 "accel",
                 step(StepSpec {
-                    offset: TimeDelta::zero(),
-                    back: TimeDelta::seconds(1),
+                    offset: SignedDuration::ZERO,
+                    back: SignedDuration::from_secs(1),
                 }),
             ),
             channel_step(
                 "accel",
                 step(StepSpec {
-                    offset: TimeDelta::seconds(MARK_PITCH_PX as i64),
-                    back: TimeDelta::seconds(1),
+                    offset: SignedDuration::from_secs(MARK_PITCH_PX as i64),
+                    back: SignedDuration::from_secs(1),
                 }),
             ),
         ];
@@ -493,22 +493,22 @@ mod tests {
             channel_step(
                 "gyro",
                 step(StepSpec {
-                    offset: TimeDelta::milliseconds(100),
-                    back: TimeDelta::milliseconds(250),
+                    offset: SignedDuration::from_millis(100),
+                    back: SignedDuration::from_millis(250),
                 }),
             ),
             channel_step(
                 "accel",
                 step(StepSpec {
-                    offset: TimeDelta::zero(),
-                    back: TimeDelta::seconds(4),
+                    offset: SignedDuration::ZERO,
+                    back: SignedDuration::from_secs(4),
                 }),
             ),
             channel_step(
                 "accel",
                 step(StepSpec {
-                    offset: TimeDelta::milliseconds(200),
-                    back: TimeDelta::seconds(9),
+                    offset: SignedDuration::from_millis(200),
+                    back: SignedDuration::from_secs(9),
                 }),
             ),
         ];
@@ -530,23 +530,26 @@ mod tests {
     /// one under a millisecond with both timestamps widened to microseconds,
     /// which [`STEP_TIME_FORMAT`] would print as one and the same time.
     #[rstest::rstest]
-    #[case::seconds(TimeDelta::seconds(4), "accel - 12:00:08.000 → 12:00:04.000, 4s back")]
+    #[case::seconds(
+        SignedDuration::from_secs(4),
+        "accel - 12:00:08.000 → 12:00:04.000, 4s back"
+    )]
     #[case::milliseconds(
-        TimeDelta::milliseconds(4),
+        SignedDuration::from_millis(4),
         "accel - 12:00:04.004 → 12:00:04.000, 4ms back"
     )]
     #[case::microseconds(
-        TimeDelta::microseconds(900),
+        SignedDuration::from_micros(900),
         "accel - 12:00:04.000900 → 12:00:04.000000, 900µs back"
     )]
     fn the_hover_reports_one_step_at_its_own_scale(
-        #[case] back: TimeDelta,
+        #[case] back: SignedDuration,
         #[case] expected: &str,
     ) {
         let steps = [channel_step(
             "accel",
             step(StepSpec {
-                offset: TimeDelta::seconds(4),
+                offset: SignedDuration::from_secs(4),
                 back,
             }),
         )];
@@ -591,8 +594,8 @@ mod tests {
                 .iter()
                 .map(|&offset| {
                     step(StepSpec {
-                        offset: TimeDelta::milliseconds((offset * 1000.0) as i64),
-                        back: TimeDelta::seconds(1),
+                        offset: SignedDuration::from_millis((offset * 1000.0) as i64),
+                        back: SignedDuration::from_secs(1),
                     })
                 })
                 .collect(),

@@ -617,7 +617,7 @@ fn recording_tracks(
 fn recording_with_three_fix_groups() -> Vec<u8> {
     let mut recorder = NavFileBuilder::new().open();
     for (index, seconds) in [0, 1, 60, 61, 600, 601].into_iter().enumerate() {
-        let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(seconds);
+        let time = ui_tests::base_time() + SignedDuration::from_secs(seconds);
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(time))

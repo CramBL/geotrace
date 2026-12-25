@@ -9,7 +9,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_map::test_util::{self, MapScene};
 use gt_track_builder::{FileMeta, SegmentationConfig};
 use gt_types::fixtures::FixKind;
@@ -17,9 +16,10 @@ use gt_types::{
     EventMarker, EventTime, FileSource, Latitude, LoadedFile, Longitude, NavPoint,
     PositionProvenance, SysTime, mercator,
 };
+use jiff::{SignedDuration, Timestamp};
 
-fn time_of(index: usize) -> DateTime<Utc> {
-    test_util::epoch() + Duration::seconds(index as i64 * SECONDS_BETWEEN_FIXES)
+fn time_of(index: usize) -> Timestamp {
+    test_util::epoch() + SignedDuration::from_secs(index as i64 * SECONDS_BETWEEN_FIXES)
 }
 
 fn longitude_of(index: usize) -> Longitude {

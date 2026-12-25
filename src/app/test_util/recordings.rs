@@ -5,7 +5,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
 use egui_kittest::Harness;
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{Angle, Channel, NavFileBuilder, NavFix, NavFixTime, SignedDuration, Unit};
@@ -109,7 +108,7 @@ impl App {
 /// `point_count` nav points one second apart from `start_secs`.
 pub fn bytes_starting_at(start_secs: i64, point_count: usize) -> Vec<u8> {
     gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-        start: DateTime::from_timestamp(start_secs, 0).expect("valid timestamp"),
+        start: Timestamp::from_second(start_secs).expect("valid timestamp"),
         point_count,
         ..recording_fixtures::minimal_gtd_spec()
     })
@@ -164,7 +163,7 @@ fn accel_channel_spec(speed_kmh: f64) -> SyntheticGtdSpec {
 fn accel_channel(spec: &SyntheticGtdSpec, sample_offset: SignedDuration) -> Channel {
     let mut times = Vec::with_capacity(spec.point_count);
     let mut values = Vec::with_capacity(spec.point_count * 3);
-    let start = gt_types::jiff_timestamp(spec.start);
+    let start = spec.start;
     for i in 0..spec.point_count {
         times.push(start + SignedDuration::from_secs(i as i64) + sample_offset);
         let x = if ACCEL_HIGH_RANGES.iter().any(|r| r.contains(&i)) {

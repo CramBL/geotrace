@@ -4,6 +4,7 @@ use egui_kittest::kittest::Queryable as _;
 use gt_test_utils::By;
 use gt_types::DataCategory;
 use gt_ui_types::{DisplayCategory, LogMatchColor, LogMatches, MapElementRef};
+use jiff::Timestamp;
 use rstest::rstest;
 use walkers::{MercatorProjection, Projector};
 
@@ -518,7 +519,7 @@ fn restoring_a_pin_preserves_the_popup_position_and_current_hover_state() {
     assert!(original_rect.is_some());
     scene.release(PointerButton::Primary);
     assert_eq!(scene.sticky(), None);
-    let plot_time = chrono::DateTime::UNIX_EPOCH;
+    let plot_time = Timestamp::UNIX_EPOCH;
     scene.map.draw_state().highlight.plot_hover_time = Some(plot_time);
     scene.release(PointerButton::Primary);
     assert_eq!(scene.sticky(), Some(point));

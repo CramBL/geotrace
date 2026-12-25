@@ -17,8 +17,8 @@ fn the_time_range_spans_the_earliest_and_latest_entry_across_a_reboot() {
     assert_eq!(
         fixtures::resolved(&parsed).time_range(),
         Some(TimeRange::new(
-            gt_types::chrono_timestamp(test_util::utc(2026, 5, 23, 10, 0, 0)),
-            gt_types::chrono_timestamp(test_util::utc(2026, 5, 23, 12, 0, 0))
+            test_util::utc(2026, 5, 23, 10, 0, 0),
+            test_util::utc(2026, 5, 23, 12, 0, 0)
         ))
     );
 }

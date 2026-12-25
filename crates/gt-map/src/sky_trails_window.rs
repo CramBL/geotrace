@@ -2,7 +2,6 @@
 //! from the map context menu and the side panel, showing every satellite's
 //! path across the sky with a time scrubber that walks the map alongside it.
 
-use chrono::Duration;
 use egui::{Align, Layout, RichText, Window};
 use egui_phosphor::regular::PAUSE as ICON_PAUSE;
 use egui_phosphor::regular::PLAY as ICON_PLAY;
@@ -666,7 +665,7 @@ fn duration_from_secs(secs: f64) -> SignedDuration {
 
 /// The time `secs` track-seconds after `first`.
 fn offset_time(first: GpsTime, secs: f64) -> GpsTime {
-    GpsTime::from_utc(first.utc() + Duration::milliseconds((secs * 1000.0).round() as i64))
+    GpsTime::from_utc(first.utc() + SignedDuration::from_millis((secs * 1000.0).round() as i64))
 }
 
 /// The last report epoch at or before `time` - the report in effect at the
@@ -856,7 +855,7 @@ fn transport(
             .strong(),
         );
         ui.label(
-            RichText::new(current.utc().format("%H:%M:%S").to_string())
+            RichText::new(current.utc().strftime("%H:%M:%S").to_string())
                 .monospace()
                 .weak(),
         );
@@ -903,7 +902,7 @@ fn transport(
         };
         start_col.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.label(
-                RichText::new(first.utc().format("%H:%M:%S").to_string())
+                RichText::new(first.utc().strftime("%H:%M:%S").to_string())
                     .monospace()
                     .weak(),
             );
@@ -919,7 +918,7 @@ fn transport(
         });
         end_col.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
-                RichText::new(end.utc().format("%H:%M:%S").to_string())
+                RichText::new(end.utc().strftime("%H:%M:%S").to_string())
                     .monospace()
                     .weak(),
             );
@@ -1031,13 +1030,11 @@ const TERM_UNDERLINE_ALPHA: f32 = 0.5;
 
 #[cfg(test)]
 mod tests {
-    use crate::test_util;
-    use chrono::{DateTime, Duration, Utc};
     use gt_test_utils::{HarnessInteraction as _, Queryable as _, TestHarness};
-
     use gt_types::fixtures::SatelliteDrift;
     use gt_types::satellites::Constellation;
     use gt_types::{FileIdx, FixRef, SatelliteMembership, SatelliteScope, TrackIdx};
+    use jiff::{SignedDuration, Timestamp};
 
     use super::{
         ConstellationSet, DEFAULT_WINDOW_SIZE, MAX_PLAYBACK_FRAME_SECS, MIN_PLOT_DIAMETER_PX,
@@ -1045,6 +1042,7 @@ mod tests {
         SkyTrails, SkyTrailsRequest, SkyTrailsWindow, TrackRef, TrailDisplayCount,
         TrailMembershipFilter, Window, WindowBody,
     };
+    use crate::test_util;
 
     /// What a case drives the window body with. Every field the body reads and
     /// writes lives here, so a case states the ones it is about and takes the
@@ -1167,8 +1165,8 @@ mod tests {
     }
 
     /// The instant the first report of every trails fixture is stamped at.
-    fn trails_start() -> DateTime<Utc> {
-        DateTime::<Utc>::from_timestamp(1_748_000_000, 0).unwrap_or_default()
+    fn trails_start() -> Timestamp {
+        Timestamp::from_second(1_748_000_000).unwrap_or(Timestamp::UNIX_EPOCH)
     }
 
     /// The window must settle at a size and stay there. It used to grow by one
@@ -1227,8 +1225,8 @@ mod tests {
         use std::rc::Rc;
 
         let trails = demo_trails();
-        let start = DateTime::<Utc>::from_timestamp(1_748_000_000, 0).expect("valid");
-        let expected = start + Duration::seconds(4);
+        let start = Timestamp::from_second(1_748_000_000).expect("valid");
+        let expected = start + SignedDuration::from_secs(4);
 
         let highlight = Rc::new(RefCell::new(MapHighlight::default()));
         let sink = Rc::clone(&highlight);
@@ -1613,7 +1611,7 @@ mod tests {
     fn offset_time_advances_from_the_first_epoch() {
         let first = demo_trails().epochs[0].time;
         let at_three = super::offset_time(first, 3.0);
-        assert_eq!(at_three.utc(), first.utc() + chrono::Duration::seconds(3));
+        assert_eq!(at_three.utc(), first.utc() + SignedDuration::from_secs(3));
     }
 
     /// Spacebar toggles play/pause whenever the window is open, wherever the

@@ -11,8 +11,8 @@ pub struct SystemBootTimePair {
 impl SystemBootTimePair {
     /// Positive values mean system time advanced farther than boot time since the reference.
     pub fn system_boot_delta_since(self, reference: Self) -> SystemBootDelta {
-        let system_elapsed_us = i128::from(self.system_time.utc().timestamp_micros())
-            - i128::from(reference.system_time.utc().timestamp_micros());
+        let system_elapsed_us = i128::from(self.system_time.utc().as_microsecond())
+            - i128::from(reference.system_time.utc().as_microsecond());
         let boot_elapsed_us =
             i128::from(self.boot_time.as_micros()) - i128::from(reference.boot_time.as_micros());
         SystemBootDelta(system_elapsed_us - boot_elapsed_us)
@@ -70,7 +70,7 @@ const MICROS_PER_SECOND: f64 = 1_000_000.0;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use proptest::prelude::*;
     use rstest::rstest;
 
@@ -86,7 +86,7 @@ mod tests {
         fn pair(self) -> SystemBootTimePair {
             SystemBootTimePair {
                 system_time: SysTime::from_utc(
-                    DateTime::from_timestamp_micros(self.system_us).expect("valid timestamp"),
+                    Timestamp::from_microsecond(self.system_us).expect("valid timestamp"),
                 ),
                 boot_time: BootTime::from_micros(self.boot_us).expect("valid boot time"),
             }
@@ -147,16 +147,16 @@ mod tests {
     #[test]
     fn delta_supports_the_full_timestamp_and_boot_ranges() {
         let reference = SystemBootTimePair {
-            system_time: SysTime::from_utc(DateTime::<Utc>::MIN_UTC),
+            system_time: SysTime::from_utc(Timestamp::MIN),
             boot_time: BootTime::from_micros(u64::MAX - 1).expect("valid boot time"),
         };
         let sample = SystemBootTimePair {
-            system_time: SysTime::from_utc(DateTime::<Utc>::MAX_UTC),
+            system_time: SysTime::from_utc(Timestamp::MAX),
             boot_time: BootTime::from_micros(0).expect("valid boot time"),
         };
         let delta = sample.system_boot_delta_since(reference);
-        let timestamp_span = i128::from(DateTime::<Utc>::MAX_UTC.timestamp_micros())
-            - i128::from(DateTime::<Utc>::MIN_UTC.timestamp_micros());
+        let timestamp_span = i128::from(Timestamp::MAX.as_microsecond())
+            - i128::from(Timestamp::MIN.as_microsecond());
         assert_eq!(delta.as_micros(), timestamp_span + i128::from(u64::MAX - 1));
         assert!(delta.as_micros() > i128::from(u64::MAX));
     }
@@ -164,8 +164,8 @@ mod tests {
     proptest! {
         #[test]
         fn delta_is_antisymmetric_and_zero_at_reference(
-            reference_system_us in -MAX_TIMESTAMP_US..MAX_TIMESTAMP_US,
-            sample_system_us in -MAX_TIMESTAMP_US..MAX_TIMESTAMP_US,
+            reference_system_us in Timestamp::MIN.as_microsecond()..=Timestamp::MAX.as_microsecond(),
+            sample_system_us in Timestamp::MIN.as_microsecond()..=Timestamp::MAX.as_microsecond(),
             reference_boot_us in 0..u64::MAX,
             sample_boot_us in 0..u64::MAX,
         ) {
@@ -184,5 +184,4 @@ mod tests {
     }
 
     const MODERN_UTC_US: i64 = 1_700_000_000_000_000;
-    const MAX_TIMESTAMP_US: i64 = 8_000_000_000_000_000_000;
 }

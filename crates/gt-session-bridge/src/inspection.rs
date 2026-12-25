@@ -391,15 +391,9 @@ impl PointDetails {
         let tpv = &point.tpv;
         Self {
             index,
-            time: gt_types::jiff_timestamp(tpv.time().utc()),
-            gps_time: tpv
-                .gps_time()
-                .map(GpsTime::utc)
-                .map(gt_types::jiff_timestamp),
-            system_time: tpv
-                .sys_time()
-                .map(SysTime::utc)
-                .map(gt_types::jiff_timestamp),
+            time: tpv.time().utc(),
+            gps_time: tpv.gps_time().map(GpsTime::utc),
+            system_time: tpv.sys_time().map(SysTime::utc),
             position: tpv.position().map(|(latitude, longitude)| Position {
                 latitude_deg: latitude.as_degrees(),
                 longitude_deg: longitude.as_degrees(),

@@ -99,7 +99,6 @@ readme = "README.md"
 allocation-counter = "0.8.1"
 bon = "3"
 bytemuck = { version = "1", features = ["derive"] }
-chrono = { version = "0.4.45", default-features = false, features = ["std", "now", "clock", "oldtime"] }
 criterion = "0.8"
 dirs = "7"
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "links", "wgpu", "wayland"] }
@@ -314,7 +313,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # check, behind the `self-update` feature. Driven through its `async` API on a
 # small `tokio` runtime (see src/app/update.rs).
 axoupdater = { version = "0.10", optional = true }
-chrono.workspace = true
 dirs.workspace = true
 eframe.workspace = true
 egui.workspace = true

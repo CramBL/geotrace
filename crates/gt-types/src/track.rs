@@ -2,9 +2,9 @@ use std::ops::{AddAssign, Range, RangeInclusive};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
-use jiff::SignedDuration;
 use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
 
@@ -13,7 +13,6 @@ use crate::coordinates::{Latitude, Longitude};
 use crate::extent::Extent;
 use crate::geo_bounds::GeoBounds;
 use crate::highlight::{DataCategory, FileIdx, PointIdx, TrackIdx, TrackRef};
-use crate::jiff_compat;
 use crate::load_warning::LoadWarning;
 use crate::markers::{CustomMarker, EventMarker, EventMarkerStyle, GeneratedMarker};
 use crate::mercator::{self, MercPoint};
@@ -174,29 +173,29 @@ impl From<GeoBounds> for MercBounds {
 /// A closed time interval `[start, end]` with named fields.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct TimeRange {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
 }
 
 impl TimeRange {
-    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
+    pub fn new(start: Timestamp, end: Timestamp) -> Self {
         Self { start, end }
     }
 
     /// The span from the earliest to the latest of `first` and `rest`, in
     /// whatever order they arrive.
-    pub fn spanning(first: DateTime<Utc>, rest: impl IntoIterator<Item = DateTime<Utc>>) -> Self {
+    pub fn spanning(first: Timestamp, rest: impl IntoIterator<Item = Timestamp>) -> Self {
         rest.into_iter().fold(Self::new(first, first), |span, at| {
             Self::new(span.start.min(at), span.end.max(at))
         })
     }
 
     pub fn duration(&self) -> SignedDuration {
-        jiff_compat::from_chrono_duration(self.end - self.start)
+        self.end.duration_since(self.start)
     }
 
     /// Whether `instant` falls in the range, both ends included.
-    pub fn contains(self, instant: DateTime<Utc>) -> bool {
+    pub fn contains(self, instant: Timestamp) -> bool {
         (self.start..=self.end).contains(&instant)
     }
 
@@ -221,8 +220,8 @@ impl TimeRange {
     /// its end overlaps no range: it excludes every instant.
     pub fn overlaps_window(
         self,
-        window_start: Option<DateTime<Utc>>,
-        window_end: Option<DateTime<Utc>>,
+        window_start: Option<Timestamp>,
+        window_end: Option<Timestamp>,
     ) -> bool {
         if let (Some(start), Some(end)) = (window_start, window_end)
             && start > end
@@ -244,12 +243,11 @@ impl TimeRange {
 
     /// The UTC days this range touches, oldest first.
     ///
-    /// [`None`] when the range touches more than `max_days` of them, when
-    /// [`Self::end`] precedes [`Self::start`], or when an endpoint falls
-    /// outside [`Date::MIN`]..=[`Date::MAX`].
+    /// [`None`] when the range touches more than `max_days` of them or when
+    /// [`Self::end`] precedes [`Self::start`].
     pub fn utc_days(self, max_days: usize) -> Option<Vec<Date>> {
-        let first = chrono_date_to_jiff(self.start.date_naive())?;
-        let last = chrono_date_to_jiff(self.end.date_naive())?;
+        let first = Offset::UTC.to_datetime(self.start).date();
+        let last = Offset::UTC.to_datetime(self.end).date();
         if last < first {
             return None;
         }
@@ -267,13 +265,6 @@ impl TimeRange {
         }
         Some(days)
     }
-}
-
-fn chrono_date_to_jiff(date: NaiveDate) -> Option<Date> {
-    let year = i16::try_from(date.year()).ok()?;
-    let month = i8::try_from(date.month()).ok()?;
-    let day = i8::try_from(date.day()).ok()?;
-    Date::new(year, month, day).ok()
 }
 
 /// Which marker types a track must have to pass the marker filter.
@@ -689,7 +680,7 @@ impl LoadedTrack {
     /// point falls inside it.
     pub fn points_covering_instant_span(
         &self,
-        span: RangeInclusive<DateTime<Utc>>,
+        span: RangeInclusive<Timestamp>,
     ) -> Option<Range<usize>> {
         points_covering_span(self.points.iter().map(|point| point.tpv.time().utc()), span)
     }
@@ -961,7 +952,7 @@ pub const SKY_REPORT_MAX_AGE_SECS: i64 = 10;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, Utc};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
     use strum::{EnumCount, IntoEnumIterator};
     use uom::si::f64::Length;
@@ -1023,10 +1014,10 @@ mod tests {
     #[case::the_same_instant_twice(8, &[8], 8, 8)]
     #[case::a_single_instant(8, &[], 8, 8)]
     fn time_range_spanning_covers_every_instant(
-        #[case] first_hour: u32,
-        #[case] rest_hours: &[u32],
-        #[case] expected_start_hour: u32,
-        #[case] expected_end_hour: u32,
+        #[case] first_hour: i8,
+        #[case] rest_hours: &[i8],
+        #[case] expected_start_hour: i8,
+        #[case] expected_end_hour: i8,
     ) {
         let span = TimeRange::spanning(
             fixtures::utc_instant(2026, 7, 20, first_hour, 0),
@@ -1048,10 +1039,10 @@ mod tests {
     #[case::in_order(8, 12, 17, 19)]
     #[case::reversed(17, 19, 8, 12)]
     fn time_range_union_covers_both_ranges(
-        #[case] first_start_hour: u32,
-        #[case] first_end_hour: u32,
-        #[case] second_start_hour: u32,
-        #[case] second_end_hour: u32,
+        #[case] first_start_hour: i8,
+        #[case] first_end_hour: i8,
+        #[case] second_start_hour: i8,
+        #[case] second_end_hour: i8,
     ) {
         let first = TimeRange::new(
             fixtures::utc_instant(2026, 7, 20, first_start_hour, 0),
@@ -1102,9 +1093,9 @@ mod tests {
         ))
     )]
     fn time_range_intersection_is_the_shared_span(
-        #[case] start: chrono::DateTime<Utc>,
-        #[case] end: chrono::DateTime<Utc>,
-        #[case] expected: Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>,
+        #[case] start: Timestamp,
+        #[case] end: Timestamp,
+        #[case] expected: Option<(Timestamp, Timestamp)>,
     ) {
         let day = TimeRange::new(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
@@ -1130,11 +1121,11 @@ mod tests {
     #[case::a_window_inside_the_range(Some(10), Some(12), true)]
     #[case::an_inverted_window_the_range_straddles(Some(12), Some(10), false)]
     fn overlaps_window_is_true_only_for_a_window_sharing_an_instant_with_the_range(
-        #[case] window_start: Option<u32>,
-        #[case] window_end: Option<u32>,
+        #[case] window_start: Option<i8>,
+        #[case] window_end: Option<i8>,
         #[case] expected: bool,
     ) {
-        let hour_of_day = |hour: u32| fixtures::utc_instant(2026, 7, 20, hour, 0);
+        let hour_of_day = |hour: i8| fixtures::utc_instant(2026, 7, 20, hour, 0);
         let range = TimeRange::new(hour_of_day(8), hour_of_day(17));
 
         assert_eq!(
@@ -1173,24 +1164,19 @@ mod tests {
         fixtures::utc_instant(2026, 7, 20, 0, 0),
         None
     )]
-    #[case::at_max_date(
-        fixtures::utc_instant(9999, 12, 31, 0, 0),
-        fixtures::utc_instant(9999, 12, 31, 23, 0),
-        Some(vec![Date::MAX])
+    #[case::at_max_timestamp(
+        Timestamp::MAX,
+        Timestamp::MAX,
+        Some(vec![fixtures::date(9999, 12, 30)])
     )]
-    #[case::past_max_date(
-        fixtures::utc_instant(10_000, 1, 1, 0, 0),
-        fixtures::utc_instant(10_000, 1, 1, 12, 0),
-        None
-    )]
-    #[case::before_min_date(
-        fixtures::utc_instant(-10_000, 1, 1, 0, 0),
-        fixtures::utc_instant(-10_000, 1, 1, 12, 0),
-        None
+    #[case::at_min_timestamp(
+        Timestamp::MIN,
+        Timestamp::MIN,
+        Some(vec![fixtures::date(-9999, 1, 2)])
     )]
     fn utc_days_walks_the_range_up_to_the_cap(
-        #[case] start: chrono::DateTime<Utc>,
-        #[case] end: chrono::DateTime<Utc>,
+        #[case] start: Timestamp,
+        #[case] end: Timestamp,
         #[case] expected: Option<Vec<Date>>,
     ) {
         assert_eq!(TimeRange::new(start, end).utc_days(3), expected);
@@ -1200,7 +1186,7 @@ mod tests {
         TrackMetadata {
             index: 0,
             duration: SignedDuration::ZERO,
-            time_range: TimeRange::new(DateTime::<Utc>::UNIX_EPOCH, DateTime::<Utc>::UNIX_EPOCH),
+            time_range: TimeRange::new(Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH),
             has_custom_markers: false,
             tpv_count: 0,
             invalid_position_count: 0,
@@ -1231,12 +1217,12 @@ mod tests {
     /// A track from `(seconds, report)` specs, where `Some(n)` attaches a
     /// report with `n` satellites so assertions can distinguish reports.
     fn track(spec: &[(i64, Option<u32>)]) -> LoadedTrack {
-        let start = DateTime::<Utc>::from_timestamp(1_748_000_000, 0).expect("valid");
+        let start = Timestamp::from_second(1_748_000_000).expect("valid");
         let points: Vec<NavPoint> = spec
             .iter()
             .map(|&(secs, report)| {
                 let tpv = TimePositionVelocity::builder()
-                    .time(GpsTime::from_utc(start + Duration::seconds(secs)))
+                    .time(GpsTime::from_utc(start + SignedDuration::from_secs(secs)))
                     .lat(Latitude::new(55.0))
                     .lon(Longitude::new(12.0))
                     .build();
@@ -1290,8 +1276,8 @@ mod tests {
     }
 
     /// The instant the first fix of a test track sits at.
-    fn base() -> DateTime<Utc> {
-        DateTime::<Utc>::from_timestamp(1_748_000_000, 0).expect("valid")
+    fn base() -> Timestamp {
+        Timestamp::from_second(1_748_000_000).expect("valid")
     }
 
     /// A track whose fixes sit at `secs` seconds after [`base`].
@@ -1306,13 +1292,13 @@ mod tests {
 
         assert_eq!(
             track.points_covering_instant_span(
-                base() + Duration::seconds(1)..=base() + Duration::seconds(3),
+                base() + SignedDuration::from_secs(1)..=base() + SignedDuration::from_secs(3),
             ),
             Some(1..4)
         );
         assert_eq!(
             track.points_covering_instant_span(
-                base() + Duration::seconds(2)..=base() + Duration::seconds(2),
+                base() + SignedDuration::from_secs(2)..=base() + SignedDuration::from_secs(2),
             ),
             Some(2..3)
         );
@@ -1324,7 +1310,8 @@ mod tests {
 
         assert_eq!(
             track.points_covering_instant_span(
-                base() + Duration::milliseconds(1_500)..=base() + Duration::milliseconds(1_600),
+                base() + SignedDuration::from_millis(1_500)
+                    ..=base() + SignedDuration::from_millis(1_600),
             ),
             Some(1..3)
         );
@@ -1336,13 +1323,13 @@ mod tests {
 
         assert_eq!(
             track.points_covering_instant_span(
-                base() - Duration::seconds(1)..=base() - Duration::seconds(1),
+                base() - SignedDuration::from_secs(1)..=base() - SignedDuration::from_secs(1),
             ),
             None
         );
         assert_eq!(
             track.points_covering_instant_span(
-                base() + Duration::seconds(9)..=base() + Duration::seconds(9),
+                base() + SignedDuration::from_secs(9)..=base() + SignedDuration::from_secs(9),
             ),
             None
         );
@@ -1356,7 +1343,7 @@ mod tests {
 
         assert_eq!(
             track.points_covering_instant_span(
-                base() + Duration::seconds(6)..=base() + Duration::seconds(9),
+                base() + SignedDuration::from_secs(6)..=base() + SignedDuration::from_secs(9),
             ),
             Some(1..3)
         );
@@ -1365,7 +1352,7 @@ mod tests {
     #[test]
     fn the_points_that_cover_a_channel_match_follow_its_sample_times() {
         let track = track_at(&[0, 1]);
-        let first = base().timestamp() as f64;
+        let first = base().as_second() as f64;
 
         assert_eq!(
             track.points_covering_channel_times(&[first + 0.5]),

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::geo_bounds::GeoBounds;
 use crate::nav_point::ProjectedPosition;
@@ -9,7 +9,7 @@ use crate::track::{MercBounds, TimeRange};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawnFix {
     pub position: ProjectedPosition,
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
 }
 
 /// Where a contiguous run of drawn fixes lies on the map, and the span from
@@ -59,7 +59,7 @@ impl Extent {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeDelta, Utc};
+    use jiff::{SignedDuration, Timestamp};
 
     use super::{DrawnFix, Extent};
     use crate::coordinates::{Latitude, Longitude};
@@ -72,7 +72,7 @@ mod tests {
                 Latitude::new(55.0),
                 Longitude::new(longitude_degrees),
             ),
-            time: DateTime::<Utc>::UNIX_EPOCH + TimeDelta::seconds(offset_secs),
+            time: Timestamp::UNIX_EPOCH + SignedDuration::from_secs(offset_secs),
         }
     }
 
@@ -86,8 +86,8 @@ mod tests {
         assert_eq!(
             extent.time(),
             TimeRange::new(
-                DateTime::<Utc>::UNIX_EPOCH + TimeDelta::seconds(4),
-                DateTime::<Utc>::UNIX_EPOCH + TimeDelta::seconds(40),
+                Timestamp::UNIX_EPOCH + SignedDuration::from_secs(4),
+                Timestamp::UNIX_EPOCH + SignedDuration::from_secs(40),
             )
         );
     }

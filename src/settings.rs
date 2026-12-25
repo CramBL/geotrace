@@ -287,8 +287,7 @@ pub struct QuerySettings {
 pub struct QueryHistoryEntry {
     pub text: String,
     pub pinned: bool,
-    /// When this query last ran, as Unix milliseconds. Stored as a plain
-    /// integer because chrono's serde support is off workspace-wide.
+    /// When this query last ran, as Unix milliseconds.
     pub last_run_unix_ms: i64,
 }
 

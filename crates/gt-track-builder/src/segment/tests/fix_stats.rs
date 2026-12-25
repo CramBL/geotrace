@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use chrono::Duration;
 use gt_types::markers::GeneratedMarkerKind;
 use gt_types::nav_point::NavPoint;
 use gt_types::satellites::{Constellation, ConstellationSet};
@@ -302,7 +301,7 @@ fn positive_duration_without_known_state_is_unknown(#[case] state: Option<Soluti
 fn sparse_state_observations_cover_intermediate_positions_and_preserve_unknown_ends() {
     let mut points: Vec<_> = (-10..=60)
         .map(|tenth| {
-            let time = test_util::time_at_second(0) + Duration::milliseconds(tenth * 100);
+            let time = test_util::time_at_second(0) + SignedDuration::from_millis(tenth * 100);
             let mut point = test_util::fix_without_a_satellite_report(0);
             point.tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(time))
@@ -518,14 +517,15 @@ fn associated_usage_observes_state_at_fix_time_and_observation_only_carriers_are
     let mut end = test_util::fix_without_a_satellite_report(20);
     for (point, count) in [(&mut start, 8), (&mut synthesized, 0), (&mut end, 8)] {
         let mut report = UsageSample {
-            second: point.tpv.time().utc().timestamp(),
+            second: point.tpv.time().utc().as_second(),
             scope: SatelliteScope::Global,
             count: Some(count),
             input_order: 0,
         }
         .report();
-        report.metadata.normalized_time =
-            GpsTime::from_utc(report.metadata.normalized_time.utc() + Duration::milliseconds(400));
+        report.metadata.normalized_time = GpsTime::from_utc(
+            report.metadata.normalized_time.utc() + SignedDuration::from_millis(400),
+        );
         report.metadata.gps_time = Some(report.metadata.normalized_time);
         point.satellite_evidence.usage.push(report);
     }

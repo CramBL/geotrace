@@ -1,10 +1,10 @@
 //! Mipmap level selection: the per-frame sample budget and the cached
 //! per-track level choices every metric line draws from.
 
-use chrono::{DateTime, Utc};
 use gt_analysis::clock_offset::{ClockOffsetPlacement, ExcursionSample};
 use gt_egui_mipmap::{KeyedMipMap, LevelSelection, MipMap, SelectionRange};
 use gt_types::MetricKind;
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 
 use super::FilterTimeWindow;
@@ -90,11 +90,7 @@ impl LineViewport {
             .collect()
     }
 
-    fn select_recorded<M>(
-        self,
-        run: &KeyedMipMap<DateTime<Utc>, M>,
-        target: usize,
-    ) -> LevelSelection {
+    fn select_recorded<M>(self, run: &KeyedMipMap<Timestamp, M>, target: usize) -> LevelSelection {
         let [start, end] = self.plot_x;
         run.select_indices(start..=end, self.time_window.key_bounds(), target)
     }
@@ -112,7 +108,7 @@ impl LineViewport {
             .is_some_and(|(lo, hi)| lo <= self.x_max && hi >= self.x_min)
     }
 
-    pub(super) fn shows_recorded<M>(self, run: &KeyedMipMap<DateTime<Utc>, M>) -> bool {
+    pub(super) fn shows_recorded<M>(self, run: &KeyedMipMap<Timestamp, M>) -> bool {
         self.intersects_plot(run.x_range())
     }
 
@@ -279,19 +275,19 @@ const BUDGET_TRACK_MULTIPLE: usize = 8;
 mod tests {
     use std::ops::RangeInclusive;
 
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_filter::GlobalFilter;
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::time_types::{GpsTime, SysTime};
     use gt_types::tpv::TimePositionVelocity;
     use gt_types::{FileSource, LoadedFile, NavPoint};
+    use jiff::{SignedDuration, Timestamp};
     use rustc_hash::FxHashMap;
 
     use super::*;
     use crate::AnalysisConfig;
 
-    fn at_second(offset: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(FIRST_FIX_SECS + offset, 0).expect("a valid timestamp")
+    fn at_second(offset: i64) -> Timestamp {
+        Timestamp::from_second(FIRST_FIX_SECS + offset).expect("a valid timestamp")
     }
 
     /// A recording of one track over `points`.
@@ -316,8 +312,8 @@ mod tests {
             panic!("one track builds one series");
         };
         let (x_min, x_max) = (
-            at_second(*window.start()).timestamp() as f64,
-            at_second(*window.end()).timestamp() as f64,
+            at_second(*window.start()).as_second() as f64,
+            at_second(*window.end()).as_second() as f64,
         );
         let cache = compute_level_cache(
             &placed.series,
@@ -362,7 +358,7 @@ mod tests {
                     TimePositionVelocity::builder()
                         .time(GpsTime::from_utc(time))
                         .sys_time(SysTime::from_utc(
-                            time - TimeDelta::milliseconds(index as i64),
+                            time - SignedDuration::from_millis(index as i64),
                         ))
                         .lat(Latitude::new(55.0))
                         .lon(Longitude::new(12.0))
@@ -432,7 +428,7 @@ mod tests {
         let files = [recording(points)];
         let placed = crate::series::build_all_series(&files, AnalysisConfig::default());
         let placed = placed.first().unwrap();
-        let x_min = at_second(visible_start).timestamp() as f64;
+        let x_min = at_second(visible_start).as_second() as f64;
         let x_max = x_min + (visible_count - 1) as f64;
         let filter =
             GlobalFilter::default().with_time_bounds(lower_time_bound.map(at_second), None);
@@ -468,7 +464,7 @@ mod tests {
         #[case] expected_offsets_ns: &[i64],
     ) {
         let first = at_second(0);
-        let last = first + TimeDelta::nanoseconds(2);
+        let last = first + SignedDuration::from_nanos(2);
         let mut points = gt_test_utils::fixtures::nav_points_from(first, 1, 1);
         points.extend(gt_test_utils::fixtures::nav_points_from(last, 1, 1));
         for point in &mut points {
@@ -484,7 +480,7 @@ mod tests {
         let files = [file];
         let series = crate::series::build_all_series(&files, AnalysisConfig::default());
         let series = &series.first().unwrap().series;
-        let start = first + TimeDelta::nanoseconds(start_offset_ns);
+        let start = first + SignedDuration::from_nanos(start_offset_ns);
         let filter = GlobalFilter::default().with_time_bounds(Some(start), Some(last));
         let viewport = LineViewport {
             plot_x: [FIRST_FIX_SECS as f64; 2],
@@ -495,9 +491,9 @@ mod tests {
             cap: single_target(PLOT_WIDTH_PX),
         };
         let cache = compute_level_cache(series, viewport);
-        let expected_times: Vec<DateTime<Utc>> = expected_offsets_ns
+        let expected_times: Vec<Timestamp> = expected_offsets_ns
             .iter()
-            .map(|&ns| first + TimeDelta::nanoseconds(ns))
+            .map(|&ns| first + SignedDuration::from_nanos(ns))
             .collect();
         for (mipmap, selection) in [
             (
@@ -529,8 +525,8 @@ mod tests {
     #[test]
     fn a_window_between_equal_x_samples_has_no_metric_values() {
         let first = at_second(0);
-        let window_time = first + TimeDelta::nanoseconds(1);
-        let last = first + TimeDelta::nanoseconds(2);
+        let window_time = first + SignedDuration::from_nanos(1);
+        let last = first + SignedDuration::from_nanos(2);
         let mut points = gt_test_utils::fixtures::nav_points_from(first, 1, 1);
         points.extend(gt_test_utils::fixtures::nav_points_from(last, 1, 1));
         let files = [recording(points)];

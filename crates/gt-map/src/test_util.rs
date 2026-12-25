@@ -15,7 +15,6 @@ use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_filter::GlobalFilter;
 use gt_ionex::TecInstantSelection;
 use gt_ionex::maps::GlobalIonosphereMaps;
@@ -69,8 +68,8 @@ pub fn viewport_center() -> egui::Pos2 {
 }
 
 /// The instant every recording here starts at.
-pub fn epoch() -> DateTime<Utc> {
-    DateTime::UNIX_EPOCH + Duration::seconds(1_700_000_000)
+pub fn epoch() -> Timestamp {
+    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1_700_000_000)
 }
 
 pub fn track0() -> TrackRef {
@@ -125,7 +124,7 @@ pub fn a_run_drawing(track: TrackRef, points: Range<usize>) -> QueryMatches {
 /// A fix `index` steps east of the map's default centre, recorded `index`
 /// minutes after the epoch, carrying `satellites`.
 fn fix_at(index: usize, step_degrees: f64, satellites: Option<Satellites>) -> NavPoint {
-    let time = epoch() + Duration::minutes(index as i64);
+    let time = epoch() + SignedDuration::from_mins(index as i64);
     let tpv = gt_types::TimePositionVelocity::builder()
         .time(gt_types::GpsTime::from_utc(time))
         .lat(Latitude::new(CENTER_LAT))
@@ -137,7 +136,7 @@ fn fix_at(index: usize, step_degrees: f64, satellites: Option<Satellites>) -> Na
 /// A satellite report with two satellites in the fix, each with an azimuth
 /// and an elevation, which is the geometry a sky glyph draws.
 fn a_satellite_report(index: usize) -> Satellites {
-    let time = epoch() + Duration::minutes(index as i64);
+    let time = epoch() + SignedDuration::from_mins(index as i64);
     Satellites::new(
         Some(gt_types::GpsTime::from_utc(time)),
         None,
@@ -166,7 +165,7 @@ fn a_satellite_report(index: usize) -> Satellites {
 /// observation report, without the legacy combined report a version 2
 /// recording carries beside it.
 fn a_satellite_evidence(index: usize) -> SatelliteEvidence {
-    let time = gt_types::GpsTime::from_utc(epoch() + Duration::minutes(index as i64));
+    let time = gt_types::GpsTime::from_utc(epoch() + SignedDuration::from_mins(index as i64));
     let metadata = SatelliteReportMetadata {
         gps_time: Some(time),
         sys_time: None,
@@ -265,7 +264,7 @@ pub fn a_recording_looping_back_to_its_start(
         .map(|(index, (north, east))| {
             let tpv = gt_types::TimePositionVelocity::builder()
                 .time(gt_types::GpsTime::from_utc(
-                    epoch() + Duration::minutes(index as i64),
+                    epoch() + SignedDuration::from_mins(index as i64),
                 ))
                 .lat(Latitude::new(CENTER_LAT + north * step_degrees))
                 .lon(Longitude::new(CENTER_LON + east * step_degrees))
@@ -297,14 +296,18 @@ pub fn a_recording_of_round_trips_from_one_door(
                     (bearing.cos() * along, bearing.sin() * along)
                 })
                 .collect();
-            let start = epoch() + Duration::hours(index as i64);
+            let start = epoch() + SignedDuration::from_hours(index as i64);
             a_track_over(
                 out.iter()
                     .copied()
                     .chain(out.iter().rev().skip(1).copied())
                     .enumerate()
                     .map(|(minute, (north, east))| {
-                        fix_at_time(start + Duration::minutes(minute as i64), north, east)
+                        fix_at_time(
+                            start + SignedDuration::from_mins(minute as i64),
+                            north,
+                            east,
+                        )
                     })
                     .collect(),
             )
@@ -322,7 +325,7 @@ pub fn a_recording_of_two_tracks_meeting_mid_route(metres_apart: f64) -> Vec<Loa
     let arriving = (0..MID_ROUTE_FIXES).map(|index| {
         let short_of_the_meeting_place = (MID_ROUTE_FIXES - 1 - index) as f64 * step;
         fix_at_time(
-            epoch() + Duration::minutes(index as i64),
+            epoch() + SignedDuration::from_mins(index as i64),
             0.0,
             -short_of_the_meeting_place,
         )
@@ -330,7 +333,7 @@ pub fn a_recording_of_two_tracks_meeting_mid_route(metres_apart: f64) -> Vec<Loa
     let leaving = (0..MID_ROUTE_FIXES).map(|index| {
         let along = index as f64 * step;
         fix_at_time(
-            epoch() + Duration::hours(1) + Duration::minutes(index as i64),
+            epoch() + SignedDuration::from_hours(1) + SignedDuration::from_mins(index as i64),
             along,
             apart + along,
         )
@@ -342,7 +345,7 @@ pub fn a_recording_of_two_tracks_meeting_mid_route(metres_apart: f64) -> Vec<Loa
 }
 
 /// One fix `north` and `east` of the map's default centre, in degrees.
-fn fix_at_time(time: DateTime<Utc>, north: f64, east: f64) -> NavPoint {
+fn fix_at_time(time: Timestamp, north: f64, east: f64) -> NavPoint {
     let tpv = gt_types::TimePositionVelocity::builder()
         .time(gt_types::GpsTime::from_utc(time))
         .lat(Latitude::new(CENTER_LAT + north))
@@ -421,7 +424,7 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
     let (latitude_degrees, longitude_degrees) = MARKER_POSITION_DEGREES;
     let latitude = Latitude::new(latitude_degrees);
     let longitude = Longitude::new(longitude_degrees);
-    let span = Duration::seconds(points.len() as i64);
+    let span = SignedDuration::from_secs(points.len() as i64);
 
     let bounding_box = gt_types::GeoBounds::from_positions([
         (Latitude::new(55.67), Longitude::new(12.55)),
@@ -508,7 +511,10 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
 
 /// A window that keeps the fixes up to and including `index`.
 pub fn window_ending_at(index: usize) -> GlobalFilter {
-    GlobalFilter::default().with_time_bounds(None, Some(epoch() + Duration::minutes(index as i64)))
+    GlobalFilter::default().with_time_bounds(
+        None,
+        Some(epoch() + SignedDuration::from_mins(index as i64)),
+    )
 }
 
 /// The tree of `files` with every track unchecked and every file checked.
@@ -566,15 +572,7 @@ impl Default for DrawState {
             point_window_folds: PointWindowFolds::default(),
             highlight: MapHighlight::default(),
             day_selection: DaySelection::new(None, gt_jam::calendar::today_utc()),
-            tec_instant: TecInstantSelection::new(
-                None,
-                Offset::UTC
-                    .to_datetime(
-                        Timestamp::from_second(epoch().timestamp())
-                            .unwrap_or(Timestamp::UNIX_EPOCH),
-                    )
-                    .date(),
-            ),
+            tec_instant: TecInstantSelection::new(None, Offset::UTC.to_datetime(epoch()).date()),
             tec_snapshot: None,
             log_matches: LogMatches::default(),
             log_hover: LogMatchHover::default(),
@@ -1220,7 +1218,7 @@ impl RenderedMap {
 }
 
 /// The moment each fix of the recording was made, in fix order.
-fn fix_times(files: &[LoadedFile]) -> Vec<DateTime<Utc>> {
+fn fix_times(files: &[LoadedFile]) -> Vec<Timestamp> {
     files
         .first()
         .and_then(|file| file.tracks.first())
@@ -1267,15 +1265,12 @@ pub fn a_log_over(files: &[LoadedFile]) -> Arc<ParsedLog> {
         .map(|time| {
             format!(
                 "{} tracklogd[311]: heading hold engaged\n",
-                time.format("%Y-%m-%d %H:%M:%S")
+                time.strftime("%Y-%m-%d %H:%M:%S")
             )
         })
         .collect();
-    let parsed = gt_logfile::parse_log(
-        LogText::decode_lossy(text.as_bytes()),
-        Timestamp::from_second(epoch().timestamp()).expect("epoch"),
-    )
-    .expect("the generated lines carry ISO 8601 timestamps");
+    let parsed = gt_logfile::parse_log(LogText::decode_lossy(text.as_bytes()), epoch())
+        .expect("the generated lines carry ISO 8601 timestamps");
     Arc::new(parsed)
 }
 
@@ -1361,7 +1356,7 @@ pub fn with_a_custom_marker_on_a_fix(files: Vec<LoadedFile>, fix_index: usize) -
 fn with_a_marker_on_a_fix(
     mut files: Vec<LoadedFile>,
     fix_index: usize,
-    push_marker: impl FnOnce(&mut LoadedTrack, DateTime<Utc>, Latitude, Longitude),
+    push_marker: impl FnOnce(&mut LoadedTrack, Timestamp, Latitude, Longitude),
 ) -> Vec<LoadedFile> {
     if let Some(track) = files.first_mut().and_then(|file| file.tracks.first_mut())
         && let Some(fix) = track.points.get(fix_index)
@@ -1383,9 +1378,7 @@ pub fn an_interference_cell_around(position: (f64, f64)) -> JamDataset {
         .expect("a position on the globe")
         .to_cell(gt_jam::H3_RESOLUTION);
     JamDataset::new(
-        Offset::UTC
-            .to_datetime(Timestamp::from_second(epoch().timestamp()).expect("epoch"))
-            .date(),
+        Offset::UTC.to_datetime(epoch()).date(),
         vec![HexObservation {
             cell,
             good: 98,
@@ -1408,12 +1401,7 @@ pub fn an_interference_ring_around(position: (f64, f64)) -> JamDataset {
         .zip(INTERFERENCE_RING_TALLIES)
         .map(|(cell, (good, bad))| HexObservation { cell, good, bad })
         .collect();
-    JamDataset::new(
-        Offset::UTC
-            .to_datetime(Timestamp::from_second(epoch().timestamp()).expect("epoch"))
-            .date(),
-        observations,
-    )
+    JamDataset::new(Offset::UTC.to_datetime(epoch()).date(), observations)
 }
 
 /// One straight snapped edge running west to east through `merc`, matched to a

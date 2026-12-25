@@ -70,10 +70,7 @@ impl TimeFilterChange {
                 {
                     return Err(ErrorCode::InvalidTimeFilter);
                 }
-                match TimeWindow::from_bounds(
-                    start.map(gt_types::chrono_timestamp),
-                    end.map(gt_types::chrono_timestamp),
-                ) {
+                match TimeWindow::from_bounds(start, end) {
                     TimeWindow::All | TimeWindow::Empty => Err(ErrorCode::InvalidTimeFilter),
                     window => Ok(window),
                 }

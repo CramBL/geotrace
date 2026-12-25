@@ -134,7 +134,7 @@ fn hover_grid_ui(ui: &mut egui::Ui, point: PlacedPoint<'_>, recording_name: Opti
                 ui.label("Time");
                 PointSummary(fix).summary_ui(ui);
             });
-            ui.label(fix.tpv.time().utc().format(UTC_SECOND_FORMAT).to_string());
+            ui.label(fix.tpv.time().utc().strftime(UTC_SECOND_FORMAT).to_string());
             ui.end_row();
 
             position_rows_ui(ui, fix, metrics.placement);

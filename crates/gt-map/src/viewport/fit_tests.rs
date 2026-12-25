@@ -1,4 +1,3 @@
-use chrono::TimeDelta;
 use gt_filter::{GlobalFilter, TimeWindow};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::sat_label::{SatLabelAnchor, SatLabelTier};
@@ -12,6 +11,7 @@ use gt_ui_types::{
     DisplayCategory, DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, MapEligibility,
     MapPresence, QueryMatches, SkyGlyphVariant, TrackDataVisibility, TrackRanges,
 };
+use jiff::SignedDuration;
 
 use crate::test_util::{self, MapScene};
 
@@ -75,7 +75,7 @@ fn fit_uses_the_selected_sky_glyph_geometry() {
         .enumerate()
         .map(|(index, longitude)| {
             let mut point = fixtures::nav_point(
-                test_util::epoch() + TimeDelta::seconds(index as i64),
+                test_util::epoch() + SignedDuration::from_secs(index as i64),
                 latitude,
                 Longitude::new(longitude),
                 FixKind::GhostWithoutHeading,
@@ -182,7 +182,7 @@ fn fit_and_reveal_exclude_query_hidden_and_time_filtered_distant_fixes() {
     let second_time = policy.files[0].tracks[0].points[1].tpv.time().utc();
     policy
         .filter
-        .set_time_bounds(None, Some(second_time - TimeDelta::nanoseconds(1)));
+        .set_time_bounds(None, Some(second_time - SignedDuration::from_nanos(1)));
     let expected = policy.files[0].tracks[0]
         .resolved_position_at(0)
         .expect("fixture geometry");
@@ -225,7 +225,7 @@ fn fit_excludes_ghost_label_anchors_when_ghost_fixes_are_hidden() {
     .enumerate()
     .map(|(index, (longitude, kind))| {
         fixtures::nav_point(
-            time + TimeDelta::seconds(index as i64),
+            time + SignedDuration::from_secs(index as i64),
             Latitude::new(55.0),
             Longitude::new(longitude),
             kind,
@@ -296,7 +296,7 @@ fn fit_frames_the_endpoint_anchors_selected_by_rendering(
         .enumerate()
         .map(|(index, (longitude, kind))| {
             fixtures::nav_point(
-                test_util::epoch() + TimeDelta::seconds(index as i64),
+                test_util::epoch() + SignedDuration::from_secs(index as i64),
                 Latitude::new(55.0),
                 Longitude::new(longitude),
                 kind,
@@ -318,9 +318,10 @@ fn fit_frames_the_endpoint_anchors_selected_by_rendering(
             state.display_mask.solo(category);
             state.highlight.fading_enabled = false;
             if with_withheld_endpoints {
-                state
-                    .filter
-                    .set_time_bounds(None, Some(test_util::epoch() + TimeDelta::seconds(3)));
+                state.filter.set_time_bounds(
+                    None,
+                    Some(test_util::epoch() + SignedDuration::from_secs(3)),
+                );
             }
         })
         .overlays(|overlays| overlays.query_matches = query)

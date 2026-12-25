@@ -719,7 +719,7 @@ fn reopening_after_a_middle_track_purge_uses_the_selected_layout(#[case] recalcu
                 track
                     .points
                     .iter()
-                    .map(|fix| fix.tpv.time().utc().timestamp_micros())
+                    .map(|fix| fix.tpv.time().utc().as_microsecond())
                     .collect::<Vec<_>>(),
             )
         })
@@ -780,7 +780,7 @@ fn a_checked_history_open_requires_the_stored_layout_when_present(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in(dir.path());
-    let start = ui_tests::sdk_base_time();
+    let start = ui_tests::base_time();
     let mut nav = NavFileBuilder::new().open();
     for minute in [0, 1, 10] {
         nav.add_nav_fix(

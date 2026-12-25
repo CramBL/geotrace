@@ -3,7 +3,6 @@
     reason = "fixture construction requires valid recordings"
 )]
 
-use chrono::{DateTime, Duration};
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, Constellation as SdkConstellation, NavFile, NavFileBuilder, NavFix, NavFixTime,
@@ -231,24 +230,21 @@ fn scoped_identity_coverage_remains_scoped(
 #[test]
 fn original_host_time_normalized_report_time_and_input_order_survive_loading() {
     let mut recorder = NavFileBuilder::new().open();
-    let sdk_receiver_time = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(10);
-    let sdk_host_time = sdk_receiver_time + SignedDuration::from_secs(100);
-    let sdk_poll_time = sdk_host_time + SignedDuration::from_millis(400);
-    let receiver_time = DateTime::UNIX_EPOCH + Duration::seconds(10);
-    let host_time = receiver_time + Duration::seconds(100);
-    let poll_time = host_time + Duration::milliseconds(400);
+    let receiver_time = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(10);
+    let host_time = receiver_time + SignedDuration::from_secs(100);
+    let poll_time = host_time + SignedDuration::from_millis(400);
     let mut source = fix();
     source.time = NavFixTime::Both {
-        gps: sdk_receiver_time,
-        sys: sdk_host_time,
+        gps: receiver_time,
+        sys: host_time,
     };
     recorder.add_nav_fix(source);
     let mut observation = observation_report();
-    observation.time = NavFixTime::Host(sdk_poll_time);
+    observation.time = NavFixTime::Host(poll_time);
     recorder.add(observation);
     recorder.add(
         SdkUsageReport::builder()
-            .time(NavFixTime::Host(sdk_poll_time))
+            .time(NavFixTime::Host(poll_time))
             .scope(SdkScope::Global)
             .coverage(SdkCoverage::Partial)
             .reported_count(8)
@@ -275,7 +271,7 @@ fn original_host_time_normalized_report_time_and_input_order_survive_loading() {
         assert_eq!(metadata.sys_time, Some(SysTime::from_utc(poll_time)));
         assert_eq!(
             metadata.normalized_time,
-            GpsTime::from_utc(receiver_time + Duration::milliseconds(400))
+            GpsTime::from_utc(receiver_time + SignedDuration::from_millis(400))
         );
     }
     assert_eq!((observation.input_order, usage.input_order), (0, 1));
@@ -554,7 +550,7 @@ fn host_timestamp_and_missing_heading_do_not_change_explicit_fix_state() {
     assert_eq!(point.tpv.gps_time(), None);
     assert_eq!(
         point.tpv.sys_time(),
-        Some(SysTime::from_utc(DateTime::UNIX_EPOCH))
+        Some(SysTime::from_utc(Timestamp::UNIX_EPOCH))
     );
     assert_eq!(point.tpv.heading(), None);
     assert_eq!(point.resolved_navigation_state().state, SolutionState::Fix);
@@ -744,7 +740,7 @@ fn host_only_orphan_time_and_coordinates_survive_loading_and_placement() {
     for (point, second) in placed.iter().zip([0, 2, 10]) {
         assert_eq!(
             point.fix.tpv.time().utc(),
-            DateTime::UNIX_EPOCH + Duration::seconds(second)
+            Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second)
         );
         assert!((point.fix.tpv.lat().as_written()).abs() < 1e-12);
         assert!((point.fix.tpv.lon().as_written() - second as f64).abs() < 1e-12);
@@ -764,7 +760,7 @@ fn host_only_orphan_time_and_coordinates_survive_loading_and_placement() {
     let usage = &carrier.satellite_evidence.usage;
     let observations = &carrier.satellite_evidence.observations;
     assert_eq!((usage.len(), observations.len()), (1, 1));
-    let chrono_poll_time = DateTime::UNIX_EPOCH + Duration::seconds(2);
+    let poll_time = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(2);
     for (metadata, input_order) in [(&usage[0].metadata, 0), (&observations[0].metadata, 1)] {
         assert_eq!(
             (
@@ -775,8 +771,8 @@ fn host_only_orphan_time_and_coordinates_survive_loading_and_placement() {
             ),
             (
                 None,
-                Some(SysTime::from_utc(chrono_poll_time)),
-                GpsTime::from_utc(chrono_poll_time),
+                Some(SysTime::from_utc(poll_time)),
+                GpsTime::from_utc(poll_time),
                 input_order
             ),
         );

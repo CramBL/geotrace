@@ -35,7 +35,7 @@ impl<'a> RecordingAssociationIndex<'a> {
         time: EligibleLogTime,
         window: AssociationWindow,
     ) -> Option<EntryPlacement> {
-        let time = GpsTime::from_utc(gt_types::chrono_timestamp(time.timestamp()));
+        let time = GpsTime::from_utc(time.timestamp());
         let window_limit = SignedDuration::from(window).unsigned_abs();
         let fixes = &self.fixes;
         let fix_time = |fix: &AddressedFix<'_>| fix.placed.fix.tpv.time();
@@ -128,11 +128,7 @@ mod tests {
 
     /// `count` fixes a second apart from `start()`, as a track of their own.
     fn track_of(count: usize) -> LoadedTrack {
-        gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
-            gt_types::chrono_timestamp(start()),
-            count,
-            1,
-        ))
+        gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(start(), count, 1))
     }
 
     /// The window every test runs with, matching the app's default.
@@ -173,7 +169,7 @@ mod tests {
     ) {
         let tracks = vec![
             gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                gt_types::chrono_timestamp(start()),
+                start(),
                 &[
                     (Latitude::new(54.0), Longitude::new(11.0)),
                     (Latitude::new(55.0), Longitude::new(12.0)),
@@ -181,7 +177,7 @@ mod tests {
                 |index| index as i64 * 10,
             )),
             gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                gt_types::chrono_timestamp(start() + SignedDuration::from_secs(110)),
+                start() + SignedDuration::from_secs(110),
                 &[
                     (Latitude::new(-33.0), Longitude::new(151.0)),
                     (Latitude::new(-34.0), Longitude::new(152.0)),
@@ -216,7 +212,7 @@ mod tests {
     /// line, on the equator.
     fn track_across_the_antimeridian() -> LoadedTrack {
         gt_test_utils::loaded_track_with_points(gt_test_utils::fixtures::nav_points_stamped(
-            gt_types::chrono_timestamp(start()),
+            start(),
             &[
                 (Latitude::new(0.0), Longitude::new(179.9)),
                 (Latitude::new(0.0), Longitude::new(-179.9)),
@@ -358,7 +354,7 @@ mod tests {
         files.push(
             gt_test_utils::loaded_file_with_tracks(vec![
                 gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                    gt_types::chrono_timestamp(start()),
+                    start(),
                     &[
                         (Latitude::new(54.0), Longitude::new(11.0)),
                         (Latitude::new(55.0), Longitude::new(12.0)),
@@ -366,7 +362,7 @@ mod tests {
                     |index| 20 - index as i64 * 10,
                 )),
                 gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                    gt_types::chrono_timestamp(start()),
+                    start(),
                     &[
                         (Latitude::new(-33.0), Longitude::new(151.0)),
                         (Latitude::new(-34.0), Longitude::new(152.0)),
@@ -385,7 +381,7 @@ mod tests {
                 .map(|fix| (fix.placed.fix.tpv.time().utc(), fix.fix))
                 .collect::<Vec<_>>(),
             [(0, 1, 0), (10, 0, 1), (10, 1, 1), (20, 0, 0)].map(|(seconds, track, point)| (
-                gt_types::chrono_timestamp(start() + SignedDuration::from_secs(seconds)),
+                start() + SignedDuration::from_secs(seconds),
                 FixRef::new(
                     TrackRef::new(FileIdx::new(1), TrackIdx::new(track)),
                     PointIdx::new(point)
@@ -415,7 +411,7 @@ mod tests {
                 .tpv
                 .time()
                 .utc(),
-            gt_types::chrono_timestamp(start() + SignedDuration::from_secs(20))
+            start() + SignedDuration::from_secs(20)
         );
     }
 
@@ -446,7 +442,7 @@ mod tests {
 
             prop_assert_eq!(placements.len(), timestamps.len());
             for (&logged_at, placement) in timestamps.iter().zip(&placements) {
-                let logged_at_gps = GpsTime::from_utc(gt_types::chrono_timestamp(logged_at));
+                let logged_at_gps = GpsTime::from_utc(logged_at);
                 let nearest = fixes.iter().enumerate().min_by_key(|(_, fix)| {
                     (fix.placed.fix.tpv.time() - logged_at_gps).unsigned_abs()
                 });

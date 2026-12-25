@@ -1,7 +1,6 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use gt_analysis::loss_of_lock::{self, SECS_PER_MIN, SlipRatePerPoint};
 use gt_analysis::satellite_utilization::{self, UtilPerPoint};
 use gt_filter::GlobalFilter;
@@ -12,6 +11,7 @@ use gt_types::satellites::Constellation;
 use gt_types::time_types::SysTime;
 use gt_types::{Channel, NavPoint, SatelliteQueryScope, SystemBootDelta};
 use gt_ui_types::{GeomagneticPoint, TecPoint};
+use jiff::Timestamp;
 use uom::si::angle::degree;
 use uom::si::velocity::meter_per_second;
 
@@ -212,7 +212,7 @@ impl<'a> TrackProvider<'a> {
 
     /// When the receiver stamped the point at `index`, `None` past the last
     /// point of the track.
-    fn point_time(&self, index: usize) -> Option<DateTime<Utc>> {
+    fn point_time(&self, index: usize) -> Option<Timestamp> {
         Some(self.points.get(index)?.tpv.time().utc())
     }
 
@@ -382,8 +382,8 @@ impl ResolvedChannel<'_> {
 }
 
 /// A sample's timestamp as the evaluator's Unix seconds.
-fn unix_seconds(time: &DateTime<Utc>) -> f64 {
-    time.timestamp_micros() as f64 / MICROS_PER_SEC
+fn unix_seconds(time: &Timestamp) -> f64 {
+    time.as_microsecond() as f64 / MICROS_PER_SEC
 }
 
 /// How a channel's samples are found by time.
@@ -599,7 +599,7 @@ impl TimeFilteredPoints {
         self.range.len()
     }
 
-    fn window_keeps(&self, time: DateTime<Utc>) -> bool {
+    fn window_keeps(&self, time: Timestamp) -> bool {
         gt_filter::point_passes_time_filter(time, &self.filter)
     }
 
@@ -688,7 +688,7 @@ mod tests {
     /// the second point's timestamp selects them.
     fn from_the_second_point(points: &[NavPoint]) -> TimeFilteredPoints {
         let filter = GlobalFilter::default()
-            .with_time_bounds(DateTime::from_timestamp(TEST_EPOCH + 1, 0), None);
+            .with_time_bounds(Timestamp::from_second(TEST_EPOCH + 1).ok(), None);
         TimeFilteredPoints::of(points, &filter)
     }
 
@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn a_point_the_time_window_rejects_has_no_value_inside_the_covering_range() {
         let time = |secs: i64| {
-            GpsTime::from_utc(DateTime::from_timestamp(TEST_EPOCH + secs, 0).expect("valid"))
+            GpsTime::from_utc(Timestamp::from_second(TEST_EPOCH + secs).expect("valid"))
         };
         let fix = |secs: i64, lat: f64| {
             NavPoint::new(
@@ -1136,7 +1136,7 @@ mod tests {
         // while it keeps the two around it.
         let points = vec![fix(0, 55.0), fix(600, 55.1), fix(1, 55.2)];
         let filter = GlobalFilter::default()
-            .with_time_bounds(None, DateTime::from_timestamp(TEST_EPOCH + 5, 0));
+            .with_time_bounds(None, Timestamp::from_second(TEST_EPOCH + 5).ok());
         let slice = SliceProvider::new(
             TrackProvider::new(&points, &[], None),
             TimeFilteredPoints::of(&points, &filter),
@@ -1367,7 +1367,7 @@ mod tests {
         )];
         let points = test_util::points_at_millis(&[0, 1_000, 2_000]);
         let filter = GlobalFilter::default()
-            .with_time_bounds(DateTime::from_timestamp(TEST_EPOCH + 2, 0), None);
+            .with_time_bounds(Timestamp::from_second(TEST_EPOCH + 2).ok(), None);
         let slice = SliceProvider::new(
             TrackProvider::new(&points, &channels, None),
             TimeFilteredPoints::of(&points, &filter),
@@ -1393,7 +1393,7 @@ mod tests {
         )];
         let points = test_util::points_at_millis(&[0, 1_000]);
         let filter = GlobalFilter::default()
-            .with_time_bounds(DateTime::from_timestamp(TEST_EPOCH + 4, 0), None);
+            .with_time_bounds(Timestamp::from_second(TEST_EPOCH + 4).ok(), None);
         let slice = SliceProvider::new(
             TrackProvider::new(&points, &channels, None),
             TimeFilteredPoints::of(&points, &filter),

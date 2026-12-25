@@ -1,7 +1,7 @@
-use chrono::{DateTime, Utc};
 use gt_egui_mipmap::{KeyedMipMap, KeyedSample, LevelSelection};
 use gt_types::time_types::GpsTime;
 use gt_types::{LoadedTrack, NavigationEvidenceSource, SatelliteReportMetadata};
+use jiff::Timestamp;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MetricSampleSource {
@@ -86,7 +86,7 @@ pub(crate) struct MetricSeries {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MetricRun {
-    pub mipmap: KeyedMipMap<DateTime<Utc>, MetricSampleSource>,
+    pub mipmap: KeyedMipMap<Timestamp, MetricSampleSource>,
 }
 
 impl MetricSeries {

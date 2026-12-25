@@ -685,8 +685,6 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use rstest::rstest;
-
     use gt_test_utils::{HarnessInteraction as _, Queryable as _, TestHarness};
     use gt_types::fixtures::SatelliteDrift;
     use gt_types::satellites::{Constellation, ConstellationSet, Prn, SlipCause, Snr};
@@ -694,6 +692,8 @@ mod tests {
         GpsTime, GpsTimeRange, PointIdx, SatelliteCoverage, SatelliteMembership,
         SatelliteReportMetadata, SatelliteScope,
     };
+    use jiff::SignedDuration;
+    use rstest::rstest;
 
     use super::{SkyTrail, SkyTrailsPlot, SlipMark};
     use crate::test_util::{self, Azimuth, Elevation};
@@ -893,7 +893,7 @@ mod tests {
 
         // Half a second past the first report: mid-interpolation, exactly
         // where playback leaves the scrubber.
-        let between = GpsTime::from_utc(test_util::start() + chrono::Duration::milliseconds(500));
+        let between = GpsTime::from_utc(test_util::start() + SignedDuration::from_millis(500));
         let mut plot = TrailsPlotScene {
             trails,
             diameter_px: PLOT_DIAMETER_PX,
@@ -1686,9 +1686,8 @@ mod tests {
         let scrub = Some(test_util::at(0));
         let steps = 0..=TRAIL_FADE_STEPS as i32;
         for millis_behind in 0..=(TRAIL_TAIL_SECS as i64) * 1000 {
-            let time = GpsTime::from_utc(
-                test_util::start() - chrono::Duration::milliseconds(millis_behind),
-            );
+            let time =
+                GpsTime::from_utc(test_util::start() - SignedDuration::from_millis(millis_behind));
             let step = super::fade_step(time, scrub);
 
             let secs_behind = millis_behind as f32 / 1000.0;

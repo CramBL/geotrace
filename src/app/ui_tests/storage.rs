@@ -292,9 +292,7 @@ fn environment_auto_pruning_deletes_the_days_past_the_configured_age() {
 /// would fetch it again as soon as it went.
 #[test]
 fn environment_auto_pruning_keeps_the_days_the_loaded_recording_needs() {
-    let recorded = Offset::UTC
-        .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-        .date();
+    let recorded = Offset::UTC.to_datetime(ui_tests::base_time()).date();
     let before_the_recording = recorded.yesterday().expect("day before");
     let (mut harness, _dir, store) =
         ui_tests::app_with_interference_days(&[before_the_recording, recorded]);

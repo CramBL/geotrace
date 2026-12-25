@@ -7,10 +7,10 @@
 
 use std::fs;
 
-use chrono::{DateTime, Utc};
 use geo_types::LineString;
 use gt_test_utils::fixtures::{self, FixKind, NavPointSpec};
 use gt_types::nav_point::NavPoint;
+use jiff::Timestamp;
 
 use crate::request_plan::{self, RequestPlan};
 use crate::snapped_track::SHAPE_POLYLINE_PRECISION;
@@ -19,8 +19,8 @@ use crate::wire::TraceAttributesResponse;
 /// 2026-01-01T12:00:00Z, matching the capture harness's fixed base time.
 /// (The epoch fallback is unreachable for this valid constant and would
 /// fail every time-based assertion loudly if it weren't.)
-pub fn base_time() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_767_268_800, 0).unwrap_or_default()
+pub fn base_time() -> Timestamp {
+    Timestamp::from_second(1_767_268_800).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// `count` points from [`base_time`] spaced `step_ms` apart, each built from

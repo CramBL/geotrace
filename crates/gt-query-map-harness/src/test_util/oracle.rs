@@ -22,10 +22,10 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_query::Unit;
 use gt_types::{LoadedFile, NavPoint, TrackRef};
 use gt_ui_types::PointVisibility;
+use jiff::Timestamp;
 use uom::si::angle::degree;
 use uom::si::velocity::meter_per_second;
 
@@ -71,7 +71,7 @@ enum Scope {
 /// The verdict the harness should report for every point of every track.
 pub fn expect(
     files: &[LoadedFile],
-    window: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    window: Option<(Timestamp, Timestamp)>,
     program: &Program,
 ) -> HashMap<TrackRef, TrackExpectation> {
     let mut expected = HashMap::new();
@@ -86,11 +86,11 @@ pub fn expect(
 
 fn expect_track(
     points: &[NavPoint],
-    window: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    window: Option<(Timestamp, Timestamp)>,
     program: &Program,
 ) -> TrackExpectation {
     let count = points.len();
-    let times: Vec<DateTime<Utc>> = points.iter().map(|p| p.tpv.time().utc()).collect();
+    let times: Vec<Timestamp> = points.iter().map(|p| p.tpv.time().utc()).collect();
     // The track-level gate: a track whose span misses the window entirely is
     // off the map altogether, points and all.
     if let Some((start, end)) = window

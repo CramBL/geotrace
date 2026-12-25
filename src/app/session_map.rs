@@ -486,7 +486,7 @@ impl SharedAppState {
 
     pub(super) fn queue_session_map(
         &mut self,
-        presentation: MapPresentation,
+        presentation: &MapPresentation,
         callout: CalloutOptions,
         reply: SessionReply,
     ) {
@@ -507,7 +507,7 @@ impl SharedAppState {
         let pin_revision = matches!(presentation.target, PresentationTarget::Point { .. })
             .then(|| self.highlight.pin_revision());
         self.pending_session_map = Some(QueuedMapPresentation {
-            presentation,
+            presentation: *presentation,
             callout,
             pin_revision,
             reply,

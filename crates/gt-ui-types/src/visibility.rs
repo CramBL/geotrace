@@ -1,12 +1,12 @@
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_filter::GlobalFilter;
 use gt_types::satellites::Satellites;
 use gt_types::{
     CustomMarker, DataCategory, DataCategorySet, EventMarker, FileIdx, GeneratedMarker, LoadedFile,
     LoadedTrack, NavPoint, PointIdx, TrackIdx, TrackRef, Versionable,
 };
+use jiff::Timestamp;
 use smallvec::SmallVec;
 use strum::EnumCount;
 
@@ -938,7 +938,7 @@ impl ResolvedElement<'_> {
     }
 
     /// The timestamp that the time filter compares against its window.
-    pub fn time(self) -> DateTime<Utc> {
+    pub fn time(self) -> Timestamp {
         match self {
             Self::Fix(fix) | Self::SatelliteReport { fix, .. } => fix.tpv.time().utc(),
             Self::CustomMarker(marker) => marker.time,
@@ -955,7 +955,6 @@ mod property_tests;
 mod tests {
     use std::path::PathBuf;
 
-    use chrono::TimeDelta;
     use gt_types::fixtures::FixKind;
     use gt_types::{
         CustomMarkerIdx, CustomMarkerRef, EventMarkerIdx, EventMarkerRef, FileSource,
@@ -1002,9 +1001,10 @@ mod tests {
     #[test]
     fn available_fix_ranges_apply_track_scope_and_query_hiding() {
         let mut fixture = ScopeFixture::all_drawn();
-        fixture
-            .filter
-            .set_time_bounds(Some(test_util::start() + TimeDelta::seconds(1)), None);
+        fixture.filter.set_time_bounds(
+            Some(test_util::start() + SignedDuration::from_secs(1)),
+            None,
+        );
         fixture.hide_point(2);
         let track = test_util::track0();
         let points = 0..test_util::POINT_COUNT;
@@ -1227,7 +1227,7 @@ mod tests {
         );
         ghost_point.navigation.state = Some(SolutionState::NoFix);
         let real_point = gt_types::fixtures::nav_point(
-            test_util::start() + TimeDelta::seconds(1),
+            test_util::start() + SignedDuration::from_secs(1),
             Latitude::new(55.0),
             Longitude::new(12.0),
             FixKind::Measured,

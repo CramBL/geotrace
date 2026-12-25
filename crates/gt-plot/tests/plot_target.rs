@@ -12,8 +12,8 @@ fn a_view_request_with_a_target_marks_the_point_on_the_canvas() {
     let target_time = test_util::at_second(5);
     let request = PlotViewRequest::new(
         [
-            test_util::at_second(0).timestamp() as f64,
-            test_util::at_second(10).timestamp() as f64,
+            test_util::at_second(0).as_second() as f64,
+            test_util::at_second(10).as_second() as f64,
         ],
         vec![MetricKind::Velocity],
         Vec::new(),
@@ -35,7 +35,7 @@ fn a_view_request_with_a_target_marks_the_point_on_the_canvas() {
     plot.harness.inner.run_steps(2);
 
     let marked = plot.painted_circle_centers().into_iter().any(|point| {
-        (point.x - target_time.timestamp() as f64).abs() < 0.001
+        (point.x - target_time.as_second() as f64).abs() < 0.001
             && (point.y - VELOCITY_KMH).abs() < 0.001
     });
     assert!(marked, "the plot marks the point the request points at");

@@ -349,8 +349,7 @@ fn changing_inspector_sections_preserves_the_source_reading_position() {
         .unwrap()
         .parsed()
         .year_reference();
-    harness
-        .get_by_label(gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(reference)).as_str());
+    harness.get_by_label(gt_fmt::format_utc_subsecond(reference).as_str());
     open_date_inspector(&mut harness);
     position.assert_retained(&harness);
 }

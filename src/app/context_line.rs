@@ -211,8 +211,8 @@ mod tests {
 
     use super::*;
 
-    fn at(year: i32, month: u32, day_of_month: u32, hour: u32) -> f64 {
-        fixtures::utc_instant(year, month, day_of_month, hour, 0).timestamp() as f64
+    fn at(year: i16, month: i8, day_of_month: i8, hour: i8) -> f64 {
+        fixtures::utc_instant(year, month, day_of_month, hour, 0).as_second() as f64
     }
 
     /// A span shorter than the bucket count is snapped out to whole days on

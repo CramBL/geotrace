@@ -474,9 +474,7 @@ impl TrackReference {
             DataSpaceSpan::Range { start, end } => (start, end),
         };
         let points = loaded
-            .points_covering_instant_span(
-                gt_types::chrono_timestamp(start)..=gt_types::chrono_timestamp(end),
-            )
+            .points_covering_instant_span(start..=end)
             .ok_or(ErrorCode::DataSpaceTargetOutsideTrack)?;
         Ok((track, points))
     }
@@ -723,20 +721,13 @@ pub struct TimeRange {
 
 impl From<LoadedTimeRange> for TimeRange {
     fn from(LoadedTimeRange { start, end }: LoadedTimeRange) -> Self {
-        Self {
-            start: gt_types::jiff_timestamp(start),
-            end: gt_types::jiff_timestamp(end),
-        }
+        Self { start, end }
     }
 }
 
 impl TimeRange {
-    pub fn from_loaded_rfc3339(LoadedTimeRange { start, end }: LoadedTimeRange) -> Option<Self> {
-        Self {
-            start: gt_types::try_jiff_timestamp(start)?,
-            end: gt_types::try_jiff_timestamp(end)?,
-        }
-        .rfc3339()
+    pub fn from_loaded_rfc3339(range: LoadedTimeRange) -> Option<Self> {
+        Self::from(range).rfc3339()
     }
 
     pub fn rfc3339(self) -> Option<Self> {
@@ -923,7 +914,7 @@ mod tests {
     #[test]
     fn a_channel_match_outside_the_track_answers_that_the_track_holds_no_point() {
         let base = Timestamp::UNIX_EPOCH;
-        let points = fixtures::nav_points_from(gt_types::chrono_timestamp(base), 4, 60);
+        let points = fixtures::nav_points_from(base, 4, 60);
         let track = track_fixtures::loaded_track_with_points(points);
         let mut files = LoadedFiles::new();
         files.push(

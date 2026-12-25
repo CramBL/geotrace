@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_track_builder::{FileMeta, SegmentationConfig, segment};
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
@@ -12,11 +11,12 @@ use gt_types::markers::EventMarker;
 use gt_types::nav_point::{NavPoint, ResolvedPosition};
 use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile, TrackGeometry};
+use jiff::{SignedDuration, Timestamp};
 
 /// A fix the receiver stamped but wrote no usable latitude for.
 fn fix_without_a_valid_position(seconds: i64) -> NavPoint {
     fixtures::nav_point(
-        DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(seconds),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds),
         Latitude::new(55.0),
         Longitude::new(12.0),
         FixKind::WithoutAPosition,
@@ -66,7 +66,7 @@ fn an_event_marker_on_a_track_with_no_geometry_keeps_its_recorded_coordinates() 
     let points: Vec<NavPoint> = (0..3).map(fix_without_a_valid_position).collect();
     let marker = EventMarker::new(
         EventTime::new(
-            SysTime::from_utc(DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(1)),
+            SysTime::from_utc(Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1)),
             None,
         ),
         "marker/note".to_owned(),

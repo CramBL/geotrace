@@ -1,7 +1,6 @@
 use std::fmt;
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_analysis::clock_offset::{self, ClockOffsetExcursion};
 use gt_analysis::robust;
 use gt_analysis::{SlipAnalysisConfig, SlipThresholds};
@@ -22,7 +21,7 @@ use gt_types::track::{
     SegmentLengthRange, TimeRange, TrackAggregates, TrackGeometry, TrackMetadata, TravelMode,
 };
 use gt_types::{PositionProvenance, SkyGeometry, SolutionState};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
@@ -974,7 +973,7 @@ pub fn reassemble_channels(tracks: &[LoadedTrack]) -> Vec<Channel> {
 /// A position with the instant the recording holds it at.
 #[derive(Clone, Copy)]
 struct TimedPosition {
-    time: DateTime<Utc>,
+    time: Timestamp,
     position: (Latitude, Longitude),
 }
 
@@ -990,10 +989,10 @@ impl TimedArc {
     /// The share of the arc's time span that has passed at `time`: negative
     /// before its start, above one after its end. `None` when both ends stamp
     /// one instant, spanning no time to place `time` in.
-    fn elapsed_share(self, time: DateTime<Utc>) -> Option<f64> {
+    fn elapsed_share(self, time: Timestamp) -> Option<f64> {
         let Self { start, end } = self;
-        let span_secs = (end.time - start.time).as_seconds_f64();
-        (span_secs > 0.0).then(|| (time - start.time).as_seconds_f64() / span_secs)
+        let span_secs = end.time.duration_since(start.time).as_secs_f64();
+        (span_secs > 0.0).then(|| time.duration_since(start.time).as_secs_f64() / span_secs)
     }
 
     fn position_at_share(self, share: f64) -> (Latitude, Longitude) {
@@ -1179,8 +1178,8 @@ fn place_event_markers(tracks: &mut [LoadedTrack]) {
 /// Every fix of `placed` with where the builder drew it, in ascending time
 /// order. A track holds its fixes in recording order, which a backward time
 /// step leaves out of time order.
-fn placed_fixes_in_time_order(placed: PlacedPoints<'_>) -> Vec<(DateTime<Utc>, ResolvedPosition)> {
-    let mut fixes: Vec<(DateTime<Utc>, ResolvedPosition)> = placed
+fn placed_fixes_in_time_order(placed: PlacedPoints<'_>) -> Vec<(Timestamp, ResolvedPosition)> {
+    let mut fixes: Vec<(Timestamp, ResolvedPosition)> = placed
         .iter()
         .map(|point| (point.fix.tpv.time().utc(), point.resolved()))
         .collect();
@@ -1196,8 +1195,8 @@ fn placed_fixes_in_time_order(placed: PlacedPoints<'_>) -> Vec<(DateTime<Utc>, R
 /// recorder interpolated it over those same two positions. A track with no
 /// drawn fix returns `None` too.
 fn position_between_placed_fixes(
-    fixes: &[(DateTime<Utc>, ResolvedPosition)],
-    time: DateTime<Utc>,
+    fixes: &[(Timestamp, ResolvedPosition)],
+    time: Timestamp,
 ) -> Option<ResolvedPosition> {
     let index = fixes.partition_point(|&(fix_time, _)| fix_time <= time);
     let before = index.checked_sub(1).and_then(|i| fixes.get(i));

@@ -1,10 +1,10 @@
 use std::ops::Deref;
 
-use chrono::{DateTime, Utc};
 use gt_types::{
     CustomMarkerIdx, CustomMarkerRef, DataCategory, EventMarkerIdx, EventMarkerRef, FileIdx,
     FixRef, GeneratedMarkerIdx, GeneratedMarkerRef, SpatialPoint, TrackRef,
 };
+use jiff::Timestamp;
 
 use crate::visibility::{MapPresence, MapPresenceResult, PointVisibility, PresentElementRef};
 
@@ -112,7 +112,7 @@ pub struct MapHighlight {
     last_pin_revision: PinRevision,
     /// Time of the selected plot sample, or the cursor time between samples.
     /// `None` when the plot cursor is inactive.
-    pub plot_hover_time: Option<DateTime<Utc>>,
+    pub plot_hover_time: Option<Timestamp>,
     /// Resolve this persistent identity through the consuming frame's presence.
     pub plot_hover_point: Option<FixRef>,
     /// The map draws the ring for a present unsnapped target without changing track focus.
@@ -121,7 +121,7 @@ pub struct MapHighlight {
     /// track plot as a vertical time line. `None` when the sky-trails window is
     /// not driving a scrub. Set by that window and read one frame behind (it
     /// draws after the plot), the same way [`Self::hover_match`] is.
-    pub scrub_time: Option<DateTime<Utc>>,
+    pub scrub_time: Option<Timestamp>,
     /// When `true`, the map leaves the recorded element under the pointer
     /// unlabelled.
     ///
@@ -431,8 +431,8 @@ impl Default for MapHighlight {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use gt_types::{GeneratedMarkerKindTag, PointIdx, TrackIdx};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::display_mask::DisplayCategory;
@@ -452,7 +452,7 @@ mod tests {
     #[case::outside_the_time_filter(
         |fixture: &mut ScopeFixture| {
             fixture.filter.set_time_bounds(
-                Some(test_util::start() + TimeDelta::seconds(2)),
+                Some(test_util::start() + SignedDuration::from_secs(2)),
                 None,
             );
         },

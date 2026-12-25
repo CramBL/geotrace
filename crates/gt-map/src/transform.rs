@@ -3,13 +3,13 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use gt_filter::GlobalFilter;
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::{
     Extent, LoadedTrack, LodChunk, MercBounds, MercPoint, PlacedPoint, PlacedPoints, TimeRange,
     mercator,
 };
+use jiff::Timestamp;
 use walkers::MapMemory;
 
 use crate::polyline::MAX_LOD_ERROR_PX;
@@ -276,7 +276,7 @@ impl<'a> GeometryCull<'a> {
         self.filter.time_window().covers(span)
     }
 
-    fn keeps_the_fix_at(self, time: DateTime<Utc>) -> bool {
+    fn keeps_the_fix_at(self, time: Timestamp) -> bool {
         gt_filter::point_passes_time_filter(time, self.filter)
     }
 }
@@ -580,12 +580,12 @@ const CULL_BOUNDS_SLACK_PX: f32 = 1.0;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_filter::GlobalFilter;
     use gt_track_builder::LOD_CHUNK_POINTS;
     use gt_types::coordinates::Longitude;
     use gt_types::mercator;
     use gt_types::{LoadedTrack, PlacedPoint, PlacedPoints};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
     use walkers::{MapMemory, MercatorProjection, Projector};
 
@@ -633,8 +633,8 @@ mod tests {
         );
     }
 
-    fn at_second(offset_secs: i64) -> DateTime<Utc> {
-        FIRST_FIX_TIME + TimeDelta::seconds(offset_secs)
+    fn at_second(offset_secs: i64) -> Timestamp {
+        FIRST_FIX_TIME + SignedDuration::from_secs(offset_secs)
     }
 
     /// The window `[start, end]` in seconds from [`FIRST_FIX_TIME`].
@@ -963,5 +963,5 @@ mod tests {
     };
 
     /// The instant the first fix of every fixture track is stamped at.
-    const FIRST_FIX_TIME: DateTime<Utc> = DateTime::<Utc>::UNIX_EPOCH;
+    const FIRST_FIX_TIME: Timestamp = Timestamp::UNIX_EPOCH;
 }

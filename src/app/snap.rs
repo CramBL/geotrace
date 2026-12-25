@@ -77,8 +77,8 @@ impl TrackContentKey {
     pub fn new(track: &LoadedTrack) -> Self {
         let range = track.metadata.time_range;
         Self {
-            start_us: range.start.timestamp_micros(),
-            end_us: range.end.timestamp_micros(),
+            start_us: range.start.as_microsecond(),
+            end_us: range.end.as_microsecond(),
             tpv_count: track.metadata.tpv_count,
         }
     }
@@ -879,6 +879,7 @@ fn run_failure_summary(reporter: &SnapWarningReporter) -> String {
 mod tests {
     use gt_test_utils::fixtures::{self, FixKind, NavPointSpec};
     use gt_types::{FileIdx, Latitude, Longitude, TrackIdx};
+    use jiff::Timestamp;
 
     use super::*;
 
@@ -888,7 +889,7 @@ mod tests {
 
     fn track(points: usize) -> LoadedTrack {
         gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
-            chrono::DateTime::from_timestamp(1_767_268_800, 0).unwrap_or_default(),
+            Timestamp::from_second(1_767_268_800).unwrap_or(Timestamp::UNIX_EPOCH),
             points,
             1,
         ))
@@ -947,7 +948,7 @@ mod tests {
     fn a_track_of_only_ghost_fixes_has_nothing_to_send() {
         let mut scheduler = scheduler();
         let points = fixtures::nav_points_from_specs(
-            chrono::DateTime::from_timestamp(1_767_268_800, 0).unwrap_or_default(),
+            Timestamp::from_second(1_767_268_800).unwrap_or(Timestamp::UNIX_EPOCH),
             10,
             1000,
             |_| NavPointSpec {

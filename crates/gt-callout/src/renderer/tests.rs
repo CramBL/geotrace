@@ -6,6 +6,7 @@ use gt_types::{FileIdx, FixRef, LoadedFile, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
     CalloutBadge, CalloutLifetime, CalloutPane, CalloutStore, CalloutTarget, TrackDataVisibility,
 };
+use jiff::Timestamp;
 
 use super::*;
 
@@ -16,7 +17,7 @@ fn the_canvas() -> Rect {
 
 /// The recording the track of the callouts belongs to.
 fn the_recording() -> Vec<LoadedFile> {
-    let points = gt_test_utils::fixtures::nav_points_from(chrono::DateTime::UNIX_EPOCH, 2, 1);
+    let points = gt_test_utils::fixtures::nav_points_from(Timestamp::UNIX_EPOCH, 2, 1);
     vec![gt_test_utils::loaded_file_with_tracks(vec![
         gt_test_utils::loaded_track_with_points(points),
     ])]

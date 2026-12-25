@@ -2,7 +2,6 @@
 //! channels while the Channels section is open, and the solar flare markers
 //! while a flare is archived over the span the plot shows.
 
-use chrono::{DateTime, Utc};
 use egui_phosphor::regular::EYE as ICON_EYE;
 use egui_phosphor::regular::EYE_SLASH as ICON_EYE_SLASH;
 use gt_flare::MarkedFlare;
@@ -10,12 +9,13 @@ use gt_plot::PlotState;
 use gt_plot::test_util::{self, DrawnPlot, PlotSources};
 use gt_test_utils::Queryable as _;
 use gt_types::{LoadedFile, MetricKind};
+use jiff::Timestamp;
 use rstest::rstest;
 
 /// A recording of one track at 1 Hz carrying a scalar channel sampled at the
 /// same rate.
 fn recording_with_a_channel() -> LoadedFile {
-    let times: Vec<DateTime<Utc>> = (0..FIX_COUNT as i64).map(test_util::at_second).collect();
+    let times: Vec<Timestamp> = (0..FIX_COUNT as i64).map(test_util::at_second).collect();
     let channel = gt_test_utils::fixtures::scalar_channel(
         CHANNEL_NAME,
         None,

@@ -1,4 +1,3 @@
-use chrono::{DateTime, Duration};
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, NavFile, NavFileBuilder, NavFix, NavFixTime, PositionProvenance, SignedDuration,
@@ -59,7 +58,7 @@ fn status_only_loss_preserves_clocks_geometry_and_navigation_intervals(#[case] h
     assert_eq!(point.tpv.position(), None);
     assert_eq!(
         point.tpv.time().utc(),
-        DateTime::UNIX_EPOCH + Duration::seconds(2)
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(2)
     );
     assert_eq!(point.tpv.gps_time().is_none(), host);
     assert_eq!(point.tpv.sys_time().is_some(), host);
@@ -91,7 +90,7 @@ fn status_only_loss_preserves_clocks_geometry_and_navigation_intervals(#[case] h
     assert_eq!(markers.len(), 2);
     let loss = markers.first().unwrap();
     assert_eq!(loss.kind, GeneratedMarkerKind::GnssFixLost);
-    assert_eq!(loss.time, DateTime::UNIX_EPOCH);
+    assert_eq!(loss.time, Timestamp::UNIX_EPOCH);
     assert_eq!(
         (loss.lat, loss.lon),
         placed
@@ -100,7 +99,10 @@ fn status_only_loss_preserves_clocks_geometry_and_navigation_intervals(#[case] h
             .resolved_position()
     );
     let recovery = markers.get(1).expect("status or recovery epoch");
-    assert_eq!(recovery.time, DateTime::UNIX_EPOCH + Duration::seconds(5));
+    assert_eq!(
+        recovery.time,
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(5)
+    );
     assert_eq!(
         (recovery.lat, recovery.lon),
         placed.get(2).expect("recovery epoch").resolved_position()

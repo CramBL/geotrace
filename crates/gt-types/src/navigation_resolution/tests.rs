@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 use super::{NavigationEvidenceSource, ResolvedNavigationState};
@@ -39,11 +39,11 @@ impl UsageInput {
         SatelliteUsageReport {
             metadata: SatelliteReportMetadata {
                 gps_time: Some(GpsTime::from_utc(
-                    DateTime::UNIX_EPOCH + Duration::milliseconds(self.offset_ms),
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_millis(self.offset_ms),
                 )),
                 sys_time: None,
                 normalized_time: GpsTime::from_utc(
-                    DateTime::UNIX_EPOCH + Duration::milliseconds(self.offset_ms),
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_millis(self.offset_ms),
                 ),
                 input_order: self.input_order,
                 scope: self.scope,
@@ -69,7 +69,7 @@ impl UsageInput {
 fn point() -> NavPoint {
     NavPoint::new(
         TimePositionVelocity::builder()
-            .time(GpsTime::from_utc(DateTime::UNIX_EPOCH))
+            .time(GpsTime::from_utc(Timestamp::UNIX_EPOCH))
             .lat(Latitude::new(55.0))
             .lon(Longitude::new(12.0))
             .build(),
@@ -655,7 +655,7 @@ fn duplicate_identities_count_once_and_known_membership_precedes_unknown() {
 
 #[test]
 fn legacy_empty_report_supplies_known_zero_usage_and_observations() {
-    let time = GpsTime::from_utc(DateTime::UNIX_EPOCH);
+    let time = GpsTime::from_utc(Timestamp::UNIX_EPOCH);
     let point = NavPoint::new(point().tpv, Some(Satellites::new(Some(time), None, vec![])));
     assert_eq!(
         point.resolved_navigation_state().state,
@@ -677,10 +677,10 @@ fn legacy_empty_report_supplies_known_zero_usage_and_observations() {
 
 #[test]
 fn legacy_constructor_normalizes_host_report_time_without_replacing_it_with_fix_time() {
-    let host_time = SysTime::from_utc(DateTime::UNIX_EPOCH + Duration::seconds(100));
-    let report_time = SysTime::from_utc(host_time.utc() + Duration::milliseconds(400));
+    let host_time = SysTime::from_utc(Timestamp::UNIX_EPOCH + SignedDuration::from_secs(100));
+    let report_time = SysTime::from_utc(host_time.utc() + SignedDuration::from_millis(400));
     let tpv = TimePositionVelocity::builder()
-        .time(GpsTime::from_utc(DateTime::UNIX_EPOCH))
+        .time(GpsTime::from_utc(Timestamp::UNIX_EPOCH))
         .sys_time(host_time)
         .lat(Latitude::new(55.0))
         .lon(Longitude::new(12.0))
@@ -692,7 +692,7 @@ fn legacy_constructor_normalizes_host_report_time_without_replacing_it_with_fix_
             .usage
             .first()
             .map(|report| report.metadata.normalized_time.utc()),
-        Some(DateTime::UNIX_EPOCH + Duration::milliseconds(400))
+        Some(Timestamp::UNIX_EPOCH + SignedDuration::from_millis(400))
     );
 }
 
@@ -729,7 +729,7 @@ fn legacy_reports_retain_their_quality_under_both_accessors(
         point().tpv,
         used_count.map(|count| {
             Satellites::new(
-                Some(GpsTime::from_utc(DateTime::UNIX_EPOCH)),
+                Some(GpsTime::from_utc(Timestamp::UNIX_EPOCH)),
                 None,
                 (1..=count)
                     .map(|prn| Satellite::new(Constellation::Gps, prn, None, None, None, true))

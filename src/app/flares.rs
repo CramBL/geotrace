@@ -329,12 +329,8 @@ impl SolarFlareScheduler {
     /// The catalog files a flare under the day it began, so a flare peaking
     /// just after midnight belongs to the day before its peak.
     pub fn archived_days_for(&self, range: TimeRange) -> Vec<Date> {
-        let start = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(range.start))
-            .date();
-        let end = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(range.end))
-            .date();
+        let start = Offset::UTC.to_datetime(range.start).date();
+        let end = Offset::UTC.to_datetime(range.end).date();
         if end < start {
             return Vec::new();
         }
@@ -356,7 +352,7 @@ impl SolarFlareScheduler {
             .into_iter()
             .filter_map(|day| read_archived_flares(store, day))
             .flatten()
-            .filter(|flare| range.contains(gt_types::chrono_timestamp(flare.peak)))
+            .filter(|flare| range.contains(flare.peak))
             .map(|flare| mark_with_receiver_side(flare, positions))
             .collect()
     }
@@ -429,7 +425,7 @@ fn day_needs_fetch(
 /// the position of the fix nearest that instant. A flare no loaded recording
 /// places the receiver at is marked without a side.
 fn mark_with_receiver_side(flare: SolarFlare, positions: &FixPositionTimeline) -> MarkedFlare {
-    let peak = gt_types::chrono_timestamp(flare.peak);
+    let peak = flare.peak;
     let receiver_side = positions
         .nearest_position(peak)
         .map(|(latitude, longitude)| SunlitSide::at_position(latitude, longitude, peak));
@@ -514,7 +510,6 @@ mod tests {
     use std::ops::RangeInclusive;
     use std::time::Duration;
 
-    use chrono::{TimeDelta, Utc};
     use gt_fetch::HttpResponse;
     use gt_fetch::test_util::ScriptedTransport;
     use gt_flare::DEFAULT_BASE_URL;
@@ -522,6 +517,7 @@ mod tests {
     use gt_store::Store;
     use gt_test_utils::pending_writes;
     use gt_types::{Latitude, Longitude, fixtures};
+    use jiff::SignedDuration;
     use rstest::rstest;
     use rustc_hash::FxHashMap;
     use tempfile::TempDir;
@@ -681,7 +677,7 @@ mod tests {
     #[test]
     fn a_day_in_the_future_is_never_queued() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let ahead = Utc::now() + TimeDelta::days(3);
+        let ahead = Timestamp::now() + SignedDuration::from_hours(24 * 3);
         scheduler.request_days_for(TimeRange::new(ahead, ahead));
         assert_eq!(scheduler.days.queued(), 0);
         assert!(!scheduler.days.is_fetching());
@@ -710,7 +706,7 @@ mod tests {
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         archive_day(&store, today, &[]);
 
-        scheduler.request_days_for(TimeRange::new(Utc::now(), Utc::now()));
+        scheduler.request_days_for(TimeRange::new(Timestamp::now(), Timestamp::now()));
         assert!(scheduler.days.is_fetching());
     }
 
@@ -1090,7 +1086,7 @@ mod tests {
         let mut track = gt_test_utils::loaded_track_with_points(fixtures::nav_points_walking_from(
             start, 4, 3600, latitude, longitude,
         ));
-        track.metadata.time_range = TimeRange::new(start, start + TimeDelta::hours(3));
+        track.metadata.time_range = TimeRange::new(start, start + SignedDuration::from_hours(3));
         let files = vec![gt_types::LoadedFile {
             metadata: gt_test_utils::empty_file_metadata(),
             tracks: vec![track],
@@ -1183,7 +1179,7 @@ mod tests {
 
     #[rstest]
     #[case::past_jiff_max(
-        fixtures::utc_instant(2024, 5, 9, 0, 0).timestamp() as f64..=f64::MAX
+        fixtures::utc_instant(2024, 5, 9, 0, 0).as_second() as f64..=f64::MAX
     )]
     #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
     fn markers_keep_archived_days_when_span_exceeds_jiff_date_bounds(

@@ -1,13 +1,13 @@
 //! How one match-table column prints: the unit its header names, and the fixed
 //! decimals its cells line up on.
 
-use chrono::{DateTime, Utc};
 use egui::{Align, Label, Layout, RichText, TextStyle, TextWrapMode};
 use geotrace_sdk_units::{ChannelUnit, Unit};
 use gt_query::{AggregateColumn, Construct, Quantity, QueryMetric};
 use gt_query_run::MICROS_PER_SEC;
 use gt_ui_theme::labels::LabelWithHover;
 use gt_ui_theme::{DEGREE_SIGN, EM_DASH};
+use jiff::Timestamp;
 
 use super::value_bar::ValueBar;
 
@@ -274,14 +274,14 @@ pub(super) fn text_width(ui: &egui::Ui, text: &str, style: &TextStyle) -> f32 {
 /// Seconds since the Unix epoch as a wall-clock time of day.
 fn time_of_day(seconds: f64, millis: bool) -> String {
     let pattern = if millis { "%H:%M:%S%.3f" } else { "%H:%M:%S" };
-    wall_clock(seconds).map_or_else(|| EM_DASH.to_owned(), |t| t.format(pattern).to_string())
+    wall_clock(seconds).map_or_else(|| EM_DASH.to_owned(), |t| t.strftime(pattern).to_string())
 }
 
 /// The instant `unix_secs` names, absent for a timestamp outside the
 /// representable range. Shared with the name rows, which state their span in
 /// the same wall clock the cells below them read in.
-pub(super) fn wall_clock(unix_secs: f64) -> Option<DateTime<Utc>> {
-    DateTime::<Utc>::from_timestamp_micros((unix_secs * MICROS_PER_SEC) as i64)
+pub(super) fn wall_clock(unix_secs: f64) -> Option<Timestamp> {
+    Timestamp::from_microsecond((unix_secs * MICROS_PER_SEC) as i64).ok()
 }
 
 const SYSTEM_BOOT_DELTA_DECIMALS: usize = 6;

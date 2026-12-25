@@ -9,7 +9,6 @@
 use std::iter;
 use std::path::PathBuf;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use gt_filter::GlobalFilter;
 use gt_types::fixtures::FixKind;
 use gt_types::{
@@ -17,6 +16,7 @@ use gt_types::{
     GeneratedMarkerIdx, GeneratedMarkerKindTag, GeneratedMarkerRef, Latitude, LoadedFile,
     Longitude, NavPoint, PointIdx, SysTime, TrackIdx, TrackRef,
 };
+use jiff::{SignedDuration, Timestamp};
 
 use crate::MapElementRef;
 use crate::display_mask::DisplayMask;
@@ -26,8 +26,8 @@ use crate::query_matches::{QueryMatches, TrackRanges};
 use crate::visibility::{MapEligibility, MapPresence, TrackDataVisibility};
 
 /// The fixture's first point, one second per point after it.
-pub fn start() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_748_000_000, 0).expect("fixed timestamp is valid")
+pub fn start() -> Timestamp {
+    Timestamp::from_second(1_748_000_000).expect("fixed timestamp is valid")
 }
 
 /// One track of [`MEASURED_FIX_COUNT`] measured fixes and one ghost fix after
@@ -45,7 +45,7 @@ pub fn one_track_file() -> Vec<LoadedFile> {
                 FixKind::GhostWithoutSatellitesInFix
             };
             gt_types::fixtures::nav_point(
-                start() + TimeDelta::seconds(index as i64),
+                start() + SignedDuration::from_secs(index as i64),
                 Latitude::new(55.0),
                 Longitude::new(12.0),
                 kind,
@@ -53,7 +53,10 @@ pub fn one_track_file() -> Vec<LoadedFile> {
         })
         .collect();
     let event_marker = EventMarker::new(
-        EventTime::new(SysTime::from_utc(start() + TimeDelta::seconds(1)), None),
+        EventTime::new(
+            SysTime::from_utc(start() + SignedDuration::from_secs(1)),
+            None,
+        ),
         EVENT_MARKER_PATH.to_owned(),
         None,
         Latitude::new(55.0),

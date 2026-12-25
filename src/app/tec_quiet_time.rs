@@ -351,13 +351,9 @@ impl QuietTimeDeviationCache {
 /// in and the quiet-time window before that day, oldest first.
 fn days_read_for_track(track: &LoadedTrack) -> BTreeSet<Date> {
     let range = track.metadata.time_range;
-    let end = Offset::UTC
-        .to_datetime(gt_types::jiff_timestamp(range.end))
-        .date();
+    let end = Offset::UTC.to_datetime(range.end).date();
     let mut days = BTreeSet::new();
-    let mut day = Offset::UTC
-        .to_datetime(gt_types::jiff_timestamp(range.start))
-        .date();
+    let mut day = Offset::UTC.to_datetime(range.start).date();
     while day <= end {
         days.extend(days_read_for_day(day));
         let Ok(next) = day.tomorrow() else {
@@ -392,7 +388,7 @@ fn assessment_points(
         .into_iter()
         .flat_map(|placed| placed.iter())
         .filter_map(|point| {
-            let time = gt_types::jiff_timestamp(point.fix.tpv.time().utc());
+            let time = point.fix.tpv.time().utc();
             let day = Offset::UTC.to_datetime(time).date();
             let day_start = start_of_day(day)?;
             let maps = own_days

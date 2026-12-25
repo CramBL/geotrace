@@ -512,12 +512,8 @@ impl GeomagneticIndexScheduler {
 
     fn archived_days_spanned_by(&self, track: &LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
-        let start = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(range.start))
-            .date();
-        let end = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(range.end))
-            .date();
+        let start = Offset::UTC.to_datetime(range.start).date();
+        let end = Offset::UTC.to_datetime(range.end).date();
         if end < start {
             return Vec::new();
         }
@@ -536,7 +532,7 @@ impl GeomagneticIndexScheduler {
             .points
             .iter()
             .map(|point| {
-                let time = gt_types::jiff_timestamp(point.tpv.time().utc());
+                let time = point.tpv.time().utc();
                 let day = Offset::UTC.to_datetime(time).date();
                 let day_series = archived
                     .entry(day)
@@ -807,7 +803,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_fetch::HttpResponse;
     use gt_fetch::test_util::ScriptedTransport;
     use gt_loaded_files::{FileHistory, LoadedFiles};
@@ -1094,7 +1089,7 @@ mod tests {
     #[test]
     fn a_day_in_the_future_is_never_queued() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let ahead = Utc::now() + TimeDelta::days(3);
+        let ahead = Timestamp::now() + SignedDuration::from_hours(24 * 3);
         scheduler.request_days_for(TimeRange::new(ahead, ahead));
         assert_eq!(scheduler.days.queued(), 0);
         assert!(!scheduler.days.is_fetching());
@@ -1182,7 +1177,7 @@ mod tests {
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         archive_definitive_day(&store, today);
 
-        scheduler.request_days_for(TimeRange::new(Utc::now(), Utc::now()));
+        scheduler.request_days_for(TimeRange::new(Timestamp::now(), Timestamp::now()));
         assert!(scheduler.days.is_fetching());
     }
 
@@ -1700,13 +1695,13 @@ mod tests {
 
     /// The fixes of one recording, `step_secs` apart, with the time range a
     /// real load derives from its points.
-    fn track_over(start: DateTime<Utc>, count: usize, step_secs: i64) -> gt_types::LoadedTrack {
+    fn track_over(start: Timestamp, count: usize, step_secs: i64) -> gt_types::LoadedTrack {
         let mut track = gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
             start, count, step_secs,
         ));
         track.metadata.time_range = TimeRange::new(
             start,
-            start + chrono::TimeDelta::seconds(step_secs * count.saturating_sub(1) as i64),
+            start + SignedDuration::from_secs(step_secs * count.saturating_sub(1) as i64),
         );
         track
     }
@@ -1778,7 +1773,7 @@ mod tests {
         archive_first_periods_of(&store, archived);
         scheduler.archived_days.insert(archived);
         let files = loaded_files_of(track_over(
-            fixtures::utc_instant(2026, 7, 20, 0, 0) + chrono::TimeDelta::minutes(29),
+            fixtures::utc_instant(2026, 7, 20, 0, 0) + SignedDuration::from_mins(29),
             4,
             30,
         ));
@@ -2024,7 +2019,7 @@ mod tests {
 
     #[rstest]
     #[case::past_jiff_max(
-        fixtures::utc_instant(2026, 7, 20, 0, 0).timestamp() as f64..=f64::MAX
+        fixtures::utc_instant(2026, 7, 20, 0, 0).as_second() as f64..=f64::MAX
     )]
     #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
     fn context_lines_keep_archived_days_when_span_exceeds_jiff_date_bounds(

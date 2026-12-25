@@ -1,10 +1,10 @@
 //! Builders for the dates, nav points, satellite reports and channels that
 //! tests across the workspace assemble by hand.
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
 use geotrace_sdk_units::ChannelUnit;
-use jiff::SignedDuration;
 use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Velocity};
 use uom::si::velocity::kilometer_per_hour;
@@ -44,7 +44,7 @@ impl FixKind {
         }
     }
 
-    fn satellite_report(self, time: DateTime<Utc>) -> Option<Satellites> {
+    fn satellite_report(self, time: Timestamp) -> Option<Satellites> {
         let counts = match self {
             Self::Measured | Self::MeasuredWithoutHeading | Self::WithoutAPosition => {
                 SatelliteCounts {
@@ -131,14 +131,14 @@ pub struct SatelliteDrift {
 
 /// A [`NavPoint`] at `time`, `lat` and `lon`, with the heading and the
 /// satellite report of `kind`.
-pub fn nav_point(time: DateTime<Utc>, lat: Latitude, lon: Longitude, kind: FixKind) -> NavPoint {
+pub fn nav_point(time: Timestamp, lat: Latitude, lon: Longitude, kind: FixKind) -> NavPoint {
     nav_point_heading(time, lat, lon, kind.heading(), kind)
 }
 
 /// [`nav_point`] with a heading of the caller's choosing in place of the one
 /// `kind` gives, for a fixture whose fixes run in more than one direction.
 pub fn nav_point_heading(
-    time: DateTime<Utc>,
+    time: Timestamp,
     lat: Latitude,
     lon: Longitude,
     heading: Option<Angle>,
@@ -159,7 +159,7 @@ pub fn nav_point_heading(
 /// [`nav_point`] with a host-clock timestamp of `host_ahead` past the
 /// receiver's own.
 pub fn nav_point_with_host_clock(
-    time: DateTime<Utc>,
+    time: Timestamp,
     host_ahead: SignedDuration,
     lat: Latitude,
     lon: Longitude,
@@ -170,7 +170,7 @@ pub fn nav_point_with_host_clock(
         .lat(kind.recorded_latitude(lat))
         .lon(lon)
         .maybe_heading(kind.heading())
-        .sys_time(SysTime::from_utc(offset_utc(time, host_ahead)))
+        .sys_time(SysTime::from_utc(time + host_ahead))
         .build();
     NavPoint::new(tpv, kind.satellite_report(time))
 }
@@ -178,7 +178,7 @@ pub fn nav_point_with_host_clock(
 /// A measured [`NavPoint`] with the caller's satellite report on it, heading
 /// 90°.
 pub fn nav_point_with_report(
-    time: DateTime<Utc>,
+    time: Timestamp,
     lat: Latitude,
     lon: Longitude,
     report: Satellites,
@@ -193,7 +193,7 @@ pub fn nav_point_with_report(
 }
 
 fn nav_point_from_spec(
-    time: DateTime<Utc>,
+    time: Timestamp,
     lat: Latitude,
     lon: Longitude,
     heading: Option<Angle>,
@@ -248,10 +248,10 @@ pub fn satellite_report(time: Option<GpsTime>, counts: SatelliteCounts) -> Satel
 
 /// A straight walk north-east from one position, one fix per step.
 struct Walk {
-    start: DateTime<Utc>,
+    start: Timestamp,
     first_lat: Latitude,
     first_lon: Longitude,
-    step: Duration,
+    step: SignedDuration,
     stride_degrees: f64,
     heading: Option<Angle>,
     velocity: Option<Velocity>,
@@ -264,7 +264,7 @@ struct Walk {
 impl Walk {
     /// A walk on a heading of 45° at 15 km/h.
     fn north_east(
-        start: DateTime<Utc>,
+        start: Timestamp,
         first_lat: Latitude,
         first_lon: Longitude,
         step_secs: i64,
@@ -274,7 +274,7 @@ impl Walk {
             start,
             first_lat,
             first_lon,
-            step: Duration::seconds(step_secs),
+            step: SignedDuration::from_secs(step_secs),
             stride_degrees,
             heading: Some(Angle::new::<degree>(45.0)),
             velocity: Some(Velocity::new::<kilometer_per_hour>(15.0)),
@@ -283,7 +283,7 @@ impl Walk {
     }
 
     /// The fix `index` steps along the walk, with `time` as its timestamp.
-    fn point_at(&self, index: usize, time: DateTime<Utc>) -> NavPoint {
+    fn point_at(&self, index: usize, time: Timestamp) -> NavPoint {
         let walked = index as f64 * self.stride_degrees;
         let tpv = TimePositionVelocity::builder()
             .time(GpsTime::from_utc(time))
@@ -291,10 +291,7 @@ impl Walk {
             .lon(Longitude::new(self.first_lon.as_degrees() + walked))
             .maybe_heading(self.heading)
             .maybe_velocity(self.velocity)
-            .maybe_sys_time(
-                self.host_ahead
-                    .map(|ahead| SysTime::from_utc(offset_utc(time, ahead))),
-            )
+            .maybe_sys_time(self.host_ahead.map(|ahead| SysTime::from_utc(time + ahead)))
             .build();
         NavPoint::new(tpv, None)
     }
@@ -310,14 +307,14 @@ impl Walk {
 
 /// `count` fixes `step_secs` apart from `start`, walking north-east from
 /// 55°N 12°E in 0.001° steps at 15 km/h, without a satellite report.
-pub fn nav_points_from(start: DateTime<Utc>, count: usize, step_secs: i64) -> Vec<NavPoint> {
+pub fn nav_points_from(start: Timestamp, count: usize, step_secs: i64) -> Vec<NavPoint> {
     default_walk(start, step_secs).points(count)
 }
 
 /// [`nav_points_from`] with a host timestamp on every fix, `host_ahead` past
 /// the receiver's own, for tests that read the GPS−system clock offset.
 pub fn nav_points_with_a_host_clock_from(
-    start: DateTime<Utc>,
+    start: Timestamp,
     count: usize,
     step_secs: i64,
     host_ahead: SignedDuration,
@@ -333,7 +330,7 @@ pub fn nav_points_with_a_host_clock_from(
 /// fix per entry of `host_ahead`. The fix at index `i` has a host timestamp
 /// `host_ahead[i]` past the receiver's own time.
 pub fn nav_points_with_host_clock_offsets_from(
-    start: DateTime<Utc>,
+    start: Timestamp,
     step_secs: i64,
     host_ahead: &[SignedDuration],
 ) -> Vec<NavPoint> {
@@ -351,7 +348,7 @@ pub fn nav_points_with_host_clock_offsets_from(
 }
 
 /// The walk of [`nav_points_from`]: north-east from 55°N 12°E in 0.001° steps.
-fn default_walk(start: DateTime<Utc>, step_secs: i64) -> Walk {
+fn default_walk(start: Timestamp, step_secs: i64) -> Walk {
     Walk::north_east(
         start,
         Latitude::new(55.0),
@@ -364,7 +361,7 @@ fn default_walk(start: DateTime<Utc>, step_secs: i64) -> Walk {
 /// [`nav_points_from`] starting at a position of the caller's choosing, for
 /// tests that tell two recordings apart by where their fixes are.
 pub fn nav_points_walking_from(
-    start: DateTime<Utc>,
+    start: Timestamp,
     count: usize,
     step_secs: i64,
     first_lat: Latitude,
@@ -380,7 +377,7 @@ pub fn stationary_nav_data(count: usize) -> Vec<NavPoint> {
         start: fixture_start(),
         first_lat: Latitude::new(55.6867),
         first_lon: Longitude::new(12.5638),
-        step: Duration::seconds(1),
+        step: SignedDuration::from_secs(1),
         stride_degrees: 0.0,
         heading: Some(Angle::new::<degree>(0.0)),
         velocity: Some(Velocity::new::<kilometer_per_hour>(0.0)),
@@ -394,7 +391,7 @@ pub fn stationary_nav_data(count: usize) -> Vec<NavPoint> {
 /// with a 10 minute gap between the two groups. The walk continues across the
 /// gap.
 pub fn nav_data_with_gap(counts: FixCountsAroundAGap) -> Vec<NavPoint> {
-    let gap = Duration::minutes(10);
+    let gap = SignedDuration::from_mins(10);
     let walk = Walk::north_east(
         fixture_start(),
         Latitude::new(55.6867),
@@ -416,7 +413,7 @@ pub fn nav_data_with_gap(counts: FixCountsAroundAGap) -> Vec<NavPoint> {
 /// The fix at `index` has a timestamp of `offset_secs(index)` seconds from
 /// `start`, for a track whose timestamps step backwards.
 pub fn nav_points_stamped(
-    start: DateTime<Utc>,
+    start: Timestamp,
     positions: &[(Latitude, Longitude)],
     offset_secs: impl Fn(usize) -> i64,
 ) -> Vec<NavPoint> {
@@ -426,7 +423,7 @@ pub fn nav_points_stamped(
         .map(|(index, &(lat, lon))| {
             let tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(
-                    start + Duration::seconds(offset_secs(index)),
+                    start + SignedDuration::from_secs(offset_secs(index)),
                 ))
                 .lat(lat)
                 .lon(lon)
@@ -446,7 +443,7 @@ pub fn nav_points_without_a_valid_position(count: usize) -> Vec<NavPoint> {
         .map(|index| {
             let tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(
-                    fixture_start() + Duration::seconds(index as i64),
+                    fixture_start() + SignedDuration::from_secs(index as i64),
                 ))
                 .lat(RecordedLatitude::from_degrees(
                     LATITUDE_OUT_OF_RANGE_DEGREES,
@@ -476,7 +473,7 @@ pub fn nav_points_with_a_latitude_out_of_range(
             };
             let tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(
-                    fixture_start() + Duration::seconds(index as i64),
+                    fixture_start() + SignedDuration::from_secs(index as i64),
                 ))
                 .lat(RecordedLatitude::from_degrees(latitude))
                 .lon(Longitude::new(12.0 + walked))
@@ -493,7 +490,7 @@ pub fn nav_points_with_a_latitude_out_of_range(
 /// The millisecond spacing and the fine steps suit tests over fix quality and
 /// sampling rate. [`nav_points_from`] is the coarser per-second walk.
 pub fn nav_points_from_specs(
-    start: DateTime<Utc>,
+    start: Timestamp,
     count: usize,
     step_ms: i64,
     spec: impl Fn(usize) -> NavPointSpec,
@@ -502,7 +499,7 @@ pub fn nav_points_from_specs(
         .map(|index| {
             let spec = spec(index);
             nav_point_from_spec(
-                start + Duration::milliseconds(index as i64 * step_ms),
+                start + SignedDuration::from_millis(index as i64 * step_ms),
                 Latitude::new(55.0 + index as f64 * 1e-5),
                 Longitude::new(12.0),
                 spec.fix.heading(),
@@ -518,7 +515,7 @@ pub fn nav_points_from_specs(
 pub fn nav_point_at_meters(offset: MetricOffset, satellites: Option<Satellites>) -> NavPoint {
     let (lat, lon) = offset.to_latlon();
     let tpv = TimePositionVelocity::builder()
-        .time(GpsTime::from_utc(DateTime::<Utc>::UNIX_EPOCH))
+        .time(GpsTime::from_utc(Timestamp::UNIX_EPOCH))
         .lat(lat)
         .lon(lon)
         .build();
@@ -529,7 +526,7 @@ pub fn nav_point_at_meters(offset: MetricOffset, satellites: Option<Satellites>)
 pub fn scalar_channel(
     name: &str,
     unit: Option<&str>,
-    times: Vec<DateTime<Utc>>,
+    times: Vec<Timestamp>,
     values: Vec<f64>,
 ) -> Channel {
     let boot_times = vec![None; times.len()];
@@ -550,7 +547,7 @@ pub fn vector_channel(
     name: &str,
     unit: Option<&str>,
     components: &[&str],
-    times: Vec<DateTime<Utc>>,
+    times: Vec<Timestamp>,
     values: Vec<f64>,
 ) -> Channel {
     let boot_times = vec![None; times.len()];
@@ -571,7 +568,7 @@ pub fn vector_channel(
 /// and its last epoch, at an SNR of 40 dB. A single epoch puts every
 /// satellite at the start of its drift.
 pub fn nav_points_with_drifting_satellites(
-    start: DateTime<Utc>,
+    start: Timestamp,
     epochs: usize,
     drifts: &[SatelliteDrift],
 ) -> Vec<NavPoint> {
@@ -598,7 +595,9 @@ pub fn nav_points_with_drifting_satellites(
                 })
                 .collect();
             let tpv = TimePositionVelocity::builder()
-                .time(GpsTime::from_utc(start + Duration::seconds(epoch as i64)))
+                .time(GpsTime::from_utc(
+                    start + SignedDuration::from_secs(epoch as i64),
+                ))
                 .lat(Latitude::new(55.0))
                 .lon(Longitude::new(12.0))
                 .build();
@@ -608,23 +607,16 @@ pub fn nav_points_with_drifting_satellites(
 }
 
 /// The start of [`stationary_nav_data`] and [`nav_data_with_gap`].
-fn fixture_start() -> DateTime<Utc> {
+fn fixture_start() -> Timestamp {
     utc_instant(2026, 1, 1, 12, 0)
-}
-
-fn offset_utc(time: DateTime<Utc>, delta: SignedDuration) -> DateTime<Utc> {
-    time + Duration::seconds(delta.as_secs())
-        + Duration::nanoseconds(i64::from(delta.subsec_nanos()))
 }
 
 /// Panics on a month, a day, an hour or a minute out of range.
 #[expect(clippy::expect_used, reason = "an instant written out in a test")]
-pub fn utc_instant(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
-    NaiveDate::from_ymd_opt(year, month, day)
-        .expect("a calendar date")
-        .and_hms_opt(hour, minute, 0)
-        .expect("a time of day")
-        .and_utc()
+pub fn utc_instant(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(date(year, month, day).at(hour, minute, 0, 0))
+        .expect("a UTC instant")
 }
 
 /// Panics on a month or a day out of range.
@@ -661,8 +653,8 @@ mod tests {
 
     use crate::test_util;
 
-    fn at(secs: i64) -> DateTime<Utc> {
-        DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(secs)
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(secs)
     }
 
     fn heading_degrees(point: &NavPoint) -> Option<f64> {
@@ -723,7 +715,7 @@ mod tests {
         assert_eq!(point.tpv.gps_time(), Some(GpsTime::from_utc(at(100))));
         assert_eq!(
             point.tpv.sys_time().map(SysTime::utc),
-            Some(at(100) + Duration::milliseconds(300))
+            Some(at(100) + SignedDuration::from_millis(300))
         );
         assert_eq!(
             point.tpv.gps_system_clock_offset(),
@@ -771,7 +763,7 @@ mod tests {
                 (
                     point.tpv.eph_m(),
                     point.fix_count(),
-                    point.tpv.time().utc().timestamp_millis(),
+                    point.tpv.time().utc().as_millisecond(),
                 )
             })
             .collect();
@@ -827,7 +819,7 @@ mod tests {
             Some(report),
         );
 
-        assert_eq!(point.tpv.time().utc(), DateTime::<Utc>::UNIX_EPOCH);
+        assert_eq!(point.tpv.time().utc(), Timestamp::UNIX_EPOCH);
         assert_eq!(heading_degrees(&point), None);
         assert_eq!(point.fix_count(), 4);
         let (latitude, longitude) = point.tpv.position().expect("a position in range");
@@ -870,7 +862,7 @@ mod tests {
 
         let times: Vec<i64> = points
             .iter()
-            .map(|point| point.tpv.time().utc().timestamp())
+            .map(|point| point.tpv.time().utc().as_second())
             .collect();
         assert_eq!(times, vec![10, 17]);
         let longitudes: Vec<f64> = points
@@ -914,7 +906,7 @@ mod tests {
         }
         let times: Vec<i64> = points
             .iter()
-            .map(|point| point.tpv.time().utc().timestamp())
+            .map(|point| point.tpv.time().utc().as_second())
             .collect();
         assert_eq!(times, vec![0, 5, 10]);
     }
@@ -926,14 +918,14 @@ mod tests {
             after: 2,
         });
 
-        let times: Vec<DateTime<Utc>> = points.iter().map(|point| point.tpv.time().utc()).collect();
+        let times: Vec<Timestamp> = points.iter().map(|point| point.tpv.time().utc()).collect();
         assert_eq!(
             times,
             vec![
                 fixture_start(),
-                fixture_start() + Duration::seconds(1),
-                fixture_start() + Duration::seconds(2) + Duration::minutes(10),
-                fixture_start() + Duration::seconds(3) + Duration::minutes(10),
+                fixture_start() + SignedDuration::from_secs(1),
+                fixture_start() + SignedDuration::from_secs(2) + SignedDuration::from_mins(10),
+                fixture_start() + SignedDuration::from_secs(3) + SignedDuration::from_mins(10),
             ]
         );
         let latitudes: Vec<f64> = points

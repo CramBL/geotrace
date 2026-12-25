@@ -211,7 +211,7 @@ impl DisturbanceEvidence {
     fn collect_flares_peaking_in(&mut self, flares: &[MarkedFlare], recorded: TimeRange) {
         for marked in flares
             .iter()
-            .filter(|marked| recorded.contains(gt_types::chrono_timestamp(marked.flare.peak)))
+            .filter(|marked| recorded.contains(marked.flare.peak))
         {
             self.keep_stronger_flare(SunlitFlarePeak::of(marked));
         }
@@ -794,7 +794,6 @@ pub static WARNING_LEVELS: LazyLock<Vec<WarningLevelExplanation>> = LazyLock::ne
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
     use gt_flare::SolarFlare;
     use gt_ionex::quiet_time::StormGradeRun;
     use gt_ionex::tec::TotalElectronContent;
@@ -805,14 +804,7 @@ mod tests {
 
     use super::*;
 
-    fn at(hour: u32, minute: u32) -> DateTime<Utc> {
-        chrono::NaiveDate::from_ymd_opt(2024, 5, 11)
-            .and_then(|day| day.and_hms_opt(hour, minute, 0))
-            .map(|naive| naive.and_utc())
-            .unwrap_or_default()
-    }
-
-    fn jiff_at(hour: i8, minute: i8) -> Timestamp {
+    fn at(hour: i8, minute: i8) -> Timestamp {
         Offset::UTC
             .to_timestamp(Date::constant(2024, 5, 11).at(hour, minute, 0, 0))
             .expect("a UTC instant")
@@ -922,7 +914,7 @@ mod tests {
     }
 
     fn flare(class_type: &str, receiver_side: Option<SunlitSide>) -> MarkedFlare {
-        flare_peaking_at(class_type, receiver_side, jiff_at(2, 1))
+        flare_peaking_at(class_type, receiver_side, at(2, 1))
     }
 
     fn flare_peaking_at(
@@ -1100,9 +1092,9 @@ mod tests {
     /// A flare is evidence only for the track that was recording when it
     /// peaked, so a recording's other tracks stay clear of it.
     #[rstest]
-    #[case::while_the_track_recorded(jiff_at(1, 0), true)]
-    #[case::at_the_end_of_the_track(jiff_at(2, 0), true)]
-    #[case::after_the_track_ended(jiff_at(2, 1), false)]
+    #[case::while_the_track_recorded(at(1, 0), true)]
+    #[case::at_the_end_of_the_track(at(2, 0), true)]
+    #[case::after_the_track_ended(at(2, 1), false)]
     fn a_flare_is_evidence_for_the_track_it_peaked_over(
         #[case] peak: Timestamp,
         #[case] expected: bool,
@@ -1260,11 +1252,11 @@ mod tests {
     /// The strongest storm class the window holds is the one named, and a
     /// period the peak falls inside is stated as no hours before it.
     #[rstest]
-    #[case::before_the_peak(jiff_at(4, 0), Some(GeomagneticActivityBeforePeak::Storm {
+    #[case::before_the_peak(at(4, 0), Some(GeomagneticActivityBeforePeak::Storm {
         class: GeomagneticStormClass::Severe,
         hours_before_peak: 2,
     }))]
-    #[case::overlapping_the_peak(jiff_at(1, 0), Some(GeomagneticActivityBeforePeak::Storm {
+    #[case::overlapping_the_peak(at(1, 0), Some(GeomagneticActivityBeforePeak::Storm {
         class: GeomagneticStormClass::Severe,
         hours_before_peak: 0,
     }))]
@@ -1273,10 +1265,10 @@ mod tests {
         #[case] expected: Option<GeomagneticActivityBeforePeak>,
     ) {
         let periods = [
-            archived_period(jiff_at(1, 0), 5.0),
-            archived_period(jiff_at(2, 0), 8.0),
-            archived_period(jiff_at(3, 0), 6.0),
-            archived_period(jiff_at(3, 30), 4.667),
+            archived_period(at(1, 0), 5.0),
+            archived_period(at(2, 0), 8.0),
+            archived_period(at(3, 0), 6.0),
+            archived_period(at(3, 30), 4.667),
         ];
 
         assert_eq!(
@@ -1288,10 +1280,10 @@ mod tests {
     /// A window in which the archive holds only quiet periods has no storm.
     #[test]
     fn an_archived_window_without_a_storm_names_none() {
-        let periods = [archived_period(jiff_at(2, 0), 4.667)];
+        let periods = [archived_period(at(2, 0), 4.667)];
 
         assert_eq!(
-            GeomagneticActivityBeforePeak::of(jiff_at(4, 0), &periods),
+            GeomagneticActivityBeforePeak::of(at(4, 0), &periods),
             GeomagneticActivityBeforePeak::NoStorm
         );
     }

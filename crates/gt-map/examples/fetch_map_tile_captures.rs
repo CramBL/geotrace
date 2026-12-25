@@ -33,7 +33,7 @@ use std::error::Error;
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use reqwest::header::CONTENT_TYPE;
 use walkers::TileId;
 
@@ -142,7 +142,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         tile_format,
         style: mapbox_tiles::SATELLITE_STYLE.to_owned(),
         host: HOST.to_owned(),
-        captured_at: Utc::now().to_rfc3339(),
+        captured_at: Timestamp::now().to_string(),
         tiles: wanted,
     };
     manifest.write(&dir)?;

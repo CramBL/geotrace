@@ -7,9 +7,8 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-
 use gt_types::{Latitude, LoadedFile, Longitude, TimeRange};
+use jiff::Timestamp;
 
 /// One fix's position at the second it was recorded.
 #[derive(Debug, Clone, Copy)]
@@ -35,7 +34,7 @@ impl FixPositionTimeline {
             .map(|point| {
                 let (latitude, longitude) = point.resolved_position();
                 PositionedFix {
-                    secs: point.fix.tpv.time().utc().timestamp(),
+                    secs: gt_types::floored_unix_second(point.fix.tpv.time().utc()),
                     latitude,
                     longitude,
                 }
@@ -49,8 +48,8 @@ impl FixPositionTimeline {
     /// loaded.
     ///
     /// Ties go to the earlier fix.
-    pub fn nearest_position(&self, time: DateTime<Utc>) -> Option<(Latitude, Longitude)> {
-        let secs = time.timestamp();
+    pub fn nearest_position(&self, time: Timestamp) -> Option<(Latitude, Longitude)> {
+        let secs = gt_types::floored_unix_second(time);
         let after = self.fixes.partition_point(|fix| fix.secs < secs);
         let earlier = after.checked_sub(1).and_then(|index| self.fixes.get(index));
         let later = self.fixes.get(after);
@@ -106,19 +105,19 @@ impl FixPositions {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
-    use rstest::rstest;
-
     use gt_ui_types::ArcIdentity;
+    use jiff::SignedDuration;
+    use jiff::civil::Date;
+    use jiff::tz::Offset;
+    use rstest::rstest;
     use rustc_hash::FxHashMap;
 
     use super::*;
 
-    fn at(hour: u32) -> DateTime<Utc> {
-        chrono::NaiveDate::from_ymd_opt(2026, 7, 20)
-            .and_then(|date| date.and_hms_opt(hour, 0, 0))
-            .map(|naive| naive.and_utc())
-            .unwrap_or_default()
+    fn at(hour: i8) -> Timestamp {
+        Offset::UTC
+            .to_timestamp(Date::constant(2026, 7, 20).at(hour, 0, 0, 0))
+            .unwrap_or(Timestamp::UNIX_EPOCH)
     }
 
     fn files_of(track: gt_types::LoadedTrack) -> Vec<LoadedFile> {
@@ -147,11 +146,11 @@ mod tests {
     #[rstest]
     #[case::long_before(at(0), 0)]
     #[case::the_first_fix(at(8), 0)]
-    #[case::between_two_fixes(at(9) + TimeDelta::minutes(31), 2)]
+    #[case::between_two_fixes(at(9) + SignedDuration::from_mins(31), 2)]
     #[case::the_last_fix(at(11), 3)]
     #[case::long_after(at(23), 3)]
     fn a_time_resolves_to_the_fix_nearest_it(
-        #[case] time: DateTime<Utc>,
+        #[case] time: Timestamp,
         #[case] expected_index: usize,
     ) {
         let track = hourly_track();
@@ -173,7 +172,7 @@ mod tests {
 
         let timeline = FixPositionTimeline::of(&files_of(track));
         assert_eq!(
-            timeline.nearest_position(at(9) + TimeDelta::minutes(30)),
+            timeline.nearest_position(at(9) + SignedDuration::from_mins(30)),
             Some(expected)
         );
     }

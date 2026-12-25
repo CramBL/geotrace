@@ -25,7 +25,7 @@ use gt_snap::wire::Costing;
 use gt_track_builder::SegmentationConfig;
 use gt_types::{AssociationConfig, LoadWarning, TimeRange, TrackRef, Versioned};
 use gt_ui_types::{DisplayMask, LoadedLogId, MapHighlight, SkyGlyphVariant};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use load_failures::LoadFailures;
 use loader::{
     AttachedLogRequester, AttachedLogRestore, CompletedLoad, FinishedJob, LoadCompletion, LoadJobs,
@@ -318,7 +318,7 @@ pub struct App {
     /// The attachments the loaded recordings hold in the history database,
     /// loaded or not, which the log viewer lists beside the loaded logs.
     log_attachments: SessionLogAttachments,
-    orphaned_event_markers: Option<Vec<(chrono::DateTime<chrono::Utc>, String)>>,
+    orphaned_event_markers: Option<Vec<(Timestamp, String)>>,
     /// The Mapbox token under edit, shared by the map's token dialog and the
     /// settings window's Interface page.
     mapbox_token_field: mapbox_token::MapboxTokenField,
@@ -1108,7 +1108,7 @@ impl App {
                     self.request_environment_days_for(range);
                 }
                 self.auto_prune_environment_days();
-                let orphans: Vec<(chrono::DateTime<chrono::Utc>, String)> = file
+                let orphans: Vec<(Timestamp, String)> = file
                     .orphaned_event_markers
                     .iter()
                     .map(|m| (m.time.utc(), m.variant_path.clone()))

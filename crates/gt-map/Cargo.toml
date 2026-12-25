@@ -17,7 +17,6 @@ test-util = ["dep:gt-test-utils"]
 [dependencies]
 bon.workspace = true
 bytemuck.workspace = true
-chrono.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
 egui-wgpu.workspace = true

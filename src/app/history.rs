@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 use std::time::Instant;
 
-use chrono::NaiveDate;
 use egui::{Button, DragValue, Label, RichText, ScrollArea, TextEdit, Window};
 use egui_phosphor::regular::X as ICON_X;
 use gt_pending_writes::WriteAccess;
@@ -14,6 +13,8 @@ use gt_ui_components::{ToolWindow, ToolWindowSizing};
 use gt_ui_theme::buttons::SortCaret;
 use gt_ui_theme::labels::LabelWithHover;
 use jiff::SignedDuration;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
@@ -934,9 +935,9 @@ fn date_to_start_us(s: &str) -> Option<i64> {
     if s.is_empty() {
         return None;
     }
-    let date = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
-    let dt = date.and_hms_opt(0, 0, 0)?.and_utc();
-    Some(dt.timestamp_micros())
+    let date = Date::strptime("%Y-%m-%d", s).ok()?;
+    let ts = Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok()?;
+    Some(ts.as_microsecond())
 }
 
 /// Parse a `YYYY-MM-DD` string into microseconds-since-epoch at the end of that day (UTC),
@@ -946,9 +947,9 @@ fn date_to_end_us(s: &str) -> Option<i64> {
     if s.is_empty() {
         return None;
     }
-    let date = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
-    let dt = date.and_hms_opt(23, 59, 59)?.and_utc();
-    Some(dt.timestamp_micros())
+    let date = Date::strptime("%Y-%m-%d", s).ok()?;
+    let ts = Offset::UTC.to_timestamp(date.at(23, 59, 59, 0)).ok()?;
+    Some(ts.as_microsecond())
 }
 
 /// Shown in place of the list while the startup open runs: the database is

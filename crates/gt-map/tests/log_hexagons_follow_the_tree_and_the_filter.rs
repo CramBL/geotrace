@@ -7,7 +7,6 @@
 //! keep or hide that recording's hexagons the way they keep or hide its fixes.
 //! The log's own filter chips still select which lines match.
 
-use chrono::Duration;
 use gt_filter::GlobalFilter;
 use gt_map::display_counts::{DisplayCounts, SuppliedCounts};
 use gt_map::test_util::{self, MapScene, RenderedMap, WALKING_STEP_DEGREES};
@@ -90,7 +89,7 @@ fn pointing_at_the_hexagon_on_fix(
 /// the log anchored to it are part of that nothing: they sit on its fixes.
 #[rstest::rstest]
 #[case::the_time_window_is_disjoint_from_the_recording(GlobalFilter::default().with_time_bounds(
-    Some(test_util::epoch() + Duration::hours(5)),
+    Some(test_util::epoch() + SignedDuration::from_hours(5)),
     None,
 ))]
 #[case::the_recording_is_shorter_than_the_minimum_duration(
@@ -163,7 +162,7 @@ fn no_log_hexagon_is_hovered_for_an_entry_the_time_window_hides() {
 /// was leaves the log viewer as it is.
 #[rstest::rstest]
 #[case::the_time_window_is_disjoint_from_the_recording(GlobalFilter::default().with_time_bounds(
-    Some(test_util::epoch() + Duration::hours(5)),
+    Some(test_util::epoch() + SignedDuration::from_hours(5)),
     None,
 ))]
 #[case::the_recording_is_shorter_than_the_minimum_duration(

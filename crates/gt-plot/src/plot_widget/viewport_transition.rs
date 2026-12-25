@@ -1,11 +1,11 @@
 use std::mem;
 use std::ops::RangeInclusive;
 
-use chrono::{DateTime, Utc};
 use egui_plot::PlotPoint;
 use gt_egui_mipmap::{KeyBounds, KeyedMipMap, MipMap, SelectionRange};
 use gt_types::satellites::ConstellationSet;
 use gt_types::{MetricKind, TrackRef};
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator as _;
 
@@ -630,9 +630,9 @@ impl YRangeAccumulator {
 
     fn observe_keyed_mipmap<M>(
         &mut self,
-        run: &KeyedMipMap<DateTime<Utc>, M>,
+        run: &KeyedMipMap<Timestamp, M>,
         target_x: AxisBounds,
-        key_bounds: KeyBounds<DateTime<Utc>>,
+        key_bounds: KeyBounds<Timestamp>,
     ) {
         let slice = run.select_slice(target_x.to_range(), key_bounds, Y_BOUNDS_SCAN_TARGET);
         self.observe_slice(slice, target_x);
@@ -706,10 +706,10 @@ const CONTEXT_METRICS: [MetricKind; 4] = [
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeDelta};
     use gt_types::{
         Channel, GpsTime, Latitude, Longitude, MetricKind, NavPoint, TimePositionVelocity,
     };
+    use jiff::{SignedDuration, Timestamp};
     use uom::si::f64::Velocity;
     use uom::si::velocity::kilometer_per_hour;
 
@@ -915,10 +915,10 @@ mod tests {
         channel: Option<&str>,
         body: impl for<'a> FnOnce(TargetYInputs<'a>, AxisBounds) -> R,
     ) -> R {
-        let base = DateTime::from_timestamp(1_705_320_000, 0).unwrap_or_default();
+        let base = Timestamp::from_second(1_705_320_000).unwrap_or(Timestamp::UNIX_EPOCH);
         let points: Vec<_> = (0..20)
             .map(|index| {
-                let time = base + TimeDelta::seconds(index);
+                let time = base + SignedDuration::from_secs(index);
                 let tpv = TimePositionVelocity::builder()
                     .time(GpsTime::from_utc(time))
                     .lat(Latitude::new(55.0))
@@ -938,7 +938,7 @@ mod tests {
                 description: None,
                 components: vec![],
                 times: (0..20)
-                    .map(|index| base + TimeDelta::seconds(index))
+                    .map(|index| base + SignedDuration::from_secs(index))
                     .collect(),
                 boot_times: vec![None; 20],
                 values: (0..20).map(|index| 500.0 + index as f64).collect(),
@@ -978,8 +978,8 @@ mod tests {
             time_window: FilterTimeWindow::default(),
         };
         let target_x = AxisBounds {
-            min: base.timestamp() as f64 + 5.0,
-            max: base.timestamp() as f64 + 10.0,
+            min: base.as_second() as f64 + 5.0,
+            max: base.as_second() as f64 + 10.0,
         };
 
         body(inputs, target_x)

@@ -1,8 +1,10 @@
-use crate::time_types::{GpsTime, SysTime};
-use chrono::{DateTime, Utc};
-use geotrace_sdk_units::snr;
 use std::cmp::Ordering;
 use std::fmt;
+
+use geotrace_sdk_units::snr;
+use jiff::Timestamp;
+
+use crate::time_types::{GpsTime, SysTime};
 
 /// The SNR in dB-Hz some receiver firmware sends when it has no measurement. The
 /// `.gtd` format defines it, and the SDKs and the application classify a
@@ -347,7 +349,7 @@ impl Satellites {
     /// Best available timestamp for display (GPS time preferred over system
     /// time).  Returns `None` only when both clocks are absent, which should
     /// not occur for any report that passed `finish()`.
-    pub fn best_time(&self) -> Option<DateTime<Utc>> {
+    pub fn best_time(&self) -> Option<Timestamp> {
         self.gps_time
             .map(GpsTime::utc)
             .or_else(|| self.sys_time.map(SysTime::utc))

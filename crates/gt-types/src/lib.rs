@@ -17,7 +17,6 @@ pub use highlight::{
     EventMarkerRef, FileIdx, FixRef, GeneratedMarkerIdx, GeneratedMarkerRef, PointIdx, TrackIdx,
     TrackRef,
 };
-pub use jiff_compat::{chrono_timestamp, floored_unix_second, jiff_timestamp, try_jiff_timestamp};
 pub use markers::{
     CustomMarker, EventMarker, EventMarkerStyle, GeneratedMarker, GeneratedMarkerKind,
     GeneratedMarkerKindSet, GeneratedMarkerKindTag, MarkerColor, MarkerIcon,
@@ -46,7 +45,9 @@ pub use solar_position::SunlitSide;
 pub use system_boot_clock::{
     BootClockBackwardStep, SystemBootComparison, SystemBootDelta, SystemBootTimePair,
 };
-pub use time_types::{EventTime, FixTimestamp, GpsTime, GpsTimeRange, SysTime};
+pub use time_types::{
+    EventTime, FixTimestamp, GpsTime, GpsTimeRange, SysTime, floored_unix_second,
+};
 pub use tpv::TimePositionVelocity;
 pub use tpv::TimePositionVelocityBuilder;
 pub use track::{
@@ -67,7 +68,6 @@ pub mod extent;
 pub mod fixtures;
 pub mod geo_bounds;
 pub mod highlight;
-mod jiff_compat;
 pub mod load_warning;
 pub mod markers;
 pub mod mercator;

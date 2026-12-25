@@ -1,4 +1,3 @@
-use chrono::TimeDelta;
 use egui::epaint::Shape;
 use egui_kittest::{Harness, kittest::Queryable as _};
 use egui_phosphor::regular::ARROW_LINE_UP_LEFT as ICON_ARROW_LINE_UP_LEFT;
@@ -43,7 +42,7 @@ fn the_plot_takes_a_range_from_the_map_only_while_sync_to_map_is_on(#[case] sync
     if sync_to_map {
         assert_eq!(
             applied,
-            Some(range.start.timestamp() as f64..=range.end.timestamp() as f64)
+            Some(range.start.as_second() as f64..=range.end.as_second() as f64)
         );
     } else {
         assert_eq!(applied, None);
@@ -147,7 +146,7 @@ fn sync_to_map_pauses_during_camera_transition_and_syncs_after_settling() {
             .borrow()
             .plot_state
             .applied_map_x_range(),
-        Some(initial_range.start.timestamp() as f64..=initial_range.end.timestamp() as f64)
+        Some(initial_range.start.as_second() as f64..=initial_range.end.as_second() as f64)
     );
 }
 
@@ -246,8 +245,7 @@ impl CountSampleFixture {
         };
         let mut recorder = NavFileBuilder::new().open();
         for index in 0..count {
-            let time =
-                ui_tests::sdk_base_time() + SignedDuration::from_millis(i64::from(index) * 200);
+            let time = ui_tests::base_time() + SignedDuration::from_millis(i64::from(index) * 200);
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(time))
@@ -397,13 +395,13 @@ fn count_sample_hover_highlights_its_associated_fix_through_map_policy(
         );
         assert_eq!(
             report.metadata.normalized_time.utc() - point.tpv.time().utc(),
-            TimeDelta::milliseconds(50)
+            SignedDuration::from_millis(50)
         );
         if matches!(fixture, CountSampleFixture::Isolated) {
             assert_eq!(fix.point, PointIdx::new(1));
             assert_eq!(
                 shared.highlight.plot_hover_time,
-                Some(ui_tests::base_time() + TimeDelta::milliseconds(250))
+                Some(ui_tests::base_time() + SignedDuration::from_millis(250))
             );
         }
         (fix, point.tpv.lat().as_written())

@@ -5,7 +5,6 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use chrono::{DateTime, Utc};
 use egui::{Align2, Color32, PointerButton, RichText, Stroke, TextStyle};
 use egui_plot::{AxisHints, LineStyle, PlotTransform, Span, VLine};
 use gt_analysis::clock_offset::ClockOffsetPlacement;
@@ -20,6 +19,7 @@ use gt_ui_types::{
     CalloutId, CalloutPane, CalloutStore, ContextLines, GeomagneticSeries, HighlightScope,
     JammingSeries, SeriesValue, SnapErrorSeries, TecSeries, TrackDataVisibility,
 };
+use jiff::Timestamp;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator as _;
@@ -93,7 +93,7 @@ impl FilterTimeWindow {
         start.map_or(f64::NEG_INFINITY, plot_x)..=end.map_or(f64::INFINITY, plot_x)
     }
 
-    fn key_bounds(self) -> KeyBounds<DateTime<Utc>> {
+    fn key_bounds(self) -> KeyBounds<Timestamp> {
         KeyBounds::from_bounds(self.0.bounds())
     }
 
@@ -191,8 +191,8 @@ fn cursor_label(
         } => (*plot_name, position),
         egui_plot::HoverPosition::Elsewhere { position } => ("", position),
     };
-    let time = DateTime::from_timestamp(point.x as i64, 0)
-        .map(|dt| dt.format("%H:%M:%S").to_string())
+    let time = Timestamp::from_second(point.x as i64)
+        .map(|dt| dt.strftime("%H:%M:%S").to_string())
         .unwrap_or_default();
     let reading = format!("{time}\n{:.2}", point.y);
     if name.is_empty() {
@@ -322,7 +322,7 @@ impl PlotViewRequest {
 pub struct PlotState {
     /// Time currently hovered by the plot cursor, written each frame.
     /// `None` when the cursor is outside the plot area.
-    pub hovered_time: Option<DateTime<Utc>>,
+    pub hovered_time: Option<Timestamp>,
     /// Global per-metric visibility - toggled via the chip row above the plot.
     pub metric_vis: MetricVisibility,
     /// Whether the plot grid lines are visible.
@@ -607,7 +607,7 @@ impl PlotState {
         &self,
         track: TrackRef,
         kind: MetricKind,
-        moment: DateTime<Utc>,
+        moment: Timestamp,
     ) -> Option<SeriesValue> {
         let series = self.track_series(track)?;
         if let Some(metric) = series.metrics.get(&kind) {
@@ -670,7 +670,7 @@ impl PlotState {
         track: TrackRef,
         channel: &str,
         component: Option<&str>,
-        moment: DateTime<Utc>,
+        moment: Timestamp,
     ) -> Option<SeriesValue> {
         let series = self.track_series(track)?;
         let channel = series.channels.iter().find(|c| c.name == channel)?;
@@ -728,10 +728,10 @@ pub fn show_track_plot<'view>(
     // ones that frame a value of a track's series.
     callouts: &CalloutStore,
     hover_scope: Option<HighlightScope>,
-    map_hover_time: Option<DateTime<Utc>>,
+    map_hover_time: Option<Timestamp>,
     // Time span of the match hovered in the query results table, drawn as a
     // shaded band beneath the series so the match shows in metric context.
-    match_hover_time_range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    match_hover_time_range: Option<(Timestamp, Timestamp)>,
     // When map→plot sync is enabled, this carries the Unix-second x range
     // of the fixes the map drew. The plot takes the range as its x bounds
     // whenever it changes.
@@ -957,7 +957,7 @@ pub fn show_track_plot<'view>(
         time_window,
     };
 
-    let mut new_hovered_time: Option<DateTime<Utc>> = None;
+    let mut new_hovered_time: Option<Timestamp> = None;
     let mut new_level_cache_inputs: Option<LevelCacheInputs> = None;
     let mut new_level_cache: Option<Vec<TrackLevelCache>> = None;
     // The custom hover label to draw: the closest candidate offered by any
@@ -1166,7 +1166,10 @@ pub fn show_track_plot<'view>(
         // size back into the next frame's bounds and make the plot oscillate.
         // A single-point match has no width. A cursor line marks it.
         if let Some((start, end)) = match_hover_time_range {
-            let (x0, x1) = (start.timestamp() as f64, end.timestamp() as f64);
+            let (x0, x1) = (
+                gt_types::floored_unix_second(start) as f64,
+                gt_types::floored_unix_second(end) as f64,
+            );
             if x0 < x1 {
                 // Unnamed: the span draws its name inside the band, and the
                 // highlight needs no caption.
@@ -1300,7 +1303,7 @@ pub fn show_track_plot<'view>(
             new_level_cache = Some(owned);
         }
         if let Some(t) = map_hover_time {
-            let x = t.timestamp() as f64;
+            let x = gt_types::floored_unix_second(t) as f64;
             plot_ui.vline(
                 VLine::new("Map position", x)
                     .color(gt_ui_theme::HIGHLIGHT_BLUE_SEEK)
@@ -1311,7 +1314,7 @@ pub fn show_track_plot<'view>(
         custom_hover_label_shown.set(hovered_label.has_candidate());
         new_hovered_time = plot_ui
             .pointer_coordinate()
-            .and_then(|c| DateTime::from_timestamp(c.x as i64, 0));
+            .and_then(|c| Timestamp::from_second(c.x as i64).ok());
         (view, applied_x_range, superseded, transition_outcome)
     });
     if !dark_mode {
@@ -1580,7 +1583,7 @@ pub fn find_closest_tpv(
     files: &[LoadedFile],
     visibility: &TrackDataVisibility,
     filter: &GlobalFilter,
-    target: DateTime<Utc>,
+    target: Timestamp,
 ) -> Option<(FileIdx, TrackIdx, PointIdx)> {
     find_closest_tpv_matching(files, target, |track_ref| {
         gt_ui_types::visibility::track_in_scope(files, visibility, filter, track_ref)?;
@@ -1595,13 +1598,13 @@ pub fn find_closest_tpv(
 
 pub fn find_closest_tpv_matching<P>(
     files: &[LoadedFile],
-    target: DateTime<Utc>,
+    target: Timestamp,
     mut prepare_track: impl FnMut(TrackRef) -> Option<P>,
 ) -> Option<(FileIdx, TrackIdx, PointIdx)>
 where
     P: FnMut(PointIdx) -> bool,
 {
-    let target_secs = target.timestamp() as f64;
+    let target_secs = gt_types::floored_unix_second(target) as f64;
     let mut best: Option<(FileIdx, TrackIdx, PointIdx, f64)> = None;
     for (fi, file) in files.iter().enumerate() {
         let fi = FileIdx::new(fi);
@@ -1693,9 +1696,10 @@ const UNKNOWN_RECORDING: &str = "Unknown file";
 mod tests {
     use std::cell::Cell;
 
-    use super::{AnalysisConfig, LoadedFile};
     use egui_plot::PlotPoint;
-    use jiff::SignedDuration;
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::{AnalysisConfig, FileIdx, LoadedFile, PointIdx, TrackIdx};
 
     /// For the tests that are not about suppression, so they need no `Cell`
     /// of their own.
@@ -1753,7 +1757,7 @@ mod tests {
     fn series_of_recordings_with_host_clocks(
         host_ahead: &[SignedDuration],
     ) -> Vec<crate::series::PlacedTrackSeries> {
-        let start = chrono::DateTime::from_timestamp(T as i64, 0).unwrap_or_default();
+        let start = Timestamp::from_second(T as i64).unwrap_or(Timestamp::UNIX_EPOCH);
         let files: Vec<LoadedFile> = host_ahead
             .iter()
             .map(|&ahead| {
@@ -1786,6 +1790,23 @@ mod tests {
         let baseline = super::off_scale_clock_baseline(&series, visible);
 
         assert_eq!(baseline.as_deref(), expected);
+    }
+
+    #[test]
+    fn find_closest_tpv_matching_floors_pre_epoch_subsecond_target() {
+        let start = Timestamp::from_second(-1).expect("valid timestamp");
+        let points = gt_test_utils::fixtures::nav_points_from(start, 2, 1);
+        let files = [gt_test_utils::loaded_file_with_tracks(vec![
+            gt_test_utils::loaded_track_with_points(points),
+        ])];
+        let target = Timestamp::from_millisecond(-500).expect("valid timestamp");
+
+        let closest = super::find_closest_tpv_matching(&files, target, |_| Some(|_| true));
+
+        assert_eq!(
+            closest,
+            Some((FileIdx::new(0), TrackIdx::new(0), PointIdx::new(0)))
+        );
     }
 
     /// 2024-01-15 12:00:00 UTC.

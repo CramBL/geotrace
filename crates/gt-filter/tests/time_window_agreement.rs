@@ -2,28 +2,28 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_filter::{GlobalFilter, TimeWindow};
 use gt_test_utils::{FileParts, fixtures};
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::time_types::GpsTime;
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{LoadedTrack, NavPoint, TimeRange};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 /// The instant every fix and every window below is placed relative to.
-fn epoch() -> DateTime<Utc> {
-    DateTime::UNIX_EPOCH
+fn epoch() -> Timestamp {
+    Timestamp::UNIX_EPOCH
 }
 
 /// The instant `seconds` after [`epoch`].
-fn at(seconds: i64) -> DateTime<Utc> {
-    epoch() + Duration::seconds(seconds)
+fn at(seconds: i64) -> Timestamp {
+    epoch() + SignedDuration::from_secs(seconds)
 }
 
 /// One fix per entry of `times`, stamped in the order given and all at one
 /// position, so only the timestamps distinguish them.
-fn fixes_at(times: &[DateTime<Utc>]) -> Vec<NavPoint> {
+fn fixes_at(times: &[Timestamp]) -> Vec<NavPoint> {
     times
         .iter()
         .map(|&time| {
@@ -38,7 +38,7 @@ fn fixes_at(times: &[DateTime<Utc>]) -> Vec<NavPoint> {
 }
 
 /// A filter whose only active condition is the time window.
-fn window(start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>) -> GlobalFilter {
+fn window(start: Option<Timestamp>, end: Option<Timestamp>) -> GlobalFilter {
     GlobalFilter::default().with_time_bounds(start, end)
 }
 
@@ -73,12 +73,12 @@ fn the_filtered_range_agrees_with_the_point_predicate_on_time_ordered_fixes() {
         window(Some(at(2)), None),
         window(None, Some(at(5))),
         window(Some(at(2)), Some(at(5))),
-        window(None, Some(at(0) - Duration::hours(1))),
-        window(Some(at(7) + Duration::hours(1)), None),
+        window(None, Some(at(0) - SignedDuration::from_hours(1))),
+        window(Some(at(7) + SignedDuration::from_hours(1)), None),
         window(Some(at(5)), Some(at(2))),
         window(
-            Some(at(2) + Duration::milliseconds(200)),
-            Some(at(2) + Duration::milliseconds(800)),
+            Some(at(2) + SignedDuration::from_millis(200)),
+            Some(at(2) + SignedDuration::from_millis(800)),
         ),
     ];
 
@@ -151,7 +151,7 @@ fn a_fix_before_a_backward_time_step_stays_outside_the_filtered_range() {
 /// timestamp stores, and the range form draws the same two boundaries.
 #[test]
 fn both_ends_of_the_window_include_a_fix_stamped_exactly_on_them() {
-    let nanosecond = Duration::nanoseconds(1);
+    let nanosecond = SignedDuration::from_nanos(1);
     let start = at(10);
     let end = at(20);
     let fixes = fixes_at(&[start - nanosecond, start, end, end + nanosecond]);

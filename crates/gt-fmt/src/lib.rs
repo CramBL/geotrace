@@ -5,10 +5,10 @@ use std::{
     ops::Range,
 };
 
-use chrono::{DateTime, Utc};
 use gt_types::track::FixStats;
 use gt_types::{LoadedTrack, SkyCounts, SolutionState};
-use jiff::SignedDuration;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::{
     f64,
     length::{kilometer, meter},
@@ -279,19 +279,59 @@ pub fn format_signed_delta(delta_ms: i64) -> String {
     }
 }
 
-pub fn format_utc_subsecond(instant: DateTime<Utc>) -> String {
-    format!("{} UTC", instant.format(UTC_SUBSECOND_FORMAT))
+pub fn format_utc_subsecond(instant: Timestamp) -> String {
+    format!("{} UTC", instant.strftime(utc_subsecond_format(instant)))
+}
+
+pub fn utc_subsecond_format(instant: Timestamp) -> &'static str {
+    match SubsecondPrecision::of(instant) {
+        SubsecondPrecision::Seconds => UTC_SECOND_FORMAT,
+        SubsecondPrecision::Milliseconds => UTC_MILLISECOND_FORMAT,
+        SubsecondPrecision::Microseconds => UTC_MICROSECOND_FORMAT,
+        SubsecondPrecision::Nanoseconds => UTC_NANOSECOND_FORMAT,
+    }
+}
+
+pub fn utc_time_subsecond_format(instant: Timestamp) -> &'static str {
+    match SubsecondPrecision::of(instant) {
+        SubsecondPrecision::Seconds => UTC_TIME_SECOND_FORMAT,
+        SubsecondPrecision::Milliseconds => UTC_TIME_MILLISECOND_FORMAT,
+        SubsecondPrecision::Microseconds => UTC_TIME_MICROSECOND_FORMAT,
+        SubsecondPrecision::Nanoseconds => UTC_TIME_NANOSECOND_FORMAT,
+    }
+}
+
+enum SubsecondPrecision {
+    Microseconds,
+    Milliseconds,
+    Nanoseconds,
+    Seconds,
+}
+
+impl SubsecondPrecision {
+    fn of(instant: Timestamp) -> Self {
+        let nanos = instant.subsec_nanosecond();
+        if nanos == 0 {
+            Self::Seconds
+        } else if nanos % NANOS_PER_MILLISECOND == 0 {
+            Self::Milliseconds
+        } else if nanos % NANOS_PER_MICROSECOND == 0 {
+            Self::Microseconds
+        } else {
+            Self::Nanoseconds
+        }
+    }
 }
 
 /// Formats a time span for a tooltip header: the start date and time, then the
 /// end time - including the end date as well when the span crosses midnight
 /// into a different day. Times are UTC, matching the rest of the UI.
-pub fn format_time_range(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
-    let start_str = start.format(UTC_SECOND_FORMAT);
-    if start.date_naive() == end.date_naive() {
-        format!("{start_str} – {}", end.format("%H:%M:%S"))
+pub fn format_time_range(start: Timestamp, end: Timestamp) -> String {
+    let start_str = start.strftime(UTC_SECOND_FORMAT);
+    if Offset::UTC.to_datetime(start).date() == Offset::UTC.to_datetime(end).date() {
+        format!("{start_str} – {}", end.strftime(UTC_TIME_SECOND_FORMAT))
     } else {
-        format!("{start_str} – {}", end.format(UTC_SECOND_FORMAT))
+        format!("{start_str} – {}", end.strftime(UTC_SECOND_FORMAT))
     }
 }
 
@@ -453,7 +493,23 @@ pub const UTC_MINUTE_FORMAT: &str = "%Y-%m-%d %H:%M";
 /// The surface showing it writes `UTC` after it.
 pub const UTC_SECOND_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
-pub const UTC_SUBSECOND_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.f";
+const UTC_MILLISECOND_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.3f";
+
+const UTC_MICROSECOND_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.6f";
+
+const UTC_NANOSECOND_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.9f";
+
+const UTC_TIME_SECOND_FORMAT: &str = "%H:%M:%S";
+
+const UTC_TIME_MILLISECOND_FORMAT: &str = "%H:%M:%S%.3f";
+
+const UTC_TIME_MICROSECOND_FORMAT: &str = "%H:%M:%S%.6f";
+
+const UTC_TIME_NANOSECOND_FORMAT: &str = "%H:%M:%S%.9f";
+
+const NANOS_PER_MICROSECOND: i32 = 1_000;
+
+const NANOS_PER_MILLISECOND: i32 = 1_000_000;
 
 const MICROS_PER_MILLISECOND: u64 = 1_000;
 

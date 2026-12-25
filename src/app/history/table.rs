@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use egui::{Button, ComboBox, Grid, Label, RichText, TextEdit};
 use egui_extras::{Column, TableBuilder, TableRow};
 use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
@@ -18,7 +17,7 @@ use gt_ui_components::{
 use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::{self, FramelessIconButton, SortHeaderButton};
 use gt_ui_theme::labels;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use strum::IntoEnumIterator as _;
 
 use super::{HistorySort, OpenShelf, RenameEdit, ShelfTracks, SortColumn};
@@ -814,9 +813,9 @@ pub(super) fn started_at_text(time_range: Option<NavPointTimeRange>) -> String {
     time_range.map_or_else(
         || EM_DASH.to_owned(),
         |range| {
-            DateTime::<Utc>::from_timestamp_micros(range.start_us())
-                .unwrap_or_default()
-                .format(UTC_MINUTE_FORMAT)
+            Timestamp::from_microsecond(range.start_us())
+                .unwrap_or(Timestamp::UNIX_EPOCH)
+                .strftime(UTC_MINUTE_FORMAT)
                 .to_string()
         },
     )
@@ -836,8 +835,8 @@ pub(super) fn time_range_text(time_range: Option<NavPointTimeRange>) -> String {
         || EM_DASH.to_owned(),
         |range| {
             let start =
-                DateTime::<Utc>::from_timestamp_micros(range.start_us()).unwrap_or_default();
-            let end = DateTime::<Utc>::from_timestamp_micros(range.end_us()).unwrap_or_default();
+                Timestamp::from_microsecond(range.start_us()).unwrap_or(Timestamp::UNIX_EPOCH);
+            let end = Timestamp::from_microsecond(range.end_us()).unwrap_or(Timestamp::UNIX_EPOCH);
             gt_fmt::format_time_range(start, end)
         },
     )

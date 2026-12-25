@@ -253,21 +253,19 @@ const TRAILING_LEVEL_SHIFT_MIN_SHARE_DIVISOR: usize = 10;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::time_types::{FixTimestamp, GpsTime, SysTime};
     use gt_types::tpv::TimePositionVelocity;
+    use jiff::Timestamp;
 
     use super::*;
 
     /// A point at GPS second `gps_secs` whose system clock is `sys_ahead_ms`
     /// ahead of GPS (so the GPS−system offset is `-sys_ahead_ms`).
     fn point_with_clocks(gps_secs: i64, sys_ahead_ms: i64) -> NavPoint {
-        let gps = GpsTime::from_utc(Utc.timestamp_opt(gps_secs, 0).single().expect("valid"));
+        let gps = GpsTime::from_utc(Timestamp::from_second(gps_secs).expect("valid"));
         let sys = SysTime::from_utc(
-            Utc.timestamp_millis_opt(gps_secs * 1000 + sys_ahead_ms)
-                .single()
-                .expect("valid"),
+            Timestamp::from_millisecond(gps_secs * 1000 + sys_ahead_ms).expect("valid"),
         );
         let tpv = TimePositionVelocity::builder()
             .time(gps)
@@ -281,7 +279,7 @@ mod tests {
     /// The host clock stamped this point at `sys_secs`, the receiver having
     /// reported no GPS time.
     fn point_without_gps_lock(sys_secs: i64) -> NavPoint {
-        let host = SysTime::from_utc(Utc.timestamp_opt(sys_secs, 0).single().expect("valid"));
+        let host = SysTime::from_utc(Timestamp::from_second(sys_secs).expect("valid"));
         let tpv = TimePositionVelocity::builder()
             .time(FixTimestamp::FromHostClock(host))
             .lat(Latitude::new(55.0))
@@ -293,7 +291,7 @@ mod tests {
 
     /// A point with no system timestamp - no offset to measure.
     fn point_without_sys(gps_secs: i64) -> NavPoint {
-        let gps = GpsTime::from_utc(Utc.timestamp_opt(gps_secs, 0).single().expect("valid"));
+        let gps = GpsTime::from_utc(Timestamp::from_second(gps_secs).expect("valid"));
         let tpv = TimePositionVelocity::builder()
             .time(gps)
             .lat(Latitude::new(55.0))

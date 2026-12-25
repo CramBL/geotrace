@@ -5,7 +5,6 @@
 use std::iter;
 use std::sync::Arc;
 
-use chrono::Duration;
 use gt_filter::GlobalFilter;
 use gt_map::test_util::{self, CENTER_LON, MapScene, WALKING_STEP_DEGREES};
 use gt_types::mercator::MercPoint;
@@ -91,7 +90,7 @@ fn shapes_with(
 #[rstest::rstest]
 #[case::the_time_window_is_disjoint_from_the_recording(
     GlobalFilter::default().with_time_bounds(
-        Some(test_util::epoch() + Duration::hours(5)),
+        Some(test_util::epoch() + SignedDuration::from_hours(5)),
         None,
     )
 )]

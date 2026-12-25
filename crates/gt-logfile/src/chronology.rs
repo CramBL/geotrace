@@ -218,7 +218,7 @@ impl ResolvedChronology {
     pub fn time_range(&self) -> Option<TimeRange> {
         let mut timestamps = (0..self.timestamps.len())
             .filter_map(|entry_index| self.eligible_time(entry_index))
-            .map(|time| gt_types::chrono_timestamp(time.timestamp()));
+            .map(EligibleLogTime::timestamp);
         let first = timestamps.next()?;
         Some(TimeRange::spanning(first, timestamps))
     }

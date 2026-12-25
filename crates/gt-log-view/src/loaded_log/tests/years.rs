@@ -22,7 +22,7 @@ fn year_changes_and_reset_rebuild_time_views_and_preserve_filter_definitions() {
         .timestamp(0)
         .unwrap();
     let files = test_util::loaded(vec![test_util::recording_of(
-        recording_fixtures::nav_points_from(gt_types::chrono_timestamp(start), 3, 1),
+        recording_fixtures::nav_points_from(start, 3, 1),
     )]);
     let mut logs = LoadedLogs::default();
     let id = logs.push(test_util::log_with_unresolved_years()).id();

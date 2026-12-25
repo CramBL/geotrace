@@ -19,6 +19,7 @@ use gt_types::nav_point::NavPoint;
 use gt_types::time_types::GpsTime;
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{Latitude, Longitude};
+use jiff::SignedDuration;
 
 /// A 30-point 1 Hz trace along H.C. Andersens Boulevard, Copenhagen (the
 /// capture harness's clean-drive reference street).
@@ -29,7 +30,7 @@ fn boulevard_points() -> Vec<NavPoint> {
     (0..count)
         .map(|i| {
             let t = i as f64 / (count - 1) as f64;
-            let time = test_util::base_time() + chrono::Duration::seconds(i as i64);
+            let time = test_util::base_time() + SignedDuration::from_secs(i as i64);
             let tpv = TimePositionVelocity::builder()
                 .time(GpsTime::from_utc(time))
                 .lat(Latitude::new(from.0 + (to.0 - from.0) * t))

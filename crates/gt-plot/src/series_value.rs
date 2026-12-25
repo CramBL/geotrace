@@ -1,8 +1,8 @@
 //! The value of a plotted series at a moment.
 
-use chrono::{DateTime, Utc};
 use gt_egui_mipmap::KeyedMipMap;
 use gt_ui_types::SeriesValue;
+use jiff::Timestamp;
 
 use crate::series::ChannelSeries;
 
@@ -20,7 +20,7 @@ pub enum SeriesState {
 
 /// The state of a series' runs in a track.
 pub(crate) fn state_of_runs<'a, M: 'a>(
-    runs: impl IntoIterator<Item = &'a KeyedMipMap<DateTime<Utc>, M>>,
+    runs: impl IntoIterator<Item = &'a KeyedMipMap<Timestamp, M>>,
 ) -> SeriesState {
     if runs.into_iter().any(|run| !run.finest_keys().is_empty()) {
         SeriesState::Present
@@ -56,8 +56,8 @@ pub(crate) fn state_of_channel(channel: &ChannelSeries) -> SeriesState {
 /// smallest distance to the moment holds the value, and the later run wins a
 /// tie.
 pub(crate) fn value_at_runs<M>(
-    runs: &[&KeyedMipMap<DateTime<Utc>, M>],
-    moment: DateTime<Utc>,
+    runs: &[&KeyedMipMap<Timestamp, M>],
+    moment: Timestamp,
 ) -> Option<SeriesValue> {
     let mut nearest: Option<RunValue> = None;
     for run in runs {
@@ -79,10 +79,7 @@ pub(crate) fn value_at_runs<M>(
 /// A scalar channel holds one component, and the channel's value is that
 /// component's value. A vector channel holds several, and the norm of the
 /// vector they make is the channel's value.
-pub(crate) fn channel_value_at(
-    channel: &ChannelSeries,
-    moment: DateTime<Utc>,
-) -> Option<SeriesValue> {
+pub(crate) fn channel_value_at(channel: &ChannelSeries, moment: Timestamp) -> Option<SeriesValue> {
     let values: Option<Vec<SeriesValue>> = channel
         .components
         .iter()
@@ -114,7 +111,7 @@ struct RunValue {
 }
 
 /// The value of one run's samples at a moment.
-fn value_at_run<M>(run: &KeyedMipMap<DateTime<Utc>, M>, moment: DateTime<Utc>) -> Option<RunValue> {
+fn value_at_run<M>(run: &KeyedMipMap<Timestamp, M>, moment: Timestamp) -> Option<RunValue> {
     let points = run.finest_level();
     let keys = run.finest_keys();
     let index = keys.partition_point(|key| *key < moment);
@@ -124,7 +121,7 @@ fn value_at_run<M>(run: &KeyedMipMap<DateTime<Utc>, M>, moment: DateTime<Utc>) -
         let value = points.last()?.y;
         return Some(RunValue {
             value: SeriesValue { time: *last, value },
-            distance: (moment - *last).as_seconds_f64().abs(),
+            distance: (moment - *last).as_secs_f64().abs(),
         });
     };
     if index == 0 {
@@ -136,7 +133,7 @@ fn value_at_run<M>(run: &KeyedMipMap<DateTime<Utc>, M>, moment: DateTime<Utc>) -
                 time: *first,
                 value,
             },
-            distance: (*first - moment).as_seconds_f64().abs(),
+            distance: (*first - moment).as_secs_f64().abs(),
         });
     }
     let after_value = points.get(index)?.y;
@@ -152,9 +149,9 @@ fn value_at_run<M>(run: &KeyedMipMap<DateTime<Utc>, M>, moment: DateTime<Utc>) -
     let before_index = index.checked_sub(1)?;
     let before = keys.get(before_index)?;
     let before_value = points.get(before_index)?.y;
-    let span = (*after - *before).as_seconds_f64();
+    let span = (*after - *before).as_secs_f64();
     debug_assert!(span > 0.0, "the moment lies between two ascending keys");
-    let fraction = (moment - *before).as_seconds_f64() / span;
+    let fraction = (moment - *before).as_secs_f64() / span;
     let value = match run.period() {
         Some(period) => {
             period.normalize(before_value + period.signed_arc(before_value, after_value) * fraction)
@@ -172,17 +169,17 @@ fn value_at_run<M>(run: &KeyedMipMap<DateTime<Utc>, M>, moment: DateTime<Utc>) -
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use gt_egui_mipmap::{KeyedSample, WrapPeriod};
+    use jiff::SignedDuration;
 
     use super::*;
 
-    fn at_second(second: i64) -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH + TimeDelta::seconds(second)
+    fn at_second(second: i64) -> Timestamp {
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second)
     }
 
     /// One run of samples, at the second and value of each pair.
-    fn run(samples: &[(i64, f64)]) -> KeyedMipMap<DateTime<Utc>> {
+    fn run(samples: &[(i64, f64)]) -> KeyedMipMap<Timestamp> {
         KeyedMipMap::build(
             samples.iter().map(|(second, value)| {
                 KeyedSample::new([*second as f64, *value], at_second(*second))
@@ -191,7 +188,7 @@ mod tests {
     }
 
     /// One run of samples whose values wrap at the period.
-    fn wrapping_run(samples: &[(i64, f64)], period: WrapPeriod) -> KeyedMipMap<DateTime<Utc>> {
+    fn wrapping_run(samples: &[(i64, f64)], period: WrapPeriod) -> KeyedMipMap<Timestamp> {
         KeyedMipMap::build_with_period(
             samples.iter().map(|(second, value)| {
                 KeyedSample::new([*second as f64, *value], at_second(*second))
@@ -277,8 +274,8 @@ mod tests {
                 .collect();
             let run = run(&samples);
             let second = start + index as i64 * step;
-            let moment = DateTime::UNIX_EPOCH
-                + TimeDelta::milliseconds(second * 1000 + i64::from(tenths) * 100);
+            let moment = Timestamp::UNIX_EPOCH
+                + SignedDuration::from_millis(second * 1000 + i64::from(tenths) * 100);
 
             let value = value_at_runs(&[&run], moment).expect("a value");
             let before = samples[index].1;

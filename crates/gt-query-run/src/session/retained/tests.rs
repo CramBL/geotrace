@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use chrono::DateTime;
 use gt_query::QueryMetric;
 use gt_types::{FileIdx, FixRef, PointIdx, TrackIdx, TrackRef};
+use jiff::Timestamp;
 
 use super::{
     MatchExtent, MatchPosition, ResultTime, RetainedColumn, RetainedResultError, RowColumn,
@@ -16,7 +16,7 @@ fn retained_results_require_the_completed_recording_generation() {
     let mut state = LoadedState::of(file());
     state.filter = state
         .filter
-        .with_time_bounds(DateTime::from_timestamp(TEST_EPOCH + 1, 0), None);
+        .with_time_bounds(Timestamp::from_second(TEST_EPOCH + 1).ok(), None);
     let mut session = QuerySession::new();
     test_util::run_text(&mut session, &state, "points");
     let position = MatchPosition::default();
@@ -114,8 +114,8 @@ fn a_channel_match_extent_uses_the_retained_filtered_timeline() {
     );
     let mut state = LoadedState::with_channels(vec![channel]);
     state.filter = state.filter.with_time_bounds(
-        DateTime::from_timestamp(TEST_EPOCH + 1, 0),
-        DateTime::from_timestamp(TEST_EPOCH + 3, 0),
+        Timestamp::from_second(TEST_EPOCH + 1).ok(),
+        Timestamp::from_second(TEST_EPOCH + 3).ok(),
     );
     let mut session = QuerySession::new();
     test_util::run_text(&mut session, &state, "@sensor | where @sensor > 5");

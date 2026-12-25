@@ -18,7 +18,7 @@ use crate::query_job::QueryJobId;
 #[tokio::test]
 async fn a_framed_query_result_preserves_channel_time_and_value() {
     let mut channel = test_util::scalar_channel("sensor", None, &[(0, CHANNEL_VALUE)]);
-    channel.times[0] = gt_types::chrono_timestamp(Timestamp::new(TEST_EPOCH, 750_000_000).unwrap());
+    channel.times[0] = Timestamp::new(TEST_EPOCH, 750_000_000).unwrap();
     let results = self::project_channel(channel, ROW_REQUEST).unwrap();
     assert_eq!(results.columns[0].label, "sensor");
     let QueryResultPage::Rows { rows, .. } = &results.page else {

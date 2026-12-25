@@ -218,8 +218,7 @@ impl TecMapScheduler {
             return;
         };
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-        self.selection
-            .adopt_default(gt_types::jiff_timestamp(range.start));
+        self.selection.adopt_default(range.start);
         let recording_days: Vec<Date> = days
             .into_iter()
             .filter(|day| !calendar::fetchable_products(*day, today).is_empty())
@@ -548,12 +547,8 @@ impl TecMapScheduler {
 
     fn archived_days_spanned_by(&self, track: &LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
-        let start = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(range.start))
-            .date();
-        let end = Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(range.end))
-            .date();
+        let start = Offset::UTC.to_datetime(range.start).date();
+        let end = Offset::UTC.to_datetime(range.end).date();
         if end < start {
             return Vec::new();
         }
@@ -575,7 +570,7 @@ impl TecMapScheduler {
             .iter()
             .enumerate()
             .map(|(index, point)| {
-                let time = gt_types::jiff_timestamp(point.tpv.time().utc());
+                let time = point.tpv.time().utc();
                 let day = Offset::UTC.to_datetime(time).date();
                 let maps = archived
                     .entry(day)
@@ -658,7 +653,7 @@ fn context_day(
             TecContextSample {
                 x_secs: epoch.as_second() as f64,
                 tecu: positions
-                    .nearest_position(gt_types::chrono_timestamp(epoch))
+                    .nearest_position(epoch)
                     .and_then(|(latitude, longitude)| {
                         maps.total_electron_content_at(latitude, longitude, epoch)
                     })
@@ -755,7 +750,6 @@ mod tests {
     use std::ops::RangeInclusive;
     use std::time::Duration;
 
-    use chrono::{DateTime, TimeDelta, Utc};
     use gt_fetch::BytesResponse;
     use gt_fetch::test_util::{ScriptedTransport, UrlPrefixResponses};
     use gt_ionex::quiet_time::{IonosphericStormGrade, QuietTimeDeviation};
@@ -946,7 +940,7 @@ mod tests {
     #[test]
     fn a_day_in_the_future_is_never_queued() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let ahead = Utc::now() + TimeDelta::days(3);
+        let ahead = Timestamp::now() + SignedDuration::from_hours(24 * 3);
         scheduler.request_days_for(TimeRange::new(ahead, ahead));
         assert_eq!(scheduler.days.queued(), 0);
         assert!(!scheduler.days.is_fetching());
@@ -1026,20 +1020,8 @@ mod tests {
             .expect("a calendar date");
 
         scheduler.request_days_for(TimeRange::new(
-            fixtures::utc_instant(
-                i32::from(recorded.year()),
-                u32::from(recorded.month().cast_unsigned()),
-                u32::from(recorded.day().cast_unsigned()),
-                8,
-                0,
-            ),
-            fixtures::utc_instant(
-                i32::from(recorded.year()),
-                u32::from(recorded.month().cast_unsigned()),
-                u32::from(recorded.day().cast_unsigned()),
-                17,
-                0,
-            ),
+            fixtures::utc_instant(recorded.year(), recorded.month(), recorded.day(), 8, 0),
+            fixtures::utc_instant(recorded.year(), recorded.month(), recorded.day(), 17, 0),
         ));
 
         assert_eq!(
@@ -1076,7 +1058,7 @@ mod tests {
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         archive_day(&store, today, IonexProduct::Final);
 
-        scheduler.request_days_for(TimeRange::new(Utc::now(), Utc::now()));
+        scheduler.request_days_for(TimeRange::new(Timestamp::now(), Timestamp::now()));
         assert!(scheduler.days.is_fetching());
     }
 
@@ -1671,13 +1653,13 @@ mod tests {
     /// The fixes of one recording, `step_secs` apart, with the time range a
     /// real load derives from its points. The fixture points sit at 55 N,
     /// 12 E, inside the grid [`uniform_maps`] declares.
-    fn track_over(start: DateTime<Utc>, count: usize, step_secs: i64) -> gt_types::LoadedTrack {
+    fn track_over(start: Timestamp, count: usize, step_secs: i64) -> gt_types::LoadedTrack {
         let mut track = gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
             start, count, step_secs,
         ));
         track.metadata.time_range = TimeRange::new(
             start,
-            start + TimeDelta::seconds(step_secs * count.saturating_sub(1) as i64),
+            start + SignedDuration::from_secs(step_secs * count.saturating_sub(1) as i64),
         );
         track
     }
@@ -1918,7 +1900,7 @@ mod tests {
         // 13:07 sits nearest the recording day's own 13:00 epoch, which the
         // two-hourly days reach only between their 12:00 and 14:00 maps.
         let files = loaded_files_of(track_over(
-            fixtures::utc_instant(2024, 5, 20, 13, 0) + TimeDelta::minutes(7),
+            fixtures::utc_instant(2024, 5, 20, 13, 0) + SignedDuration::from_mins(7),
             4,
             60,
         ));
@@ -1940,7 +1922,7 @@ mod tests {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         archive_whole_window(&mut scheduler, &store, 1.75);
         let files = loaded_files_of(track_over(
-            fixtures::utc_instant(2024, 5, 20, 23, 0) + TimeDelta::minutes(30),
+            fixtures::utc_instant(2024, 5, 20, 23, 0) + SignedDuration::from_mins(30),
             2,
             600,
         ));
@@ -2088,8 +2070,7 @@ mod tests {
         // Ten minutes either side of the epoch, so every fix of the track
         // falls on the 20:00 map the storm's depletion is published in.
         let files = loaded_files_of(track_over(
-            fixtures::utc_instant(2024, 5, u32::from(day_of_may.cast_unsigned()), 19, 0)
-                + TimeDelta::minutes(50),
+            fixtures::utc_instant(2024, 5, day_of_may, 19, 0) + SignedDuration::from_mins(50),
             3,
             600,
         ));
@@ -2481,7 +2462,7 @@ mod tests {
 
     #[rstest]
     #[case::past_jiff_max(
-        fixtures::utc_instant(2024, 5, 10, 0, 0).timestamp() as f64..=f64::MAX
+        fixtures::utc_instant(2024, 5, 10, 0, 0).as_second() as f64..=f64::MAX
     )]
     #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
     fn context_line_keeps_archived_days_when_span_exceeds_jiff_date_bounds(

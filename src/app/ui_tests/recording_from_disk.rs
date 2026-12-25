@@ -267,7 +267,7 @@ fn two_tracks_with_missing_samples() -> Vec<u8> {
     builder.add_channel(
         Channel::builder()
             .name("sensor")
-            .times(vec![ui_tests::sdk_base_time()])
+            .times(vec![ui_tests::base_time()])
             .values(vec![f64::NAN])
             .build()
             .expect("channel sample"),
@@ -620,7 +620,7 @@ fn open_scoped_history_arrival(app: &mut App, recording: &DatabaseRef) {
 }
 
 fn parsed_position_log() -> ParsedLog {
-    let time = gt_types::jiff_timestamp(ui_tests::base_time());
+    let time = ui_tests::base_time();
     let text = format!(
         "{} selected recording\n",
         time.strftime(gt_fmt::UTC_SECOND_FORMAT)

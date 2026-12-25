@@ -105,11 +105,7 @@ fn a_minimized_app_uses_new_query_inputs(
         QueryInput::Kp => harness
             .state()
             .geomagnetic_indices
-            .archive_kp_from_test_worker(
-                Offset::UTC
-                    .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-                    .date(),
-            ),
+            .archive_kp_from_test_worker(Offset::UTC.to_datetime(ui_tests::base_time()).date()),
         QueryInput::Snap => test_util::snap::report_completed_run(
             &harness,
             TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
@@ -156,11 +152,9 @@ fn a_close_request_prevents_a_queued_archive_fetch_from_starting() {
         .unwrap();
     let scheduler = &mut harness.state_mut().geomagnetic_indices;
     scheduler.adopt_store(Some(archive));
-    scheduler.fetch_queue_mut().queue_track_day(
-        Offset::UTC
-            .to_datetime(gt_types::jiff_timestamp(ui_tests::base_time()))
-            .date(),
-    );
+    scheduler
+        .fetch_queue_mut()
+        .queue_track_day(Offset::UTC.to_datetime(ui_tests::base_time()).date());
     assert_eq!(scheduler.fetch_queue().queued(), 1);
 
     ui_tests::request_window_close(&mut harness);

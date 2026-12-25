@@ -139,8 +139,8 @@ impl fmt::Display for YearConflict {
             }) => write!(
                 f,
                 "{} is {lowercase_reason} {}",
-                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(candidate)),
-                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(bound))
+                gt_fmt::format_utc_subsecond(candidate),
+                gt_fmt::format_utc_subsecond(bound)
             ),
             None => f.write_str(&lowercase_reason),
         }

@@ -1358,7 +1358,6 @@ const SAMPLE_WITHOUT_POSITION: &str = "Samples have no position: nothing to pin"
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, Utc};
     use geotrace_sdk_units::ChannelUnit;
     use gt_filter::GlobalFilter;
     use gt_loaded_files::{FileHistory, LoadedFiles};
@@ -1369,6 +1368,7 @@ mod tests {
     use gt_types::{Latitude, Longitude};
     use gt_ui_theme::EM_DASH;
     use gt_ui_types::{GeomagneticSeries, TecSeries, TrackDataVisibility};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::*;
@@ -1376,15 +1376,13 @@ mod tests {
     #[test]
     fn value_bars_share_a_range_across_matches_of_one_query() {
         let eph = [1.0, 3.0, 101.0, 103.0, 6.0, 11.0];
-        let points = fixtures::nav_points_from_specs(
-            DateTime::<Utc>::UNIX_EPOCH,
-            eph.len(),
-            1_000,
-            |index| NavPointSpec {
-                eph_m: Some(eph[index]),
-                ..NavPointSpec::default()
-            },
-        );
+        let points =
+            fixtures::nav_points_from_specs(Timestamp::UNIX_EPOCH, eph.len(), 1_000, |index| {
+                NavPointSpec {
+                    eph_m: Some(eph[index]),
+                    ..NavPointSpec::default()
+                }
+            });
         let track = gt_test_utils::loaded_track_with_points(points);
         let mut files = LoadedFiles::new();
         files.push(
@@ -1482,7 +1480,7 @@ mod tests {
     }
 
     /// A three-component accelerometer channel whose samples sit at `times`.
-    fn accel_channel(times: &[DateTime<Utc>]) -> Channel {
+    fn accel_channel(times: &[Timestamp]) -> Channel {
         Channel {
             name: "accel".to_owned(),
             unit: Some(ChannelUnit::from_file_label("g")),
@@ -1501,10 +1499,10 @@ mod tests {
     /// recording holds no such match, and the track here is built by hand.
     #[test]
     fn a_channel_match_outside_the_track_states_why_it_cannot_frame_the_map() {
-        let base = DateTime::<Utc>::UNIX_EPOCH;
+        let base = Timestamp::UNIX_EPOCH;
         let points = fixtures::nav_points_from(base, 4, 60);
         let mut track = gt_test_utils::loaded_track_with_points(points);
-        track.channels = vec![accel_channel(&[base + Duration::hours(1)])];
+        track.channels = vec![accel_channel(&[base + SignedDuration::from_hours(1)])];
         let mut files = LoadedFiles::new();
         files.push(
             gt_test_utils::loaded_file_with_tracks(vec![track]),

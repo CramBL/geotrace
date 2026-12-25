@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Duration, Utc};
 use gt_track_builder::{FileMeta, SegmentationConfig, TrackLayoutConfig};
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures::{self, FixKind};
@@ -12,13 +11,13 @@ use gt_types::markers::EventMarker;
 use gt_types::nav_point::NavPoint;
 use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 /// A measured fix, distinguished only by its timestamp: every one of them
 /// shares a position.
 fn measured_fix_at(millis: i64) -> NavPoint {
     fixtures::nav_point(
-        DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(millis),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_millis(millis),
         Latitude::new(55.0),
         Longitude::new(12.0),
         FixKind::Measured,
@@ -55,7 +54,7 @@ fn event_marker_at_an_out_of_order_fix_time_is_assigned_to_its_track() {
     let marker = EventMarker::new(
         EventTime::new(
             SysTime::from_utc(
-                DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(SECOND_FIX_MILLIS),
+                Timestamp::UNIX_EPOCH + SignedDuration::from_millis(SECOND_FIX_MILLIS),
             ),
             None,
         ),
@@ -109,8 +108,8 @@ fn a_backward_time_step_past_the_split_gap_starts_a_new_track() {
         .iter()
         .map(|track| {
             (
-                track.metadata.time_range.start.timestamp_millis(),
-                track.metadata.time_range.end.timestamp_millis(),
+                track.metadata.time_range.start.as_millisecond(),
+                track.metadata.time_range.end.as_millisecond(),
             )
         })
         .collect();
@@ -123,7 +122,7 @@ fn the_file_time_range_spans_tracks_that_are_not_in_time_order() {
 
     let range = file.metadata.time_range.expect("the file holds two tracks");
     assert_eq!(
-        (range.start.timestamp_millis(), range.end.timestamp_millis()),
+        (range.start.as_millisecond(), range.end.as_millisecond()),
         (0, HOUR_MILLIS + 1_000)
     );
 }

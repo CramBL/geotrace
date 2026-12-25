@@ -157,9 +157,9 @@ const FILL_SPACING_M: f64 = 100.0;
 mod tests {
     use super::*;
     use crate::test_util;
-    use chrono::Utc;
     use gt_types::fixtures::{self, FixKind, MetricOffset};
     use gt_types::nav_point::NavPoint;
+    use jiff::Timestamp;
     use rstest::rstest;
     use uom::si::angle::degree;
     use uom::si::f64::Angle;
@@ -181,7 +181,7 @@ mod tests {
         }
         .to_latlon();
         let without_a_report = fixtures::nav_point_heading(
-            Utc::now(),
+            Timestamp::now(),
             latitude,
             longitude,
             heading.then(|| Angle::new::<degree>(90.0)),

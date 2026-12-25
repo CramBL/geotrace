@@ -1,8 +1,8 @@
 use std::ops::RangeInclusive;
 
-use chrono::DateTime;
 use egui_plot::{MarkerShape, PlotPoint, PlotPoints, Points};
 use gt_analysis::satellite_utilization::UtilAnomaly;
+use jiff::Timestamp;
 
 use super::hover::{self, ANOMALY_HOVER_RADIUS_PX, NearestHoverLabel, PlotHoverLabel};
 use super::metric_paint::ANOMALY_MARKER_RADIUS;
@@ -17,8 +17,8 @@ pub(super) struct AnomalyHover {
 
 impl AnomalyHover {
     fn new(track_label: Option<&str>, anomaly: &UtilAnomaly) -> Self {
-        let time = DateTime::from_timestamp(anomaly.t as i64, 0)
-            .map(|dt| dt.format("%H:%M:%S").to_string())
+        let time = Timestamp::from_second(anomaly.t as i64)
+            .map(|dt| dt.strftime("%H:%M:%S").to_string())
             .unwrap_or_default();
         let sats = anomaly
             .masked

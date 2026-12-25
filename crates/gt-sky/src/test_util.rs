@@ -4,10 +4,9 @@
 
 #![cfg(test)]
 
-use chrono::{DateTime, Duration, Utc};
-
 use gt_types::satellites::{Constellation, Satellite, Satellites};
 use gt_types::{GpsTime, Latitude, Longitude, NavPoint, TimePositionVelocity};
+use jiff::{SignedDuration, Timestamp};
 
 /// Degrees clockwise from north. A satellite the receiver reported no azimuth
 /// for is unplaceable on the plot, which the builders below take as `None`.
@@ -19,13 +18,13 @@ pub struct Azimuth(pub f32);
 pub struct Elevation(pub f32);
 
 /// The first instant of every fixture in this crate: 2025-05-23 12:53:20 UTC.
-pub fn start() -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp(1_748_000_000, 0).unwrap_or_default()
+pub fn start() -> Timestamp {
+    Timestamp::from_second(1_748_000_000).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// `secs` seconds after [`start`].
 pub fn at(secs: i64) -> GpsTime {
-    GpsTime::from_utc(start() + Duration::seconds(secs))
+    GpsTime::from_utc(start() + SignedDuration::from_secs(secs))
 }
 
 /// One satellite of `constellation` at `azimuth` and `elevation`, reporting

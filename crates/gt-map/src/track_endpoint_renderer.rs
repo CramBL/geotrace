@@ -633,15 +633,15 @@ const COUNT_BADGE_FILL: Color32 = Color32::from_black_alpha(200);
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, Utc};
     use gt_types::fixtures::FixKind;
     use gt_types::{FileIdx, GpsTime, LoadedTrack, NavPoint, TimePositionVelocity, TrackIdx};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::*;
 
-    fn epoch() -> DateTime<Utc> {
-        DateTime::UNIX_EPOCH
+    fn epoch() -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
     /// A track walking east, one fix per entry of `minutes`, each stamped that
@@ -652,7 +652,9 @@ mod tests {
             .enumerate()
             .map(|(index, &minute)| {
                 let tpv = TimePositionVelocity::builder()
-                    .time(GpsTime::from_utc(epoch() + Duration::minutes(minute)))
+                    .time(GpsTime::from_utc(
+                        epoch() + SignedDuration::from_mins(minute),
+                    ))
                     .lat(Latitude::new(55.0))
                     .lon(Longitude::new(12.0 + index as f64 * FIX_STEP_DEGREES))
                     .build();
@@ -673,7 +675,7 @@ mod tests {
             .enumerate()
             .map(|(i, &kind)| {
                 gt_types::fixtures::nav_point(
-                    epoch() + Duration::minutes(i as i64),
+                    epoch() + SignedDuration::from_mins(i as i64),
                     Latitude::new(55.0),
                     Longitude::new(12.0 + i as f64 * FIX_STEP_DEGREES),
                     kind,
@@ -691,7 +693,9 @@ mod tests {
             .enumerate()
             .map(|(index, degrees_east)| {
                 let tpv = TimePositionVelocity::builder()
-                    .time(GpsTime::from_utc(epoch() + Duration::minutes(index as i64)))
+                    .time(GpsTime::from_utc(
+                        epoch() + SignedDuration::from_mins(index as i64),
+                    ))
                     .lat(Latitude::new(55.0))
                     .lon(Longitude::new(12.0 + degrees_east))
                     .build();
@@ -712,8 +716,8 @@ mod tests {
 
     fn window(start_minute: Option<i64>, end_minute: Option<i64>) -> GlobalFilter {
         GlobalFilter::default().with_time_bounds(
-            start_minute.map(|minute| epoch() + Duration::minutes(minute)),
-            end_minute.map(|minute| epoch() + Duration::minutes(minute)),
+            start_minute.map(|minute| epoch() + SignedDuration::from_mins(minute)),
+            end_minute.map(|minute| epoch() + SignedDuration::from_mins(minute)),
         )
     }
 

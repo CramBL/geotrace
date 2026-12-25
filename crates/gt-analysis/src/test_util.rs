@@ -3,13 +3,12 @@
 
 #![cfg(test)]
 
-use chrono::{DateTime, Duration, Utc};
-
 use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::fixtures;
 use gt_types::nav_point::NavPoint;
 use gt_types::satellites::{Satellite, Satellites};
 use gt_types::time_types::GpsTime;
+use jiff::{SignedDuration, Timestamp};
 
 /// A report listing `satellites`, without a timestamp of its own: every rule
 /// that reads one reads the satellites alone.
@@ -20,7 +19,7 @@ pub fn report(satellites: Vec<Satellite>) -> Satellites {
 /// A fix `millis` past the Unix epoch at 55°N 12°E, reporting `satellites`
 /// under a report stamped at the same instant.
 pub fn point_at(millis: i64, satellites: Vec<Satellite>) -> NavPoint {
-    let time = DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(millis);
+    let time = Timestamp::UNIX_EPOCH + SignedDuration::from_millis(millis);
     fixtures::nav_point_with_report(
         time,
         Latitude::new(55.0),

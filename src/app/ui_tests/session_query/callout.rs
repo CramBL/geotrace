@@ -243,7 +243,7 @@ fn a_ping_on_the_plot_marks_the_span_of_the_track_and_reveals_the_plot() {
     let track = session::first_track_reference(&mut harness);
     let app = harness.state_mut();
     app.tiles_tree.tiles.set_visible(app.plot_tile_id, false);
-    let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(10);
+    let time = ui_tests::base_time() + SignedDuration::from_secs(10);
     assert_eq!(
         ping(
             &mut harness,
@@ -269,9 +269,8 @@ fn a_ping_on_the_plot_marks_the_span_of_the_track_and_reveals_the_plot() {
     let CalloutTarget::PlotRange { time: range, .. } = callouts[0] else {
         panic!("expected a plot range");
     };
-    let expected = gt_types::chrono_timestamp(time);
-    assert_eq!(range.start, expected);
-    assert_eq!(range.end, expected);
+    assert_eq!(range.start, time);
+    assert_eq!(range.end, time);
 }
 
 #[test]
@@ -284,7 +283,7 @@ fn a_ping_on_the_plot_for_a_hidden_track_reports_the_track_not_on_show() {
         .borrow_mut()
         .tree
         .set_all_enabled(false);
-    let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(10);
+    let time = ui_tests::base_time() + SignedDuration::from_secs(10);
     assert_eq!(
         ping(
             &mut harness,
@@ -328,7 +327,7 @@ fn a_ping_asks_the_map_to_center_on_its_target() {
 fn a_ping_with_a_camera_move_frames_the_span_on_the_plot() {
     let mut harness = ui_tests::app_with_a_recording();
     let track = session::first_track_reference(&mut harness);
-    let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(10);
+    let time = ui_tests::base_time() + SignedDuration::from_secs(10);
     session::execute(
         &mut harness,
         Request::Ping(Ping {
@@ -343,7 +342,7 @@ fn a_ping_with_a_camera_move_frames_the_span_on_the_plot() {
     harness.run_steps(3);
     let shared = harness.state().shared.borrow();
     assert!(shared.pending_plot_view.is_none());
-    let seconds = GpsTime::from_utc(gt_types::chrono_timestamp(time)).as_secs_f64_with_subseconds();
+    let seconds = GpsTime::from_utc(time).as_secs_f64_with_subseconds();
     let range = shared.plot_state.visible_x_range().unwrap();
     assert!(range.contains(&seconds));
 }

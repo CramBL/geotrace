@@ -2,7 +2,6 @@ use std::ptr;
 
 use egui::{RichText, ScrollArea};
 use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
-use gt_fmt::UTC_SUBSECOND_FORMAT;
 use gt_sky::{SkyHighlight, SkyPlotSize};
 use gt_types::{NavPoint, SatelliteQueryScope};
 use gt_ui_types::PointWindowFolds;
@@ -265,24 +264,20 @@ fn sticky_inspection_ui(
                             ui.label(sky_context::report_age_description(report.age));
                             if let Some((index, observation)) = report.evidence.observation {
                                 ui.label(format!(
-                                    "Sky observation {} · {} UTC",
+                                    "Sky observation {} · {}",
                                     index + 1,
-                                    observation
-                                        .metadata
-                                        .normalized_time
-                                        .utc()
-                                        .format(UTC_SUBSECOND_FORMAT)
+                                    gt_fmt::format_utc_subsecond(
+                                        observation.metadata.normalized_time.utc()
+                                    )
                                 ));
                             }
                             for (index, usage) in report.evidence.usage_reports() {
                                 ui.label(format!(
-                                    "Sky usage {} · {} UTC",
+                                    "Sky usage {} · {}",
                                     index + 1,
-                                    usage
-                                        .metadata
-                                        .normalized_time
-                                        .utc()
-                                        .format(UTC_SUBSECOND_FORMAT)
+                                    gt_fmt::format_utc_subsecond(
+                                        usage.metadata.normalized_time.utc()
+                                    )
                                 ));
                             }
                             NavigationDetails(report.evidence.point).reports_ui(ui);

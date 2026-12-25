@@ -17,8 +17,8 @@ smallvec.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
 gt-test-utils = { path = "../gt-test-utils", features = ["snapshot"] }
+jiff.workspace = true
 rstest.workspace = true
 
 [lints]

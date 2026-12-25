@@ -1,5 +1,4 @@
-use chrono::{DateTime, Utc};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::coordinates::{Latitude, Longitude};
 use crate::mercator::MercPoint;
@@ -142,7 +141,7 @@ impl GeneratedMarkerKind {
 // Not `Copy`: `GeneratedMarkerKind::Slip` owns a `Vec` of slipped satellites.
 #[derive(Debug, Clone)]
 pub struct GeneratedMarker {
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     pub kind: GeneratedMarkerKind,
     pub lat: Latitude,
     pub lon: Longitude,
@@ -151,12 +150,7 @@ pub struct GeneratedMarker {
 }
 
 impl GeneratedMarker {
-    pub fn new(
-        time: DateTime<Utc>,
-        kind: GeneratedMarkerKind,
-        lat: Latitude,
-        lon: Longitude,
-    ) -> Self {
+    pub fn new(time: Timestamp, kind: GeneratedMarkerKind, lat: Latitude, lon: Longitude) -> Self {
         let merc = crate::mercator::normalize(lat, lon);
         Self {
             time,
@@ -188,7 +182,7 @@ pub enum MarkerIcon {
 
 #[derive(Debug, Clone)]
 pub struct CustomMarker {
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     pub label: String,
     pub icon: MarkerIcon,
     pub lat: Latitude,
@@ -199,7 +193,7 @@ pub struct CustomMarker {
 
 impl CustomMarker {
     pub fn new(
-        time: DateTime<Utc>,
+        time: Timestamp,
         label: String,
         icon: MarkerIcon,
         lat: Latitude,

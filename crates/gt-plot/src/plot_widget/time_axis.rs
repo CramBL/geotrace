@@ -1,8 +1,10 @@
 //! The track plot's x-axis: the grid marks it puts on clock and calendar boundaries, the
 //! labels its ticks draw under them, and the band row under the ticks.
 
-use chrono::{DateTime, Datelike as _, NaiveDate, NaiveTime};
 use egui_plot::{GridInput, GridMark};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 
 /// The grid marks of one frame, and which of them the axis formatter labels.
 ///
@@ -109,10 +111,10 @@ impl TimeAxisLabeling {
         if mark.step_size < label_step.secs() {
             return String::new();
         }
-        let Some(instant) = DateTime::from_timestamp(mark.value as i64, 0) else {
+        let Ok(instant) = Timestamp::from_second(mark.value as i64) else {
             return String::new();
         };
-        instant.format(label_step.tick_format()).to_string()
+        instant.strftime(label_step.tick_format()).to_string()
     }
 
     pub(super) fn band_unit(self) -> Option<BandUnit> {
@@ -158,10 +160,10 @@ impl TimeAxisBandRow {
             }
             let visible_start = band_start.max(start);
             let visible_end = band_end.min(end);
-            let Some(instant) = DateTime::from_timestamp(band_start as i64, 0) else {
+            let Ok(instant) = Timestamp::from_second(band_start as i64) else {
                 continue;
             };
-            let text = instant.format(unit.label_format()).to_string();
+            let text = instant.strftime(unit.label_format()).to_string();
             let margins = 2.0 * f64::from(BAND_LABEL_MARGIN_POINTS);
             if (visible_end - visible_start) * geometry.points_per_second
                 < f64::from(label_width_points(&text)) + margins
@@ -231,10 +233,11 @@ impl LadderStep {
         match self {
             Self::Months(months) => {
                 let absolute = index.checked_mul(months)?;
-                let year = i32::try_from(absolute.div_euclid(MONTHS_PER_YEAR)).ok()?;
-                let month = u32::try_from(absolute.rem_euclid(MONTHS_PER_YEAR)).ok()? + 1;
-                let date = NaiveDate::from_ymd_opt(year, month, 1)?;
-                Some(date.and_time(NaiveTime::MIN).and_utc().timestamp() as f64)
+                let year = i16::try_from(absolute.div_euclid(MONTHS_PER_YEAR)).ok()?;
+                let month = i8::try_from(absolute.rem_euclid(MONTHS_PER_YEAR)).ok()? + 1;
+                let date = Date::new(year, month, 1).ok()?;
+                let instant = Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok()?;
+                Some(instant.as_second() as f64)
             }
             Self::Seconds(step_secs) => Some(index as f64 * step_secs),
         }
@@ -246,9 +249,10 @@ impl LadderStep {
                 if !secs.is_finite() {
                     return None;
                 }
-                let instant = DateTime::from_timestamp(secs.floor() as i64, 0)?;
+                let instant = Timestamp::from_second(secs.floor() as i64).ok()?;
+                let date = Offset::UTC.to_datetime(instant).date();
                 let absolute =
-                    i64::from(instant.year()) * MONTHS_PER_YEAR + i64::from(instant.month0());
+                    i64::from(date.year()) * MONTHS_PER_YEAR + i64::from(date.month() - 1);
                 Some(absolute.div_euclid(months))
             }
             Self::Seconds(step_secs) => {
@@ -427,8 +431,8 @@ const CLOCK_WITH_SECONDS_FORMAT: &str = "%H:%M:%S";
 
 #[cfg(test)]
 mod tests {
-    use chrono::DateTime;
     use egui_plot::{GridInput, GridMark};
+    use jiff::Timestamp;
 
     use super::{
         BandLabel, BandUnit, DAY_SECS, HOUR_SECS, LadderStep, MEAN_MONTH_SECS,
@@ -636,8 +640,8 @@ mod tests {
         let step = LadderStep::Months(months);
         let marks: Vec<String> = (0..3)
             .filter_map(|offset| step.boundary(first_index + offset))
-            .filter_map(|secs| DateTime::from_timestamp(secs as i64, 0))
-            .map(|at| at.format("%Y-%m-%d %H:%M").to_string())
+            .filter_map(|secs| Timestamp::from_second(secs as i64).ok())
+            .map(|at| at.strftime("%Y-%m-%d %H:%M").to_string())
             .collect();
 
         let expected: Vec<String> = expected.iter().map(|day| format!("{day} 00:00")).collect();

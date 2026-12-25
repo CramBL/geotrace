@@ -1,11 +1,11 @@
 //! The snap error series: per-run mipmap cascades, the snapped-point
 //! anchor markers, the unsnapped crosses, and their caches.
 
-use chrono::DateTime;
 use egui_plot::{MarkerShape, PlotPoint, PlotPoints, Points};
 use gt_egui_mipmap::{LevelSelection, MipMap};
 use gt_types::{MetricKind, TrackRef};
 use gt_ui_types::{ArcIdentity, SnapErrorKind, SnapErrorPoint, SnapErrorSeries};
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 
 use super::chips::MetricKindUi;
@@ -109,8 +109,8 @@ pub(super) struct SnapErrorHover {
 
 impl SnapErrorHover {
     fn new(track_label: Option<&str>, x_secs: f64) -> Self {
-        let time = DateTime::from_timestamp(x_secs as i64, 0)
-            .map(|dt| dt.format("%H:%M:%S").to_string())
+        let time = Timestamp::from_second(x_secs as i64)
+            .map(|dt| dt.strftime("%H:%M:%S").to_string())
             .unwrap_or_default();
         Self {
             track: track_label.map(ToOwned::to_owned),

@@ -1,9 +1,5 @@
-use chrono::{DateTime, Duration, Utc};
-use rstest::rstest;
-
 use gt_sky::{SkyTrails, TrailMembershipFilter};
 use gt_test_utils::Queryable as _;
-
 use gt_types::satellites::{Constellation, ConstellationSet, Prn, SatSample};
 use gt_types::{
     GpsTime, Latitude, Longitude, NavPoint, NavigationEvidenceSource, PointIdx, SatelliteCoverage,
@@ -11,9 +7,11 @@ use gt_types::{
     SatelliteQueryScope, SatelliteReportMetadata, SatelliteScope, SatelliteUsage,
     SatelliteUsageReport, SkyGeometry, SysTime, TimePositionVelocity,
 };
+use jiff::{SignedDuration, Timestamp};
+use rstest::rstest;
 
 fn time(milliseconds: i64) -> GpsTime {
-    GpsTime::from_utc(DateTime::<Utc>::UNIX_EPOCH + Duration::milliseconds(milliseconds))
+    GpsTime::from_utc(Timestamp::UNIX_EPOCH + SignedDuration::from_millis(milliseconds))
 }
 
 fn point(milliseconds: i64) -> NavPoint {
@@ -347,7 +345,7 @@ fn borrowing_uses_normalized_report_time(
     let mut report = observation(10_400);
     report.metadata.gps_time = None;
     report.metadata.sys_time = Some(SysTime::from_utc(
-        DateTime::<Utc>::UNIX_EPOCH + Duration::hours(1),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_hours(1),
     ));
     source.satellite_evidence.observations.push(report);
     let track = gt_test_utils::loaded_track_with_points(vec![source, point(target_ms)]);

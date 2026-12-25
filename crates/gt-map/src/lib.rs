@@ -1945,21 +1945,24 @@ fn show_sticky_popup(
     folds: &mut PointWindowFolds,
 ) -> Option<SkyTrailsRequest> {
     let title = match sticky_ref.resolve(files) {
-        Some(ResolvedElement::Fix(point)) => {
-            point.tpv.time().utc().format(UTC_SECOND_FORMAT).to_string()
-        }
+        Some(ResolvedElement::Fix(point)) => point
+            .tpv
+            .time()
+            .utc()
+            .strftime(UTC_SECOND_FORMAT)
+            .to_string(),
         Some(ResolvedElement::SatelliteReport { report, .. }) => report.best_time().map_or_else(
             || "Satellite report".to_string(),
-            |time| time.format(UTC_SECOND_FORMAT).to_string(),
+            |time| time.strftime(UTC_SECOND_FORMAT).to_string(),
         ),
         Some(ResolvedElement::GeneratedMarker(marker)) => {
-            marker.time.format(UTC_SECOND_FORMAT).to_string()
+            marker.time.strftime(UTC_SECOND_FORMAT).to_string()
         }
         Some(ResolvedElement::EventMarker(marker)) => {
-            marker.time.utc().format(UTC_SECOND_FORMAT).to_string()
+            marker.time.utc().strftime(UTC_SECOND_FORMAT).to_string()
         }
         Some(ResolvedElement::CustomMarker(marker)) => {
-            marker.time.format(UTC_SECOND_FORMAT).to_string()
+            marker.time.strftime(UTC_SECOND_FORMAT).to_string()
         }
         None => match sticky_ref {
             MapElementRef::Fix(_) => "GNSS fix".to_string(),

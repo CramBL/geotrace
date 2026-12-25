@@ -69,7 +69,7 @@ pub(crate) fn satellite_tooltip(ui: &mut egui::Ui, satellite: &SkySatellite, at:
     }
     if let Some(at) = at {
         ui.label(
-            RichText::new(format!("at {}", at.utc().format("%H:%M:%S")))
+            RichText::new(format!("at {}", at.utc().strftime("%H:%M:%S")))
                 .weak()
                 .small(),
         );

@@ -445,10 +445,10 @@ pub const SECS_PER_MIN: f64 = 60.0;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, Utc};
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::fixtures::{self, FixKind};
     use gt_types::satellites::{NO_DATA_SENTINEL_DB_HZ, Satellite, Snr};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::*;
@@ -671,7 +671,7 @@ mod tests {
     #[test]
     fn slip_rate_per_point_aligns_with_series() {
         let reportless = fixtures::nav_point(
-            DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(1),
+            Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1),
             Latitude::new(55.0),
             Longitude::new(12.0),
             FixKind::GhostWithoutHeading,

@@ -4,7 +4,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use gt_fmt::UTC_SECOND_FORMAT;
 use gt_jam::text::{ATTRIBUTION, PUBLISHER_URL, UPSTREAM_URL};
 use gt_log_view::{LoadedLogs, RecordingKey};
@@ -13,6 +12,7 @@ use gt_side_panel::{NodeKey, RecordingDetails, STALE_STORED_TRACKS_HOVER, TreeSt
 use gt_store::{DatabaseRef, EnvironmentArchive, StoredTrackSnapshot, TrackState};
 use gt_types::{LoadWarning, TrackAggregates, TrackIdx, TrackRef};
 use gt_ui_components::{DetailRow, DetailsLayout, FrozenRegions, HeldBodyLines, MetadataView};
+use jiff::{SignedDuration, Timestamp};
 use strum::IntoEnumIterator as _;
 
 use gt_loaded_files::{LoadedFiles, LoadedFilesView, RecordingNames};
@@ -638,7 +638,7 @@ pub fn remove_items_from_view(
 
 pub fn show_orphaned_event_markers_popup(
     ui: &egui::Ui,
-    markers: &mut Option<Vec<(DateTime<Utc>, String)>>,
+    markers: &mut Option<Vec<(Timestamp, String)>>,
 ) {
     let Some(orphans) = markers else {
         return;
@@ -659,15 +659,15 @@ pub fn show_orphaned_event_markers_popup(
             dialog_body_above_the_action_row(
                 ui,
                 DialogBody::new(|ui| {
-                    let ten_min = chrono::Duration::minutes(10);
-                    let mut prev_ts: Option<DateTime<Utc>> = None;
+                    let ten_min = SignedDuration::from_mins(10);
+                    let mut prev_ts: Option<Timestamp> = None;
                     for (ts, path) in orphans.iter() {
                         if let Some(prev) = prev_ts
-                            && ts.signed_duration_since(prev) > ten_min
+                            && ts.duration_since(prev) > ten_min
                         {
                             ui.separator();
                         }
-                        let line = format!("{}  {}", ts.format(UTC_SECOND_FORMAT), path);
+                        let line = format!("{}  {}", ts.strftime(UTC_SECOND_FORMAT), path);
                         ui.add(Label::new(RichText::new(&line).monospace()).truncate());
                         prev_ts = Some(*ts);
                     }
@@ -1674,12 +1674,11 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
-    use chrono::DateTime;
     use gt_types::{
         FileIdx, FileSource, GeneratedMarkerKindTag, LoadedFile, LoadedTrack, TimeRange,
         TotalDistance, TrackIdx, TrackMetadata,
     };
-    use jiff::SignedDuration;
+    use jiff::{SignedDuration, Timestamp};
     use uom::si::f64::Length;
     use uom::si::length::kilometer;
 
@@ -2157,8 +2156,8 @@ mod tests {
         let mut metadata = gt_test_utils::empty_file_metadata();
         metadata.filename = "paused.gtd".to_owned();
         metadata.time_range = Some(TimeRange::new(
-            chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::hours(12),
-            chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::minutes(18 * 60 + 30),
+            Timestamp::UNIX_EPOCH + SignedDuration::from_hours(12),
+            Timestamp::UNIX_EPOCH + SignedDuration::from_mins(18 * 60 + 30),
         ));
         metadata.total_duration = SignedDuration::from_mins(88);
         let mut harness = TestHarness::builder()
@@ -2817,8 +2816,8 @@ mod tests {
         assert_eq!(
             metadata.time_range,
             Some(TimeRange::new(
-                DateTime::UNIX_EPOCH + chrono::Duration::minutes(20),
-                DateTime::UNIX_EPOCH + chrono::Duration::minutes(50),
+                Timestamp::UNIX_EPOCH + SignedDuration::from_mins(20),
+                Timestamp::UNIX_EPOCH + SignedDuration::from_mins(50),
             ))
         );
         assert_eq!(
@@ -3077,7 +3076,7 @@ mod tests {
         loaded_files: LoadedFiles,
         map: NavMap,
         token_field: MapboxTokenField,
-        orphaned_event_markers: Option<Vec<(chrono::DateTime<chrono::Utc>, String)>>,
+        orphaned_event_markers: Option<Vec<(Timestamp, String)>>,
         load_warnings: Option<(String, Vec<gt_types::LoadWarning>)>,
         recording_details: Option<gt_side_panel::RecordingDetails>,
         about_open: bool,
@@ -3109,7 +3108,7 @@ mod tests {
                 token_field: MapboxTokenField::default(),
                 orphaned_event_markers: Some(
                     (0..OVERSIZED_ROW_COUNT)
-                        .map(|index| (chrono::Utc::now(), format!("{long}/{index}")))
+                        .map(|index| (Timestamp::now(), format!("{long}/{index}")))
                         .collect(),
                 ),
                 load_warnings: Some((

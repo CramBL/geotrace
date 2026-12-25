@@ -18,8 +18,8 @@ gt-ui-types = { path = "../gt-ui-types" }
 rustc-hash.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
 gt-test-utils = { path = "../gt-test-utils" }
+jiff.workspace = true
 rstest.workspace = true
 
 [lints]

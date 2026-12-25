@@ -617,11 +617,11 @@ fn a_recording_of_a_short_walk() -> gt_types::LoadedFile {
         TimeRange, TrackMetadata,
     };
 
-    let t0 = chrono::DateTime::from_timestamp(1_767_268_800, 0).unwrap_or_default();
+    let t0 = Timestamp::from_second(1_767_268_800).unwrap_or(Timestamp::UNIX_EPOCH);
     let points: Vec<gt_types::NavPoint> = (0..6)
         .map(|i| {
             let tpv = gt_types::TimePositionVelocity::builder()
-                .time(GpsTime::from_utc(t0 + chrono::Duration::seconds(i)))
+                .time(GpsTime::from_utc(t0 + SignedDuration::from_secs(i)))
                 .lat(Latitude::new(55.68 + i as f64 * 1.0e-4))
                 .lon(Longitude::new(12.56))
                 .build();
@@ -636,7 +636,7 @@ fn a_recording_of_a_short_walk() -> gt_types::LoadedFile {
     let n = points.len();
     let track = LoadedTrack {
         metadata: TrackMetadata {
-            time_range: TimeRange::new(t0, t0 + chrono::Duration::seconds(n as i64)),
+            time_range: TimeRange::new(t0, t0 + SignedDuration::from_secs(n as i64)),
             tpv_count: n,
             invalid_position_count: 0,
             ..gt_test_utils::empty_track_metadata()
@@ -654,7 +654,7 @@ fn a_recording_of_a_short_walk() -> gt_types::LoadedFile {
     LoadedFile {
         metadata: FileMetadata {
             filename: "short_walk.gtd".to_string(),
-            time_range: Some(TimeRange::new(t0, t0 + chrono::Duration::seconds(n as i64))),
+            time_range: Some(TimeRange::new(t0, t0 + SignedDuration::from_secs(n as i64))),
             ..gt_test_utils::empty_file_metadata()
         },
         tracks: vec![track],
@@ -1180,7 +1180,7 @@ fn make_accuracy_circle_walk_file() -> gt_types::LoadedFile {
         })
         .collect();
 
-    let t0 = chrono::DateTime::from_timestamp(1_767_268_800, 0).unwrap_or_default();
+    let t0 = Timestamp::from_second(1_767_268_800).unwrap_or(Timestamp::UNIX_EPOCH);
     let satellites = Satellites::new(
         Some(GpsTime::from_utc(t0)),
         None,
@@ -1209,7 +1209,7 @@ fn make_accuracy_circle_walk_file() -> gt_types::LoadedFile {
                 .copied()
                 .unwrap_or_else(|| Angle::new::<degree>(0.0));
             let tpv = gt_types::TimePositionVelocity::builder()
-                .time(GpsTime::from_utc(t0 + chrono::Duration::seconds(i as i64)))
+                .time(GpsTime::from_utc(t0 + SignedDuration::from_secs(i as i64)))
                 .lat(Latitude::new(
                     FIRST_LAT_DEGREES + north_m / METERS_PER_LATITUDE_DEGREE,
                 ))
@@ -1240,7 +1240,7 @@ fn make_accuracy_circle_walk_file() -> gt_types::LoadedFile {
         .map_or_else(Vec::new, gt_track_builder::build_sat_label_anchors);
     let track = LoadedTrack {
         metadata: TrackMetadata {
-            time_range: TimeRange::new(t0, t0 + chrono::Duration::seconds(n as i64)),
+            time_range: TimeRange::new(t0, t0 + SignedDuration::from_secs(n as i64)),
             tpv_count: n,
             invalid_position_count: 0,
             satellite_report_count: n,
@@ -1253,7 +1253,7 @@ fn make_accuracy_circle_walk_file() -> gt_types::LoadedFile {
     LoadedFile {
         metadata: FileMetadata {
             filename: "accuracy_circles.gtd".to_string(),
-            time_range: Some(TimeRange::new(t0, t0 + chrono::Duration::seconds(n as i64))),
+            time_range: Some(TimeRange::new(t0, t0 + SignedDuration::from_secs(n as i64))),
             ..gt_test_utils::empty_file_metadata()
         },
         tracks: vec![track],

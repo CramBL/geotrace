@@ -145,10 +145,10 @@ impl LoadedFilesView<'_> {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use chrono::{DateTime, Duration};
     use geotrace_sdk::{Meta, NavFileBuilder};
     use gt_track_builder::SegmentationConfig;
     use gt_types::{FileIdx, TimeRange, TrackIdx, TrackRef};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::{ListRecordings, MAX_RECORDINGS_PER_PAGE};
@@ -156,8 +156,8 @@ mod tests {
 
     #[test]
     fn recording_summary_uses_the_configured_template_and_precise_loaded_times() {
-        let start = DateTime::UNIX_EPOCH - Duration::microseconds(121);
-        let end = DateTime::UNIX_EPOCH + Duration::microseconds(345);
+        let start = Timestamp::UNIX_EPOCH - SignedDuration::from_micros(121);
+        let end = Timestamp::UNIX_EPOCH + SignedDuration::from_micros(345);
         let points = [start, end]
             .into_iter()
             .flat_map(|instant| gt_test_utils::fixtures::nav_points_from(instant, 1, 1))

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use gt_filter::GlobalFilter;
 use gt_plot::PlotState;
 use gt_plot::test_util::{self, DrawnPlot, PlotPosition, PlotSources};
@@ -14,11 +13,12 @@ use gt_types::{
     SatelliteReportMetadata, SatelliteScope, SatelliteUsageReport, SysTime,
 };
 use gt_ui_types::{GeomagneticPoint, IndexContextSample, TecContextSample, TecPoint};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use strum::IntoEnumIterator as _;
 
 /// A scalar channel sampled at `times`, one value per sample.
-fn scalar_channel(name: &str, times: Vec<DateTime<Utc>>, values: Vec<f64>) -> Channel {
+fn scalar_channel(name: &str, times: Vec<Timestamp>, values: Vec<f64>) -> Channel {
     gt_test_utils::fixtures::scalar_channel(name, None, times, values)
 }
 
@@ -77,7 +77,7 @@ impl PlotScene {
         };
         *line = Arc::new(samples);
         let point = GeomagneticPoint {
-            x_secs: test_util::at_second(0).timestamp() as f64,
+            x_secs: test_util::at_second(0).as_second() as f64,
             hp30: (index == GeomagneticIndex::Hp30).then_some(1.0),
             kp: (index == GeomagneticIndex::Kp).then_some(1.0),
         };
@@ -95,7 +95,7 @@ impl PlotScene {
         self.sources.tec.points_by_track.insert(
             test_util::track0(),
             Arc::new(vec![TecPoint {
-                x_secs: test_util::at_second(0).timestamp() as f64,
+                x_secs: test_util::at_second(0).as_second() as f64,
                 tecu: Some(10.0),
             }]),
         );
@@ -275,7 +275,7 @@ fn snapshot_the_plot_labels_the_period_the_pointer_rests_in(
         .into_iter()
         .enumerate()
         .map(|(step, value)| IndexContextSample {
-            start_secs: test_util::at_second(step as i64 * period_secs).timestamp() as f64,
+            start_secs: test_util::at_second(step as i64 * period_secs).as_second() as f64,
             value: Some(value),
         })
         .collect();
@@ -309,11 +309,11 @@ fn snapshot_the_plot_labels_the_period_the_pointer_rests_in(
 fn snapshot_the_plot_labels_the_tec_interpolated_at_the_pointer() {
     let samples = vec![
         TecContextSample {
-            x_secs: test_util::at_second(0).timestamp() as f64,
+            x_secs: test_util::at_second(0).as_second() as f64,
             tecu: Some(10.0),
         },
         TecContextSample {
-            x_secs: test_util::at_second(7200).timestamp() as f64,
+            x_secs: test_util::at_second(7200).as_second() as f64,
             tecu: Some(20.0),
         },
     ];
@@ -371,7 +371,7 @@ fn snapshot_the_plot_draws_no_line_and_no_channel_label_for_a_run_of_one_sample(
 /// under one name.
 #[test]
 fn snapshot_both_runs_of_one_channel_are_labelled_by_the_channel_name() {
-    let times: Vec<DateTime<Utc>> = (0..60)
+    let times: Vec<Timestamp> = (0..60)
         .map(|sample| {
             if sample < 30 {
                 test_util::at_second(sample)
@@ -433,7 +433,8 @@ const THE_FLARE_HOVER_LABEL: &str = "X2.2 solar flare\n\
 fn an_isolated_count_sample_shows_its_fractional_time_and_source() {
     let mut points = test_util::fixes(2, 10);
     let point = points.last_mut().expect("last fix");
-    let report_time = GpsTime::from_utc(test_util::at_second(10) + TimeDelta::milliseconds(400));
+    let report_time =
+        GpsTime::from_utc(test_util::at_second(10) + SignedDuration::from_millis(400));
     point.satellite_evidence.usage.push(SatelliteUsageReport {
         metadata: SatelliteReportMetadata {
             gps_time: None,
@@ -648,7 +649,7 @@ fn metric_segment_hover_respects_the_viewport_and_active_time_window(#[case] act
             Some(FixRef::new(test_util::track0(), PointIdx::new(0)))
         );
         plot.sources_mut().map_sync_x_range = Some(
-            test_util::at_second(2).timestamp() as f64..=test_util::at_second(8).timestamp() as f64,
+            test_util::at_second(2).as_second() as f64..=test_util::at_second(8).as_second() as f64,
         );
         plot.run();
         plot.hover(plot.screen_position(PlotPosition {
@@ -663,12 +664,12 @@ fn metric_segment_hover_respects_the_viewport_and_active_time_window(#[case] act
 fn a_decimated_metric_hover_selects_the_displayed_sample_and_report_source() {
     let mut points = test_util::fixes(DOWNSAMPLED_FIX_COUNT, 1);
     for (index, point) in points.iter_mut().enumerate() {
-        let time = GpsTime::from_utc(point.tpv.time().utc() + TimeDelta::milliseconds(400));
+        let time = GpsTime::from_utc(point.tpv.time().utc() + SignedDuration::from_millis(400));
         point.satellite_evidence.usage.push(SatelliteUsageReport {
             metadata: SatelliteReportMetadata {
                 gps_time: None,
                 sys_time: Some(SysTime::from_utc(
-                    point.tpv.time().utc() + TimeDelta::seconds(1),
+                    point.tpv.time().utc() + SignedDuration::from_secs(1),
                 )),
                 normalized_time: time,
                 input_order: index as u64,
@@ -693,7 +694,7 @@ fn a_decimated_metric_hover_selects_the_displayed_sample_and_report_source() {
     );
     assert_eq!(
         plot.state().hovered_time,
-        Some(test_util::at_second(47) + TimeDelta::milliseconds(400))
+        Some(test_util::at_second(47) + SignedDuration::from_millis(400))
     );
 }
 

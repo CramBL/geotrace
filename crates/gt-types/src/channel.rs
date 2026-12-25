@@ -8,12 +8,11 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Utc};
 use geotrace_sdk_units::ChannelUnit;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::f64::Angle;
 
-use crate::{BootTime, jiff_compat};
+use crate::BootTime;
 
 /// A named scalar or vector sensor channel.
 ///
@@ -38,7 +37,7 @@ pub struct Channel {
     /// Vector component labels, or empty for a scalar channel.
     pub components: Vec<String>,
     /// Sample timestamps, one per row of [`values`](Self::values).
-    pub times: Vec<DateTime<Utc>>,
+    pub times: Vec<Timestamp>,
     /// Boot-clock readings, one per sample. A sample without a reading has
     /// `None`.
     pub boot_times: Vec<Option<BootTime>>,
@@ -91,7 +90,7 @@ impl Channel {
             .filter_map(|(index, pair)| match pair {
                 [previous, time] if time < previous => Some(BackwardTimeStep {
                     position: index + 1,
-                    step_back: jiff_compat::from_chrono_duration(*previous - *time),
+                    step_back: previous.duration_since(*time),
                 }),
                 _ => None,
             })
@@ -134,7 +133,7 @@ impl Channel {
     /// with the same metadata, whatever order [`times`](Self::times) holds. Each
     /// value row stays aligned with its timestamp, and each kept sample keeps
     /// its boot reading.
-    pub fn slice_time_range(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> Channel {
+    pub fn slice_time_range(&self, start: Timestamp, end: Timestamp) -> Channel {
         let columns = self.component_count();
         debug_assert_eq!(
             self.values.len(),
@@ -176,15 +175,12 @@ impl Channel {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
     use geotrace_sdk_units::Unit;
 
     use super::*;
 
-    fn at(secs: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(secs, 0)
-            .single()
-            .expect("valid timestamp")
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::from_second(secs).expect("valid timestamp")
     }
 
     fn vector_channel() -> Channel {

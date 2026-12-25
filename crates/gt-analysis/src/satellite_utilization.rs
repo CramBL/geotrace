@@ -316,6 +316,7 @@ mod tests {
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::fixtures;
     use gt_types::satellites::{Prn, Satellite};
+    use jiff::Timestamp;
 
     use super::*;
     use crate::test_util;
@@ -377,8 +378,7 @@ mod tests {
     #[test]
     fn util_per_point_aligns_with_compute_util() {
         let point = |secs: i64, sats: Option<Satellites>| {
-            let time =
-                chrono::DateTime::from_timestamp(1_700_000_000 + secs, 0).expect("valid timestamp");
+            let time = Timestamp::from_second(1_700_000_000 + secs).expect("valid timestamp");
             let position = fixtures::nav_point(
                 time,
                 Latitude::new(55.0),

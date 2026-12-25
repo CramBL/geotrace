@@ -14,7 +14,6 @@ use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use chrono::{DateTime, TimeDelta, Utc};
 use egui::accesskit::Role;
 use egui::epaint::Shape;
 use egui_phosphor::regular::EYE as ICON_EYE;
@@ -35,8 +34,8 @@ use crate::plot_widget::{
     self, ArchiveOverlays, PlotFrameOutcome, PlotState, PlotViewRequest, TRACK_PLOT_ID_SALT,
 };
 
-pub fn at_second(offset: i64) -> DateTime<Utc> {
-    DateTime::UNIX_EPOCH + TimeDelta::seconds(FIRST_FIX_SECS + offset)
+pub fn at_second(offset: i64) -> Timestamp {
+    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(FIRST_FIX_SECS + offset)
 }
 
 /// The area a rendered frame is compared over: the whole plot, overlays
@@ -113,7 +112,7 @@ pub struct PlotSources {
 impl PlotSources {
     /// The x bounds of a view pinned to `view`, in seconds from the first fix.
     pub fn pinned_to_map_view(mut self, view: RangeInclusive<i64>) -> Self {
-        let seconds = |offset: i64| at_second(offset).timestamp() as f64;
+        let seconds = |offset: i64| at_second(offset).as_second() as f64;
         self.map_sync_x_range = Some(seconds(*view.start())..=seconds(*view.end()));
         self
     }
@@ -294,7 +293,7 @@ impl DrawnPlot {
 
     pub fn screen_position(&self, at: PlotPosition) -> egui::Pos2 {
         self.transform().position_from_point(&PlotPoint::new(
-            at_second(0).timestamp() as f64 + at.offset_secs,
+            at_second(0).as_second() as f64 + at.offset_secs,
             at.y,
         ))
     }

@@ -172,9 +172,10 @@ impl From<&TimePositionVelocity> for Point<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use chrono::{DateTime, Duration};
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
+
+    use super::*;
 
     #[rstest]
     #[case::both_in_range(55.0, 12.0, true)]
@@ -187,7 +188,7 @@ mod tests {
         #[case] expected_position: bool,
     ) {
         let tpv = TimePositionVelocity::builder()
-            .time(GpsTime::from_utc(DateTime::UNIX_EPOCH))
+            .time(GpsTime::from_utc(Timestamp::UNIX_EPOCH))
             .lat(RecordedLatitude::from_degrees(lat_degrees))
             .lon(RecordedLongitude::from_degrees(lon_degrees))
             .build();
@@ -206,15 +207,15 @@ mod tests {
 
     #[rstest]
     #[case::absent(None, None)]
-    #[case::system_only(Some(SysTime::from_utc(DateTime::UNIX_EPOCH)), None)]
+    #[case::system_only(Some(SysTime::from_utc(Timestamp::UNIX_EPOCH)), None)]
     #[case::boot_only(None, Some(BootTime::from_micros(0).expect("valid boot time")))]
-    #[case::complete(Some(SysTime::from_utc(DateTime::UNIX_EPOCH)), Some(BootTime::from_micros(0).expect("valid boot time")))]
+    #[case::complete(Some(SysTime::from_utc(Timestamp::UNIX_EPOCH)), Some(BootTime::from_micros(0).expect("valid boot time")))]
     fn system_boot_pair_requires_both_recorded_clocks(
         #[case] system_time: Option<SysTime>,
         #[case] boot_time: Option<BootTime>,
     ) {
         let point = TimePositionVelocity::builder()
-            .time(GpsTime::from_utc(DateTime::UNIX_EPOCH))
+            .time(GpsTime::from_utc(Timestamp::UNIX_EPOCH))
             .lat(Latitude::new(55.0))
             .lon(Longitude::new(12.0))
             .maybe_sys_time(system_time)
@@ -235,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_host_only_fix_with_boot_time_has_a_system_boot_pair() {
-        let host = SysTime::from_utc(DateTime::UNIX_EPOCH);
+        let host = SysTime::from_utc(Timestamp::UNIX_EPOCH);
         let boot = BootTime::from_micros(0).expect("valid boot time");
         let point = TimePositionVelocity::builder()
             .time(FixTimestamp::FromHostClock(host))
@@ -253,7 +254,7 @@ mod tests {
             })
         );
         assert_eq!(
-            fix(GpsTime::from_utc(DateTime::UNIX_EPOCH).into(), None).boot_time(),
+            fix(GpsTime::from_utc(Timestamp::UNIX_EPOCH).into(), None).boot_time(),
             None
         );
     }
@@ -263,9 +264,9 @@ mod tests {
     #[test]
     fn only_a_fix_the_receiver_stamped_has_a_gps_system_clock_offset() {
         const GPS_AHEAD_MS: i64 = 600;
-        let stamped_at = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let stamped_at = Timestamp::from_second(1_700_000_000).unwrap();
         let host = SysTime::from_utc(stamped_at);
-        let gps = GpsTime::from_utc(stamped_at + Duration::milliseconds(GPS_AHEAD_MS));
+        let gps = GpsTime::from_utc(stamped_at + SignedDuration::from_millis(GPS_AHEAD_MS));
 
         assert_eq!(
             fix(gps.into(), Some(host))

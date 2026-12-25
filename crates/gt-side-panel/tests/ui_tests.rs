@@ -15,7 +15,6 @@ use egui_phosphor::regular::SQUARE as ICON_SQUARE;
 use egui_phosphor::regular::TRAY as ICON_TRAY;
 use egui_phosphor::regular::WARNING as ICON_WARNING;
 
-use chrono::{DateTime, Duration, Utc};
 use geotrace_sdk_units::Unit;
 use gt_filter::GlobalFilter;
 use gt_history::{HistoryAccess, ReadOnlyDatabase};
@@ -37,7 +36,7 @@ use gt_types::{
 };
 use gt_ui_components::MetadataView;
 use gt_ui_types::{DisplayCategory, DisplayMask, HighlightScope, MapHighlight, SnapCosting};
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
@@ -1647,7 +1646,7 @@ fn snapshot_track_channels() {
         period: None,
         description: None,
         components: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
-        times: vec![start, start + chrono::Duration::seconds(1)],
+        times: vec![start, start + SignedDuration::from_secs(1)],
         boot_times: vec![None; 2],
         values: vec![0.1, 0.2, 0.98, -0.1, 0.3, 1.02],
     };
@@ -1657,7 +1656,7 @@ fn snapshot_track_channels() {
         period: None,
         description: None,
         components: vec![],
-        times: vec![start, start + chrono::Duration::seconds(2)],
+        times: vec![start, start + SignedDuration::from_secs(2)],
         boot_times: vec![None; 2],
         values: vec![1.5, 2.0],
     };
@@ -2544,10 +2543,10 @@ fn state_with_two_tracks(db_ref: Option<gt_history_types::DatabaseRef>) -> State
 /// first track measures 7.6km of distance and 7.6km of spread, the second
 /// 0.5km of each.
 fn points_of_two_tracks_a_day_apart() -> Vec<NavPoint> {
-    let start = DateTime::<Utc>::UNIX_EPOCH;
+    let start = Timestamp::UNIX_EPOCH;
     let mut points = gt_test_utils::fixtures::nav_points_from(start, 60, 1);
     points.extend(gt_test_utils::fixtures::nav_points_from(
-        start + Duration::days(1),
+        start + SignedDuration::from_hours(24),
         5,
         1,
     ));
@@ -2879,11 +2878,11 @@ fn snapshot_the_visible_section_context_menu() {
 /// `shelved_tracks` of them shelved: the view holds the tracks that stay, and
 /// the recording's figures cover those.
 fn state_with_shelved_tracks(shelved_tracks: usize) -> State {
-    let start = DateTime::<Utc>::UNIX_EPOCH;
+    let start = Timestamp::UNIX_EPOCH;
     let mut points = Vec::new();
     for day in 0..3 {
         points.extend(gt_test_utils::fixtures::nav_points_from(
-            start + Duration::days(day),
+            start + SignedDuration::from_hours(24 * day),
             60,
             1,
         ));

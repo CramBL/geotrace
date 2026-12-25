@@ -1397,7 +1397,7 @@ impl ParsedRecording<'_> {
         let bundled_log_year_reference = file
             .metadata
             .time_range
-            .map_or_else(Timestamp::now, |range| gt_types::jiff_timestamp(range.end));
+            .map_or_else(Timestamp::now, |range| range.end);
         let bundled_logs =
             parse_bundled_logs(loaded.bundled_logs, bundled_log_year_reference, filename);
         let meta = match gt_store::extract_meta(bytes) {
@@ -1756,7 +1756,6 @@ mod tests {
     use std::sync::LazyLock;
     use std::time::{Duration, Instant};
 
-    use chrono::DateTime;
     use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
     use gt_logfile::{LogChronology, LogParseError};
     use gt_store::{
@@ -1764,6 +1763,7 @@ mod tests {
         StoredYearResolution,
     };
     use gt_test_utils::SyntheticGtdSpec;
+    use jiff::Timestamp;
     use jiff::tz::Offset;
     use rstest::rstest;
 
@@ -1975,7 +1975,7 @@ mod tests {
 
     fn write_sample_gtd(dir: &std::path::Path) -> PathBuf {
         let bytes = gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-            start: DateTime::from_timestamp(1_748_000_000, 0).expect("valid timestamp"),
+            start: Timestamp::from_second(1_748_000_000).expect("valid timestamp"),
             point_count: 20,
             step_secs: 1,
             start_lat_deg: 51.5,
@@ -2671,7 +2671,7 @@ mod tests {
     #[test]
     fn applying_a_stored_track_table_recomputes_the_figures_over_the_tracks_that_stay() {
         let mut file = gt_test_utils::segmented_recording(3);
-        let first_track_start = DateTime::UNIX_EPOCH;
+        let first_track_start = Timestamp::UNIX_EPOCH;
 
         let shelved = apply_stored_track_table(
             &mut file,
@@ -2688,7 +2688,7 @@ mod tests {
             file.metadata.time_range,
             Some(gt_types::TimeRange::new(
                 first_track_start,
-                first_track_start + chrono::Duration::minutes(30)
+                first_track_start + SignedDuration::from_mins(30)
             ))
         );
     }

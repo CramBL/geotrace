@@ -1,16 +1,15 @@
-use egui::TextEdit;
-use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use egui::TextEdit;
 use egui_kittest::{Harness, Node, kittest::Queryable as _};
-use geotrace_sdk::jiff::Timestamp as SdkTimestamp;
+use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
 use gt_instance_lock::{DataDirectoryLock, DataDirectoryOwnership};
 use gt_log_view::{FilterEffect, FilterGroupId, LoadedLog};
 use gt_pending_writes::PendingWrites;
 use gt_store::JamStore;
 use gt_test_utils::recording_fixtures::{self, RECORDING_FIXTURE_START_SECS};
 use gt_test_utils::{By, HarnessInteraction as _, SyntheticGtdSpec, TestHarness};
+use jiff::Timestamp;
 use jiff::civil::Date;
 
 use super::App;
@@ -73,12 +72,8 @@ fn node_outside_the_side_panel<'h>(harness: &'h Harness<'_, App>, label: &'h str
     harness.nth_matching(By::new().label(label), 1)
 }
 
-fn base_time() -> DateTime<Utc> {
-    DateTime::from_timestamp(RECORDING_FIXTURE_START_SECS, 0).expect("fixed timestamp is valid")
-}
-
-fn sdk_base_time() -> SdkTimestamp {
-    SdkTimestamp::from_second(RECORDING_FIXTURE_START_SECS).expect("fixed timestamp is valid")
+fn base_time() -> Timestamp {
+    Timestamp::from_second(RECORDING_FIXTURE_START_SECS).expect("fixed timestamp is valid")
 }
 
 fn load_three_overlapping_files(harness: &mut Harness<App>) {
@@ -443,7 +438,7 @@ fn recording_alongside_the_log(name: &str, start_lat_deg: f64) -> TestDroppedFil
 /// that stores the same recording in a database of its own instead.
 fn recording_bytes_alongside_the_log(start_lat_deg: f64) -> Vec<u8> {
     gt_test_utils::synthetic_gtd_bytes(SyntheticGtdSpec {
-        start: gt_types::chrono_timestamp(gt_test_utils::synthetic_log_start()),
+        start: gt_test_utils::synthetic_log_start(),
         point_count: 600,
         step_secs: 1,
         start_lat_deg,
