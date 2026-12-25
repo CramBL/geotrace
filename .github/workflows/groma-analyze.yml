@@ -1,0 +1,38 @@
+# Step 1 of 2: analyzes pull requests (including forks) with a read-only token and
+# uploads the analysis artifact for groma-publish.yml. groma inspects git diffs and
+# repository files statically.
+name: groma analyze
+
+on:
+  pull_request:
+    # Include `edited` to re-run when a pull request is retargeted after a stacked
+    # parent merges, and `stacked` when a pull request joins a GitHub stack.
+    types: [opened, synchronize, reopened, edited, stacked]
+
+permissions: {}
+
+concurrency:
+  group: groma-analyze-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Analyze pull request with groma
+        uses: CramBL/groma-action@f4d52064e1b6de54b5ff18ed49a69c710b4899dc # v1.0.1
+        with:
+          command: analyze
+          # Keep in step with groma-publish.yml, which runs from `trunk`.
+          version: "0.8.0"

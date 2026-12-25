@@ -1,0 +1,48 @@
+# Step 2 of 2: applies labels and the summary comment after groma-analyze.yml
+# finishes, using write permissions and the trusted `.github/groma.toml` on `trunk`.
+# groma recomputes all outputs from the uploaded facts and rejects analyses that do
+# not match the triggering commit.
+name: groma publish
+
+on:
+  # Safe here: this workflow checks out only `.github/groma.toml` from `trunk`,
+  # downloads the artifact outside the workspace, and binds it to the triggering
+  # commit via `--expected-head`.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [groma analyze]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: groma-publish-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: Publish labels and summary comment
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # Download the artifact from the analyze run
+      contents: read
+      issues: write # Create missing labels in the repository
+      pull-requests: write # Set labels and the summary comment on the pull request
+    steps:
+      - name: Checkout config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/groma.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Publish labels and summary with groma
+        uses: CramBL/groma-action@f4d52064e1b6de54b5ff18ed49a69c710b4899dc # v1.0.1
+        with:
+          command: publish
+          # Keep in step with groma-analyze.yml: this workflow runs from `trunk`
+          # and rejects analyses with a newer schema.
+          version: "0.8.0"

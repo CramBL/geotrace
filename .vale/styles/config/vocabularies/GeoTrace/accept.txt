@@ -168,6 +168,7 @@ gitignored
 globals
 Glonass
 gpsjam
+groma
 growable
 Gulyaeva
 gzip
