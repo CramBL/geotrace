@@ -4,8 +4,8 @@
 //! Both are derived once per rebuild of the visible set: a row that is drawn
 //! looks its tick up, and never walks the log for it.
 
-use chrono::{DateTime, Utc};
 use gt_logfile::{BootSession, EligibleLogTime, ParsedLog};
+use jiff::Timestamp;
 
 use crate::filter::stack::VisibleEntries;
 
@@ -35,8 +35,8 @@ struct ClockFields {
 }
 
 impl ClockFields {
-    fn of(timestamp: DateTime<Utc>) -> Self {
-        let seconds = timestamp.timestamp();
+    fn of(timestamp: Timestamp) -> Self {
+        let seconds = gt_types::floored_unix_second(timestamp);
         Self {
             day: seconds.div_euclid(SECONDS_PER_DAY),
             hour: seconds.div_euclid(SECONDS_PER_HOUR),
@@ -187,16 +187,17 @@ const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
 mod tests {
     use std::sync::Arc;
 
-    use chrono::NaiveDateTime;
+    use jiff::civil::DateTime;
+    use jiff::tz::Offset;
     use rstest::rstest;
 
     use super::*;
     use crate::{FilterStack, test_util};
 
-    fn at(text: &str) -> DateTime<Utc> {
-        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
-            .expect("the fixture timestamp parses")
-            .and_utc()
+    fn at(text: &str) -> Timestamp {
+        let dt =
+            DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).expect("the fixture timestamp parses");
+        Offset::UTC.to_timestamp(dt).expect("valid timestamp")
     }
 
     #[rstest]
@@ -207,6 +208,16 @@ mod tests {
     #[case::another_day(START, "2026-01-02 14:02:11", TimestampTick::Strong)]
     #[case::the_clock_stepping_back_a_minute(START, "2026-01-01 14:01:59", TimestampTick::Plain)]
     #[case::the_clock_stepping_back_a_day(START, "2025-12-31 14:02:11", TimestampTick::Strong)]
+    #[case::pre_epoch_subsecond_same_second(
+        "1969-12-31 23:59:59",
+        "1969-12-31 23:59:59.5",
+        TimestampTick::Weak
+    )]
+    #[case::pre_epoch_subsecond_into_epoch_day(
+        "1969-12-31 23:59:59.5",
+        "1970-01-01 00:00:00",
+        TimestampTick::Strong
+    )]
     fn the_largest_wall_clock_field_that_differs_picks_the_tick(
         #[case] previous: &str,
         #[case] shown: &str,

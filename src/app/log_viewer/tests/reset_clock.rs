@@ -8,8 +8,8 @@ fn reset_clock_harness() -> Harness<'static, ViewerState> {
         "host svc: after reset\n",
         "host svc: after reset\ncontinuation before synchronization\n",
     );
-    let january = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 5).single().unwrap();
-    let november = Utc.with_ymd_and_hms(2026, 11, 9, 8, 0, 0).single().unwrap();
+    let january = gt_types::chrono_timestamp("2026-01-01T00:00:05Z".parse().unwrap());
+    let november = gt_types::chrono_timestamp("2026-11-09T08:00:00Z".parse().unwrap());
     let recordings: Vec<LoadedFile> = [january, november]
         .into_iter()
         .map(|start| {

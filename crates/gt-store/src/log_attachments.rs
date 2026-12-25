@@ -13,12 +13,12 @@ use std::{
     string::FromUtf8Error,
 };
 
-use chrono::{DateTime, Utc};
 use gt_history::{
     DatabaseRef, DbError, HistoryDatabase, LogAttachment, LogAttachmentEntry, LogAttachmentId,
     LogContentHash, ReadOnlyHistoryDatabase, StoredLogFilterStack, StoredLogSettings,
     StoredYearResolution, log_attachment,
 };
+use jiff::Timestamp;
 use thiserror::Error;
 
 /// A log to store with a recording.
@@ -39,7 +39,7 @@ pub struct AttachedLog {
     pub name: String,
     pub text: String,
     pub settings: StoredLogSettings,
-    pub parse_year_reference: DateTime<Utc>,
+    pub parse_year_reference: Timestamp,
 }
 
 #[derive(Debug, Error)]
@@ -122,8 +122,8 @@ pub trait ReadOnlyLogAttachments: ReadOnlyHistoryDatabase {
                     .into_iter()
                     .find(|entry| &entry.db_ref == db_ref)
                     .ok_or_else(|| DbError::Backend(format!("Recording {db_ref} is missing")))?;
-                DateTime::from_timestamp_micros(recording.meta.stored_end_us())
-                    .unwrap_or(DateTime::UNIX_EPOCH)
+                Timestamp::from_microsecond(recording.meta.stored_end_us())
+                    .unwrap_or(Timestamp::UNIX_EPOCH)
             }
         };
         Ok(AttachedLog {

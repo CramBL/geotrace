@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use thiserror::Error;
 use uuid::{Uuid, Version};
 
@@ -789,7 +790,7 @@ impl PruneMode {
     pub fn select(&self, entries: &[RecordingEntry]) -> Vec<DatabaseRef> {
         match self {
             PruneMode::ByAge { max_age_secs } => {
-                let now_us = chrono::Utc::now().timestamp_micros();
+                let now_us = Timestamp::now().as_microsecond();
                 let threshold_us = now_us - (*max_age_secs as i64) * 1_000_000;
                 entries
                     .iter()
@@ -1130,11 +1131,9 @@ pub fn format_count_suffix(n: u64) -> String {
 /// scanning existing names. Pass a stable, already-unique string such as
 /// `uuid::Uuid::new_v4().to_string()`.
 pub fn make_group_name(start_us: i64, unique: &str) -> String {
-    use chrono::{DateTime, Utc};
-    let ts = DateTime::<Utc>::from_timestamp_micros(start_us)
-        .unwrap_or_default()
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string();
+    let ts = Timestamp::from_microsecond(start_us)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%SZ");
     format!("{ts}_{unique}")
 }
 

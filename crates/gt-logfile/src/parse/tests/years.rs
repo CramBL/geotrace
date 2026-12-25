@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
-use chrono::{DateTime, Datelike as _, Duration, TimeZone as _, Utc};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use proptest::prelude::*;
 use rstest::rstest;
 
@@ -27,8 +28,8 @@ fn a_year_transition_across_a_reboot_precedes_interpolation(
 ) {
     let parsed = parse::parse_log(text.into(), test_util::utc(2026, 10, 1, 0, 0, 0))
         .expect("parse the year transition");
-    let before = test_util::utc(2025, 12, 31, 23, 59, 59) + Duration::microseconds(micros);
-    let after = test_util::utc(2026, 1, 1, 0, 0, 1) + Duration::microseconds(micros);
+    let before = test_util::utc(2025, 12, 31, 23, 59, 59) + SignedDuration::from_micros(micros);
+    let after = test_util::utc(2026, 1, 1, 0, 0, 1) + SignedDuration::from_micros(micros);
     let resolved = fixtures::resolved(&parsed);
     assert_eq!(resolved.timestamps(), [before, before, after]);
     assert_eq!(parsed.year_resolution(), YearResolution::Infer);
@@ -128,7 +129,7 @@ fn the_exact_exporter_end_dates_the_last_entry_without_an_observed_year_transiti
 fn exporter_bounds_resolve_sparse_year_transitions_across_chunks(
     #[case] entries: &str,
     #[case] summary: &str,
-    #[case] expected: Vec<DateTime<Utc>>,
+    #[case] expected: Vec<Timestamp>,
 ) {
     let text = format!("{entries}{summary}");
     let one_chunk = parse::parse_log_in_chunks_of(
@@ -149,18 +150,28 @@ fn exporter_bounds_resolve_sparse_year_transitions_across_chunks(
 }
 
 #[rstest]
-#[case::minimum(DateTime::<Utc>::MIN_UTC, Err(UnresolvedYear {
+#[case::minimum(Timestamp::MIN, Err(UnresolvedYear {
     line_number: 1,
     written_timestamp: "Dec 31 23:59:59".to_owned(),
     conflict: YearConflict::FollowYearReference {
-        candidate: test_util::utc(DateTime::<Utc>::MIN_UTC.year(), 12, 31, 23, 59, 59),
-        year_reference: DateTime::<Utc>::MIN_UTC,
+        candidate: test_util::utc(Offset::UTC.to_datetime(Timestamp::MIN).year(), 12, 31, 23, 59, 59),
+        year_reference: Timestamp::MIN,
     },
 }))]
-#[case::maximum(DateTime::<Utc>::MAX_UTC, Ok(vec![test_util::utc(DateTime::<Utc>::MAX_UTC.year(), 12, 31, 23, 59, 59)]))]
+#[case::maximum(
+    Timestamp::MAX,
+    Ok(vec![test_util::utc(
+        Offset::UTC.to_datetime(Timestamp::MAX).year() - 1,
+        12,
+        31,
+        23,
+        59,
+        59
+    )])
+)]
 fn reference_limits_return_valid_timestamps_or_leave_the_years_unresolved(
-    #[case] reference: DateTime<Utc>,
-    #[case] expected: Result<Vec<DateTime<Utc>>, UnresolvedYear>,
+    #[case] reference: Timestamp,
+    #[case] expected: Result<Vec<Timestamp>, UnresolvedYear>,
 ) {
     let parsed = parse::parse_log("Dec 31 23:59:59 only".into(), reference).expect("parses");
     assert_eq!(fixtures::resolved_timestamps(&parsed), expected);
@@ -175,15 +186,19 @@ fn reference_limits_return_valid_timestamps_or_leave_the_years_unresolved(
 #[case::leap_day_at_end("Feb 29 23:59:59 only\n", [2024, 2024])]
 fn clock_regressions_and_leap_days_resolve_to_valid_years(
     #[case] text: &str,
-    #[case] years: [i32; 2],
+    #[case] years: [i16; 2],
 ) {
     let timestamps = fixtures::timestamps(&fixtures::parsed_log(text));
     assert_eq!(
-        timestamps.first().map(|timestamp| timestamp.year()),
+        timestamps
+            .first()
+            .map(|timestamp| Offset::UTC.to_datetime(*timestamp).year()),
         Some(years[0])
     );
     assert_eq!(
-        timestamps.last().map(|timestamp| timestamp.year()),
+        timestamps
+            .last()
+            .map(|timestamp| Offset::UTC.to_datetime(*timestamp).year()),
         Some(years[1])
     );
 }
@@ -219,30 +234,36 @@ fn clock_regressions_and_leap_days_resolve_to_valid_years(
     "Dec 31 23:59:59 first\nJan  1 00:00:00 second\n",
     "Logs begin at: Thu 01-Jan-2026 00:00:00 UTC\nLogs end at: Thu 31-Dec-2026 23:59:59 UTC\n",
     Ok(vec![test_util::utc(2026, 12, 31, 23, 59, 59), test_util::utc(2026, 1, 1, 0, 0, 0)]),
-    vec![OrderAnomaly { line_number: 2, timestamp_step: test_util::utc(2026, 1, 1, 0, 0, 0) - test_util::utc(2026, 12, 31, 23, 59, 59) }]
+    vec![OrderAnomaly { line_number: 2, timestamp_step: test_util::utc(2026, 1, 1, 0, 0, 0).duration_since(test_util::utc(2026, 12, 31, 23, 59, 59)) }]
 )]
 #[case::middle_entry_after_logs_end_at(
     "May 29 18:48:25 first\nSep 03 21:11:30 middle\nMay 29 18:50:11 last\n",
     "Logs begin at: Fri 29-May-2026 18:48:25 UTC\nLogs end at: Fri 29-May-2026 18:50:11 UTC\n",
     Ok(vec![test_util::utc(2026, 5, 29, 18, 48, 25), test_util::utc(2026, 9, 3, 21, 11, 30), test_util::utc(2026, 5, 29, 18, 50, 11)]),
-    vec![OrderAnomaly { line_number: 3, timestamp_step: test_util::utc(2026, 5, 29, 18, 50, 11) - test_util::utc(2026, 9, 3, 21, 11, 30) }]
+    vec![OrderAnomaly { line_number: 3, timestamp_step: test_util::utc(2026, 5, 29, 18, 50, 11).duration_since(test_util::utc(2026, 9, 3, 21, 11, 30)) }]
 )]
 #[case::fractional_end(
     "Jan  1 00:00:00.500000 entry\n",
     "Logs begin at: Thu 01-Jan-2026 00:00:00 UTC\nLogs end at: Thu 01-Jan-2026 00:00:00 UTC\n",
-    Ok(vec![test_util::utc(2026, 1, 1, 0, 0, 0) + Duration::microseconds(500_000)]),
+    Ok(vec![test_util::utc(2026, 1, 1, 0, 0, 0) + SignedDuration::from_micros(500_000)]),
+    vec![]
+)]
+#[case::pre_epoch_fractional_end(
+    "Dec 31 23:59:59.500000 entry\n",
+    "Logs begin at: Wed 31-Dec-1969 23:59:59 UTC\nLogs end at: Wed 31-Dec-1969 23:59:59 UTC\n",
+    Ok(vec![test_util::utc(1969, 12, 31, 23, 59, 59) + SignedDuration::from_micros(500_000)]),
     vec![]
 )]
 #[case::leap_day_clock_regression_within_bounds(
     "Dec 31 23:59:59 first\nFeb 29 00:00:00 second\n",
     "Logs begin at: Mon 01-Jan-2024 00:00:00 UTC\nLogs end at: Tue 31-Dec-2024 23:59:59 UTC\n",
     Ok(vec![test_util::utc(2024, 12, 31, 23, 59, 59), test_util::utc(2024, 2, 29, 0, 0, 0)]),
-    vec![OrderAnomaly { line_number: 2, timestamp_step: test_util::utc(2024, 2, 29, 0, 0, 0) - test_util::utc(2024, 12, 31, 23, 59, 59) }]
+    vec![OrderAnomaly { line_number: 2, timestamp_step: test_util::utc(2024, 2, 29, 0, 0, 0).duration_since(test_util::utc(2024, 12, 31, 23, 59, 59)) }]
 )]
 fn exporter_bounds_constrain_year_candidates(
     #[case] entries: &str,
     #[case] bounds: &str,
-    #[case] timestamps: Result<Vec<DateTime<Utc>>, UnresolvedYear>,
+    #[case] timestamps: Result<Vec<Timestamp>, UnresolvedYear>,
     #[case] anomalies: Vec<OrderAnomaly>,
 ) {
     let text = format!("{entries}----------- Journal summary -----------\n{bounds}");
@@ -254,7 +275,7 @@ fn exporter_bounds_constrain_year_candidates(
 proptest! {
     #[test]
     fn monthly_syslog_entries_resolve_across_years_and_chunk_boundaries(
-        first_year in 2000i32..2095,
+        first_year in 2000i16..2095,
         month_count in 1usize..60,
         microseconds in any::<bool>(),
         chunk_bytes in 1usize..256,
@@ -263,13 +284,20 @@ proptest! {
         let mut timestamps = Vec::new();
         let mut text = String::new();
         for month in 0..month_count {
-            let timestamp = Utc.with_ymd_and_hms(first_year + i32::try_from(month / 12).expect("small year count"), u32::try_from(month % 12 + 1).expect("month"), 1, 0, 0, 0).single().expect("valid date");
+            let timestamp = test_util::utc(
+                first_year + i16::try_from(month / 12).expect("small year count"),
+                i8::try_from(month % 12 + 1).expect("month"),
+                1,
+                0,
+                0,
+                0,
+            );
             timestamps.push(timestamp);
             writeln!(text, "{} entry", format.written_timestamp(timestamp)).expect("write the entry");
         }
         let begin = timestamps.first().expect("at least one month");
         let end = timestamps.last().expect("at least one month");
-        writeln!(text, "----------- Journal summary -----------\nLogs begin at: {}\nLogs end at: {}", begin.format(crate::summary::EXPORTER_TIME_FORMAT), end.format(crate::summary::EXPORTER_TIME_FORMAT)).expect("write the summary");
+        writeln!(text, "----------- Journal summary -----------\nLogs begin at: {}\nLogs end at: {}", begin.strftime(crate::summary::EXPORTER_TIME_FORMAT), end.strftime(crate::summary::EXPORTER_TIME_FORMAT)).expect("write the summary");
         let parsed = parse::parse_log_in_chunks_of(text.as_str().into(), fixtures::now(), fixtures::chunk_bytes(chunk_bytes)).expect("parse monthly entries");
         prop_assert_eq!(fixtures::timestamps(&parsed), timestamps);
         prop_assert_eq!(fixtures::resolved(&parsed).order_anomalies(), []);
@@ -282,15 +310,16 @@ proptest! {
 #[case::four_hundred_year_boundary(2001, 2000)]
 #[case::after_century_exception(2105, 2104)]
 fn adjacent_leap_day_lines_resolve_one_second_apart(
-    #[case] reference_year: i32,
-    #[case] expected_year: i32,
+    #[case] reference_year: i16,
+    #[case] expected_year: i16,
 ) {
     let reference = test_util::utc(reference_year, 10, 1, 0, 0, 0);
     let text = "Feb 29 23:59:59.123456 first\ncontinuation\n--- Device reboot ---\nMar  1 00:00:00.123456 second\n";
     let parsed = parse::parse_log_in_chunks_of(text.into(), reference, fixtures::chunk_bytes(1))
         .expect("resolve adjacent leap-day entries");
-    let before = test_util::utc(expected_year, 2, 29, 23, 59, 59) + Duration::microseconds(123_456);
-    let after = before + Duration::seconds(1);
+    let before =
+        test_util::utc(expected_year, 2, 29, 23, 59, 59) + SignedDuration::from_micros(123_456);
+    let after = before + SignedDuration::from_secs(1);
     assert_eq!(fixtures::timestamps(&parsed), [before, before, after]);
     assert_eq!(fixtures::resolved(&parsed).order_anomalies(), []);
     assert_eq!(parsed.boot_sessions().len(), 2);
@@ -307,7 +336,7 @@ fn adjacent_leap_day_lines_resolve_one_second_apart(
 #[case::explicit_wider_span("Logs begin at: Thu 29-Feb-2024 23:59:59 UTC\nLogs end at: Sun 01-Mar-2026 00:00:00 UTC\n", [2024, 2026])]
 fn exporter_bounds_constrain_the_complete_leap_day_sequence(
     #[case] bounds: &str,
-    #[case] years: [i32; 2],
+    #[case] years: [i16; 2],
 ) {
     let text = format!(
         "Feb 29 23:59:59 first\nMar  1 00:00:00 second\n----------- Journal summary -----------\n{bounds}"
@@ -328,12 +357,12 @@ fn exporter_bounds_constrain_the_complete_leap_day_sequence(
 #[case::rollover_before_leap_day("Dec 31 23:59:59 first\nFeb 29 23:59:59 middle\nMar  1 00:00:00 last\n", [2023, 2024, 2024])]
 fn leap_day_resolution_revises_years_on_both_sides_of_a_rollover(
     #[case] text: &str,
-    #[case] years: [i32; 3],
+    #[case] years: [i16; 3],
 ) {
     assert_eq!(
         fixtures::timestamps(&fixtures::parsed_log(text))
             .iter()
-            .map(|timestamp| timestamp.year())
+            .map(|timestamp| Offset::UTC.to_datetime(*timestamp).year())
             .collect::<Vec<_>>(),
         years
     );
@@ -366,7 +395,7 @@ fn a_backward_clock_step_before_logs_begin_at_keeps_the_year_of_its_neighbours()
         [OrderAnomaly {
             line_number: 14,
             timestamp_step: test_util::utc(2026, 5, 20, 11, 0, 0)
-                - test_util::utc(2026, 5, 20, 12, 0, 9),
+                .duration_since(test_util::utc(2026, 5, 20, 12, 0, 9)),
         }]
     );
 }
@@ -408,7 +437,7 @@ fn a_backward_clock_step_before_logs_begin_at_keeps_the_year_of_its_neighbours()
 )]
 fn a_clock_reset_after_a_reboot_leaves_its_year_chain_only_beside_a_clock_adjustment(
     #[case] text: &str,
-    #[case] expected: Vec<DateTime<Utc>>,
+    #[case] expected: Vec<Timestamp>,
 ) {
     let parsed = parse::parse_log(text.into(), test_util::utc(2026, 11, 10, 0, 0, 0))
         .expect("parse the clock reset");
@@ -600,7 +629,7 @@ fn unresolved_years_report_the_line_of_the_attempt_that_resolved_the_most_entrie
 fn a_year_resolution_resolves_the_same_on_parse_and_on_an_unresolved_log(
     #[case] text: String,
     #[case] year_resolution: YearResolution,
-    #[case] expected: Result<Vec<DateTime<Utc>>, UnresolvedYear>,
+    #[case] expected: Result<Vec<Timestamp>, UnresolvedYear>,
 ) {
     let year_reference = test_util::utc(2026, 11, 9, 0, 0, 0);
     let inferred = parse::parse_log(text.as_str().into(), year_reference).expect("parses");
@@ -620,8 +649,8 @@ fn a_year_resolution_resolves_the_same_on_parse_and_on_an_unresolved_log(
 proptest! {
     #[test]
     fn yearless_leap_day_pairs_preserve_their_elapsed_time(
-        reference_year in 1900i32..2200,
-        fraction in 0u32..1_000_000,
+        reference_year in 1900i16..2200,
+        fraction in 0i32..1_000_000,
         chunk_bytes in 1usize..256,
     ) {
         let reference = test_util::utc(reference_year, 10, 1, 0, 0, 0);
@@ -630,10 +659,11 @@ proptest! {
         let timestamps = fixtures::timestamps(&parsed);
         let first = *timestamps.first().expect("first entry");
         let last = *timestamps.last().expect("last entry");
-        prop_assert_eq!(last - first, Duration::seconds(1));
-        prop_assert_eq!(first.timestamp_subsec_micros(), fraction);
+        let first_utc = Offset::UTC.to_datetime(first);
+        prop_assert_eq!(last.duration_since(first), SignedDuration::from_secs(1));
+        prop_assert_eq!(first_utc.subsec_nanosecond() / 1_000, fraction);
         prop_assert!(last <= reference);
-        prop_assert!((reference_year - first.year()) <= 8);
+        prop_assert!((reference_year - first_utc.year()) <= 8);
         prop_assert_eq!(parse::parse_log(text.as_str().into(), parsed.year_reference()), Ok(parsed));
     }
 }

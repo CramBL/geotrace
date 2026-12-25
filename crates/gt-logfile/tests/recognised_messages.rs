@@ -6,18 +6,19 @@
 //! Every fixture under `tests/fixtures/` is an excerpt, with every name and
 //! address in it replaced.
 
-use chrono::{DateTime, TimeZone as _, Utc};
-
 use gt_logfile::{
     HostnameColumn, LogLevelKind, LogParseError, ParsedLog, RecognisedService, ResolvedChronology,
 };
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 
 /// After the last line of every fixture, so the year-less timestamps resolve
 /// to the year the fixtures were written in.
-fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 4, 0, 0, 0)
-        .single()
-        .unwrap_or_default()
+fn now() -> Timestamp {
+    Offset::UTC
+        .to_timestamp(Date::constant(2026, 9, 4).at(0, 0, 0, 0))
+        .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn parse(text: &str) -> Result<ParsedLog, LogParseError> {
@@ -350,11 +351,15 @@ fn the_pi_journal_parses_across_the_clock_jump_inside_its_boot() {
         .expect("the years of the pi journal resolve");
     assert_eq!(
         timestamps.first().copied(),
-        Utc.with_ymd_and_hms(2026, 3, 13, 15, 35, 10).single()
+        Offset::UTC
+            .to_timestamp(Date::constant(2026, 3, 13).at(15, 35, 10, 0))
+            .ok()
     );
     assert_eq!(
         timestamps.last().copied(),
-        Utc.with_ymd_and_hms(2026, 9, 3, 20, 37, 11).single()
+        Offset::UTC
+            .to_timestamp(Date::constant(2026, 9, 3).at(20, 37, 11, 0))
+            .ok()
     );
 }
 

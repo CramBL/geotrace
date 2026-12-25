@@ -2,7 +2,7 @@
 //! written in one of the four timestamp formats, the shapes the recogniser
 //! reads out of a message, the exporter's summary block, and arbitrary noise.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use proptest::{prelude::*, prop_oneof, sample};
 use strum::IntoEnumIterator as _;
 
@@ -64,12 +64,12 @@ impl LogFormat {
     /// Writes `moment` the way a log of this format writes it. The syslog
     /// forms omit the year, which [`crate::infer_year`] resolves on the way
     /// back.
-    pub(crate) fn written_timestamp(self, moment: DateTime<Utc>) -> String {
+    pub(crate) fn written_timestamp(self, moment: Timestamp) -> String {
         match self {
-            Self::SyslogShort => moment.format("%b %e %H:%M:%S").to_string(),
-            Self::SyslogShortMicro => moment.format("%b %e %H:%M:%S%.6f").to_string(),
-            Self::Iso8601Space => moment.format("%Y-%m-%d %H:%M:%S").to_string(),
-            Self::Iso8601T => moment.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            Self::SyslogShort => moment.strftime("%b %e %H:%M:%S").to_string(),
+            Self::SyslogShortMicro => moment.strftime("%b %e %H:%M:%S%.6f").to_string(),
+            Self::Iso8601Space => moment.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            Self::Iso8601T => moment.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         }
     }
 }
@@ -92,20 +92,20 @@ fn any_log_format() -> impl Strategy<Value = LogFormat> {
     sample::select(LogFormat::iter().collect::<Vec<_>>())
 }
 
-fn any_moment() -> impl Strategy<Value = DateTime<Utc>> {
+fn any_moment() -> impl Strategy<Value = Timestamp> {
     (
         FIRST_MOMENT_UNIX_SECS..LAST_MOMENT_UNIX_SECS,
-        0u32..MICROSECONDS_PER_SECOND,
+        0i32..MICROSECONDS_PER_SECOND,
     )
         .prop_map(|(secs, micros)| {
-            DateTime::from_timestamp(secs, micros * NANOSECONDS_PER_MICROSECOND)
-                .unwrap_or(DateTime::UNIX_EPOCH)
+            Timestamp::new(secs, micros * NANOSECONDS_PER_MICROSECOND)
+                .unwrap_or(Timestamp::UNIX_EPOCH)
         })
 }
 
-fn any_whole_second() -> impl Strategy<Value = DateTime<Utc>> {
+fn any_whole_second() -> impl Strategy<Value = Timestamp> {
     (FIRST_MOMENT_UNIX_SECS..LAST_MOMENT_UNIX_SECS)
-        .prop_map(|secs| DateTime::from_timestamp(secs, 0).unwrap_or(DateTime::UNIX_EPOCH))
+        .prop_map(|secs| Timestamp::from_second(secs).unwrap_or(Timestamp::UNIX_EPOCH))
 }
 
 fn any_month_case() -> impl Strategy<Value = MonthCase> {
@@ -291,14 +291,14 @@ fn written_summary_block(block: &SummaryBlock) -> String {
     if let Some(logs_begin_at) = logs_begin_at {
         lines.push(format!(
             "{LOGS_BEGIN_KEY}: {}",
-            logs_begin_at.format(EXPORTER_TIME_FORMAT)
+            logs_begin_at.strftime(EXPORTER_TIME_FORMAT)
         ));
     }
     if let Some(logs_end_at) = logs_end_at {
         // The exporter pads its keys to one width, which the parse trims off.
         lines.push(format!(
             "{LOGS_END_KEY}  : {}",
-            logs_end_at.format(EXPORTER_TIME_FORMAT)
+            logs_end_at.strftime(EXPORTER_TIME_FORMAT)
         ));
     }
     if let Some(entry_count) = entry_count {
@@ -368,8 +368,8 @@ fn any_exported_log() -> impl Strategy<Value = String> {
 const FIRST_MOMENT_UNIX_SECS: i64 = 1_577_836_800;
 const LAST_MOMENT_UNIX_SECS: i64 = 1_893_456_000;
 
-const MICROSECONDS_PER_SECOND: u32 = 1_000_000;
-const NANOSECONDS_PER_MICROSECOND: u32 = 1_000;
+const MICROSECONDS_PER_SECOND: i32 = 1_000_000;
+const NANOSECONDS_PER_MICROSECOND: i32 = 1_000;
 
 /// Bytes the month abbreviation of a syslog timestamp takes.
 const MONTH_ABBREV_BYTES: usize = 3;

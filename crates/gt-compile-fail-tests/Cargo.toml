@@ -23,6 +23,7 @@ gt-log-view = { path = "../gt-log-view" }
 gt-logfile = { path = "../gt-logfile" }
 gt-types = { path = "../gt-types" }
 gt-ui-types = { path = "../gt-ui-types" }
+jiff.workspace = true
 trybuild.workspace = true
 uuid.workspace = true
 

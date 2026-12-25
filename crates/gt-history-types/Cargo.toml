@@ -16,8 +16,8 @@ doctest = false
 fixtures = []
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
 gt-types = { path = "../gt-types" }
+jiff = { workspace = true, features = ["serde"] }
 log.workspace = true
 parking_lot.workspace = true
 same-file = "1"

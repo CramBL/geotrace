@@ -2,7 +2,6 @@ use std::fs;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
-use chrono::DateTime;
 use gt_loaded_files::{FileHistory, LoadedFileId, LoadedFiles};
 use gt_log_view::{
     AttachmentSettingsStatus, InitialLogSaveOutcome, InitialLogSaveStatus, LoadedLog, LoadedLogs,
@@ -19,6 +18,7 @@ use gt_store::{
 use gt_types::AssociationWindow;
 use gt_ui_types::LoadedLogId;
 use hdf5_pure::{AttrValue, File};
+use jiff::Timestamp;
 use rstest::rstest;
 
 use crate::app::history_db::{self, HistoryWorker, Response, WriteRequest};
@@ -89,7 +89,7 @@ fn duplicate_save_acknowledges_actual_metadata_before_persisting_current_complet
                 settings: StoredLogSettings {
                     association_window: None,
                     filters: Default::default(),
-                    year_reference: Some(DateTime::UNIX_EPOCH),
+                    year_reference: Some(Timestamp::UNIX_EPOCH),
                     year_resolution: StoredYearResolution::Infer,
                 },
             },

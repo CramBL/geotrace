@@ -621,7 +621,8 @@ fn diagnostic_navigation_scrolls_to_the_hidden_target_in_a_long_table(
             let second = if !boot && hidden { 60 } else { index };
             format!(
                 "{separator}{} navsyncd: {} {index}\n",
-                (log_start() + Duration::seconds(second)).format(super::super::TIMESTAMP_FORMAT),
+                (log_start() + SignedDuration::from_secs(second))
+                    .strftime(super::super::TIMESTAMP_FORMAT),
                 if hidden { "hidden" } else { "keep" },
             )
         })

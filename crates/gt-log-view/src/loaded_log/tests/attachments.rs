@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{Datelike as _, Duration};
+use chrono::Duration;
 use gt_history_types::{
     LogAttachmentId, StoredLogFilter, StoredLogFilterCondition, StoredLogFilterEffects,
     StoredLogFilterStack, StoredLogSettings,
@@ -9,6 +9,8 @@ use gt_loaded_files::{FileHistory, LoadedFiles};
 use gt_logfile::ParsedLog;
 use gt_pending_writes::WriteAccess;
 use gt_types::{AssociationWindow, FileIdx, Latitude};
+use jiff::SignedDuration;
+use jiff::tz::Offset;
 
 use crate::anchor::RecordingKey;
 use crate::attachment::LogAttachmentRef;
@@ -701,7 +703,7 @@ fn documents_are_shared_only_for_equal_resolved_parses(
     let loose_reference = if same_reference {
         saved_reference
     } else {
-        saved_reference + Duration::days(365)
+        saved_reference + SignedDuration::from_hours(365 * 24)
     };
     let saved_parse = gt_logfile::parse_log(text.into(), saved_reference).expect("saved parse");
     let loose_parse = gt_logfile::parse_log(text.into(), loose_reference).expect("loose parse");
@@ -714,9 +716,9 @@ fn documents_are_shared_only_for_equal_resolved_parses(
     };
     let saved_timestamp = first_timestamp(&saved_parse);
     let loose_timestamp = first_timestamp(&loose_parse);
-    assert_eq!(saved_timestamp.year(), 2026);
+    assert_eq!(Offset::UTC.to_datetime(saved_timestamp).year(), 2026);
     assert_eq!(
-        loose_timestamp.year(),
+        Offset::UTC.to_datetime(loose_timestamp).year(),
         if same_reference { 2026 } else { 2027 }
     );
     let saved_log = LoadedLog::new(

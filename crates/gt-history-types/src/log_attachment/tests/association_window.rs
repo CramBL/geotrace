@@ -1,5 +1,5 @@
-use chrono::{DateTime, Duration};
 use gt_types::AssociationWindow;
+use jiff::Timestamp;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value;
@@ -7,15 +7,12 @@ use serde_json::Value;
 use super::{self as tests, LogAttachment, LogAttachmentDecodeErrorReason, StoredYearResolution};
 
 #[rstest]
-#[case::zero(Duration::zero(), "0")]
-#[case::nanosecond(Duration::nanoseconds(1), "1")]
-#[case::fractional_seconds(Duration::nanoseconds(1_234_567_890), "1234567890")]
-#[case::maximum(Duration::days(365), "31536000000000000")]
-fn explicit_windows_round_trip_as_integer_nanoseconds(
-    #[case] duration: Duration,
-    #[case] expected: &str,
-) {
-    let window = AssociationWindow::try_from(duration).expect("valid window");
+#[case::zero("0")]
+#[case::nanosecond("1")]
+#[case::fractional_seconds("1234567890")]
+#[case::maximum("31536000000000000")]
+fn explicit_windows_round_trip_as_integer_nanoseconds(#[case] expected: &str) {
+    let window: AssociationWindow = serde_json::from_str(expected).expect("valid window");
     assert_eq!(serde_json::to_string(&window).expect("encode"), expected);
     let mut expected_attachment = tests::attachment();
     expected_attachment.settings.association_window = Some(window);
@@ -71,7 +68,7 @@ fn missing_windows_remain_unresolved_during_metadata_upgrades(
     #[values(1, 2, 3, 4, 5, 6)] version: u32,
 ) {
     let mut expected = tests::attachment();
-    expected.settings.year_reference = Some(DateTime::UNIX_EPOCH);
+    expected.settings.year_reference = Some(Timestamp::UNIX_EPOCH);
     expected.settings.year_resolution = StoredYearResolution::IgnoreSummaryBounds;
     let mut wire = serde_json::to_value(&expected).expect("metadata");
     wire["format_version"] = serde_json::json!(version);
@@ -107,13 +104,18 @@ proptest! {
         match LogAttachment::from_attribute_json(&json) {
             Ok(restored) => {
                 let window = restored.settings.association_window.expect("explicit window");
-                prop_assert_eq!(Duration::from(window), Duration::nanoseconds(nanoseconds));
-                prop_assert!((Duration::zero()..=Duration::days(365)).contains(&Duration::from(window)));
+                prop_assert_eq!(
+                    serde_json::to_string(&window).expect("encode"),
+                    nanoseconds.to_string()
+                );
+                prop_assert!((0..=MAX_ASSOCIATION_WINDOW_NANOS).contains(&nanoseconds));
             }
             Err(error) => {
-                prop_assert!(!(0..=31_536_000_000_000_000).contains(&nanoseconds));
+                prop_assert!(!(0..=MAX_ASSOCIATION_WINDOW_NANOS).contains(&nanoseconds));
                 prop_assert!(matches!(error.reason, LogAttachmentDecodeErrorReason::MalformedAssociationWindow(_)));
             }
         }
     }
 }
+
+const MAX_ASSOCIATION_WINDOW_NANOS: i64 = 31_536_000_000_000_000;

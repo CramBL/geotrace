@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use chrono::{Datelike as _, Duration};
+use jiff::SignedDuration;
+use jiff::tz::Offset;
 use rstest::rstest;
 
 use crate::parse::tests::fixtures;
@@ -30,7 +31,7 @@ fn a_successful_year_choice_can_be_corrected_and_reset(
             fixtures::resolved(&edited)
                 .timestamps()
                 .last()
-                .map(|timestamp| timestamp.year()),
+                .map(|timestamp| i32::from(Offset::UTC.to_datetime(*timestamp).year())),
             Some(year)
         );
         assert!(Arc::ptr_eq(original.text(), edited.text()));
@@ -112,13 +113,13 @@ fn policy_changes_preserve_explicit_dates_and_interpolation() {
     let original = fixtures::parsed_log(
         "2024-02-29T12:00:00.123456789+02:00 first\ncontinuation\n2024-02-29T12:00:02.123456789+02:00 last\n",
     );
-    let expected = test_util::utc(2024, 2, 29, 10, 0, 0) + Duration::nanoseconds(123_456_789);
+    let expected = test_util::utc(2024, 2, 29, 10, 0, 0) + SignedDuration::from_nanos(123_456_789);
     assert_eq!(
         fixtures::resolved(&original).timestamps(),
         [
             expected,
-            expected + Duration::seconds(1),
-            expected + Duration::seconds(2)
+            expected + SignedDuration::from_secs(1),
+            expected + SignedDuration::from_secs(2)
         ]
     );
 
@@ -176,7 +177,10 @@ fn policy_changes_preserve_reset_clock_eligibility_and_session_interpolation() {
         resolved.timestamp(5),
         Some(test_util::utc(2028, 11, 9, 12, 15, 0))
     );
-    assert_eq!(resolved.session_uptime(1), Some(Duration::minutes(30)));
+    assert_eq!(
+        resolved.session_uptime(1),
+        Some(SignedDuration::from_mins(30))
+    );
     assert_eq!(
         edited.resolve_years_as(YearResolution::Infer),
         Some(original)

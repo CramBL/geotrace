@@ -2,12 +2,12 @@
 //! sessions as a timeline, what the exporter's summary block stated, and the
 //! order anomalies the parse found.
 
-use chrono::Duration;
 use egui::{Button, Grid, Label, RichText};
 use gt_log_view::LoadedLog;
 use gt_logfile::ParsedLog;
 use gt_ui_theme::EM_DASH;
 use gt_ui_types::LoadedLogId;
+use jiff::SignedDuration;
 
 use super::line_table::SourceRequest;
 use super::{LogViewerWindow, TIMESTAMP_FORMAT};
@@ -54,14 +54,18 @@ impl LogViewerWindow {
                     ui.add(
                         Label::new(chronology.session_bounds(session_index).map_or_else(
                             || EM_DASH.to_owned(),
-                            |anchored| anchored.first.format(TIMESTAMP_FORMAT).to_string(),
+                            |anchored| anchored.first.strftime(TIMESTAMP_FORMAT).to_string(),
                         ))
                         .selectable(true),
                     );
                     ui.add(
                         Label::new(uptime.map_or_else(
                             || EM_DASH.to_owned(),
-                            gt_fmt::format_human_terse_duration,
+                            |uptime| {
+                                gt_fmt::format_human_terse_duration(gt_types::chrono_duration(
+                                    uptime,
+                                ))
+                            },
                         ))
                         .selectable(true),
                     );
@@ -114,7 +118,9 @@ impl LogViewerWindow {
                         Label::new(
                             RichText::new(format!(
                                 "steps back {}",
-                                gt_fmt::format_human_terse_duration(anomaly.timestamp_step.abs())
+                                gt_fmt::format_human_terse_duration(
+                                    gt_types::chrono_duration(anomaly.timestamp_step).abs()
+                                )
                             ))
                             .color(amber),
                         )
@@ -227,8 +233,8 @@ fn service_summary_ui(ui: &mut egui::Ui, parsed: &ParsedLog) {
 /// One boot session's uptime set against the longest uptime in the log, so the
 /// bars read as one timeline down the column.
 struct UptimeBar {
-    session: Option<Duration>,
-    longest_in_log: Option<Duration>,
+    session: Option<SignedDuration>,
+    longest_in_log: Option<SignedDuration>,
 }
 
 impl UptimeBar {
@@ -240,11 +246,11 @@ impl UptimeBar {
         let (Some(session), Some(longest)) = (self.session, self.longest_in_log) else {
             return;
         };
-        let longest_secs = longest.num_seconds();
+        let longest_secs = longest.as_secs();
         if longest_secs <= 0 {
             return;
         }
-        let fraction = session.num_seconds() as f32 / longest_secs as f32;
+        let fraction = session.as_secs() as f32 / longest_secs as f32;
         let bar = egui::Rect::from_min_size(
             rect.left_top(),
             egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),

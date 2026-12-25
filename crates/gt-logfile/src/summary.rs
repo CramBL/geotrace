@@ -2,15 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 
 /// What the exporter says about the log it wrote. Every field is optional: a
 /// truncated block yields whatever it got as far as stating.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SummaryBlock {
     pub device_type: Option<String>,
-    pub logs_begin_at: Option<DateTime<Utc>>,
-    pub logs_end_at: Option<DateTime<Utc>>,
+    pub logs_begin_at: Option<Timestamp>,
+    pub logs_end_at: Option<Timestamp>,
 
     /// Entries the exporter counted, to be held against what the parse indexed.
     pub entry_count: Option<u64>,
@@ -142,10 +144,9 @@ pub(crate) fn parse_summary_block<'lines>(
     summary
 }
 
-fn parse_exporter_time(value: &str) -> Option<DateTime<Utc>> {
-    NaiveDateTime::parse_from_str(value, EXPORTER_TIME_FORMAT)
-        .ok()
-        .map(|naive| naive.and_utc())
+fn parse_exporter_time(value: &str) -> Option<Timestamp> {
+    let dt = DateTime::strptime(EXPORTER_TIME_FORMAT, value).ok()?;
+    Offset::UTC.to_timestamp(dt).ok()
 }
 
 pub(crate) const DEVICE_TYPE_KEY: &str = "Device type";
@@ -161,12 +162,11 @@ pub(crate) const EXPORTER_TIME_FORMAT: &str = "%a %d-%b-%Y %H:%M:%S UTC";
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone as _;
     use proptest::{prelude::*, proptest};
 
     use super::*;
-    use crate::test_util::EXPORTED_SUMMARY;
     use crate::test_util::strategies::{self, GeneratedSummaryBlock};
+    use crate::test_util::{self, EXPORTED_SUMMARY};
 
     fn parse(block: &str) -> SummaryBlock {
         parse_summary_block(block.lines().map(str::trim))
@@ -178,11 +178,11 @@ mod tests {
         assert_eq!(summary.device_type.as_deref(), Some("nav-devkit-mk2"));
         assert_eq!(
             summary.logs_begin_at,
-            Utc.with_ymd_and_hms(2025, 5, 29, 18, 48, 25).single()
+            Some(test_util::utc(2025, 5, 29, 18, 48, 25))
         );
         assert_eq!(
             summary.logs_end_at,
-            Utc.with_ymd_and_hms(2026, 6, 26, 7, 59, 50).single()
+            Some(test_util::utc(2026, 6, 26, 7, 59, 50))
         );
         assert_eq!(summary.entry_count, Some(622_286));
         assert_eq!(

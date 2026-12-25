@@ -363,8 +363,14 @@ impl LogAssociationDialog {
         let overlapping = candidate.overlaps_the_log();
         let (overlap, hover) = match presentation.unavailable_overlap {
             Some(reason) => (format!("{ICON_INFO} {UNAVAILABLE_OVERLAP_LABEL}"), reason.to_owned()),
-            None if overlapping => (format!("overlaps {} {MIDDLE_DOT} {} of log", gt_fmt::format_human_terse_duration(candidate.overlap),
-                gt_fmt::format_fraction_percent(candidate.fraction_of_log)), "Every line within the association window of one of this recording's fixes takes its position".to_owned()),
+            None if overlapping => (
+                format!(
+                    "overlaps {} {MIDDLE_DOT} {} of log",
+                    gt_fmt::format_human_terse_duration(gt_types::chrono_duration(candidate.overlap)),
+                    gt_fmt::format_fraction_percent(candidate.fraction_of_log)
+                ),
+                "Every line within the association window of one of this recording's fixes takes its position".to_owned(),
+            ),
             None => (NO_OVERLAP_LABEL.to_owned(), NO_OVERLAP_HOVER.to_owned()),
         };
         let name = RichText::new(presentation.name);

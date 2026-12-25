@@ -28,8 +28,6 @@ use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::tec;
-
 /// One metric's finding: the metric that reached its disturbance level, the
 /// level it warns from, and the value it reached there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +211,7 @@ impl DisturbanceEvidence {
     fn collect_flares_peaking_in(&mut self, flares: &[MarkedFlare], recorded: TimeRange) {
         for marked in flares
             .iter()
-            .filter(|marked| recorded.contains(tec::chrono_timestamp(marked.flare.peak)))
+            .filter(|marked| recorded.contains(gt_types::chrono_timestamp(marked.flare.peak)))
         {
             self.keep_stronger_flare(SunlitFlarePeak::of(marked));
         }

@@ -3,7 +3,8 @@
 
 use std::fmt::{self, Write as _};
 
-use chrono::{DateTime, Datelike as _, Duration, Timelike as _, Utc};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 /// How much text [`synthetic_journald_log`] writes, the seed deciding what it
 /// writes, and the timestamp form it writes the lines in.
@@ -63,14 +64,14 @@ Logs end at: Mon 09-Nov-2026 10:00:00 UTC
 
 /// The moment [`synthetic_journald_log`] logs its first line at, for a test
 /// building a recording that runs alongside the generated log.
-pub fn synthetic_log_start() -> DateTime<Utc> {
-    DateTime::from_timestamp(FIRST_LINE_UNIX_SECS, 0).unwrap_or(DateTime::UNIX_EPOCH)
+pub fn synthetic_log_start() -> Timestamp {
+    Timestamp::from_second(FIRST_LINE_UNIX_SECS).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// A moment past every timestamp [`syslog_journald_log`] writes, for a parse
 /// that infers the year of a syslog-short line from the clock.
-pub fn after_the_synthetic_log() -> DateTime<Utc> {
-    DateTime::from_timestamp(AFTER_THE_LOG_UNIX_SECS, 0).unwrap_or(DateTime::UNIX_EPOCH)
+pub fn after_the_synthetic_log() -> Timestamp {
+    Timestamp::from_second(AFTER_THE_LOG_UNIX_SECS).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// [`synthetic_journald_log`] of about `approx_bytes` in the year-less syslog
@@ -97,8 +98,8 @@ pub fn synthetic_journald_log(spec: SyntheticLogSpec) -> String {
     let mut rng = DeterministicRng::new(seed);
     let mut text = String::with_capacity(approx_bytes);
     let mut time = synthetic_log_start();
-    let mut earliest_entry_time: Option<DateTime<Utc>> = None;
-    let mut latest_entry_time: Option<DateTime<Utc>> = None;
+    let mut earliest_entry_time: Option<Timestamp> = None;
+    let mut latest_entry_time: Option<Timestamp> = None;
     let mut entry_count: u64 = 0;
 
     while text.len() < approx_bytes {
@@ -118,9 +119,10 @@ pub fn synthetic_journald_log(spec: SyntheticLogSpec) -> String {
 
         let corrected_clock = rng.below(CLOCK_ADJUSTMENT_ONE_IN) == 0;
         if corrected_clock {
-            time -= rng.seconds_below(MAX_ADJUSTMENT_CLOCK_STEP_BACK_SECS) + Duration::seconds(1);
+            time -= rng.seconds_below(MAX_ADJUSTMENT_CLOCK_STEP_BACK_SECS)
+                + SignedDuration::from_secs(1);
         } else {
-            time += Duration::milliseconds(
+            time += SignedDuration::from_millis(
                 i64::try_from(rng.below(MAX_LINE_INTERVAL_MILLIS)).unwrap_or(0),
             );
         }
@@ -168,35 +170,36 @@ pub fn synthetic_journald_log(spec: SyntheticLogSpec) -> String {
 fn write_entry(
     text: &mut String,
     timestamps: SyntheticLogTimestamps,
-    time: DateTime<Utc>,
+    time: Timestamp,
     message: fmt::Arguments<'_>,
 ) {
     match timestamps {
         SyntheticLogTimestamps::SyslogShort => {
+            let utc = Offset::UTC.to_datetime(time);
             let month = MONTH_ABBREVS
-                .get(time.month0() as usize)
+                .get(usize::try_from(utc.month() - 1).unwrap_or(0))
                 .copied()
                 .unwrap_or("Jan");
             writeln!(
                 text,
                 "{month} {day:2} {hour:02}:{minute:02}:{second:02} {message}",
-                day = time.day(),
-                hour = time.hour(),
-                minute = time.minute(),
-                second = time.second(),
+                day = utc.day(),
+                hour = utc.hour(),
+                minute = utc.minute(),
+                second = utc.second(),
             )
             .ok();
         }
         SyntheticLogTimestamps::Iso8601Space => {
-            writeln!(text, "{} {message}", time.format(ISO_8601_SPACE_FORMAT)).ok();
+            writeln!(text, "{} {message}", time.strftime(ISO_8601_SPACE_FORMAT)).ok();
         }
     }
 }
 
 /// What the exporter states about the log it wrote.
 struct SummaryFigures {
-    logs_begin_at: DateTime<Utc>,
-    logs_end_at: DateTime<Utc>,
+    logs_begin_at: Timestamp,
+    logs_end_at: Timestamp,
 
     /// Timestamped lines only, as the exporter counts journal entries.
     entry_count: u64,
@@ -215,13 +218,13 @@ fn write_summary_block(
     writeln!(
         text,
         "Logs begin at: {}",
-        logs_begin_at.format(SUMMARY_TIME_FORMAT)
+        logs_begin_at.strftime(SUMMARY_TIME_FORMAT)
     )
     .ok();
     writeln!(
         text,
         "Logs end at  : {}",
-        logs_end_at.format(SUMMARY_TIME_FORMAT)
+        logs_end_at.strftime(SUMMARY_TIME_FORMAT)
     )
     .ok();
     writeln!(text, "Log entries: {entry_count}").ok();
@@ -262,8 +265,8 @@ impl DeterministicRng {
         }
     }
 
-    fn seconds_below(&mut self, exclusive_max_secs: usize) -> Duration {
-        Duration::seconds(i64::try_from(self.below(exclusive_max_secs)).unwrap_or(0))
+    fn seconds_below(&mut self, exclusive_max_secs: usize) -> SignedDuration {
+        SignedDuration::from_secs(i64::try_from(self.below(exclusive_max_secs)).unwrap_or(0))
     }
 
     fn pick_one_of<'options>(&mut self, options: &[&'options str]) -> &'options str {

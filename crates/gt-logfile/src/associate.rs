@@ -35,7 +35,7 @@ impl<'a> RecordingAssociationIndex<'a> {
         time: EligibleLogTime,
         window: AssociationWindow,
     ) -> Option<EntryPlacement> {
-        let time = time.timestamp();
+        let time = gt_types::chrono_timestamp(time.timestamp());
         let fixes = &self.fixes;
         let fix_time = |fix: &AddressedFix<'_>| fix.placed.fix.tpv.time().utc();
         let index = fixes.partition_point(|fix| fix_time(fix) <= time);
@@ -117,10 +117,11 @@ const PARALLEL_ASSOCIATION_MIN_ENTRIES: usize = 16 * 1024;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, TimeZone as _, Utc};
+    use chrono::Duration;
     use gt_loaded_files::FileHistory;
     use gt_test_utils::fixtures;
     use gt_types::{FileIdx, LoadedTrack, PointIdx, TrackIdx, TrackRef};
+    use jiff::{SignedDuration, Timestamp};
     use proptest::{prelude::*, proptest};
     use rstest::rstest;
 
@@ -129,7 +130,11 @@ mod tests {
 
     /// `count` fixes a second apart from `start()`, as a track of their own.
     fn track_of(count: usize) -> LoadedTrack {
-        gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(start(), count, 1))
+        gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
+            gt_types::chrono_timestamp(start()),
+            count,
+            1,
+        ))
     }
 
     /// The window every test runs with, matching the app's default.
@@ -137,10 +142,8 @@ mod tests {
         AssociationWindow::try_from_seconds(60).expect("window")
     }
 
-    fn start() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
-            .single()
-            .expect("valid")
+    fn start() -> Timestamp {
+        test_util::utc(2026, 1, 1, 0, 0, 0)
     }
 
     #[test]
@@ -148,7 +151,7 @@ mod tests {
         let files = test_util::loaded_recording(vec![track_of(5)]);
         let index =
             RecordingAssociationIndex::from_recording(files.view().get(0).expect("loaded fixture"));
-        let time = start() + Duration::milliseconds(500);
+        let time = start() + SignedDuration::from_millis(500);
         let (lat, lon) = index
             .position_at(test_util::eligible_time(time), window())
             .expect("associates")
@@ -172,7 +175,7 @@ mod tests {
     ) {
         let tracks = vec![
             gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                start(),
+                gt_types::chrono_timestamp(start()),
                 &[
                     (Latitude::new(54.0), Longitude::new(11.0)),
                     (Latitude::new(55.0), Longitude::new(12.0)),
@@ -180,7 +183,7 @@ mod tests {
                 |index| index as i64 * 10,
             )),
             gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                start() + Duration::seconds(110),
+                gt_types::chrono_timestamp(start() + SignedDuration::from_secs(110)),
                 &[
                     (Latitude::new(-33.0), Longitude::new(151.0)),
                     (Latitude::new(-34.0), Longitude::new(152.0)),
@@ -202,7 +205,9 @@ mod tests {
 
         assert_eq!(
             index.associate_chronology(
-                &test_util::chronology_from_timestamps([start() + Duration::seconds(offset_secs)]),
+                &test_util::chronology_from_timestamps([
+                    start() + SignedDuration::from_secs(offset_secs)
+                ]),
                 AssociationWindow::try_from(window).expect("window")
             ),
             vec![expected],
@@ -213,7 +218,7 @@ mod tests {
     /// line, on the equator.
     fn track_across_the_antimeridian() -> LoadedTrack {
         gt_test_utils::loaded_track_with_points(gt_test_utils::fixtures::nav_points_stamped(
-            start(),
+            gt_types::chrono_timestamp(start()),
             &[
                 (Latitude::new(0.0), Longitude::new(179.9)),
                 (Latitude::new(0.0), Longitude::new(-179.9)),
@@ -230,7 +235,7 @@ mod tests {
         let files = test_util::loaded_recording(vec![track_across_the_antimeridian()]);
         let index =
             RecordingAssociationIndex::from_recording(files.view().get(0).expect("loaded fixture"));
-        let time = start() + Duration::milliseconds(500);
+        let time = start() + SignedDuration::from_millis(500);
         let (lat, lon) = index
             .position_at(test_util::eligible_time(time), window())
             .expect("associates")
@@ -267,13 +272,13 @@ mod tests {
     /// The five fixes run from `start()` to `start() + 4 s`, and the entry
     /// exactly between two of them takes the earlier one.
     #[rstest]
-    #[case::nearer_the_fix_before(Duration::milliseconds(400), 0)]
-    #[case::nearer_the_fix_after(Duration::milliseconds(600), 1)]
-    #[case::exactly_between_two_fixes(Duration::milliseconds(500), 0)]
-    #[case::before_the_first_fix(Duration::seconds(-30), 0)]
-    #[case::after_the_last_fix(Duration::seconds(30), 4)]
+    #[case::nearer_the_fix_before(SignedDuration::from_millis(400), 0)]
+    #[case::nearer_the_fix_after(SignedDuration::from_millis(600), 1)]
+    #[case::exactly_between_two_fixes(SignedDuration::from_millis(500), 0)]
+    #[case::before_the_first_fix(SignedDuration::from_secs(-30), 0)]
+    #[case::after_the_last_fix(SignedDuration::from_secs(30), 4)]
     fn an_entry_is_attributed_to_the_fix_nearest_in_time(
-        #[case] offset: Duration,
+        #[case] offset: SignedDuration,
         #[case] expected_point: usize,
     ) {
         let files = test_util::loaded_recording(vec![track_of(5)]);
@@ -298,7 +303,7 @@ mod tests {
         let files = test_util::loaded_recording(vec![track_of(5)]);
         let index =
             RecordingAssociationIndex::from_recording(files.view().get(0).expect("loaded fixture"));
-        let time = start() + Duration::seconds(offset_secs);
+        let time = start() + SignedDuration::from_secs(offset_secs);
         assert_eq!(
             index
                 .position_at(test_util::eligible_time(time), window())
@@ -315,8 +320,8 @@ mod tests {
         let files = test_util::loaded_recording(vec![track_of(1 + entry_count / 1000)]);
         let index =
             RecordingAssociationIndex::from_recording(files.view().get(0).expect("loaded fixture"));
-        let timestamps: Vec<DateTime<Utc>> = (0..entry_count)
-            .map(|index| start() + Duration::milliseconds(index as i64))
+        let timestamps: Vec<Timestamp> = (0..entry_count)
+            .map(|index| start() + SignedDuration::from_millis(index as i64))
             .collect();
 
         let associated = index.associate_chronology(
@@ -355,7 +360,7 @@ mod tests {
         files.push(
             gt_test_utils::loaded_file_with_tracks(vec![
                 gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                    start(),
+                    gt_types::chrono_timestamp(start()),
                     &[
                         (Latitude::new(54.0), Longitude::new(11.0)),
                         (Latitude::new(55.0), Longitude::new(12.0)),
@@ -363,7 +368,7 @@ mod tests {
                     |index| 20 - index as i64 * 10,
                 )),
                 gt_test_utils::loaded_track_with_points(fixtures::nav_points_stamped(
-                    start(),
+                    gt_types::chrono_timestamp(start()),
                     &[
                         (Latitude::new(-33.0), Longitude::new(151.0)),
                         (Latitude::new(-34.0), Longitude::new(152.0)),
@@ -382,7 +387,7 @@ mod tests {
                 .map(|fix| (fix.placed.fix.tpv.time().utc(), fix.fix))
                 .collect::<Vec<_>>(),
             [(0, 1, 0), (10, 0, 1), (10, 1, 1), (20, 0, 0)].map(|(seconds, track, point)| (
-                start() + Duration::seconds(seconds),
+                gt_types::chrono_timestamp(start() + SignedDuration::from_secs(seconds)),
                 FixRef::new(
                     TrackRef::new(FileIdx::new(1), TrackIdx::new(track)),
                     PointIdx::new(point)
@@ -391,7 +396,7 @@ mod tests {
         );
         assert_eq!(
             index.position_at(
-                test_util::eligible_time(start() + Duration::seconds(10)),
+                test_util::eligible_time(start() + SignedDuration::from_secs(10)),
                 AssociationWindow::ZERO
             ),
             Some(EntryPlacement {
@@ -412,7 +417,7 @@ mod tests {
                 .tpv
                 .time()
                 .utc(),
-            start() + Duration::seconds(20)
+            gt_types::chrono_timestamp(start() + SignedDuration::from_secs(20))
         );
     }
 
@@ -431,22 +436,26 @@ mod tests {
             let fixes: Vec<_> = recording.addressed_fixes().collect();
             let index = RecordingAssociationIndex::from_recording(recording);
             let window = Duration::seconds(window_secs);
-            let timestamps: Vec<DateTime<Utc>> = entry_offsets_secs
+            let timestamps: Vec<Timestamp> = entry_offsets_secs
                 .iter()
-                .map(|offset| start() + Duration::seconds(*offset))
+                .map(|offset| start() + SignedDuration::from_secs(*offset))
                 .collect();
 
-            let placements = index.associate_chronology(&test_util::chronology_from_timestamps(timestamps.iter().copied()), AssociationWindow::try_from(window).expect("window"));
+            let placements = index.associate_chronology(
+                &test_util::chronology_from_timestamps(timestamps.iter().copied()),
+                AssociationWindow::try_from(window).expect("window"),
+            );
 
             prop_assert_eq!(placements.len(), timestamps.len());
             for (&logged_at, placement) in timestamps.iter().zip(&placements) {
+                let logged_at_chrono = gt_types::chrono_timestamp(logged_at);
                 let nearest = fixes.iter().enumerate().min_by_key(|(_, fix)| {
-                    (fix.placed.fix.tpv.time().utc() - logged_at).abs()
+                    (fix.placed.fix.tpv.time().utc() - logged_at_chrono).abs()
                 });
                 let Some((point_index, nearest)) = nearest else {
                     return Err(TestCaseError::fail("the generated track has no fixes"));
                 };
-                let gap = (nearest.placed.fix.tpv.time().utc() - logged_at).abs();
+                let gap = (nearest.placed.fix.tpv.time().utc() - logged_at_chrono).abs();
 
                 prop_assert_eq!(placement.is_some(), gap <= window);
                 if let Some(placement) = placement {

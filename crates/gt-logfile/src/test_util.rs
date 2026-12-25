@@ -1,20 +1,20 @@
 #![cfg(test)]
 //! Fixtures shared between the test modules of gt-logfile.
 
-use chrono::{DateTime, TimeZone as _, Utc};
 use gt_loaded_files::{FileHistory, LoadedFiles};
 use gt_types::LoadedTrack;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 
 use crate::{EligibleLogTime, LogChronology, ResolvedChronology, parse};
 
 pub mod strategies;
 
-/// The UTC instant of a wall-clock reading, in the field order
-/// [`chrono::TimeZone::with_ymd_and_hms`] takes.
-pub fn utc(y: i32, mo: u32, d: u32, h: u32, m: u32, s: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(y, mo, d, h, m, s)
-        .single()
-        .expect("valid")
+pub fn utc(y: i16, mo: i8, d: i8, h: i8, m: i8, s: i8) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(Date::new(y, mo, d).expect("valid date").at(h, m, s, 0))
+        .expect("valid timestamp")
 }
 
 pub(crate) fn loaded_recording(tracks: Vec<LoadedTrack>) -> LoadedFiles {
@@ -27,11 +27,11 @@ pub(crate) fn loaded_recording(tracks: Vec<LoadedTrack>) -> LoadedFiles {
 }
 
 pub(crate) fn chronology_from_timestamps(
-    timestamps: impl IntoIterator<Item = DateTime<Utc>>,
+    timestamps: impl IntoIterator<Item = Timestamp>,
 ) -> ResolvedChronology {
     let text: String = timestamps
         .into_iter()
-        .map(|timestamp| format!("{} entry\n", timestamp.format("%Y-%m-%dT%H:%M:%S%.9fZ")))
+        .map(|timestamp| format!("{} entry\n", timestamp.strftime("%Y-%m-%dT%H:%M:%S%.9fZ")))
         .collect();
     let parsed = parse::parse_log(text.as_str().into(), self::utc(2026, 1, 1, 0, 0, 0))
         .expect("timestamp fixture parses");
@@ -41,7 +41,7 @@ pub(crate) fn chronology_from_timestamps(
     }
 }
 
-pub(crate) fn eligible_time(timestamp: DateTime<Utc>) -> EligibleLogTime {
+pub(crate) fn eligible_time(timestamp: Timestamp) -> EligibleLogTime {
     self::chronology_from_timestamps([timestamp])
         .eligible_time(0)
         .expect("ordinary absolute timestamp is eligible")

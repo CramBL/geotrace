@@ -1,15 +1,21 @@
 use std::num::NonZeroU32;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
 use gt_ui_types::LoadedLogId;
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 use thiserror::Error;
 
 use crate::LoadedLogs;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    variant_size_differences,
+    reason = "LogJumpRequest is a Copy value and fits in 24 bytes"
+)]
 pub enum LogJumpRequest {
     GoToLine(NonZeroU32),
-    GoToTime(DateTime<Utc>),
+    GoToTime(Timestamp),
 }
 
 impl LogJumpRequest {
@@ -34,23 +40,21 @@ impl LogJumpRequest {
         }
         let utc = text.strip_suffix(UTC_INPUT_SUFFIX).and_then(|date| {
             UTC_INPUT_FORMATS.iter().find_map(|format| {
-                NaiveDateTime::parse_from_str(date, format)
+                DateTime::strptime(format, date)
                     .ok()
-                    .map(|time| time.and_utc())
+                    .and_then(|time| Offset::UTC.to_timestamp(time).ok())
             })
         });
         let time = utc
             .or_else(|| {
-                DateTime::parse_from_rfc3339(text)
-                    .ok()
-                    .map(|time| time.with_timezone(&Utc))
+                (!text.contains('['))
+                    .then(|| text.parse::<Timestamp>().ok())
+                    .flatten()
             })
             .or_else(|| {
-                OFFSET_INPUT_FORMATS.iter().find_map(|format| {
-                    DateTime::parse_from_str(text, format)
-                        .ok()
-                        .map(|time| time.with_timezone(&Utc))
-                })
+                OFFSET_INPUT_FORMATS
+                    .iter()
+                    .find_map(|format| Timestamp::strptime(format, text).ok())
             });
         time.map(Self::GoToTime)
             .ok_or(InvalidLogJump::RequireZonedDateTime)

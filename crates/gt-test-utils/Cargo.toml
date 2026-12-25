@@ -11,9 +11,9 @@ doctest = false
 
 [features]
 default = ["tracks"]
-archive = ["dep:gt-hdf5-archive", "dep:hdf5", "dep:jiff", "dep:tempfile"]
+archive = ["dep:gt-hdf5-archive", "dep:hdf5", "dep:tempfile"]
 history = ["dep:gt-history-types", "dep:hdf5-pure", "dep:tempfile"]
-ionex = ["dep:gt-ionex", "dep:jiff"]
+ionex = ["dep:gt-ionex"]
 snapshot = [
     "dep:egui",
     "dep:image",
@@ -49,7 +49,7 @@ hdf5-pure = { workspace = true, optional = true }
 # returned by `egui_kittest`'s `Harness::render`. No image-format features: the
 # frames never leave memory.
 image = { version = "0.25", default-features = false, optional = true }
-jiff = { workspace = true, optional = true }
+jiff.workspace = true
 tempfile = { workspace = true, optional = true }
 uom.workspace = true
 vec1 = { workspace = true, optional = true }

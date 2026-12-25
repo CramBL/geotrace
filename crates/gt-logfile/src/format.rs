@@ -1,6 +1,8 @@
 //! The timestamp layouts a log line can start with, and reading one line of each.
 
-use chrono::{DateTime, Datelike as _, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter)]
 pub enum LogFormat {
@@ -48,28 +50,28 @@ pub fn detect_format(line: &str) -> Option<LogFormat> {
 
 /// Parses a space-padded 1–2 digit day such as `" 9"` or `"29"` at `pos` in
 /// `bytes`. Returns `(day_value, end_pos)` where `end_pos == pos + 2`.
-fn parse_day(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
+fn parse_day(bytes: &[u8], pos: usize) -> Option<(i8, usize)> {
     let end = pos + 2;
     let s = std::str::from_utf8(bytes.get(pos..end)?).ok()?;
-    let day: u32 = s.trim().parse().ok()?;
+    let day = i8::try_from(s.trim().parse::<u8>().ok()?).ok()?;
     Some((day, end))
 }
 
 /// Parses the leading `"HH:MM:SS"` of `s` and returns `(hour, minute, second)`.
-fn parse_hms(s: &str) -> Option<(u32, u32, u32)> {
+fn parse_hms(s: &str) -> Option<(i8, i8, i8)> {
     let b = s.as_bytes();
     if b.get(2).copied() != Some(b':') || b.get(5).copied() != Some(b':') {
         return None;
     }
-    let hour: u32 = s.get(..2)?.parse().ok()?;
-    let min: u32 = s.get(3..5)?.parse().ok()?;
-    let sec: u32 = s.get(6..8)?.parse().ok()?;
+    let hour = i8::try_from(s.get(..2)?.parse::<u8>().ok()?).ok()?;
+    let min = i8::try_from(s.get(3..5)?.parse::<u8>().ok()?).ok()?;
+    let sec = i8::try_from(s.get(6..8)?.parse::<u8>().ok()?).ok()?;
     Some((hour, min, sec))
 }
 
 /// Parses a fractional-seconds suffix beginning with `'.'` (e.g. `".123456 rest"`).
 /// Returns `(nanoseconds, remaining_trimmed)`.
-fn parse_fractional_seconds(rest: &str) -> Option<(u32, &str)> {
+fn parse_fractional_seconds(rest: &str) -> Option<(i32, &str)> {
     if rest.as_bytes().first().copied() != Some(b'.') {
         return None;
     }
@@ -84,7 +86,7 @@ fn parse_fractional_seconds(rest: &str) -> Option<(u32, &str)> {
     }
     // Normalise to 9 digits (nanoseconds precision).
     let padded = format!("{:0<9}", frac_str);
-    let nano: u32 = padded.get(..9)?.parse().ok()?;
+    let nano: i32 = padded.get(..9)?.parse().ok()?;
     let after = rest.get(frac_end..).unwrap_or("").trim_start();
     Some((nano, after))
 }
@@ -109,52 +111,61 @@ fn parse_syslog(line: &str, micro: bool) -> Option<(YearlessTimestamp, &str)> {
     let (nano, after_time) = if micro {
         parse_fractional_seconds(line.get(time_end..)?)?
     } else {
-        (0u32, line.get(time_end..).unwrap_or("").trim_start())
+        (0i32, line.get(time_end..).unwrap_or("").trim_start())
     };
     let dt = YearlessTimestamp::from_calendar_fields(YearlessCalendarFields {
         month,
         day,
-        time: NaiveTime::from_hms_nano_opt(hour, min, sec, nano)?,
+        time: Time::new(hour, min, sec, nano).ok()?,
     });
     Some((dt?, after_time))
 }
 
-fn parse_iso_space(line: &str) -> Option<(DateTime<Utc>, &str)> {
+fn parse_iso_space(line: &str) -> Option<(Timestamp, &str)> {
     // "YYYY-MM-DD HH:MM:SS rest"
     if line.len() < 19 {
         return None;
     }
     let ts = line.get(..19)?;
-    let dt = NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S").ok()?;
-    let utc = dt.and_utc();
+    let dt = DateTime::strptime("%Y-%m-%d %H:%M:%S", ts).ok()?;
+    let utc = Offset::UTC.to_timestamp(dt).ok()?;
     let rest = line.get(19..).unwrap_or("").trim_start();
     Some((utc, rest))
 }
 
-fn parse_iso_t(line: &str) -> Option<(DateTime<Utc>, &str)> {
+fn parse_iso_t(line: &str) -> Option<(Timestamp, &str)> {
     // RFC 3339: ends at first space (or end of line)
     let end = line.find(' ').unwrap_or(line.len());
     let ts = line.get(..end)?;
-    let dt = DateTime::parse_from_rfc3339(ts).ok()?.to_utc();
+    if ts.contains('[') {
+        return None;
+    }
+    let dt: Timestamp = ts.parse().ok()?;
     let rest = line.get(end..).unwrap_or("").trim_start();
     Some((dt, rest))
 }
 
-fn parse_month_abbrev(s: &str) -> Option<u32> {
+fn parse_month_abbrev(s: &str) -> Option<i8> {
     let index = MONTH_ABBREVS
         .iter()
         .position(|month| month.eq_ignore_ascii_case(s))?;
-    u32::try_from(index.saturating_add(1)).ok()
+    i8::try_from(index.saturating_add(1)).ok()
 }
 
 /// Uses the latest valid year whose timestamp is at most one hour after `now`.
-pub fn infer_year(naive: NaiveDateTime, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+pub fn infer_year(naive: DateTime, now: Timestamp) -> Option<Timestamp> {
     let latest = now
-        .checked_add_signed(YEAR_REFERENCE_FUTURE_TOLERANCE)
+        .checked_add(YEAR_REFERENCE_FUTURE_TOLERANCE)
         .unwrap_or(now);
+    let now_year = i32::from(Offset::UTC.to_datetime(now).year());
     (0..=LEAP_YEAR_SEARCH_YEARS)
-        .filter_map(|offset| naive.with_year(now.year().checked_sub(offset)?))
-        .map(|candidate| candidate.and_utc())
+        .filter_map(|offset| {
+            let year = i16::try_from(now_year.checked_sub(offset)?).ok()?;
+            let date = Date::new(year, naive.month(), naive.day()).ok()?;
+            Offset::UTC
+                .to_timestamp(date.to_datetime(naive.time()))
+                .ok()
+        })
         .find(|candidate| *candidate <= latest)
 }
 
@@ -175,76 +186,74 @@ pub(crate) fn parse_line(line: &str, format: LogFormat) -> Option<(RawTimestamp,
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RawTimestamp {
-    Absolute(DateTime<Utc>),
+    Absolute(Timestamp),
     Yearless(YearlessTimestamp),
 }
 
 /// A timestamp as a format without years writes it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct YearlessTimestamp {
-    month: u32,
-    day: u32,
-    time: NaiveTime,
-    leap_year_ordinal_day: u32,
+    month: i8,
+    day: i8,
+    time: Time,
+    leap_year_ordinal_day: i16,
 }
 
 struct YearlessCalendarFields {
-    month: u32,
-    day: u32,
-    time: NaiveTime,
+    month: i8,
+    day: i8,
+    time: Time,
 }
 
 impl YearlessTimestamp {
     fn from_calendar_fields(
         YearlessCalendarFields { month, day, time }: YearlessCalendarFields,
     ) -> Option<Self> {
-        let validation_date =
-            NaiveDate::from_ymd_opt(YEARLESS_DATE_VALIDATION_LEAP_YEAR, month, day)?;
+        let validation_date = Date::new(YEARLESS_DATE_VALIDATION_LEAP_YEAR, month, day).ok()?;
         Some(Self {
             month,
             day,
             time,
-            leap_year_ordinal_day: validation_date.ordinal(),
+            leap_year_ordinal_day: validation_date.day_of_year(),
         })
     }
 
-    pub fn month(self) -> u32 {
+    pub fn month(self) -> i8 {
         self.month
     }
 
-    pub fn day(self) -> u32 {
+    pub fn day(self) -> i8 {
         self.day
     }
 
-    pub fn time(self) -> NaiveTime {
+    pub fn time(self) -> Time {
         self.time
     }
 
-    pub(crate) fn in_year(self, year: i32) -> Option<DateTime<Utc>> {
-        Some(
-            NaiveDate::from_ymd_opt(year, self.month, self.day)?
-                .and_time(self.time)
-                .and_utc(),
-        )
+    pub(crate) fn in_year(self, year: i32) -> Option<Timestamp> {
+        let year = i16::try_from(year).ok()?;
+        let date = Date::new(year, self.month, self.day).ok()?;
+        Offset::UTC.to_timestamp(date.to_datetime(self.time)).ok()
     }
 
-    pub(crate) fn latest_in_year_or_before(self, year: i32) -> Option<DateTime<Utc>> {
+    pub(crate) fn latest_in_year_or_before(self, year: i32) -> Option<Timestamp> {
         (0..=LEAP_YEAR_SEARCH_YEARS).find_map(|offset| self.in_year(year.checked_sub(offset)?))
     }
 
-    pub(crate) fn latest_at_or_before(self, ceiling: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub(crate) fn latest_at_or_before(self, ceiling: Timestamp) -> Option<Timestamp> {
+        let ceiling_year = i32::from(Offset::UTC.to_datetime(ceiling).year());
         (0..=LEAP_YEAR_SEARCH_YEARS)
-            .filter_map(|offset| self.in_year(ceiling.year().checked_sub(offset)?))
+            .filter_map(|offset| self.in_year(ceiling_year.checked_sub(offset)?))
             .find(|candidate| *candidate <= ceiling)
     }
 
-    pub(crate) fn calendar_step_from(self, previous: Self) -> Duration {
+    pub(crate) fn calendar_step_from(self, previous: Self) -> SignedDuration {
         self.calendar_offset() - previous.calendar_offset()
     }
 
-    fn calendar_offset(self) -> Duration {
-        Duration::days(i64::from(self.leap_year_ordinal_day) - 1)
-            + self.time.signed_duration_since(NaiveTime::MIN)
+    fn calendar_offset(self) -> SignedDuration {
+        SignedDuration::from_hours((i64::from(self.leap_year_ordinal_day) - 1) * HOURS_PER_DAY)
+            + self.time.duration_since(Time::MIN)
     }
 }
 
@@ -254,13 +263,16 @@ const MONTH_ABBREVS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const YEARLESS_DATE_VALIDATION_LEAP_YEAR: i32 = 2000;
+const HOURS_PER_DAY: i64 = 24;
 
-pub(crate) const YEAR_REFERENCE_FUTURE_TOLERANCE: Duration = Duration::hours(1);
+const YEARLESS_DATE_VALIDATION_LEAP_YEAR: i16 = 2000;
+
+pub(crate) const YEAR_REFERENCE_FUTURE_TOLERANCE: SignedDuration = SignedDuration::from_hours(1);
 
 // Backward calendar steps over 183 days indicate year transitions.
 // Smaller clock corrections retain their year for the order-anomaly scan.
-pub(crate) const YEAR_ROLLOVER_THRESHOLD: Duration = Duration::days(183);
+pub(crate) const YEAR_ROLLOVER_THRESHOLD: SignedDuration =
+    SignedDuration::from_hours(183 * HOURS_PER_DAY);
 
 // A leap day can be eight years from the next leap day across a century boundary.
 pub(crate) const LEAP_YEAR_SEARCH_YEARS: i32 = 8;
@@ -282,6 +294,7 @@ mod tests {
     )]
     #[case("2026-05-29 18:48:24 host proc: msg", Some(LogFormat::Iso8601Space))]
     #[case("2026-05-29T18:48:24Z host proc: msg", Some(LogFormat::Iso8601T))]
+    #[case("2026-05-29T18:48:24Z[UTC] host proc: msg", None)]
     #[case("not a timestamp", None)]
     fn a_line_is_detected_as_the_format_it_starts_with(
         #[case] line: &str,
@@ -298,7 +311,7 @@ mod tests {
     #[case::not_a_month("xyz", None)]
     fn a_month_abbreviation_is_read_in_english_whatever_its_case(
         #[case] abbreviation: &str,
-        #[case] expected: Option<u32>,
+        #[case] expected: Option<i8>,
     ) {
         assert_eq!(parse_month_abbrev(abbreviation), expected);
     }
@@ -309,19 +322,18 @@ mod tests {
     #[case::two_hours_ahead(5, 23, 12, 0, test_util::utc(2026, 5, 23, 10, 0, 0), 2025)]
     #[case::half_an_hour_ahead(5, 23, 10, 30, test_util::utc(2026, 5, 23, 10, 0, 0), 2026)]
     fn a_year_less_timestamp_ahead_of_now_belongs_to_last_year(
-        #[case] month: u32,
-        #[case] day: u32,
-        #[case] hour: u32,
-        #[case] minute: u32,
-        #[case] now: DateTime<Utc>,
-        #[case] expected_year: i32,
+        #[case] month: i8,
+        #[case] day: i8,
+        #[case] hour: i8,
+        #[case] minute: i8,
+        #[case] now: Timestamp,
+        #[case] expected_year: i16,
     ) {
-        let naive = NaiveDateTime::new(
-            NaiveDate::from_ymd_opt(2000, month, day).expect("valid date"),
-            NaiveTime::from_hms_opt(hour, minute, 0).expect("valid time"),
-        );
+        let naive = Date::new(2000, month, day)
+            .expect("valid date")
+            .at(hour, minute, 0, 0);
         assert_eq!(
-            infer_year(naive, now).map(|timestamp| timestamp.year()),
+            infer_year(naive, now).map(|timestamp| Offset::UTC.to_datetime(timestamp).year()),
             Some(expected_year)
         );
     }
@@ -344,8 +356,8 @@ mod tests {
     )]
     fn a_yearless_timestamp_takes_the_latest_year_at_or_before_a_ceiling(
         #[case] line: &str,
-        #[case] ceiling: DateTime<Utc>,
-        #[case] expected: DateTime<Utc>,
+        #[case] ceiling: Timestamp,
+        #[case] expected: Timestamp,
     ) {
         let (timestamp, _) = parse_syslog(line, false).expect("valid syslog line");
         assert_eq!(timestamp.latest_at_or_before(ceiling), Some(expected));

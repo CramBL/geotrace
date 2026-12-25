@@ -1,9 +1,9 @@
-use chrono::DateTime;
 use gt_history_types::{
     LogAttachmentId, StoredLogFilter, StoredLogFilterCondition, StoredLogFilterEffects,
     StoredLogFilterStack, StoredLogSettings, StoredYearResolution,
 };
 use gt_pending_writes::WriteAccess;
+use jiff::Timestamp;
 use rstest::rstest;
 
 use crate::test_util;
@@ -29,7 +29,7 @@ fn settings(marker: i8) -> StoredLogSettings {
             },
             effects: StoredLogFilterEffects::Table { enabled: true },
         }]),
-        year_reference: DateTime::from_timestamp(i64::from(marker), 123_456_789),
+        year_reference: Timestamp::new(i64::from(marker), 123_456_789).ok(),
         year_resolution: StoredYearResolution::PlaceLastEntryInYear {
             year: 2026 + i32::from(marker),
         },

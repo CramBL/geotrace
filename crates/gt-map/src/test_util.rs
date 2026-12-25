@@ -1269,8 +1269,11 @@ pub fn a_log_over(files: &[LoadedFile]) -> Arc<ParsedLog> {
             )
         })
         .collect();
-    let parsed = gt_logfile::parse_log(LogText::decode_lossy(text.as_bytes()), epoch())
-        .expect("the generated lines carry ISO 8601 timestamps");
+    let parsed = gt_logfile::parse_log(
+        LogText::decode_lossy(text.as_bytes()),
+        Timestamp::from_second(epoch().timestamp()).expect("epoch"),
+    )
+    .expect("the generated lines carry ISO 8601 timestamps");
     Arc::new(parsed)
 }
 

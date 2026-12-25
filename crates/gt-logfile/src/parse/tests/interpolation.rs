@@ -1,4 +1,4 @@
-use chrono::Duration;
+use jiff::SignedDuration;
 
 use crate::parse::tests::fixtures::{self, REBOOT};
 use crate::test_util;
@@ -45,7 +45,7 @@ fn a_run_shorter_than_the_span_it_covers_keeps_sub_second_places() {
     let parsed = fixtures::parsed_log("2026-01-01 00:00:00 a\nmid\n2026-01-01 00:00:01 b\n");
     assert_eq!(
         fixtures::timestamps(&parsed).get(1),
-        Some(&(test_util::utc(2026, 1, 1, 0, 0, 0) + Duration::milliseconds(500)))
+        Some(&(test_util::utc(2026, 1, 1, 0, 0, 0) + SignedDuration::from_millis(500)))
     );
 }
 

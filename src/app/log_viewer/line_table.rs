@@ -2,7 +2,6 @@ use std::ops::Range;
 use std::ptr;
 use std::sync::{Arc, LazyLock};
 
-use chrono::{DateTime, Duration, NaiveTime, Utc};
 use egui::epaint::text::FontsView;
 use egui::scroll_area::ScrollSource;
 use egui::text::LayoutJob;
@@ -19,6 +18,9 @@ use gt_logfile::{
 use gt_types::{AssociationWindow, Latitude, Longitude, mercator};
 use gt_ui_theme::{ALMOST_EQUAL_TO, EM_DASH};
 use gt_ui_types::{LoadedLogId, LogMatchGlyph, LogMatchHover, LogRowPlacement};
+use jiff::civil::Time;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 
 use super::find::FindHighlight;
@@ -152,7 +154,7 @@ impl LineTableRow {
                     presentation: RowPresentation::Divider,
                     cells: RowCells([
                         Some(RowCell::Divider {
-                            text: time.timestamp().format(DATE_FORMAT).to_string(),
+                            text: time.timestamp().strftime(DATE_FORMAT).to_string(),
                             strong: false,
                         }),
                         None,
@@ -469,7 +471,8 @@ impl DisplayedClockTicks {
                         .filter_map(|row| entries.entry_index(row))
                         .find_map(|entry| resolved.eligible_time(entry))
                         .is_some_and(|previous| {
-                            previous.timestamp().date_naive() != current.timestamp().date_naive()
+                            Offset::UTC.to_datetime(previous.timestamp()).date()
+                                != Offset::UTC.to_datetime(current.timestamp()).date()
                         })
                 })
             })
@@ -1064,7 +1067,7 @@ impl LogViewerWindow {
                 .size()
                 .x
         });
-        let anomaly_steps: FxHashMap<usize, Duration> = parsed
+        let anomaly_steps: FxHashMap<usize, SignedDuration> = parsed
             .chronology()
             .order_anomalies()
             .iter()
@@ -1360,7 +1363,7 @@ impl<'a> LayerGutter<'a> {
 #[derive(Clone, Copy)]
 enum RowTimestamp {
     Resolved {
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
         kind: TimestampKind,
         clock_eligibility: ClockEligibility,
     },
@@ -1420,14 +1423,14 @@ impl RowTimestamp {
     /// The date as [`DATE_FORMAT`] writes it, or as `--MM-DD` for a timestamp without a year.
     fn date_text(self) -> String {
         match self {
-            Self::Resolved { timestamp, .. } => timestamp.format(DATE_FORMAT).to_string(),
+            Self::Resolved { timestamp, .. } => timestamp.strftime(DATE_FORMAT).to_string(),
             Self::Written(written) => format!("--{:02}-{:02}", written.month(), written.day()),
         }
     }
 
-    fn time(self) -> NaiveTime {
+    fn time(self) -> Time {
         match self {
-            Self::Resolved { timestamp, .. } => timestamp.time(),
+            Self::Resolved { timestamp, .. } => Offset::UTC.to_datetime(timestamp).time(),
             Self::Written(written) => written.time(),
         }
     }
@@ -1516,7 +1519,7 @@ struct EntryRow<'a> {
 
     /// The backwards step this entry opens, for the rows an order anomaly
     /// starts at.
-    order_anomaly_step: Option<Duration>,
+    order_anomaly_step: Option<SignedDuration>,
 
     association_window: AssociationWindow,
     years_resolved: bool,
@@ -1751,7 +1754,7 @@ impl EntryRow<'_> {
             (Some(step), _) => Some(format!(
                 "Timestamp steps back {} here with no recorded clock change {EM_DASH} the log \
                  may have been edited or spliced",
-                gt_fmt::format_human_terse_duration(step.abs())
+                gt_fmt::format_human_terse_duration(gt_types::chrono_duration(step).abs())
             )),
             (None, Some(_)) => self
                 .hover_dwell
@@ -1797,13 +1800,16 @@ impl EntryRow<'_> {
 }
 
 /// `time` as `format` writes it, padded with spaces to `width`, and all spaces without a time.
-fn time_run(time: Option<NaiveTime>, format: &str, width: usize) -> String {
-    let text = time.map_or_else(String::new, |time| time.format(format).to_string());
+fn time_run(time: Option<Time>, format: &str, width: usize) -> String {
+    let text = time.map_or_else(String::new, |time| time.strftime(format).to_string());
     format!("{text:width$}")
 }
 
-fn boot_divider_title(session: &BootSession, uptime: Option<Duration>) -> String {
-    let uptime = uptime.map_or_else(|| EM_DASH.to_owned(), gt_fmt::format_human_terse_duration);
+fn boot_divider_title(session: &BootSession, uptime: Option<SignedDuration>) -> String {
+    let uptime = uptime.map_or_else(
+        || EM_DASH.to_owned(),
+        |uptime| gt_fmt::format_human_terse_duration(gt_types::chrono_duration(uptime)),
+    );
     let entries = session.entry_count();
     format!(
         "Boot {} {MIDDLE_DOT} up {uptime} {MIDDLE_DOT} {} {}",
@@ -1842,8 +1848,8 @@ struct TimestampRunWidths {
 
 static TIMESTAMP_RUN_WIDTHS: LazyLock<TimestampRunWidths> = LazyLock::new(|| {
     let width_of = |format: &str| {
-        DateTime::UNIX_EPOCH
-            .format(format)
+        Timestamp::UNIX_EPOCH
+            .strftime(format)
             .to_string()
             .chars()
             .count()
@@ -1989,16 +1995,16 @@ mod tests {
 
     use std::sync::Arc;
 
-    use chrono::{DateTime, TimeZone as _, Utc};
     use gt_log_view::{FilterEffect, LayerColorSlots, LoadedLogs};
     use gt_ui_types::LogMatchColor;
+    use jiff::civil::Date;
 
     use super::*;
 
-    fn gutter_log_start() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, 1, 14, 2, 11)
-            .single()
-            .unwrap_or_default()
+    fn gutter_log_start() -> Timestamp {
+        Offset::UTC
+            .to_timestamp(Date::constant(2026, 1, 1).at(14, 2, 11, 0))
+            .expect("valid timestamp")
     }
 
     pub(super) fn source_log(text: &str) -> LoadedLog {

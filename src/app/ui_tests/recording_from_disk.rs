@@ -620,10 +620,10 @@ fn open_scoped_history_arrival(app: &mut App, recording: &DatabaseRef) {
 }
 
 fn parsed_position_log() -> ParsedLog {
-    let time = ui_tests::base_time();
+    let time = gt_types::jiff_timestamp(ui_tests::base_time());
     let text = format!(
         "{} selected recording\n",
-        time.format(gt_fmt::UTC_SECOND_FORMAT)
+        time.strftime(gt_fmt::UTC_SECOND_FORMAT)
     );
     gt_logfile::parse_log(text.into(), time).expect("parse log")
 }

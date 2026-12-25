@@ -2,11 +2,13 @@
 
 use std::num::NonZeroUsize;
 
-use chrono::{DateTime, Datelike as _, Duration, NaiveDate, Utc};
 use gt_logfile::{
     AnchoredBounds, ClockEligibility, EligibleLogTime, LogChronology, LogEntry, LogText, ParsedLog,
     RecognisedLevel, RecognisedService, TextSlice,
 };
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use libfuzzer_sys::fuzz_target;
 
 // Feed arbitrary bytes to the log parser. It must return `Ok`/`Err` and index
@@ -14,12 +16,16 @@ use libfuzzer_sys::fuzz_target;
 // gt-logfile's own `parse.rs` asserts over generated logs.
 fuzz_target!(|data: &[u8]| {
     if let [year_low, year_high, fraction_low, fraction_high, ..] = data {
-        let reference_year = 1900 + i32::from(u16::from_le_bytes([*year_low, *year_high]) % 300);
-        let fraction = u32::from(u16::from_le_bytes([*fraction_low, *fraction_high]));
-        let reference = NaiveDate::from_ymd_opt(reference_year, 10, 1)
-            .and_then(|date| date.and_hms_opt(0, 0, 0))
-            .expect("valid reference date")
-            .and_utc();
+        let reference_year =
+            1900i16 + i16::try_from(u16::from_le_bytes([*year_low, *year_high]) % 300).unwrap_or(0);
+        let fraction = i32::from(u16::from_le_bytes([*fraction_low, *fraction_high]));
+        let reference = Offset::UTC
+            .to_timestamp(
+                Date::new(reference_year, 10, 1)
+                    .expect("valid reference date")
+                    .at(0, 0, 0, 0),
+            )
+            .expect("valid reference timestamp");
         let pair =
             format!("Feb 29 23:59:59.{fraction:06} first\nMar  1 00:00:00.{fraction:06} second\n");
         let parsed =
@@ -31,14 +37,15 @@ fuzz_target!(|data: &[u8]| {
             .timestamps();
         let first = *timestamps.first().expect("first line");
         let last = *timestamps.last().expect("last line");
-        assert_eq!(last - first, Duration::seconds(1));
-        assert_eq!(first.timestamp_subsec_micros(), fraction);
+        let first_utc = Offset::UTC.to_datetime(first);
+        assert_eq!(last.duration_since(first), SignedDuration::from_secs(1));
+        assert_eq!(first_utc.subsec_nanosecond() / 1_000, fraction);
         assert!(last <= reference);
-        assert!(reference_year - first.year() <= 8);
+        assert!(reference_year - first_utc.year() <= 8);
     }
-    let now = DateTime::from_timestamp(NOW_UNIX_SECS, 0).unwrap_or(DateTime::UNIX_EPOCH);
+    let now = Timestamp::from_second(NOW_UNIX_SECS).unwrap_or(Timestamp::UNIX_EPOCH);
     let text = LogText::decode_lossy(data);
-    for reference in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
+    for reference in [Timestamp::MIN, Timestamp::MAX] {
         if let Ok(parsed) = gt_logfile::parse_log(text.clone(), reference) {
             let Some(resolved) = parsed.chronology().resolved() else {
                 continue;
@@ -50,9 +57,11 @@ fuzz_target!(|data: &[u8]| {
                 .filter(|(entry, _)| entry.is_anchored())
                 .map(|(_, timestamp)| *timestamp);
             for timestamp in anchored_timestamps.clone() {
-                if let Some(inferred) = gt_logfile::infer_year(timestamp.naive_utc(), reference) {
+                if let Some(inferred) =
+                    gt_logfile::infer_year(Offset::UTC.to_datetime(timestamp), reference)
+                {
                     let latest = reference
-                        .checked_add_signed(Duration::hours(1))
+                        .checked_add(SignedDuration::from_hours(1))
                         .unwrap_or(reference);
                     assert!(inferred <= latest);
                 }
@@ -65,7 +74,7 @@ fuzz_target!(|data: &[u8]| {
                     .next_back()
                     .expect("a parsed log has an anchor");
                 let latest = reference
-                    .checked_add_signed(Duration::hours(1))
+                    .checked_add(SignedDuration::from_hours(1))
                     .unwrap_or(reference);
                 assert!(last <= latest);
             }
@@ -112,7 +121,7 @@ fuzz_target!(|data: &[u8]| {
             assert!(logs_begin_at.is_none_or(|begin| timestamp >= begin));
             assert!(summary
                 .logs_end_at
-                .is_none_or(|end| timestamp.timestamp() <= end.timestamp()));
+                .is_none_or(|end| { floored_unix_second(timestamp) <= floored_unix_second(end) }));
         }
     }
 
@@ -130,6 +139,10 @@ fuzz_target!(|data: &[u8]| {
 fn sliced(slice: TextSlice, text: &str) -> Option<&str> {
     let start = usize::try_from(slice.offset).ok()?;
     text.get(start..start.checked_add(usize::try_from(slice.len).ok()?)?)
+}
+
+fn floored_unix_second(timestamp: Timestamp) -> i64 {
+    timestamp.as_second() - i64::from(timestamp.subsec_nanosecond() < 0)
 }
 
 fn check_the_parse_indexes_what_it_read(parsed: &ParsedLog) {

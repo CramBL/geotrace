@@ -1,11 +1,11 @@
 use std::ops::RangeInclusive;
 
-use chrono::Datelike as _;
 use egui::{Button, ComboBox, DragValue, Grid, Label, RichText, Role, WidgetInfo};
 use egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE as ICON_RESET;
 use gt_log_view::LoadedLog;
 use gt_logfile::{BoundComparison, LogChronology, ParsedLog, UnresolvedYear, YearResolution};
 use gt_ui_types::LoadedLogId;
+use jiff::tz::Offset;
 
 use super::LogViewerWindow;
 use super::line_table::SourceRequest;
@@ -117,9 +117,12 @@ impl ChronologyPolicyDraft {
                 .summary_block()
                 .and_then(|summary| summary.logs_end_at.or(summary.logs_begin_at))
             {
-                Some(bound) => (bound.year(), YearSuggestionOrigin::UseExportRange),
+                Some(bound) => (
+                    i32::from(Offset::UTC.to_datetime(bound).year()),
+                    YearSuggestionOrigin::UseExportRange,
+                ),
                 None => (
-                    parsed.year_reference().year(),
+                    i32::from(Offset::UTC.to_datetime(parsed.year_reference()).year()),
                     YearSuggestionOrigin::UseReferenceDate,
                 ),
             },
@@ -212,7 +215,12 @@ impl LogViewerWindow {
         ui.collapsing(DETAILS_LABEL, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Reference date");
-                ui.add(Label::new(gt_fmt::format_utc_subsecond(parsed.year_reference())).selectable(true));
+                ui.add(
+                    Label::new(gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(
+                        parsed.year_reference(),
+                    )))
+                    .selectable(true),
+                );
             });
             if let LogChronology::Unresolved(unresolved) = parsed.chronology() {
                 let conflict = unresolved.unresolved_year();
@@ -391,9 +399,12 @@ fn detail_rows(unresolved_year: &UnresolvedYear) -> Vec<(&'static str, String)> 
         rows.extend([
             (
                 CANDIDATE_TIME_CAPTION,
-                gt_fmt::format_utc_subsecond(candidate),
+                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(candidate)),
             ),
-            (bound_name, gt_fmt::format_utc_subsecond(bound)),
+            (
+                bound_name,
+                gt_fmt::format_utc_subsecond(gt_types::chrono_timestamp(bound)),
+            ),
         ]);
     }
     rows
@@ -418,7 +429,6 @@ const CHOSEN_YEAR_RANGE: RangeInclusive<i32> = 1970..=9999;
 #[cfg(test)]
 mod tests {
     use gt_logfile::YearConflict;
-    use gt_types::fixtures;
     use rstest::rstest;
 
     use super::*;
@@ -433,8 +443,8 @@ mod tests {
     )]
     #[case::follow_logs_end_at(
         YearConflict::FollowLogsEndAt {
-            candidate: fixtures::utc_instant(2027, 5, 20, 12, 0),
-            logs_end_at: fixtures::utc_instant(2026, 5, 20, 12, 0),
+            candidate: "2027-05-20T12:00:00Z".parse().unwrap(),
+            logs_end_at: "2026-05-20T12:00:00Z".parse().unwrap(),
         },
         vec![
             (WRITTEN_AS_CAPTION, "Feb 29 12:00:00"),
@@ -445,8 +455,8 @@ mod tests {
     )]
     #[case::follow_year_reference(
         YearConflict::FollowYearReference {
-            candidate: fixtures::utc_instant(2027, 5, 20, 12, 0),
-            year_reference: fixtures::utc_instant(2026, 5, 20, 12, 0),
+            candidate: "2027-05-20T12:00:00Z".parse().unwrap(),
+            year_reference: "2026-05-20T12:00:00Z".parse().unwrap(),
         },
         vec![
             (WRITTEN_AS_CAPTION, "Feb 29 12:00:00"),
@@ -457,8 +467,8 @@ mod tests {
     )]
     #[case::precede_logs_begin_at(
         YearConflict::PrecedeLogsBeginAt {
-            candidate: fixtures::utc_instant(2027, 5, 20, 12, 0),
-            logs_begin_at: fixtures::utc_instant(2026, 5, 20, 12, 0),
+            candidate: "2027-05-20T12:00:00Z".parse().unwrap(),
+            logs_begin_at: "2026-05-20T12:00:00Z".parse().unwrap(),
         },
         vec![
             (WRITTEN_AS_CAPTION, "Feb 29 12:00:00"),

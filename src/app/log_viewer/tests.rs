@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, TimeZone as _, Utc};
+use chrono::Duration;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -17,10 +17,6 @@ use gt_log_view::{
 use gt_logfile::{LogLevelKind, RecordingAssociationIndex, YearResolution};
 use gt_pending_writes::WriteAccess;
 use gt_store::{StoredLogSettings, StoredYearResolution};
-use rstest::rstest;
-use strum::IntoEnumIterator as _;
-
-use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use gt_test_utils::window_fit::{
     CRAMPED_VIEWPORT, NARROW_VIEWPORT, OVERSIZED_ROW_COUNT, SHORT_VIEWPORT,
 };
@@ -32,6 +28,13 @@ use gt_track_builder::{FileMeta, SegmentationConfig};
 use gt_types::{AssociationWindow, FileSource, Latitude, Longitude};
 use gt_ui_theme::EM_DASH;
 use gt_ui_types::{LoadedLogId, LogMatchColor, LogMatchGlyph, LogMatchHover, LogMatches};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
+use rstest::rstest;
+use strum::IntoEnumIterator as _;
+
+use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 use super::{
     AssociationWindowUnit, InspectorSection, LOG_VIEWER_TITLE, LogViewerContext, LogViewerRequests,
@@ -53,10 +56,10 @@ impl LogViewerWindow {
     }
 }
 
-fn log_start() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 5, 29, 18, 48, 25)
-        .single()
-        .unwrap_or_default()
+fn log_start() -> Timestamp {
+    Offset::UTC
+        .to_timestamp(Date::constant(2026, 5, 29).at(18, 48, 25, 0))
+        .expect("valid timestamp")
 }
 
 struct ViewerState {
@@ -103,7 +106,8 @@ fn long_log(count: usize) -> String {
         .map(|second| {
             format!(
                 "{} navsyncd: entry {second}\n",
-                (log_start() + Duration::seconds(second as i64)).format(super::TIMESTAMP_FORMAT)
+                (log_start() + SignedDuration::from_secs(second as i64))
+                    .strftime(super::TIMESTAMP_FORMAT)
             )
         })
         .collect()
@@ -114,7 +118,7 @@ fn long_log(count: usize) -> String {
 fn long_log_entry_timestamp(index: usize) -> String {
     format!(
         " {}",
-        (log_start() + Duration::seconds(index as i64)).format(super::TIMESTAMP_FORMAT)
+        (log_start() + SignedDuration::from_secs(index as i64)).strftime(super::TIMESTAMP_FORMAT)
     )
 }
 
@@ -122,7 +126,7 @@ fn long_log_entry_timestamp(index: usize) -> String {
 /// moment the fixture log does.
 fn recording(filename: &str, first_lat_deg: f64) -> gt_types::LoadedFile {
     let points = gt_test_utils::fixtures::nav_points_walking_from(
-        log_start(),
+        gt_types::chrono_timestamp(log_start()),
         600,
         1,
         Latitude::new(first_lat_deg),
@@ -1843,7 +1847,7 @@ fn dragging_the_association_window_commits_one_pass_with_the_final_placements() 
     let text = format!(
         "{}{} navsyncd: after recording\n",
         long_log(1),
-        (log_start() + Duration::seconds(690)).format(super::TIMESTAMP_FORMAT)
+        (log_start() + SignedDuration::from_secs(690)).strftime(super::TIMESTAMP_FORMAT)
     );
     let mut harness = harness_of(vec![recording("walk.gtd", 55.0)], &[("nav.log", &text)]);
     type_into_map_draft(&mut harness, "navsyncd");

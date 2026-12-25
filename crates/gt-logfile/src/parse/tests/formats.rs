@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 
 use crate::format::LogFormat;
@@ -51,14 +51,14 @@ fn the_format_is_detected_within_the_head_of_the_log() {
 #[case::iso_8601_t("2026-05-20T18:48:24Z msg", test_util::utc(2026, 5, 20, 18, 48, 24), 0)]
 fn every_format_yields_its_timestamp_and_message(
     #[case] line: &str,
-    #[case] expected_second: DateTime<Utc>,
+    #[case] expected_second: Timestamp,
     #[case] expected_micros: i64,
 ) {
     let parsed = fixtures::parsed_log(line);
     let entry = parsed.entries().first().copied().expect("one entry");
     assert_eq!(
         fixtures::timestamps(&parsed),
-        [expected_second + Duration::microseconds(expected_micros)]
+        [expected_second + SignedDuration::from_micros(expected_micros)]
     );
     assert_eq!(parsed.message(&entry), "msg");
 }

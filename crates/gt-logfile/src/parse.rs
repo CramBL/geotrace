@@ -3,7 +3,7 @@
 
 use std::{num::NonZeroUsize, sync::Arc};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -114,7 +114,7 @@ pub struct ParsedLog {
     anchored_entry_count: usize,
     unindexable_line_count: usize,
     replaced_byte_count: usize,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     year_resolution: YearResolution,
 }
 
@@ -264,7 +264,7 @@ impl ParsedLog {
         self.replaced_byte_count
     }
 
-    pub fn year_reference(&self) -> DateTime<Utc> {
+    pub fn year_reference(&self) -> Timestamp {
         self.year_reference
     }
 
@@ -292,14 +292,14 @@ pub enum LogParseError {
 /// Saved logs must reuse `year_reference` when exporter bounds are absent.
 /// Syslog years resolve after boot segmentation and before interpolation.
 /// A log whose years cannot be resolved parses to [`LogChronology::Unresolved`].
-pub fn parse_log(text: LogText, year_reference: DateTime<Utc>) -> Result<ParsedLog, LogParseError> {
+pub fn parse_log(text: LogText, year_reference: Timestamp) -> Result<ParsedLog, LogParseError> {
     parse_log_with_year_resolution(text, year_reference, YearResolution::Infer)
 }
 
 /// Reads `text` as [`parse_log`] does, with the years resolved under `year_resolution`.
 pub fn parse_log_with_year_resolution(
     text: LogText,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     year_resolution: YearResolution,
 ) -> Result<ParsedLog, LogParseError> {
     parse_in_chunks(text, year_reference, year_resolution, CHUNK_TARGET_BYTES)
@@ -309,7 +309,7 @@ pub fn parse_log_with_year_resolution(
 /// a test drives the chunk merge over a log of any length.
 pub fn parse_log_in_chunks_of(
     text: LogText,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     chunk_target_bytes: NonZeroUsize,
 ) -> Result<ParsedLog, LogParseError> {
     parse_in_chunks(
@@ -322,7 +322,7 @@ pub fn parse_log_in_chunks_of(
 
 fn parse_in_chunks(
     text: LogText,
-    year_reference: DateTime<Utc>,
+    year_reference: Timestamp,
     year_resolution: YearResolution,
     chunk_target_bytes: NonZeroUsize,
 ) -> Result<ParsedLog, LogParseError> {
