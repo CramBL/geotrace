@@ -76,6 +76,8 @@ jobs:
               - 'tests/fixtures/gold_dataset/**'
               - 'scripts/lint-c.sh'
               - 'scripts/lint-cpp.sh'
+              - 'scripts/ci/install-mold.sh'
+              - '.github/actions/setup-mold/**'
               - '.github/actions/setup-sdk-toolchain/**'
               - '.github/ci-sdk-matrices.json'
               - '.github/workflows/ci_sdk.yml'
@@ -149,10 +151,15 @@ jobs:
             rustup toolchain install --profile minimal
           fi
 
+      - name: Install and select mold
+        id: mold
+        if: matrix.label == 'ubuntu'
+        uses: $/.github/actions/setup-mold
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ${{ matrix.cache_key }}
+          shared-key: ${{ matrix.cache_key }}${{ matrix.label == 'ubuntu' && format('-{0}', steps.mold.outputs.identity) || '' }}
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
           cache-on-failure: true
@@ -395,10 +402,15 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install --profile minimal
 
+      - &setup-mold
+        name: Install and select mold
+        id: mold
+        uses: $/.github/actions/setup-mold
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: app
+          shared-key: ${{ format('app-dev-{0}', steps.mold.outputs.identity) }}
           cache-bin: false
           save-if: false
 
@@ -776,11 +788,13 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install --profile minimal
 
+      - *setup-mold
+
       # The overlay port runs its own `cargo build`.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: sdk-c
+          shared-key: ${{ format('sdk-c-{0}', steps.mold.outputs.identity) }}
           cache-bin: false
           save-if: false
 
