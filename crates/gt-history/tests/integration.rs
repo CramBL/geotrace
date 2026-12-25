@@ -1,4 +1,6 @@
 use std::path::Path;
+#[cfg(feature = "backend-pure")]
+use std::slice;
 use std::{env, fs};
 
 use geotrace_sdk::{
@@ -5574,6 +5576,145 @@ fn inserting_under_a_live_writer_reports_busy_and_keeps_the_database() {
 
     assert!(matches!(inserted, Err(DbError::Busy)), "{inserted:?}");
     assert_eq!(std::fs::read(&path).expect("database"), original);
+}
+
+#[cfg(feature = "backend-pure")]
+#[test_log::test]
+fn pure_backend_operations_under_a_live_writer_report_busy_and_keep_the_database() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("recordings.h5");
+    let mut db = Database::open_or_create(&path).expect("create");
+    let bytes = make_gtd_bytes(1_000, 5);
+    let meta = gt_history::extract_meta(&bytes).expect("meta");
+    let tracks = [TrackRange {
+        start: 0,
+        end: meta.nav_point_count,
+        state: TrackState::Live,
+    }];
+    let settings = fixtures::default_segmentation();
+    let db_ref = db.insert_simple("dev", &meta, &bytes).expect("insert");
+    let reporter = UiStateVersionReporter::default();
+    let attachment_id = LogAttachmentId::new_random();
+    db.set_snap_blob(&db_ref, b"snap").expect("set snap blob");
+    db.set_recording_ui_state(
+        &db_ref,
+        &RecordingUiState::with_hidden_track_numbers([0]),
+        &reporter,
+    )
+    .expect("set ui state");
+    db.write_log_attachment_attribute(&db_ref, attachment_id, &log_attachment("first.log"))
+        .expect("write attachment");
+    let original = fs::read(&path).expect("original database");
+
+    let editor = File::open_rw(&path).expect("editor takes the OS lock");
+
+    let errors = [
+        ("open_or_create", Database::open_or_create(&path).err()),
+        (
+            "open_existing_read_only",
+            ReadOnlyDatabase::open_existing_read_only(&path).err(),
+        ),
+        ("list_recordings", db.list_recordings().err()),
+        ("is_duplicate", db.is_duplicate(&meta).err()),
+        ("contains", db.contains(&db_ref).err()),
+        ("load", db.load(&db_ref).err()),
+        ("stored_track_table", db.stored_track_table(&db_ref).err()),
+        ("snap_blob", db.snap_blob(&db_ref).err()),
+        (
+            "recording_ui_state",
+            db.recording_ui_state(&db_ref, &reporter).err(),
+        ),
+        ("log_attachments", db.log_attachments(&db_ref).err()),
+        (
+            "duplicate_insert",
+            db.insert_simple("dev", &meta, &bytes).err(),
+        ),
+        (
+            "replace_recording_in_place",
+            db.replace_recording_in_place(&db_ref, &meta, &tracks, settings, &bytes)
+                .err(),
+        ),
+        (
+            "rename_identity",
+            db.rename_identity("dev", "renamed").err(),
+        ),
+        (
+            "set_tracks_shelved",
+            db.set_tracks_shelved(&db_ref, &[0], true).err(),
+        ),
+        (
+            "set_track_layout",
+            db.set_track_layout(&db_ref, &tracks, settings, TrackLayoutVisibility::Preserve)
+                .err(),
+        ),
+        ("set_snap_blob", db.set_snap_blob(&db_ref, b"updated").err()),
+        (
+            "set_recording_ui_state",
+            db.set_recording_ui_state(&db_ref, &RecordingUiState::default(), &reporter)
+                .err(),
+        ),
+        (
+            "write_log_attachment_attribute",
+            db.write_log_attachment_attribute(
+                &db_ref,
+                LogAttachmentId::new_random(),
+                &log_attachment("second.log"),
+            )
+            .err(),
+        ),
+        (
+            "delete_log_attachment_attribute",
+            db.delete_log_attachment_attribute(&db_ref, attachment_id)
+                .err(),
+        ),
+        (
+            "delete_batch",
+            db.delete_batch(slice::from_ref(&db_ref)).err(),
+        ),
+    ];
+
+    drop(editor);
+
+    for (operation, error) in errors {
+        assert!(
+            matches!(error, Some(DbError::Busy)),
+            "{operation} returned {error:?}"
+        );
+    }
+    assert_eq!(fs::read(&path).expect("database"), original);
+}
+
+#[test_log::test]
+fn a_read_only_database_file_opens_and_reads_without_write_permission() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("recordings.h5");
+    let bytes = make_gtd_bytes(1_000, 5);
+    let meta = gt_history::extract_meta(&bytes).expect("meta");
+    let db_ref = {
+        let mut db = Database::open_or_create(&path).expect("create");
+        db.insert_simple("dev", &meta, &bytes).expect("insert")
+    };
+
+    let original_permissions = fs::metadata(&path).expect("metadata").permissions();
+    let mut read_only_permissions = original_permissions.clone();
+    read_only_permissions.set_readonly(true);
+    fs::set_permissions(&path, read_only_permissions).expect("set read-only permissions");
+
+    let opened = ReadOnlyDatabase::open_existing_read_only(&path).and_then(|db| {
+        let listed = db.list_recordings()?;
+        let contains = db.contains(&db_ref)?;
+        let duplicate = db.is_duplicate(&meta)?;
+        let loaded = db.load(&db_ref)?;
+        Ok((listed, contains, duplicate, loaded))
+    });
+
+    fs::set_permissions(&path, original_permissions).expect("restore writable permissions");
+
+    let (listed, contains, duplicate, loaded) = opened.expect("read-only access succeeds");
+    assert_eq!(listed.len(), 1);
+    assert!(contains);
+    assert!(duplicate);
+    assert_eq!(loaded.meta, Some(meta));
 }
 
 /// The pure backend reports a database left behind by a crashed writer as
