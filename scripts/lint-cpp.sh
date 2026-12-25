@@ -26,5 +26,6 @@ find sdk/cpp \( -name "*.cpp" -o -name "*.hpp" \) -not -path '*/build/*' \
     | sort | xargs clang-format --dry-run --Werror
 
 echo "==> clang-tidy (C++ SDK)"
+jobs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
 find sdk/cpp -name "*.cpp" -not -path '*/build/*' \
-    | sort | xargs clang-tidy -p sdk/cpp/build/lint
+    | sort | xargs -P "$jobs" -n 1 clang-tidy -p sdk/cpp/build/lint
