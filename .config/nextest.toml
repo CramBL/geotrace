@@ -1,3 +1,6 @@
+# Keep in sync with `cargo-nextest` in `.github/actions/install-tools/action.yml`.
+nextest-version = "0.9.154"
+
 [profile.default]
 # The gt-snap live-API smoke test carries `#[ignore]`, so every runner skips
 # it by default. `just snap-live-test` (the `live` profile below) opts in.

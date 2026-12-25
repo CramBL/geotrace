@@ -65,9 +65,9 @@ jobs:
           save-if: false
 
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          tool: nextest,just
+          tools: cargo-nextest just
 
       # The cache is off: the `qa` project has no runtime dependencies to restore.
       - name: Install uv

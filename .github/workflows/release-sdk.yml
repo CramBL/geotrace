@@ -63,9 +63,10 @@ jobs:
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           enable-cache: false
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - name: Install tools
+        uses: $/.github/actions/install-tools
         with:
-          tool: just
+          tools: just
       - name: Check SDK version consistency
         env:
           PUBLISH: ${{ needs.meta.outputs.publish }}

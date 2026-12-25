@@ -47,6 +47,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'tests/fixtures/gold_dataset/**'
+              - '.github/actions/install-tools/**'
               - '.github/workflows/ci_cross.yml'
 
       - name: Decide whether to run the SDK cross suite
@@ -89,9 +90,9 @@ jobs:
           cache-on-failure: true
 
       - name: Install cross
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          tool: cross
+          tools: cross
 
       - name: Run SDK tests under QEMU (32-bit ARM)
         run: cross test -p geotrace-sdk --target armv7-unknown-linux-gnueabihf
