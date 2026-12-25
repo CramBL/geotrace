@@ -20,6 +20,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CONTAINER_RUNNER: docker
   JUST_COLOR: always
   JUST_VERBOSE: 1
   JUST_TIMESTAMP: true
@@ -49,6 +50,34 @@ jobs:
             /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
           sudo docker image prune --all --force || true
           df -h /
+
+      - name: Select the Rust dev image
+        id: dev-image
+        uses: $/.github/actions/select-docker-image
+        with:
+          script: scripts/ci/dev-image.sh
+          args: rust-dev
+          candidate-image: geotrace-dev:candidate
+
+      - name: Select the SDK dev image
+        id: sdk-image
+        uses: $/.github/actions/select-docker-image
+        with:
+          script: scripts/ci/dev-image.sh
+          args: sdk-dev
+          candidate-image: geotrace-sdk-dev:candidate
+
+      - name: Register selected images for just ci
+        env:
+          DEV_IMAGE: ${{ steps.dev-image.outputs.image }}
+          SDK_IMAGE: ${{ steps.sdk-image.outputs.image }}
+        run: |
+          docker tag "$DEV_IMAGE" geotrace-dev
+          docker tag "$SDK_IMAGE" geotrace-sdk-dev
+          mkdir -p .just-cache/images
+          now=$(date -u +%s)
+          printf '%s\n' "$now" > .just-cache/images/geotrace-dev.stamp
+          printf '%s\n' "$now" > .just-cache/images/geotrace-sdk-dev.stamp
 
       - name: Install tools
         uses: $/.github/actions/install-tools

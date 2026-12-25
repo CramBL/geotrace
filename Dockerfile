@@ -32,7 +32,10 @@ RUN arch="$(uname -m)" \
 # Install rustup into a shared location so it's accessible by non-root users.
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:${PATH}
+    PATH=/opt/mold/bin:/usr/local/cargo/bin:${PATH}
+
+COPY scripts/ci/install-mold.sh /usr/local/libexec/install-mold.sh
+RUN bash /usr/local/libexec/install-mold.sh /opt/mold
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --default-toolchain none --no-modify-path
@@ -63,18 +66,23 @@ RUN curl -L --proto '=https' --tlsv1.2 -sSf \
 # Cargo.lock, whose dependency versions are known to compile.
 # Binstall still finds a prebuilt binary when GitHub is slow:
 # --maximum-resolution-timeout raises its 15s default to 60s.
+# Keep versions in sync with `.github/actions/install-tools/action.yml`.
 RUN cargo binstall --no-confirm --locked --maximum-resolution-timeout 60 \
-    just \
-    cargo-nextest \
+    just@1.60.0 \
+    cargo-nextest@0.9.154 \
     cbindgen@0.29.4 \
-    typos-cli \
-    cargo-sort \
-    cargo-shear \
-    zizmor
+    typos-cli@1.53.0 \
+    cargo-sort@2.1.5 \
+    cargo-shear@1.14.1 \
+    zizmor@1.33.1
 
 # Make the Rust toolchain and installed binaries writable by any user so that
 # containers can be run with --user $(id -u):$(id -g).
 RUN chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"
+
+ARG SOURCE_REVISION=""
+LABEL org.opencontainers.image.source="https://github.com/CramBL/geotrace" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 ### Stage 2: C/C++ SDK dev ###
 #
@@ -90,8 +98,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # clang comes from apt.llvm.org: bookworm packages clang-format 14, which
 # reformats the committed sdk/cpp/include/geotrace/geotrace.hpp. It ignores
 # `AllowShortFunctionsOnASingleLine: Inline` for a function body inside the
-# `#else` branch of a preprocessor conditional. This major must equal
-# LLVM_CLANG_MAJOR in .github/workflows/ci_sdk.yml, which the CI lint jobs run.
+# `#else` branch of a preprocessor conditional.
 ENV LLVM_VERSION=22
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
       -o /usr/share/keyrings/apt-llvm-org.asc \
