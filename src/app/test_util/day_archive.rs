@@ -106,15 +106,24 @@ pub fn archive_tec_day(store: &TecMapArchive, day: NaiveDate, tecu: f64) {
 /// The flares of the May 2024 storm, as the fetch worker archives a day:
 /// classes spread across the scale so each marker colour is drawn.
 pub fn archive_flare_day(store: &SolarFlareArchive, day: NaiveDate, peaks: &[(u32, &str)]) {
+    let flare_day = civil_date::to_jiff(day);
     let flares: Vec<gt_flare::SolarFlare> = peaks
         .iter()
         .map(|&(hour, class_type)| {
-            let peak = day.and_hms_opt(hour, 13, 0).unwrap_or_default().and_utc();
+            let hour = i8::try_from(hour).expect("hour of day");
+            let peak = Offset::UTC
+                .to_timestamp(flare_day.at(hour, 13, 0, 0))
+                .expect("peak timestamp");
             gt_flare::SolarFlare {
                 id: format!("{peak}-FLR-001"),
-                begin: peak - TimeDelta::minutes(28),
+                begin: peak
+                    .checked_sub(SignedDuration::from_mins(28))
+                    .expect("begin timestamp"),
                 peak,
-                end: Some(peak + TimeDelta::minutes(23)),
+                end: Some(
+                    peak.checked_add(SignedDuration::from_mins(23))
+                        .expect("end timestamp"),
+                ),
                 classification: class_type.parse().expect("a published class"),
                 source_location: Some("S20W25".to_owned()),
                 active_region: Some(13664),
@@ -124,6 +133,6 @@ pub fn archive_flare_day(store: &SolarFlareArchive, day: NaiveDate, peaks: &[(u3
     environment_storage::archive_one_day(
         store,
         EnvironmentArchive::SolarFlares.day_insert_registration(day),
-        |archive| archive.insert_or_replace_day(day, "host", Utc::now(), &flares),
+        |archive| archive.insert_or_replace_day(flare_day, "host", Timestamp::now(), &flares),
     );
 }

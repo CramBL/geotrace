@@ -2635,13 +2635,13 @@ dependencies = [
 name = "gt-flare"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-fetch",
  "gt-flare",
  "gt-fmt",
  "gt-types",
  "gt-ui-types",
  "insta",
+ "jiff",
  "proptest",
  "reqwest",
  "rstest",
@@ -2660,6 +2660,7 @@ dependencies = [
  "gt-hdf5-archive",
  "gt-test-utils",
  "hdf5-metno",
+ "jiff",
  "parking_lot 0.13.0",
  "rstest",
  "tempfile",

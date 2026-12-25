@@ -957,7 +957,14 @@ mod tests {
         environment_storage::archive_one_day(
             opened.solar_flares.as_ref().expect("solar flare archive"),
             EnvironmentArchive::SolarFlares.day_insert_registration(day),
-            |flares| flares.insert_or_replace_day(day, "host", fetched_at, &[]),
+            |flares| {
+                flares.insert_or_replace_day(
+                    civil_date::to_jiff(day),
+                    "host",
+                    Timestamp::now(),
+                    &[],
+                )
+            },
         );
     }
 

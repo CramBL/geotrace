@@ -12,7 +12,7 @@
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use gt_flare::{FlareClassification, MarkedFlare, RadioBlackoutClass};
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_ionex::quiet_time::{self, QuietTimeDeviation, QuietTimeDeviationPeak};
@@ -24,7 +24,11 @@ use gt_ui_types::{
     ArcIdentity, GeomagneticPoint, GeomagneticSeries, JammingPoint, JammingSeries, TecPoint,
     TecSeries, TrackSpaceWeatherWarning, WarningLevelExplanation, WeakArcIdentity,
 };
+use jiff::Timestamp;
+use jiff::civil::Date;
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::tec;
 
 /// One metric's finding: the metric that reached its disturbance level, the
 /// level it warns from, and the value it reached there.
@@ -209,7 +213,7 @@ impl DisturbanceEvidence {
     fn collect_flares_peaking_in(&mut self, flares: &[MarkedFlare], recorded: TimeRange) {
         for marked in flares
             .iter()
-            .filter(|marked| recorded.contains(marked.flare.peak))
+            .filter(|marked| recorded.contains(tec::chrono_timestamp(marked.flare.peak)))
         {
             self.keep_stronger_flare(SunlitFlarePeak::of(marked));
         }
@@ -433,7 +437,7 @@ impl GeomagneticStormPeak {
 struct SunlitFlarePeak {
     classification: FlareClassification,
     blackout: RadioBlackoutClass,
-    peak: DateTime<Utc>,
+    peak: Timestamp,
 }
 
 impl SunlitFlarePeak {
@@ -456,7 +460,7 @@ impl SunlitFlarePeak {
             finding: format!(
                 "{} at {} UTC, {}",
                 self.classification,
-                self.peak.format(UTC_MINUTE_FORMAT),
+                self.peak.strftime(UTC_MINUTE_FORMAT),
                 self.blackout.scale_name()
             ),
         }
@@ -545,7 +549,7 @@ pub struct RecordingUnderAssessment<'a> {
     pub tracks: Vec<TrackUnderAssessment<'a>>,
     /// The archived days a flare peaking inside [`Self::span`] can be filed
     /// under.
-    pub archived_flare_days: Vec<NaiveDate>,
+    pub archived_flare_days: Vec<Date>,
     /// Identity of the fix timeline the receiver's side of Earth is read at.
     pub positions: ArcIdentity,
 }
@@ -559,7 +563,7 @@ struct WarningSource {
     /// deviation or the activity before it moves, since both are read from
     /// days outside the track's own.
     tec_deviations: Vec<Option<TecDeviationEvidence>>,
-    archived_flare_days: Vec<NaiveDate>,
+    archived_flare_days: Vec<Date>,
     positions: ArcIdentity,
     /// The line labels, which move with the user's recording-name template and
     /// with the tracks a file holds.
@@ -799,6 +803,7 @@ mod tests {
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_types::{FileSource, LoadedFile};
     use jiff::SignedDuration;
+    use jiff::tz::Offset;
     use rstest::rstest;
 
     use super::*;
@@ -810,8 +815,14 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn day(day_of_month: u32) -> NaiveDate {
-        chrono::NaiveDate::from_ymd_opt(2024, 5, day_of_month).unwrap_or_default()
+    fn jiff_at(hour: i8, minute: i8) -> Timestamp {
+        Offset::UTC
+            .to_timestamp(Date::constant(2024, 5, 11).at(hour, minute, 0, 0))
+            .expect("a UTC instant")
+    }
+
+    fn day(day_of_month: i8) -> Date {
+        Date::new(2024, 5, day_of_month).expect("a day in May 2024")
     }
 
     /// The whole span the fixtures record over, which every track covers
@@ -914,18 +925,20 @@ mod tests {
     }
 
     fn flare(class_type: &str, receiver_side: Option<SunlitSide>) -> MarkedFlare {
-        flare_peaking_at(class_type, receiver_side, at(2, 1))
+        flare_peaking_at(class_type, receiver_side, jiff_at(2, 1))
     }
 
     fn flare_peaking_at(
         class_type: &str,
         receiver_side: Option<SunlitSide>,
-        peak: DateTime<Utc>,
+        peak: Timestamp,
     ) -> MarkedFlare {
         MarkedFlare {
             flare: SolarFlare {
                 id: format!("{class_type}-FLR-001"),
-                begin: peak - chrono::TimeDelta::minutes(1),
+                begin: peak
+                    .checked_sub(SignedDuration::from_mins(1))
+                    .expect("flare begin"),
                 peak,
                 end: None,
                 classification: class_type.parse().expect("a published class"),
@@ -976,7 +989,7 @@ mod tests {
         id: LoadedFileId,
         label: &str,
         series: &'a SeriesFixture,
-        archived_flare_days: &[NaiveDate],
+        archived_flare_days: &[Date],
         positions: &Arc<u8>,
     ) -> RecordingUnderAssessment<'a> {
         let track = TrackUnderAssessment {
@@ -1090,11 +1103,11 @@ mod tests {
     /// A flare is evidence only for the track that was recording when it
     /// peaked, so a recording's other tracks stay clear of it.
     #[rstest]
-    #[case::while_the_track_recorded(at(1, 0), true)]
-    #[case::at_the_end_of_the_track(at(2, 0), true)]
-    #[case::after_the_track_ended(at(2, 1), false)]
+    #[case::while_the_track_recorded(jiff_at(1, 0), true)]
+    #[case::at_the_end_of_the_track(jiff_at(2, 0), true)]
+    #[case::after_the_track_ended(jiff_at(2, 1), false)]
     fn a_flare_is_evidence_for_the_track_it_peaked_over(
-        #[case] peak: DateTime<Utc>,
+        #[case] peak: Timestamp,
         #[case] expected: bool,
     ) {
         let flares = [flare_peaking_at("X5.8", Some(SunlitSide::Sunlit), peak)];

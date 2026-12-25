@@ -54,8 +54,8 @@ struct FlareSpan {
 impl FlareSpan {
     fn of_flare(flare: &SolarFlare) -> Self {
         Self {
-            start_secs: flare.begin.timestamp() as f64,
-            end_secs: flare.end_or_peak().timestamp() as f64,
+            start_secs: flare.begin.as_second() as f64,
+            end_secs: flare.end_or_peak().as_second() as f64,
         }
     }
 }
@@ -199,7 +199,7 @@ fn add_flare_spans(plot_ui: &mut egui_plot::PlotUi<'_>, flares: &[&MarkedFlare],
 
 /// The plot x a flare is marked at.
 fn peak_secs(marked: &MarkedFlare) -> f64 {
-    marked.flare.peak.timestamp() as f64
+    marked.flare.peak.as_second() as f64
 }
 
 /// Pre-formatted tooltip contents for one flare.
@@ -236,16 +236,18 @@ const HOVER_RADIUS_PX: f32 = 5.0;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, NaiveDate, Utc};
     use egui_plot::{Line, PlotBounds, PlotPoints};
     use gt_flare::FlareClass;
     use gt_test_utils::TestHarness;
     use gt_types::SunlitSide;
+    use jiff::civil::Date;
+    use jiff::tz::Offset;
+    use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
     use super::*;
 
-    fn parse_time(time: &str) -> DateTime<Utc> {
+    fn parse_time(time: &str) -> Timestamp {
         gt_flare::wire::parse_flare_time(time).expect("a catalog time")
     }
 
@@ -256,9 +258,14 @@ mod tests {
         MarkedFlare {
             flare: gt_flare::SolarFlare {
                 id: format!("{peak}-FLR-001"),
-                begin: peak - chrono::TimeDelta::minutes(28),
+                begin: peak
+                    .checked_sub(SignedDuration::from_mins(28))
+                    .expect("flare begin"),
                 peak,
-                end: Some(peak + chrono::TimeDelta::minutes(23)),
+                end: Some(
+                    peak.checked_add(SignedDuration::from_mins(23))
+                        .expect("flare end"),
+                ),
                 classification: class_type.parse().expect("a published class"),
                 source_location: Some("S20W25".to_owned()),
                 active_region: Some(13664),
@@ -267,14 +274,14 @@ mod tests {
         }
     }
 
-    fn midnight(day: NaiveDate) -> f64 {
-        day.and_hms_opt(0, 0, 0)
-            .map_or(0.0, |naive| naive.and_utc().timestamp() as f64)
+    fn midnight(day: Date) -> f64 {
+        Offset::UTC
+            .to_timestamp(day.at(0, 0, 0, 0))
+            .map_or(0.0, |instant| instant.as_second() as f64)
     }
 
     /// A span of one UTC day, as the plot shows it.
-    fn viewport(day: (i32, u32, u32), span_marking: FlareSpanMarking) -> FlareViewport {
-        let day = NaiveDate::from_ymd_opt(day.0, day.1, day.2).unwrap_or_default();
+    fn viewport(day: Date, span_marking: FlareSpanMarking) -> FlareViewport {
         FlareViewport {
             x_min: midnight(day),
             x_max: midnight(day) + 24.0 * 60.0 * 60.0,
@@ -310,7 +317,10 @@ mod tests {
 
     #[test]
     fn a_flare_outside_the_visible_span_is_not_marked() {
-        let viewport = viewport((2024, 5, 9), FlareSpanMarking::OnlyTheHoveredFlare);
+        let viewport = viewport(
+            Date::constant(2024, 5, 9),
+            FlareSpanMarking::OnlyTheHoveredFlare,
+        );
         assert!(viewport.holds(peak_secs(&flare("2024-05-09T09:13Z", "X2.2"))));
         assert!(!viewport.holds(peak_secs(&flare("2024-05-11T01:23Z", "X5.8"))));
     }
@@ -325,13 +335,16 @@ mod tests {
             flare("2024-05-10T01:23Z", "X5.8"),
         ];
 
-        let shaded = viewport((2024, 5, 9), FlareSpanMarking::EveryFlareInView)
-            .flares_with_shaded_span(&flares, None);
+        let shaded = viewport(
+            Date::constant(2024, 5, 9),
+            FlareSpanMarking::EveryFlareInView,
+        )
+        .flares_with_shaded_span(&flares, None);
         assert_eq!(
             ids(&shaded),
             [
-                "2024-05-08 23:50:00 UTC-FLR-001",
-                "2024-05-09 09:13:00 UTC-FLR-001"
+                "2024-05-08T23:50:00Z-FLR-001",
+                "2024-05-09T09:13:00Z-FLR-001"
             ]
         );
     }
@@ -343,10 +356,13 @@ mod tests {
         let hovered = flare("2024-05-09T09:13Z", "X2.2");
         let flares = [flare("2024-05-09T01:15Z", "M1.8"), hovered.clone()];
 
-        let viewport = viewport((2024, 5, 9), FlareSpanMarking::OnlyTheHoveredFlare);
+        let viewport = viewport(
+            Date::constant(2024, 5, 9),
+            FlareSpanMarking::OnlyTheHoveredFlare,
+        );
         assert_eq!(
             ids(&viewport.flares_with_shaded_span(&flares, Some(&hovered))),
-            ["2024-05-09 09:13:00 UTC-FLR-001"]
+            ["2024-05-09T09:13:00Z-FLR-001"]
         );
         assert!(viewport.flares_with_shaded_span(&flares, None).is_empty());
     }
@@ -389,7 +405,7 @@ mod tests {
     }
 
     fn day_bounds() -> (f64, f64) {
-        let day = NaiveDate::from_ymd_opt(2024, 5, 9).unwrap_or_default();
+        let day = Date::constant(2024, 5, 9);
         (midnight(day), midnight(day) + 24.0 * 60.0 * 60.0)
     }
 
@@ -434,7 +450,7 @@ mod tests {
     ) {
         let flares = storm_day();
         let (x_min, x_max) = day_bounds();
-        let hovered_peak_secs = hovered_peak.map(|peak| parse_time(peak).timestamp() as f64);
+        let hovered_peak_secs = hovered_peak.map(|peak| parse_time(peak).as_second() as f64);
         let mut harness = TestHarness::builder()
             .size(egui::vec2(420.0, 220.0))
             .theme(dark_mode)

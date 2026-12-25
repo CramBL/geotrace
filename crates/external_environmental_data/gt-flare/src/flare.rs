@@ -1,7 +1,9 @@
 //! One flare event, as the catalog lists it.
 
-use chrono::{DateTime, NaiveDate, Utc};
 use gt_types::SunlitSide;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 
 use crate::class::FlareClassification;
 
@@ -14,9 +16,9 @@ use crate::class::FlareClassification;
 pub struct SolarFlare {
     /// The catalog's own identifier, as `2024-05-09T00:58:00-FLR-001`.
     pub id: String,
-    pub begin: DateTime<Utc>,
-    pub peak: DateTime<Utc>,
-    pub end: Option<DateTime<Utc>>,
+    pub begin: Timestamp,
+    pub peak: Timestamp,
+    pub end: Option<Timestamp>,
     pub classification: FlareClassification,
     /// Heliographic coordinates of the flaring region, as `S20W19`.
     pub source_location: Option<String>,
@@ -27,13 +29,13 @@ pub struct SolarFlare {
 impl SolarFlare {
     /// The UTC day the flare began in, which is the day the catalog lists it
     /// under.
-    pub fn begin_day(&self) -> NaiveDate {
-        self.begin.date_naive()
+    pub fn begin_day(&self) -> Date {
+        Offset::UTC.to_datetime(self.begin).date()
     }
 
     /// The last instant the catalog accounts for: the published
     /// [`end`](Self::end), or the peak where it never closed off the decay.
-    pub fn end_or_peak(&self) -> DateTime<Utc> {
+    pub fn end_or_peak(&self) -> Timestamp {
         self.end.unwrap_or(self.peak)
     }
 }
@@ -55,7 +57,7 @@ mod tests {
     use super::*;
     use crate::wire;
 
-    fn time(text: &str) -> DateTime<Utc> {
+    fn time(text: &str) -> Timestamp {
         wire::parse_flare_time(text).expect("a catalog time")
     }
 

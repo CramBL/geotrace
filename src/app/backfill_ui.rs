@@ -233,11 +233,18 @@ impl BackfillDataset for SolarFlareBackfill {
     ];
 
     fn coverage_start() -> NaiveDate {
-        gt_flare::calendar::COVERAGE_START
+        civil_date::to_chrono(gt_flare::calendar::COVERAGE_START).unwrap_or_default()
     }
 
     fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_flare::calendar::fetchable_days(from, to, today_utc)
+        gt_flare::calendar::fetchable_days(
+            civil_date::to_jiff(from),
+            civil_date::to_jiff(to),
+            civil_date::to_jiff(today_utc),
+        )
+        .into_iter()
+        .filter_map(civil_date::to_chrono)
+        .collect()
     }
 }
 

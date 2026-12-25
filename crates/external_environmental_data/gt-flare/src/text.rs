@@ -8,10 +8,11 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_types::SunlitSide;
 use gt_ui_types::MetricChipHover;
+use jiff::Timestamp;
+use jiff::tz::Offset;
 
 use crate::class::RadioBlackoutClass;
 use crate::flare::{MarkedFlare, SolarFlare};
@@ -27,7 +28,7 @@ pub fn flare_summary(marked: &MarkedFlare) -> Vec<String> {
             || BELOW_BLACKOUT_SCALE.clone(),
             |class| class.display_name().to_owned(),
         ),
-        format!("Peak: {} UTC", flare.peak.format(UTC_MINUTE_FORMAT)),
+        format!("Peak: {} UTC", flare.peak.strftime(UTC_MINUTE_FORMAT)),
         flare.time_range_line(),
     ];
     if let Some(origin) = flare.origin_line() {
@@ -53,27 +54,28 @@ impl SolarFlare {
     /// minutes, joined by an en dash with no spaces around it. One reaching
     /// another day includes the date on both sides, and the dash is spaced.
     fn time_range_line(&self) -> String {
+        let peak_day = Offset::UTC.to_datetime(self.peak).date();
         let on_the_peaks_day =
-            |instant: DateTime<Utc>| instant.date_naive() == self.peak.date_naive();
+            |instant: Timestamp| Offset::UTC.to_datetime(instant).date() == peak_day;
         let Some(end) = self.end else {
             let begin = if on_the_peaks_day(self.begin) {
-                self.begin.format(HOUR_MINUTE_FORMAT)
+                self.begin.strftime(HOUR_MINUTE_FORMAT)
             } else {
-                self.begin.format(UTC_MINUTE_FORMAT)
+                self.begin.strftime(UTC_MINUTE_FORMAT)
             };
             return format!("{begin} – {NO_END_TIME}");
         };
         if on_the_peaks_day(self.begin) && on_the_peaks_day(end) {
             return format!(
                 "{}–{} UTC",
-                self.begin.format(HOUR_MINUTE_FORMAT),
-                end.format(HOUR_MINUTE_FORMAT)
+                self.begin.strftime(HOUR_MINUTE_FORMAT),
+                end.strftime(HOUR_MINUTE_FORMAT)
             );
         }
         format!(
             "{} – {} UTC",
-            self.begin.format(UTC_MINUTE_FORMAT),
-            end.format(UTC_MINUTE_FORMAT)
+            self.begin.strftime(UTC_MINUTE_FORMAT),
+            end.strftime(UTC_MINUTE_FORMAT)
         )
     }
 
@@ -150,13 +152,13 @@ pub static MISSING_KEY: LazyLock<String> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use rstest::rstest;
 
     use super::*;
     use crate::wire;
 
-    fn time(text: &str) -> DateTime<Utc> {
+    fn time(text: &str) -> Timestamp {
         wire::parse_flare_time(text).expect("a catalog time")
     }
 

@@ -16,7 +16,9 @@
 //! cannot be read: an event silently dropped is a flare missing from the plot
 //! with nothing saying so.
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 use serde::Deserialize;
 
 use crate::class::{ClassificationParseError, FlareClassification};
@@ -78,8 +80,8 @@ pub fn parse_flares(json: &str) -> Result<Vec<SolarFlare>, ParseError> {
 }
 
 /// Read a time as the catalog writes them, `2024-05-09T00:58Z`.
-pub fn parse_flare_time(time: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
-    Ok(NaiveDateTime::parse_from_str(time, EVENT_TIME_FORMAT)?.and_utc())
+pub fn parse_flare_time(time: &str) -> Result<Timestamp, jiff::Error> {
+    Offset::UTC.to_timestamp(DateTime::strptime(EVENT_TIME_FORMAT, time)?)
 }
 
 fn read_flare(wire: WireFlare) -> Result<SolarFlare, ParseError> {
@@ -137,7 +139,7 @@ mod tests {
         flares.remove(0)
     }
 
-    fn time(text: &str) -> DateTime<Utc> {
+    fn time(text: &str) -> Timestamp {
         parse_flare_time(text).expect("a catalog time")
     }
 
