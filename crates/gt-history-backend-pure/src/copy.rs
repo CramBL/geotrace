@@ -39,6 +39,8 @@ pub(crate) enum InternalError {
         identity: String,
         group_name: String,
     },
+    #[error("history database is busy")]
+    Busy,
     #[error("{0}")]
     Conflict(String),
     #[error(transparent)]
@@ -52,16 +54,28 @@ pub(crate) enum InternalError {
     },
 }
 
-impl From<InternalError> for DbError {
-    fn from(e: InternalError) -> Self {
-        match e {
-            InternalError::Hdf5(e) => crate::classify_hdf5_error(e),
-            InternalError::Io(e) => DbError::Io(e),
-            InternalError::Conflict(msg) => DbError::Backend(msg),
-            error @ (InternalError::AmbiguousRecording { .. }
-            | InternalError::NoSuchRecording { .. }) => DbError::Backend(error.to_string()),
+impl InternalError {
+    pub(crate) fn into_db_error(self, path: &Path) -> DbError {
+        match self {
+            Self::Busy => DbError::Busy,
+            Self::Hdf5(e) => crate::classify_hdf5_error_at(path, e),
+            Self::Io(e) => DbError::Io(e),
+            Self::Conflict(msg) => DbError::Backend(msg),
+            error @ (Self::AmbiguousRecording { .. } | Self::NoSuchRecording { .. }) => {
+                DbError::Backend(error.to_string())
+            }
         }
     }
+}
+
+// `hdf5_pure::File::open` reads the superblock directly. When another handle
+// holds an exclusive OS lock, Windows rejects that read with
+// `FormatError::Source`.
+pub(crate) fn open_database(path: &Path) -> Result<hdf5_pure::File, InternalError> {
+    if crate::is_exclusively_locked(path) {
+        return Err(InternalError::Busy);
+    }
+    Ok(hdf5_pure::File::open(path)?)
 }
 
 enum DatasetData {
@@ -565,7 +579,7 @@ pub(crate) fn insert_recording(
     settings: StoredSegmentation,
     gtd_bytes: &[u8],
 ) -> Result<RecordingInsert, InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
 
     // Duplicate check: re-storing a recording already present returns its
     // existing group unchanged (keeping its current track table).
@@ -674,7 +688,7 @@ fn rewrite_recording(
     db_ref: &DatabaseRef,
     mut replacement: GroupNode,
 ) -> Result<(), InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let mut identity_nodes = snapshot_by_identity(&existing_db)?;
     drop(existing_db);
     let Some(stored) = find_recording_node_mut(
@@ -827,7 +841,7 @@ pub(crate) fn rename_identity(
         return Ok(());
     }
 
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let mut identity_nodes = snapshot_by_identity(&existing_db)?;
     drop(existing_db);
 
@@ -875,7 +889,7 @@ pub(crate) fn set_tracks_shelved(
     rows: &[usize],
     shelved: bool,
 ) -> Result<(), InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let stored_tracks = if let Ok(by_id) = existing_db.root().group("by_identity")
         && let Some((_, recording)) =
             find_recording_group(&by_id, identity, RecordingGroupName(group_name))?
@@ -923,7 +937,7 @@ pub(crate) fn set_tracks(
     settings: StoredSegmentation,
     visibility: TrackLayoutVisibility,
 ) -> Result<(), InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let mut identity_nodes = snapshot_by_identity(&existing_db)?;
     drop(existing_db);
 
@@ -1011,7 +1025,7 @@ pub(crate) fn set_snap_blob(
     group_name: &str,
     blob: &[u8],
 ) -> Result<(), InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let mut identity_nodes = snapshot_by_identity(&existing_db)?;
     drop(existing_db);
 
@@ -1035,7 +1049,7 @@ pub(crate) fn contains_recording(
     identity: &str,
     group_name: &str,
 ) -> Result<bool, InternalError> {
-    let file = hdf5_pure::File::open(db_path)?;
+    let file = open_database(db_path)?;
     let root = file.root();
     let Ok(by_id) = root.group("by_identity") else {
         return Ok(false);
@@ -1049,7 +1063,7 @@ pub(crate) fn snap_blob(
     identity: &str,
     group_name: &str,
 ) -> Result<Option<Vec<u8>>, InternalError> {
-    let file = hdf5_pure::File::open(db_path)?;
+    let file = open_database(db_path)?;
     let root = file.root();
     let by_id = root.group("by_identity")?;
     let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
@@ -1069,7 +1083,7 @@ pub(crate) fn recording_ui_state(
     db_ref: &DatabaseRef,
     reporter: &UiStateVersionReporter,
 ) -> Result<RecordingUiState, InternalError> {
-    let file = hdf5_pure::File::open(db_path)?;
+    let file = open_database(db_path)?;
     let root = file.root();
     let by_id = root.group("by_identity")?;
     let rec_grp = open_recording_group(
@@ -1184,7 +1198,7 @@ pub(crate) fn stored_track_table_of_recording(
     identity: &str,
     group_name: &str,
 ) -> Result<Vec<TrackRange>, InternalError> {
-    let file = hdf5_pure::File::open(db_path)?;
+    let file = open_database(db_path)?;
     let root = file.root();
     let by_id = root.group("by_identity")?;
     let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
@@ -1200,7 +1214,7 @@ pub(crate) fn log_attachments(
     identity: &str,
     group_name: &str,
 ) -> Result<Vec<LogAttachmentListingEntry>, InternalError> {
-    let file = hdf5_pure::File::open(db_path)?;
+    let file = open_database(db_path)?;
     let root = file.root();
     let by_id = root.group("by_identity")?;
     let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
@@ -1252,7 +1266,7 @@ pub(crate) fn set_log_attachment_attribute(
     id: LogAttachmentId,
     attribute_json: &str,
 ) -> Result<(), InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let mut identity_nodes = snapshot_by_identity(&existing_db)?;
     drop(existing_db);
 
@@ -1403,7 +1417,7 @@ pub(crate) fn load_recording(
     identity: &str,
     group_name: &str,
 ) -> Result<StoredRecording, InternalError> {
-    let db = hdf5_pure::File::open(db_path)?;
+    let db = open_database(db_path)?;
     let by_id = db.root().group("by_identity")?;
     let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
 
@@ -1474,7 +1488,7 @@ pub(crate) fn load_recording(
 ///
 /// Called after a successful migration to stamp the new version.
 pub(crate) fn write_schema_version(db_path: &std::path::Path) -> Result<(), InternalError> {
-    let existing_db = hdf5_pure::File::open(db_path)?;
+    let existing_db = open_database(db_path)?;
     let identity_nodes = snapshot_by_identity(&existing_db)?;
     drop(existing_db);
     write_db(&identity_nodes, db_path)

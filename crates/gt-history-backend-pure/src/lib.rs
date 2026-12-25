@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::{File, TryLockError};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -12,12 +13,19 @@ use gt_history_types::{
     RecordingReplacement, RecordingUiState, SCHEMA_VERSION_ATTR, StoredRecording,
     StoredSegmentation, TrackLayoutVisibility, TrackRange, TrackState, UiStateVersionReporter,
 };
-use hdf5_pure::{AttrValue, FileBuilder};
+use hdf5_pure::{AttrValue, FileBuilder, FormatError};
 
 use crate::attribute_owner::AttributeOwner as _;
 
 mod attribute_owner;
 pub mod copy;
+
+pub(crate) fn classify_hdf5_error_at(path: &Path, err: hdf5_pure::Error) -> DbError {
+    if is_source_read_error(&err) && is_exclusively_locked(path) {
+        return DbError::Busy;
+    }
+    classify_hdf5_error(err)
+}
 
 /// Map an `hdf5-pure` failure onto the [`DbError`] the app acts on.
 ///
@@ -25,12 +33,42 @@ pub mod copy;
 /// the durable superblock status-flags byte, which a crashed writer leaves set
 /// and [`PureDb::clear_write_lock`] repairs. `FileLocked` is an OS lock, which
 /// only a live process holds and which no repair can take away.
-pub(crate) fn classify_hdf5_error(err: hdf5_pure::Error) -> DbError {
+fn classify_hdf5_error(err: hdf5_pure::Error) -> DbError {
     match err {
         hdf5_pure::Error::FileMarkedInUse(_) => DbError::WriteLocked,
         hdf5_pure::Error::FileLocked(_) => DbError::Busy,
         other => DbError::Backend(other.to_string()),
     }
+}
+
+pub(crate) fn is_exclusively_locked(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    match file.try_lock_shared() {
+        Ok(()) => {
+            // Unlocking explicitly releases the Windows lock synchronously
+            // before the next `hdf5_pure` handle opens.
+            file.unlock().ok();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+fn is_source_read_error(err: &hdf5_pure::Error) -> bool {
+    matches!(
+        err,
+        hdf5_pure::Error::Format(FormatError::Source(_))
+            | hdf5_pure::Error::AttributeDecode {
+                source: FormatError::Source(_),
+                ..
+            }
+    )
 }
 
 /// The history database with no method that writes to the file, as
@@ -55,9 +93,11 @@ impl ReadOnlyPureDb {
     /// else and writing nothing. A database written before the attribute
     /// existed reports 0.
     fn schema_version_of(path: &Path) -> Result<i64, DbError> {
-        let file = hdf5_pure::File::open(path).map_err(classify_hdf5_error)?;
+        let file = copy::open_database(path).map_err(|err| err.into_db_error(path))?;
         let root = file.root();
-        let attrs = root.decodable_attrs().map_err(classify_hdf5_error)?;
+        let attrs = root
+            .decodable_attrs()
+            .map_err(|err| classify_hdf5_error_at(path, err))?;
 
         let schema_version = attrs
             .get(SCHEMA_VERSION_ATTR)
@@ -81,18 +121,20 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
 
     fn load(&self, db_ref: &DatabaseRef) -> Result<StoredRecording, DbError> {
         let _guard = DB_LOCK.lock();
-        copy::load_recording(&self.path, &db_ref.identity, &db_ref.group_name).map_err(Into::into)
+        copy::load_recording(&self.path, &db_ref.identity, &db_ref.group_name)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn stored_track_table(&self, db_ref: &DatabaseRef) -> Result<Vec<TrackRange>, DbError> {
         let _guard = DB_LOCK.lock();
         copy::stored_track_table_of_recording(&self.path, &db_ref.identity, &db_ref.group_name)
-            .map_err(Into::into)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn snap_blob(&self, db_ref: &DatabaseRef) -> Result<Option<Vec<u8>>, DbError> {
         let _guard = DB_LOCK.lock();
-        copy::snap_blob(&self.path, &db_ref.identity, &db_ref.group_name).map_err(Into::into)
+        copy::snap_blob(&self.path, &db_ref.identity, &db_ref.group_name)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn recording_ui_state(
@@ -101,7 +143,8 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
         reporter: &UiStateVersionReporter,
     ) -> Result<RecordingUiState, DbError> {
         let _guard = DB_LOCK.lock();
-        copy::recording_ui_state(&self.path, db_ref, reporter).map_err(Into::into)
+        copy::recording_ui_state(&self.path, db_ref, reporter)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn log_attachments(
@@ -109,26 +152,35 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
         db_ref: &DatabaseRef,
     ) -> Result<Vec<LogAttachmentListingEntry>, DbError> {
         let _guard = DB_LOCK.lock();
-        copy::log_attachments(&self.path, &db_ref.identity, &db_ref.group_name).map_err(Into::into)
+        copy::log_attachments(&self.path, &db_ref.identity, &db_ref.group_name)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn list_recordings(&self) -> Result<Vec<RecordingEntry>, DbError> {
         let _guard = DB_LOCK.lock();
-        let file = hdf5_pure::File::open(&self.path).map_err(classify_hdf5_error)?;
+        let file = copy::open_database(&self.path).map_err(|err| err.into_db_error(&self.path))?;
         let root = file.root();
         let Ok(by_id) = root.group("by_identity") else {
             return Ok(vec![]);
         };
         let mut entries = Vec::new();
-        for identity in by_id.groups().map_err(classify_hdf5_error)? {
+        for identity in by_id
+            .groups()
+            .map_err(|err| classify_hdf5_error_at(&self.path, err))?
+        {
             let Ok(id_grp) = by_id.group(&identity) else {
                 continue;
             };
-            let id_attrs = id_grp.decodable_attrs().map_err(classify_hdf5_error)?;
+            let id_attrs = id_grp
+                .decodable_attrs()
+                .map_err(|err| classify_hdf5_error_at(&self.path, err))?;
             let display_identity = string_attr(&id_attrs, ATTR_IDENTITY)
                 .or_else(|| gt_history_types::identity_from_group_name(&identity))
                 .unwrap_or_else(|| identity.clone());
-            for rec_name in id_grp.groups().map_err(classify_hdf5_error)? {
+            for rec_name in id_grp
+                .groups()
+                .map_err(|err| classify_hdf5_error_at(&self.path, err))?
+            {
                 let Ok(rec_grp) = id_grp.group(&rec_name) else {
                     continue;
                 };
@@ -158,7 +210,7 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
                             &attrs,
                             &rec_grp
                                 .attr_datatypes()
-                                .map_err(classify_hdf5_error)?
+                                .map_err(|err| classify_hdf5_error_at(&self.path, err))?
                                 .into_keys()
                                 .collect::<Vec<_>>(),
                         ),
@@ -173,24 +225,30 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
     fn contains(&self, db_ref: &DatabaseRef) -> Result<bool, DbError> {
         let _guard = DB_LOCK.lock();
         copy::contains_recording(&self.path, &db_ref.identity, &db_ref.group_name)
-            .map_err(Into::into)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn is_duplicate(&self, meta: &RecordingMeta) -> Result<bool, DbError> {
         let _guard = DB_LOCK.lock();
-        let file = hdf5_pure::File::open(&self.path).map_err(classify_hdf5_error)?;
+        let file = copy::open_database(&self.path).map_err(|err| err.into_db_error(&self.path))?;
         let root = file.root();
 
         let Ok(by_id) = root.group("by_identity") else {
             return Ok(false);
         };
 
-        for identity in by_id.groups().map_err(classify_hdf5_error)? {
+        for identity in by_id
+            .groups()
+            .map_err(|err| classify_hdf5_error_at(&self.path, err))?
+        {
             let Ok(id_grp) = by_id.group(&identity) else {
                 continue;
             };
 
-            for rec_name in id_grp.groups().map_err(classify_hdf5_error)? {
+            for rec_name in id_grp
+                .groups()
+                .map_err(|err| classify_hdf5_error_at(&self.path, err))?
+            {
                 if let Ok(rec_grp) = id_grp.group(&rec_name)
                     && let Ok(attrs) = rec_grp.decodable_attrs()
                     && matches_attrs(meta, &attrs)
@@ -297,7 +355,7 @@ impl HistoryDatabase for PureDb {
     ) -> Result<RecordingInsert, DbError> {
         let _guard = DB_LOCK.lock();
         copy::insert_recording(&self.path, identity, meta, tracks, settings, gtd_bytes)
-            .map_err(Into::into)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn replace_recording_payload(
@@ -307,7 +365,8 @@ impl HistoryDatabase for PureDb {
     ) -> Result<(), DbError> {
         let access = HistoryAccess::lock();
         access.invalidate_recording_snapshots(self, std::slice::from_ref(db_ref))?;
-        copy::replace_recording(&self.path, db_ref, replacement).map_err(Into::into)
+        copy::replace_recording(&self.path, db_ref, replacement)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn set_track_layout(
@@ -327,7 +386,7 @@ impl HistoryDatabase for PureDb {
             settings,
             visibility,
         )
-        .map_err(Into::into)
+        .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn set_tracks_shelved(
@@ -345,13 +404,13 @@ impl HistoryDatabase for PureDb {
             rows,
             shelved,
         )
-        .map_err(Into::into)
+        .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn set_snap_blob(&mut self, db_ref: &DatabaseRef, blob: &[u8]) -> Result<(), DbError> {
         let _guard = DB_LOCK.lock();
         copy::set_snap_blob(&self.path, &db_ref.identity, &db_ref.group_name, blob)
-            .map_err(Into::into)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn set_recording_ui_state(
@@ -361,7 +420,8 @@ impl HistoryDatabase for PureDb {
         reporter: &UiStateVersionReporter,
     ) -> Result<(), DbError> {
         let _guard = DB_LOCK.lock();
-        copy::set_recording_ui_state(&self.path, db_ref, ui_state, reporter).map_err(Into::into)
+        copy::set_recording_ui_state(&self.path, db_ref, ui_state, reporter)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn write_log_attachment_attribute(
@@ -379,7 +439,7 @@ impl HistoryDatabase for PureDb {
             id,
             &attribute_json,
         )
-        .map_err(Into::into)
+        .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn delete_log_attachment_attribute(
@@ -389,7 +449,7 @@ impl HistoryDatabase for PureDb {
     ) -> Result<(), DbError> {
         let _guard = DB_LOCK.lock();
         copy::delete_log_attachment_attribute(&self.path, &db_ref.identity, &db_ref.group_name, id)
-            .map_err(Into::into)
+            .map_err(|err| err.into_db_error(&self.path))
     }
 
     fn delete_batch(&mut self, refs: &[DatabaseRef]) -> Result<(), DbError> {
@@ -398,7 +458,7 @@ impl HistoryDatabase for PureDb {
         if refs.is_empty() {
             return Ok(());
         }
-        copy::delete_batch(&self.path, refs).map_err(Into::into)
+        copy::delete_batch(&self.path, refs).map_err(|err| err.into_db_error(&self.path))
     }
 
     fn rename_identity(&mut self, old: &str, new: &str) -> Result<(), DbError> {
@@ -406,7 +466,7 @@ impl HistoryDatabase for PureDb {
         if old != new {
             access.invalidate_identity_snapshots(self, [old, new])?;
         }
-        copy::rename_identity(&self.path, old, new).map_err(Into::into)
+        copy::rename_identity(&self.path, old, new).map_err(|err| err.into_db_error(&self.path))
     }
 }
 
@@ -450,7 +510,7 @@ impl PureDb {
     }
 
     fn migrate(path: &Path, _from_version: i64) -> Result<(), DbError> {
-        copy::write_schema_version(path).map_err(Into::into)
+        copy::write_schema_version(path).map_err(|err| err.into_db_error(path))
     }
 }
 
