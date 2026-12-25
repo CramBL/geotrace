@@ -278,8 +278,8 @@ mod tests {
         };
         let first = SyntheticTiles::tile_image(tile_id);
         let second = SyntheticTiles::tile_image(tile_id);
-        assert_eq!(first.size, [TILE_SIZE_PX; 2]);
-        assert_eq!(first.pixels, second.pixels);
+        assert_eq!(first.resolution(), [TILE_SIZE_PX; 2]);
+        assert_eq!(first.pixels(), second.pixels());
     }
 
     proptest::proptest! {

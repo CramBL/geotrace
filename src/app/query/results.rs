@@ -181,36 +181,31 @@ enum MatchListPlacement {
 #[derive(Clone, Copy)]
 struct MatchTableHeights {
     row: f32,
-    /// Rows are separated by the item spacing, so a row on display takes that
-    /// much more than its own height.
+    /// Inner row height plus vertical cell margins.
     stride: f32,
-    /// The header, which stays put while the rows scroll.
+    /// Sticky header height above the scrolling rows.
     header: f32,
-    /// The header and the gap under it: what the table takes before its first
-    /// row.
-    above_rows: f32,
 }
 
 impl MatchTableHeights {
     fn of(ui: &egui::Ui) -> Self {
         let row = ui.text_style_height(&TextStyle::Body) + 2.0 * ROW_PADDING;
-        let spacing = ui.spacing().item_spacing.y;
+        let margin_y = ui.visuals().table.cell_margin.sum().y;
         Self {
             row,
-            stride: row + spacing,
+            stride: row + margin_y,
             header: row,
-            above_rows: row + spacing,
         }
     }
 
     /// What the table takes to list `rows`.
     fn listing(self, rows: usize) -> f32 {
-        self.above_rows + self.stride * rows as f32
+        self.header + self.stride * rows as f32
     }
 
     /// The height the rows scroll within when the whole table is `total` tall.
     fn body(self, total: f32) -> f32 {
-        (total - self.above_rows).max(0.0)
+        (total - self.header).max(0.0)
     }
 }
 
@@ -700,6 +695,7 @@ impl<'a> ResultsTables<'a> {
             let mut table = TableBuilder::new(ui)
                 .id_salt("query_match_list")
                 .striped(true)
+                .edge_margin(egui::Vec2b::FALSE)
                 .sense(Sense::click())
                 .auto_shrink([false, true])
                 .min_scrolled_height(0.0)
@@ -864,7 +860,7 @@ impl<'a> ResultsTables<'a> {
             + swatch_side(ui)
             + column_format::text_width(ui, ICON_CROSSHAIR, &TextStyle::Body)
             + 2.0 * ui.spacing().button_padding.x
-            + ui.spacing().item_spacing.x * (MatchColumn::iter().count() + 1) as f32
+            + ui.visuals().table.cell_margin.sum().x * (MatchColumn::iter().count() + 1) as f32
             + ui.spacing().scroll.allocated_width();
         let left = (ui.available_width() - taken).max(MIN_TRACK_COLUMN_WIDTH);
         MatchColumn::iter()
@@ -943,6 +939,7 @@ impl<'a> ResultsTables<'a> {
             let mut table = TableBuilder::new(ui)
                 .id_salt("query_point_table")
                 .striped(true)
+                .edge_margin(egui::Vec2b::FALSE)
                 .sense(Sense::click())
                 .auto_shrink([false, false])
                 .min_scrolled_height(body_height)
@@ -1237,9 +1234,9 @@ fn frame_match_on_map_button_ui(
 /// The points table's header and [`MIN_SPLIT_ROWS`] of its rows: what it keeps
 /// however the tab above it is divided.
 fn points_table_minimum(ui: &egui::Ui) -> f32 {
-    let spacing = ui.spacing().item_spacing.y;
-    let point_row = ui.text_style_height(&TextStyle::Monospace).ceil() + ROW_PADDING + spacing;
-    column_format::header_height(ui) + spacing + point_row * MIN_SPLIT_ROWS as f32
+    let margin_y = ui.visuals().table.cell_margin.sum().y;
+    let point_row = ui.text_style_height(&TextStyle::Monospace).ceil() + ROW_PADDING + margin_y;
+    column_format::header_height(ui) + point_row * MIN_SPLIT_ROWS as f32
 }
 
 /// The side of the square painted in a draw query's halo colour.

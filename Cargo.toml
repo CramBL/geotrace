@@ -102,15 +102,14 @@ bytemuck = { version = "1", features = ["derive"] }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "now", "clock", "oldtime"] }
 criterion = "0.8"
 dirs = "7"
-eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "links", "wgpu", "wayland"] }
-egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
-# The published 0.14 release requires egui 0.36. Upstream PR #49 updates it to 0.37.
-egui-phosphor = { git = "https://github.com/xangelix/egui-phosphor", rev = "01e8c1144cac3f551ceb834b6d26ddf36ba502cd" }
-egui-wgpu = "0.37"
-egui_extras = { version = "0.37", features = ["datepicker"] }
-egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
-egui_plot = "0.38.0"
-egui_tiles = "0.18"
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "links", "wgpu", "wayland"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui-phosphor = "0.15"
+egui-wgpu = "0.38"
+egui_extras = { version = "0.38", features = ["datepicker"] }
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+egui_plot = "0.39.0"
+egui_tiles = "0.19"
 env_logger = "0.11.11"
 # The advisory lock GeoTrace holds on its data directory while it runs. The OS
 # drops the lock when the process ends, however it ends.
@@ -134,7 +133,7 @@ hdf5 = { package = "hdf5-metno", version = "0.15", features = ["static", "zlib"]
 hdf5-pure = "=0.49.0-rc.1"
 heck = "0.5"
 insta = "1.49.0"
-jiff = "0.2.38"
+jiff = "1.1.1"
 log = "0.4"
 logos = "0.16"
 memchr = "2"
@@ -167,7 +166,7 @@ trybuild = "1"
 uom = "0.38.0"
 uuid = { version = "1", features = ["v4"] }
 vec1 = "1"
-walkers = "0.66.0"
+walkers = "0.68.0"
 # XXH3, for the content hash a log attachment is stored under. The algorithm
 # is frozen upstream: every build reads back the same hash.
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
@@ -319,7 +318,8 @@ chrono.workspace = true
 dirs.workspace = true
 eframe.workspace = true
 egui.workspace = true
-egui-notify = "0.24"
+# The published 0.24 release requires egui 0.37. Upstream PR #56 updates it to 0.38.
+egui-notify = { git = "https://github.com/LaVashikk/egui-notify-38", rev = "7f6ef8939c7ba1391d70b3ca34c53108b50bcd17" }
 egui-phosphor.workspace = true
 egui_extras.workspace = true
 egui_tiles.workspace = true

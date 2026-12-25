@@ -209,7 +209,7 @@ impl ReferenceWindow {
 /// one line.
 fn query_example_ui(ui: &mut egui::Ui, query_text: &str) {
     egui::Frame::new()
-        .fill(ui.visuals().code_bg_color)
+        .fill(ui.visuals().code.bg_color)
         .inner_margin(QUERY_BLOCK_MARGIN)
         .show(ui, |ui| {
             ui.add(Label::new(query::query_syntax_layout(ui, query_text)).selectable(true));
@@ -373,7 +373,7 @@ fn sources_ui(ui: &mut egui::Ui, sources: &[Source]) {
 /// alpha channel holds. An equation asset is committed as black glyphs, so it
 /// is legible in any image viewer.
 fn whiten_keeping_coverage(image: &mut egui::ColorImage) {
-    for pixel in &mut image.pixels {
+    for pixel in image.pixels_mut() {
         *pixel = egui::Color32::from_white_alpha(pixel.a());
     }
 }

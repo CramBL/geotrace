@@ -388,7 +388,7 @@ mod tests {
         let piece = tiles.at(TILE_ID).expect("the captured tile is served");
         let Tile::Raster(texture) = piece.tile;
         let expected_size = usize::try_from(tile_size_px).expect("a tile size fits a texture");
-        assert_eq!(texture.size(), [expected_size; 2]);
+        assert_eq!(texture.resolution(), [expected_size; 2]);
         assert_eq!(piece.uv, FULL_TILE_UV);
         assert_eq!(tiles.tile_size(), tile_size_px);
         assert!(tiles.missing_tiles().is_empty());

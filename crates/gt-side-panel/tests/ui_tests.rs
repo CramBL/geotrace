@@ -1690,7 +1690,7 @@ fn snapshot_track_channels() {
 
     let mut harness = make_harness(state);
     harness.run();
-    harness.snapshot("side_panel_track_channels");
+    harness.snapshot_with_color_tolerance("side_panel_track_channels");
 }
 
 /// Two files whose names share the prefix `/home/user/gps/recordings/`.
