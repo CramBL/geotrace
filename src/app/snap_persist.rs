@@ -185,19 +185,18 @@ mod tests {
     /// encode, store through the history API, fetch, decode, restore.
     #[test]
     fn roundtrips_through_a_history_database() {
-        use geotrace_sdk::{
-            Angle, DateTime, Duration as SdkDuration, NavFileBuilder, NavFix, NavFixTime,
-        };
+        use geotrace_sdk::jiff::Timestamp;
+        use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
         use gt_store::{HistoryDatabase, ReadOnlyHistoryDatabase, Recordings};
 
         use crate::app::test_util::recordings;
 
-        let t0 = DateTime::from_timestamp(1_000, 0).expect("valid timestamp");
+        let t0 = Timestamp::from_second(1_000).expect("valid timestamp");
         let mut recorder = NavFileBuilder::new().open();
         for i in 0..10i64 {
             recorder.add_nav_fix(
                 NavFix::builder()
-                    .time(NavFixTime::Receiver(t0 + SdkDuration::seconds(i)))
+                    .time(NavFixTime::Receiver(t0 + SignedDuration::from_secs(i)))
                     .lat(Angle::degrees(55.68))
                     .lon(Angle::degrees(12.56))
                     .heading(Angle::degrees(0.0))

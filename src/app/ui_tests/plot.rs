@@ -5,7 +5,7 @@ use egui_phosphor::regular::ARROW_LINE_UP_LEFT as ICON_ARROW_LINE_UP_LEFT;
 use egui_phosphor::regular::DOTS_SIX as ICON_DOTS_SIX;
 use geotrace_sdk::{
     Angle, NavFileBuilder, NavFix, NavFixTime, SatelliteCoverage, SatelliteScope,
-    SatelliteUsageReport, SolutionState,
+    SatelliteUsageReport, SignedDuration, SolutionState,
 };
 use gt_test_utils::{HarnessInteraction as _, recording_fixtures};
 use gt_types::{FixRef, MetricKind, PointIdx};
@@ -246,7 +246,8 @@ impl CountSampleFixture {
         };
         let mut recorder = NavFileBuilder::new().open();
         for index in 0..count {
-            let time = ui_tests::base_time() + TimeDelta::milliseconds(i64::from(index) * 200);
+            let time =
+                ui_tests::sdk_base_time() + SignedDuration::from_millis(i64::from(index) * 200);
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(time))
@@ -261,7 +262,7 @@ impl CountSampleFixture {
             if matches!(self, Self::Decimated) || index == 1 {
                 recorder.add_satellite_usage_report(
                     SatelliteUsageReport::builder()
-                        .time(NavFixTime::Receiver(time + TimeDelta::milliseconds(50)))
+                        .time(NavFixTime::Receiver(time + SignedDuration::from_millis(50)))
                         .scope(SatelliteScope::Global)
                         .coverage(SatelliteCoverage::Partial)
                         .reported_count(8 + index % 5)

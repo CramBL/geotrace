@@ -4,7 +4,7 @@ use std::time::{Duration as StdDuration, Instant};
 
 use chrono::Duration;
 use egui_kittest::{Harness, kittest::Queryable as _};
-use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime};
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 use gt_loaded_files::{FileHistory, RecordingLoadOrigin};
 use gt_log_view::{LoadedLog, RecordingKey};
 use gt_side_panel::{CheckState, NodeKey, ShelveConfirmState, TreeState};
@@ -195,8 +195,9 @@ fn app_with_two_live_tracks_and_a_shelved_predecessor()
             },
         });
         for point in start..end {
-            let time =
-                ui_tests::base_time() + Duration::hours(hour) + Duration::seconds(point as i64);
+            let time = ui_tests::sdk_base_time()
+                + SignedDuration::from_hours(hour)
+                + SignedDuration::from_secs(point as i64);
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(time))

@@ -3,14 +3,15 @@
     reason = "fixture construction requires valid recordings"
 )]
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, Constellation as SdkConstellation, NavFile, NavFileBuilder, NavFix, NavFixTime,
     NavRecorder, PositionProvenance as SdkProvenance, SatelliteCoverage as SdkCoverage,
     SatelliteEvidence as SdkEvidence, SatelliteIdentity as SdkIdentity,
     SatelliteMembership as SdkMembership, SatelliteObservation as SdkObservation,
     SatelliteObservationReport as SdkObservationReport, SatelliteScope as SdkScope,
-    SatelliteUsage as SdkUsage, SatelliteUsageReport as SdkUsageReport,
+    SatelliteUsage as SdkUsage, SatelliteUsageReport as SdkUsageReport, SignedDuration,
     SolutionDimension as SdkDimension, SolutionMethod as SdkMethod, SolutionState as SdkState,
 };
 use gt_types::satellites::{Constellation, ConstellationSet, NO_DATA_SENTINEL_DB_HZ};
@@ -22,7 +23,7 @@ use rstest::rstest;
 
 fn fix() -> NavFix {
     NavFix::builder()
-        .time(NavFixTime::Receiver(DateTime::UNIX_EPOCH))
+        .time(NavFixTime::Receiver(Timestamp::UNIX_EPOCH))
         .lat(Angle::degrees(55.0))
         .lon(Angle::degrees(12.0))
         .build()
@@ -230,21 +231,24 @@ fn scoped_identity_coverage_remains_scoped(
 #[test]
 fn original_host_time_normalized_report_time_and_input_order_survive_loading() {
     let mut recorder = NavFileBuilder::new().open();
+    let sdk_receiver_time = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(10);
+    let sdk_host_time = sdk_receiver_time + SignedDuration::from_secs(100);
+    let sdk_poll_time = sdk_host_time + SignedDuration::from_millis(400);
     let receiver_time = DateTime::UNIX_EPOCH + Duration::seconds(10);
     let host_time = receiver_time + Duration::seconds(100);
     let poll_time = host_time + Duration::milliseconds(400);
     let mut source = fix();
     source.time = NavFixTime::Both {
-        gps: receiver_time,
-        sys: host_time,
+        gps: sdk_receiver_time,
+        sys: sdk_host_time,
     };
     recorder.add_nav_fix(source);
     let mut observation = observation_report();
-    observation.time = NavFixTime::Host(poll_time);
+    observation.time = NavFixTime::Host(sdk_poll_time);
     recorder.add(observation);
     recorder.add(
         SdkUsageReport::builder()
-            .time(NavFixTime::Host(poll_time))
+            .time(NavFixTime::Host(sdk_poll_time))
             .scope(SdkScope::Global)
             .coverage(SdkCoverage::Partial)
             .reported_count(8)
@@ -334,7 +338,7 @@ fn repeated_rows_merge_within_each_sample_and_original_sdk_rows_remain_available
         .add(usage)
         .add(observation.clone());
     let mut later = observation;
-    later.time = NavFixTime::Receiver(DateTime::UNIX_EPOCH + Duration::milliseconds(200));
+    later.time = NavFixTime::Receiver(Timestamp::UNIX_EPOCH + SignedDuration::from_millis(200));
     later.satellites.truncate(1);
     recorder.add(later);
     let mut bytes = Vec::new();
@@ -542,7 +546,7 @@ fn headingless_legacy_coordinates_remain_recorded(#[case] latitude: f64) {
 fn host_timestamp_and_missing_heading_do_not_change_explicit_fix_state() {
     let mut recorder = NavFileBuilder::new().open();
     let mut source = fix();
-    source.time = NavFixTime::Host(DateTime::UNIX_EPOCH);
+    source.time = NavFixTime::Host(Timestamp::UNIX_EPOCH);
     source.state = Some(SdkState::Fix);
     recorder.add(source);
     let points = loaded_points(recorder);
@@ -565,7 +569,7 @@ fn observation_only_orphan_has_synthesized_provenance_and_no_state_observation()
     let mut recorder = NavFileBuilder::new().open();
     recorder.add(fix());
     let mut observation = observation_report();
-    observation.time = NavFixTime::Receiver(DateTime::UNIX_EPOCH + Duration::seconds(1));
+    observation.time = NavFixTime::Receiver(Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1));
     recorder.add(observation);
     let points = loaded_points(recorder);
     assert_eq!(points.len(), 2);
@@ -592,14 +596,14 @@ fn observation_only_orphan_has_synthesized_provenance_and_no_state_observation()
 fn report_clock_normalization_out_of_range_returns_a_structured_error() {
     let mut source = fix();
     source.time = NavFixTime::Both {
-        gps: DateTime::<Utc>::MAX_UTC,
-        sys: DateTime::UNIX_EPOCH,
+        gps: Timestamp::MAX,
+        sys: Timestamp::UNIX_EPOCH,
     };
     let mut recorder = NavFileBuilder::new().open();
     recorder.add(source);
     let mut file = recorder.finish().expect("the source fix is valid");
     let report = SdkUsageReport::builder()
-        .time(NavFixTime::Host(DateTime::<Utc>::MAX_UTC))
+        .time(NavFixTime::Host(Timestamp::MAX))
         .scope(SdkScope::Global)
         .coverage(SdkCoverage::Complete)
         .satellites(Vec::new())
@@ -701,14 +705,14 @@ fn host_only_orphan_time_and_coordinates_survive_loading_and_placement() {
         recorder.add(
             NavFix::builder()
                 .time(NavFixTime::Host(
-                    DateTime::UNIX_EPOCH + Duration::seconds(second),
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second),
                 ))
                 .lat(Angle::degrees(0.0))
                 .lon(Angle::degrees(second as f64))
                 .build(),
         );
     }
-    let poll_time = DateTime::UNIX_EPOCH + Duration::seconds(2);
+    let poll_time = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(2);
     recorder.add(
         SdkUsageReport::builder()
             .time(NavFixTime::Host(poll_time))
@@ -760,6 +764,7 @@ fn host_only_orphan_time_and_coordinates_survive_loading_and_placement() {
     let usage = &carrier.satellite_evidence.usage;
     let observations = &carrier.satellite_evidence.observations;
     assert_eq!((usage.len(), observations.len()), (1, 1));
+    let chrono_poll_time = DateTime::UNIX_EPOCH + Duration::seconds(2);
     for (metadata, input_order) in [(&usage[0].metadata, 0), (&observations[0].metadata, 1)] {
         assert_eq!(
             (
@@ -770,8 +775,8 @@ fn host_only_orphan_time_and_coordinates_survive_loading_and_placement() {
             ),
             (
                 None,
-                Some(SysTime::from_utc(poll_time)),
-                GpsTime::from_utc(poll_time),
+                Some(SysTime::from_utc(chrono_poll_time)),
+                GpsTime::from_utc(chrono_poll_time),
                 input_order
             ),
         );

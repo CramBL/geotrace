@@ -6,6 +6,8 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use geo::{Bearing, Distance, Haversine};
 use geo_types::Point;
 use geotrace_sdk as sdk;
+use geotrace_sdk::SignedDuration;
+use geotrace_sdk::jiff::Timestamp;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Length, Time as UomTime, Velocity};
 use uom::si::length::meter;
@@ -305,7 +307,12 @@ pub fn synthetic_gtd_bytes_with_channels(
     }
     for i in 0..spec.point_count {
         let i_i64 = i64::try_from(i).unwrap_or(0);
-        let time = spec.start + Duration::seconds(i_i64 * spec.step_secs);
+        let dt = spec.start + Duration::seconds(i_i64 * spec.step_secs);
+        let time = Timestamp::from_duration(SignedDuration::new(
+            dt.timestamp(),
+            dt.timestamp_subsec_nanos().cast_signed(),
+        ))
+        .expect("synthetic timestamp in jiff range");
 
         recorder.add_nav_fix(
             sdk::NavFix::builder()
@@ -346,7 +353,7 @@ pub fn synthetic_gtd_bytes_with_channels(
     reason = "Invalid fixture data or serialization must fail the test"
 )]
 pub fn two_track_gtd_bytes() -> Vec<u8> {
-    let start = DateTime::from_timestamp(RECORDING_FIXTURE_START_SECS, 0).expect("fixture start");
+    let start = Timestamp::from_second(RECORDING_FIXTURE_START_SECS).expect("fixture start");
     let mut recorder = sdk::NavFileBuilder::new().open();
     for fix in 0..2 * FIXES_PER_TRACK {
         let seconds = if fix < FIXES_PER_TRACK {
@@ -357,7 +364,7 @@ pub fn two_track_gtd_bytes() -> Vec<u8> {
         recorder.add_nav_fix(
             sdk::NavFix::builder()
                 .time(sdk::NavFixTime::Receiver(
-                    start + Duration::seconds(seconds),
+                    start + SignedDuration::from_secs(seconds),
                 ))
                 .lat(sdk::Angle::degrees(51.5 + 0.0002 * fix as f64))
                 .lon(sdk::Angle::degrees(-0.1))

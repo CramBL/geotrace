@@ -3,7 +3,8 @@
     reason = "test functions mix ? propagation with assert! - both are correct in test code"
 )]
 
-use geotrace_sdk::{Angle, DateTime, NavFile, NavFileBuilder, NavFix, NavFixTime, Utc};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime};
 use geotrace_sdk_test_util as test_util;
 use hdf5_pure::{AttrValue, FileBuilder};
 
@@ -80,7 +81,7 @@ fn a_file_with_the_provenance_attributes_reads_them_back() -> Result<(), Box<dyn
     );
     assert_eq!(
         meta.sdk_commit_time(),
-        Some("2026-02-01T15:00:00Z".parse::<DateTime<Utc>>()?)
+        Some("2026-02-01T15:00:00Z".parse::<Timestamp>()?)
     );
     Ok(())
 }

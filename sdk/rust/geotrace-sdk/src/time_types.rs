@@ -1,40 +1,33 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
-/// GPS-receiver clock timestamp - wraps [`DateTime<Utc>`] to prevent accidental
-/// confusion with system-clock time inside SDK processing code.
-///
-/// The public SDK API still accepts and returns plain `DateTime<Utc>` so external
-/// callers are not exposed to this type.
+/// GPS-receiver clock timestamp distinct from host time inside SDK processing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct GpsTime(DateTime<Utc>);
+pub(crate) struct GpsTime(Timestamp);
 
 impl GpsTime {
-    pub(crate) fn from_utc(dt: DateTime<Utc>) -> Self {
-        Self(dt)
+    pub(crate) fn from_utc(ts: Timestamp) -> Self {
+        Self(ts)
     }
 
-    pub(crate) fn utc(self) -> DateTime<Utc> {
+    pub(crate) fn utc(self) -> Timestamp {
         self.0
     }
 
     pub(crate) fn timestamp_micros(self) -> i64 {
-        self.0.timestamp_micros()
+        self.0.as_microsecond()
     }
 }
 
-/// Host system-clock timestamp - wraps [`DateTime<Utc>`] to prevent accidental
-/// confusion with GPS-receiver time inside SDK processing code.
-///
-/// The public SDK API still accepts and returns plain `DateTime<Utc>`.
+/// Host system-clock timestamp distinct from GPS-receiver time inside SDK processing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct SysTime(DateTime<Utc>);
+pub(crate) struct SysTime(Timestamp);
 
 impl SysTime {
-    pub(crate) fn from_utc(dt: DateTime<Utc>) -> Self {
-        Self(dt)
+    pub(crate) fn from_utc(ts: Timestamp) -> Self {
+        Self(ts)
     }
 
     pub(crate) fn timestamp_micros(self) -> i64 {
-        self.0.timestamp_micros()
+        self.0.as_microsecond()
     }
 }

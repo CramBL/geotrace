@@ -267,7 +267,7 @@ fn two_tracks_with_missing_samples() -> Vec<u8> {
     builder.add_channel(
         Channel::builder()
             .name("sensor")
-            .times(vec![ui_tests::base_time()])
+            .times(vec![ui_tests::sdk_base_time()])
             .values(vec![f64::NAN])
             .build()
             .expect("channel sample"),

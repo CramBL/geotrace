@@ -3,10 +3,10 @@
     reason = "test functions mix ? propagation with assert! - both are correct in test code"
 )]
 
-use geotrace_sdk::{Angle, DateTime, Duration, Unit, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Annotation, BuildError, Channel, Constellation, EventMarker, Meta, MetaStringWithNul,
-    NavFileBuilder, NavFix, NavFixTime, TravelMode, UnplacedRecordCounts,
+    Angle, Annotation, BuildError, Channel, Constellation, EventMarker, Meta, MetaStringWithNul,
+    NavFileBuilder, NavFix, NavFixTime, SignedDuration, TravelMode, Unit, UnplacedRecordCounts,
 };
 use geotrace_sdk_test_util as test_util;
 use geotrace_sdk_test_util::{Lat, Lon};
@@ -24,7 +24,7 @@ use rstest::rstest;
 fn an_annotation_between_two_fixes_takes_the_shortest_arc_in_longitude(
     #[case] first_fix_lon_deg: f64,
     #[case] second_fix_lon_deg: f64,
-    #[case] time: DateTime<Utc>,
+    #[case] time: Timestamp,
     #[case] expected_lon_deg: f64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut recorder = NavFileBuilder::new().open();
@@ -53,7 +53,7 @@ fn an_annotation_between_two_fixes_takes_the_shortest_arc_in_longitude(
 #[case::halfway_between_two_fixes(test_util::t_ms(500), 11.0, 22.0)]
 #[case::at_the_last_fix_time(test_util::t_ms(1000), 12.0, 24.0)]
 fn an_annotation_within_the_fix_time_span_resolves_to_a_position_in_strict_mode(
-    #[case] time: DateTime<Utc>,
+    #[case] time: Timestamp,
     #[case] expected_lat_deg: f64,
     #[case] expected_lon_deg: f64,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -205,7 +205,7 @@ fn an_annotation_one_microsecond_after_the_last_fix_is_outside_the_range_in_stri
     recorder.add_nav_fix(test_util::fix_at(1000, Lat(55.0), Lon(12.0)));
     recorder.add_annotation(
         Annotation::builder()
-            .time(test_util::t_ms(1000) + Duration::microseconds(1))
+            .time(test_util::t_ms(1000) + SignedDuration::from_micros(1))
             .build()
             .expect("an annotation without a label is accepted"),
     );

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use strum::IntoEnumIterator as _;
 
 use crate::{Constellation, NavFixTime, Satellite, SatelliteReport};
@@ -143,14 +143,14 @@ impl From<&Satellite> for SatelliteObservation {
 #[non_exhaustive]
 pub struct SatelliteReportPlacement {
     /// Report time after clock normalization and orphan placement.
-    pub normalized_time: DateTime<Utc>,
+    pub normalized_time: Timestamp,
     /// Zero-based report insertion order across both report kinds.
     pub input_order: u64,
 }
 
 impl SatelliteReportPlacement {
     /// Record normalized time and insertion order without changing the source clocks.
-    pub const fn new(normalized_time: DateTime<Utc>, input_order: u64) -> Self {
+    pub const fn new(normalized_time: Timestamp, input_order: u64) -> Self {
         Self {
             normalized_time,
             input_order,

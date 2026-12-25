@@ -1685,7 +1685,7 @@ mod tests {
     use std::sync::mpsc::TryRecvError;
 
     use chrono::{DateTime, Duration};
-    use geotrace_sdk::{DebugTimeRepair, NavFile, NavFileOpenMode};
+    use geotrace_sdk::{DebugTimeRepair, NavFile, NavFileOpenMode, SignedDuration};
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_log_view::{AttachmentSettingsState, AttachmentSettingsStatus, LoadedLog, LoadedLogs};
     use gt_pending_writes::WriteAccess;
@@ -2065,8 +2065,13 @@ mod tests {
         let (original, _) = HistoryAccess::lock()
             .load_recording_with_snapshot(&db, &recording)
             .unwrap();
-        let repair =
-            debug_time_repair_threshold.map(|threshold| DebugTimeRepair::new(threshold).unwrap());
+        let repair = debug_time_repair_threshold.map(|threshold| {
+            DebugTimeRepair::new(SignedDuration::new(
+                threshold.num_seconds(),
+                threshold.subsec_nanos(),
+            ))
+            .unwrap()
+        });
         let mode = repair.map_or(NavFileOpenMode::Regular, NavFileOpenMode::DebugTimeRepair);
         let original_file = NavFile::read_with_mode(original.bytes.as_slice(), mode).unwrap();
 

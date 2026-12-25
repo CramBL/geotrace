@@ -1,12 +1,12 @@
 use std::error::Error;
 use std::path::Path;
 
-use chrono::{Duration, TimeZone as _, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, Constellation, ConstellationSet, NavFile, NavFix, NavFixTime, PositionProvenance,
     SatelliteCoverage, SatelliteIdentity, SatelliteMembership, SatelliteObservation,
     SatelliteObservationReport, SatelliteReportPlacement, SatelliteScope, SatelliteUsage,
-    SatelliteUsageReport, SolutionState, Velocity,
+    SatelliteUsageReport, SignedDuration, SolutionState, Velocity,
 };
 
 #[test]
@@ -21,10 +21,7 @@ fn python_navigation_only_example_preserves_reported_facts() -> Result<(), Box<d
         eprintln!("skipping Python outputs: run just python-sdk");
         return Ok(());
     }
-    let start = Utc
-        .timestamp_opt(1_792_670_400, 0)
-        .single()
-        .ok_or("timestamp")?;
+    let start = Timestamp::from_second(1_792_670_400)?;
     let file = NavFile::open(directory.join("navigation_only.gtd"))?;
     let expected = NavFix::builder()
         .time(NavFixTime::Receiver(start))
@@ -44,7 +41,7 @@ fn python_navigation_only_example_preserves_reported_facts() -> Result<(), Box<d
     assert!(status.lon.as_degrees().is_nan());
     assert_eq!(
         status.time,
-        NavFixTime::Receiver(start + Duration::seconds(2))
+        NavFixTime::Receiver(start + SignedDuration::from_secs(2))
     );
     assert_eq!(status.state, Some(SolutionState::NoFix));
     assert_eq!(status.position_provenance, None);
@@ -54,7 +51,7 @@ fn python_navigation_only_example_preserves_reported_facts() -> Result<(), Box<d
     assert_eq!(status.eph_m, None);
     assert_eq!((status.hdop, status.vdop, status.pdop), (None, None, None));
     let expected = NavFix::builder()
-        .time(NavFixTime::Receiver(start + Duration::seconds(5)))
+        .time(NavFixTime::Receiver(start + SignedDuration::from_secs(5)))
         .lat(Angle::degrees(55.671))
         .lon(Angle::degrees(12.562))
         .state(SolutionState::Fix)
@@ -93,10 +90,7 @@ fn python_polling_examples_preserve_independent_reports_and_host_time() -> Resul
         let points = file.nav_points();
         assert_eq!(points.len(), 3);
         for (point, seconds) in [(&points[0], 0), (&points[2], 10)] {
-            let time = Utc
-                .timestamp_opt(1_700_000_000 + seconds, 0)
-                .single()
-                .ok_or("timestamp")?;
+            let time = Timestamp::from_second(1_700_000_000 + seconds)?;
             let expected = NavFix::builder()
                 .time(NavFixTime::Host(time))
                 .lat(Angle::degrees(0.0))
@@ -108,10 +102,7 @@ fn python_polling_examples_preserve_independent_reports_and_host_time() -> Resul
             assert_eq!(point.fix, expected);
         }
         let carrier = &points[1];
-        let time = Utc
-            .timestamp_opt(1_700_000_002, 0)
-            .single()
-            .ok_or("timestamp")?;
+        let time = Timestamp::from_second(1_700_000_002)?;
         assert_eq!(carrier.fix.time, NavFixTime::Receiver(time));
         assert!((carrier.fix.lon.as_degrees() - 2.0).abs() < 1e-12);
         assert_eq!(

@@ -9,9 +9,10 @@
     reason = "the fixture helpers beside the tests are not covered by clippy's in-test relaxations"
 )]
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Constellation as SdkConstellation, DateTime, Duration, NavFileBuilder, NavFix,
-    NavFixTime, Satellite as SdkSatellite, SatelliteReport, Utc,
+    Angle, Constellation as SdkConstellation, NavFileBuilder, NavFix, NavFixTime,
+    Satellite as SdkSatellite, SatelliteReport, SignedDuration,
 };
 use gt_analysis::{loss_of_lock, satellite_utilization};
 use gt_test_utils::GOLD_BYTES;
@@ -19,8 +20,8 @@ use gt_types::satellites::{Constellation, NO_DATA_SENTINEL_DB_HZ, Satellites, Sl
 use gt_types::{LoadedFile, LoadedTrack};
 use rstest::rstest;
 
-fn base_time() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_700_000_000, 0).expect("fixed timestamp is within range")
+fn base_time() -> Timestamp {
+    Timestamp::from_second(1_700_000_000).expect("fixed timestamp is within range")
 }
 
 /// One row of a satellite report. [`SatelliteRow::gps`] holds what the rows
@@ -67,7 +68,7 @@ fn recording_reporting(reports: Vec<Vec<SatelliteRow>>) -> Vec<u8> {
     let t0 = base_time();
     let mut recorder = NavFileBuilder::new().open();
     for (second, tracked) in (0i64..).zip(reports) {
-        let time = t0 + Duration::seconds(second);
+        let time = t0 + SignedDuration::from_secs(second);
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(time))

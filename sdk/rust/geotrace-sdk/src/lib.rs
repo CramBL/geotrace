@@ -39,7 +39,8 @@ pub use variant_path::EventKind;
 pub use geotrace_sdk_macros::EventKind;
 
 // Re-export commonly needed external types so users need no extra dependencies
-pub use chrono::{DateTime, Duration, Utc};
+pub use jiff;
+pub use jiff::SignedDuration;
 
 #[doc(hidden)]
 pub mod __private;

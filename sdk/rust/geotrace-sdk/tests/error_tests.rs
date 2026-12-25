@@ -1,4 +1,5 @@
-use geotrace_sdk::{DateTime, Error, NavFile, NavFixTime, VariantPathField};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Error, NavFile, NavFixTime, VariantPathField};
 use geotrace_sdk_test_util as test_util;
 use hdf5_pure::{AttrValue, FileBuilder, GroupBuilder};
 use rstest::rstest;
@@ -431,7 +432,7 @@ fn a_file_without_gps_time_us_reads_the_time_axis_as_the_receiver_timestamp() {
     fb.add_group(np.finish());
 
     let nav_file = NavFile::read(finish(fb).as_slice()).expect("a v1 file must read");
-    let expected = DateTime::from_timestamp_micros(RECEIVER_TIME_US.cast_signed());
+    let expected = Timestamp::from_microsecond(RECEIVER_TIME_US.cast_signed()).ok();
     assert_eq!(
         nav_file.nav_points().first().map(|np| np.fix.time),
         expected.map(NavFixTime::Receiver)
@@ -682,6 +683,6 @@ fn a_file_without_a_markers_group_reads_with_no_markers() {
 
 const RECEIVER_TIME_US: u64 = 1_700_000_000_000_000;
 
-/// A microsecond count past chrono's latest representable instant, and not the
+/// A microsecond count past jiff's latest representable instant, and not the
 /// count [`u64::MAX`] reserved for an absent timestamp.
 const TIME_PAST_THE_UTC_RANGE_US: u64 = i64::MAX.cast_unsigned();

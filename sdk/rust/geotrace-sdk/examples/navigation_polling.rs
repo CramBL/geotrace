@@ -8,19 +8,20 @@
 use std::env;
 use std::error::Error;
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Constellation, DateTime, Duration, NavFileBuilder, NavFix, NavFixTime,
-    SatelliteCoverage, SatelliteIdentity, SatelliteObservation, SatelliteObservationReport,
-    SatelliteScope, SolutionState,
+    Angle, Constellation, NavFileBuilder, NavFix, NavFixTime, SatelliteCoverage, SatelliteIdentity,
+    SatelliteObservation, SatelliteObservationReport, SatelliteScope, SignedDuration,
+    SolutionState,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let start = DateTime::from_timestamp(1_700_000_000, 0).ok_or("timestamp")?;
+    let start = Timestamp::from_second(1_700_000_000)?;
     let mut recorder = NavFileBuilder::new().open();
     for second in [0, 10] {
         recorder.add(
             NavFix::builder()
-                .time(NavFixTime::Host(start + Duration::seconds(second)))
+                .time(NavFixTime::Host(start + SignedDuration::from_secs(second)))
                 .lat(Angle::degrees(0.0))
                 .lon(Angle::degrees(second as f64))
                 .state(SolutionState::Fix)
@@ -31,7 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     recorder.add(
         SatelliteObservationReport::builder()
-            .time(NavFixTime::Host(start + Duration::seconds(2)))
+            .time(NavFixTime::Host(start + SignedDuration::from_secs(2)))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
             .reported_count(12)

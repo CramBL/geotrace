@@ -5,14 +5,14 @@ The official Rust SDK for generating and reading `.gtd` data files compatible wi
 ```rust,no_run
 use std::error::Error;
 
-use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Utc};
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, jiff};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut recorder = NavFileBuilder::new().open();
     // add() dispatches by type: pass any NavRecord, such as a NavFix or a SatelliteReport.
     recorder.add(
         NavFix::builder()
-            .time(NavFixTime::Receiver(Utc::now()))
+            .time(NavFixTime::Receiver(jiff::Timestamp::now()))
             .lat(Angle::degrees(51.5074))
             .lon(Angle::degrees(-0.1278))
             .heading(Angle::degrees(90.0))
@@ -41,10 +41,11 @@ Values stay in their declared scale for storage and plotting, so a channel decla
 ```rust
 use std::error::Error;
 
-use geotrace_sdk::{Channel, ChannelUnit, Duration, Unit, Utc};
+use geotrace_sdk::{Channel, ChannelUnit, SignedDuration, Unit, jiff};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let times = vec![Utc::now(), Utc::now() + Duration::seconds(1)];
+    let now = jiff::Timestamp::now();
+    let times = vec![now, now + SignedDuration::from_secs(1)];
     let milli_g_values = vec![0.0, 1.0];
     let scores = vec![0.9, 0.8];
 

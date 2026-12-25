@@ -1,6 +1,6 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
-use chrono::Duration;
 use geotrace_sdk::{BundledLog, Meta, MetaStringWithNul, NavFileBuilder, NavRecorder};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -14,6 +14,7 @@ use crate::nav_file::PyNavFile;
 use crate::nav_fix::PyNavFix;
 use crate::navigation::{PySatelliteObservationReport, PySatelliteUsageReport};
 use crate::satellite::PySatelliteReport;
+use crate::timestamps::PySignedDuration;
 
 /// Assembles nav fixes, satellite reports, and annotations into a `NavFile`.
 ///
@@ -99,9 +100,8 @@ impl PyNavFileBuilder {
     /// Must be called before any `add()` call. Returns `self` for chaining.
     ///
     /// Raises `ValueError` for a negative window.
-    fn with_satellite_window(slf: Bound<'_, Self>, window: Duration) -> PyResult<Py<Self>> {
-        let window = window
-            .to_std()
+    fn with_satellite_window(slf: Bound<'_, Self>, window: PySignedDuration) -> PyResult<Py<Self>> {
+        let window = Duration::try_from(window.0)
             .map_err(|_| PyValueError::new_err("the satellite window must be zero or longer"))?;
         slf.borrow_mut()
             .configure_before_data("with_satellite_window", |config| {

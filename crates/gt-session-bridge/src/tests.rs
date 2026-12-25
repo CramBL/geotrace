@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, TimeZone as _, Utc};
-use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Velocity};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration, Velocity};
 use gt_filter::TimeWindow;
 use gt_history_types::RecordingMeta;
 use gt_loaded_files::{FileHistory, LoadedFiles, MAX_RECORDINGS_PER_PAGE};
@@ -1223,10 +1224,10 @@ fn load_recording_with_metadata(text: &str) -> LoadedGtd {
         .with_identity(text)
         .unwrap()
         .open();
-    for offset in [TimeDelta::zero(), TimeDelta::hours(1)] {
+    for offset in [SignedDuration::ZERO, SignedDuration::from_hours(1)] {
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(DateTime::UNIX_EPOCH + offset))
+                .time(NavFixTime::Receiver(Timestamp::UNIX_EPOCH + offset))
                 .lat(Angle::degrees(55.7))
                 .lon(Angle::degrees(12.6))
                 .build(),
@@ -1546,7 +1547,7 @@ async fn framed_point_measurements_distinguish_missing_finite_and_infinite_value
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(
-                    DateTime::UNIX_EPOCH + TimeDelta::seconds(seconds),
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds),
                 ))
                 .lat(Angle::degrees(55.7))
                 .lon(Angle::degrees(12.6))

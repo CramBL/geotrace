@@ -4,10 +4,10 @@
 )]
 
 use geotrace_sdk::{
-    Constellation, ConstellationSet, DebugTimeRepair, Duration, Error, NavFile, NavFileBuilder,
+    Constellation, ConstellationSet, DebugTimeRepair, Error, NavFile, NavFileBuilder,
     NavFileOpenMode, NavFixTime, Satellite, SatelliteCoverage, SatelliteEvidence,
     SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
-    SatelliteReport, SatelliteScope, SatelliteUsage, SatelliteUsageReport,
+    SatelliteReport, SatelliteScope, SatelliteUsage, SatelliteUsageReport, SignedDuration,
 };
 use geotrace_sdk_test_util as test_util;
 use hdf5_pure::{AttrValue, Datatype, DatatypeByteOrder, File, FileBuilder, FixedPointType};
@@ -544,7 +544,7 @@ fn time_repair_shifts_each_independent_sample_once() -> Result<(), Box<dyn std::
     );
     let repaired = NavFile::read_with_mode(
         bytes.as_slice(),
-        NavFileOpenMode::DebugTimeRepair(DebugTimeRepair::new(Duration::seconds(5))?),
+        NavFileOpenMode::DebugTimeRepair(DebugTimeRepair::new(SignedDuration::from_secs(5))?),
     )?;
     assert_eq!(
         repaired.nav_points()[2].fix.time,
@@ -641,12 +641,12 @@ fn combined_report_files_decode_to_canonical_evidence(
     if version == "1" {
         reports
             .create_dataset("time")
-            .with_data::<i64>(&vec![test_util::base().timestamp_micros(); report_count]);
+            .with_data::<i64>(&vec![test_util::base().as_microsecond(); report_count]);
     } else {
         reports
             .create_dataset("gps_time_us")
             .with_data::<u64>(&vec![
-                test_util::base().timestamp_micros().cast_unsigned();
+                test_util::base().as_microsecond().cast_unsigned();
                 report_count
             ]);
         reports

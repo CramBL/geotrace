@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, NavFile, NavFileBuilder, NavFix, NavFixTime, PositionProvenance,
+    Angle, NavFile, NavFileBuilder, NavFix, NavFixTime, PositionProvenance, SignedDuration,
     SolutionState as SdkState,
 };
 use gt_types::{GeneratedMarkerKind, MapFixKind, ResolvedPosition, SolutionState, TrackGeometry};
@@ -17,7 +18,7 @@ fn status_only_loss_preserves_clocks_geometry_and_navigation_intervals(#[case] h
         (5, SdkState::Fix),
         (7, SdkState::Fix),
     ] {
-        let timestamp = DateTime::UNIX_EPOCH + Duration::seconds(second);
+        let timestamp = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second);
         let time = if host {
             NavFixTime::Host(timestamp)
         } else {
@@ -124,7 +125,7 @@ fn a_status_only_recording_retains_state_statistics_without_map_geometry(
     let mut recorder = NavFileBuilder::new().open();
     for second in [0, 2] {
         recorder.add(NavFix::status_only(
-            NavFixTime::Receiver(DateTime::UNIX_EPOCH + Duration::seconds(second)),
+            NavFixTime::Receiver(Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second)),
             state,
         ));
     }
@@ -258,7 +259,7 @@ fn raw_coordinates_only_suppress_warnings_for_the_positionless_convention(
     #[case] kind: MapFixKind,
 ) {
     let source = NavFix::builder()
-        .time(NavFixTime::Receiver(DateTime::UNIX_EPOCH))
+        .time(NavFixTime::Receiver(Timestamp::UNIX_EPOCH))
         .lat(Angle::degrees(latitude))
         .lon(Angle::degrees(longitude))
         .maybe_state(state)

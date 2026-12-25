@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import struct
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from geotrace_sdk import (
@@ -500,9 +500,34 @@ def test_a_satellite_window_wider_than_the_default_associates_a_late_report() ->
     assert len(with_a_two_second_window.finish().points) == 1
 
 
-def test_a_negative_satellite_window_is_rejected() -> None:
+@pytest.mark.parametrize(
+    "window",
+    [timedelta(seconds=-1), timedelta(microseconds=-1)],
+)
+def test_a_negative_satellite_window_is_rejected(window: timedelta) -> None:
     with pytest.raises(ValueError, match="zero or longer"):
-        NavFileBuilder().with_satellite_window(timedelta(seconds=-1))
+        NavFileBuilder().with_satellite_window(window)
+
+
+def test_aware_timestamps_preserve_microseconds_and_return_utc() -> None:
+    offset_plus = timezone(timedelta(hours=5, minutes=30))
+    offset_minus = timezone(timedelta(hours=-4))
+    post_epoch = datetime(2024, 6, 1, 14, 30, 0, 123456, tzinfo=offset_plus)
+    pre_epoch = datetime(1969, 12, 31, 19, 59, 59, 654321, tzinfo=offset_minus)
+
+    nav_file = (
+        NavFileBuilder()
+        .add(NavFix(lat=51.5, lon=-0.1, gps_time=post_epoch))
+        .add(NavFix(lat=51.6, lon=-0.2, gps_time=pre_epoch))
+        .finish()
+    )
+
+    first = nav_file.points[0].gps_time
+    second = nav_file.points[1].gps_time
+    assert first == pre_epoch.astimezone(UTC)
+    assert first is not None and first.tzinfo == UTC
+    assert second == post_epoch.astimezone(UTC)
+    assert second is not None and second.tzinfo == UTC
 
 
 def test_a_builder_option_after_a_fix_raises() -> None:

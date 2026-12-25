@@ -7,7 +7,8 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use egui_phosphor::regular::CLOCK_COUNTER_CLOCKWISE as ICON_CLOCK_COUNTER_CLOCKWISE;
-use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 use gt_loaded_files::FileHistory;
 use gt_pending_writes::WriteAccess;
 use gt_session_bridge::{
@@ -666,7 +667,7 @@ fn reopening_after_a_middle_track_purge_uses_the_selected_layout(#[case] recalcu
     let fix_times = |range: Range<usize>| {
         file.nav_points()[range]
             .iter()
-            .map(|fix| fix.fix.time.effective())
+            .map(|fix| fix.fix.time.effective().as_microsecond())
             .collect::<Vec<_>>()
     };
     let first = fix_times(0..5);
@@ -717,7 +718,7 @@ fn reopening_after_a_middle_track_purge_uses_the_selected_layout(#[case] recalcu
                 track
                     .points
                     .iter()
-                    .map(|fix| fix.tpv.time().utc())
+                    .map(|fix| fix.tpv.time().utc().timestamp_micros())
                     .collect::<Vec<_>>(),
             )
         })
@@ -778,12 +779,14 @@ fn a_checked_history_open_requires_the_stored_layout_when_present(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in(dir.path());
-    let start = ui_tests::base_time();
+    let start = ui_tests::sdk_base_time();
     let mut nav = NavFileBuilder::new().open();
     for minute in [0, 1, 10] {
         nav.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(start + TimeDelta::minutes(minute)))
+                .time(NavFixTime::Receiver(
+                    start + SignedDuration::from_mins(minute),
+                ))
                 .lat(Angle::degrees(51.5))
                 .lon(Angle::degrees(-0.1))
                 .build(),
@@ -906,7 +909,10 @@ fn a_checked_history_open_requires_the_stored_layout_when_present(
             assert_eq!(entry.file().tracks.len(), 1);
             assert_eq!(entry.file().tracks[0].metadata.index, 1);
             assert_eq!(entry.file().tracks[0].points.len(), 1);
-            assert_eq!(entry.file().tracks[0].points[0].tpv.time().utc(), start);
+            assert_eq!(
+                entry.file().tracks[0].points[0].tpv.time().utc(),
+                ui_tests::base_time()
+            );
             let snapshot = entry.history().track_snapshot().unwrap();
             assert!(snapshot.is_current_with_membership());
             assert_eq!(
@@ -2047,6 +2053,7 @@ fn an_import_with_a_failed_history_write_refreshes_the_listing() {
 }
 
 fn store_recording_across_midnight(store: &Store, midnight: DateTime<Utc>) {
+    let midnight = Timestamp::from_microsecond(midnight.timestamp_micros()).unwrap();
     let mut recorder = NavFileBuilder::new()
         .with_title("Nattur 🌙")
         .unwrap()
@@ -2055,7 +2062,7 @@ fn store_recording_across_midnight(store: &Store, midnight: DateTime<Utc>) {
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(
-                    midnight + TimeDelta::microseconds(offset_us),
+                    midnight + SignedDuration::from_micros(offset_us),
                 ))
                 .lat(Angle::degrees(55.7))
                 .lon(Angle::degrees(12.6))

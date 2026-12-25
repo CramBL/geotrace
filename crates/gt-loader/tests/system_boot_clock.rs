@@ -2,8 +2,11 @@ use std::error::Error;
 use std::slice;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
-use geotrace_sdk::{Angle, BootTime, DebugTimeRepair, NavFile, NavFileBuilder, NavFix, NavFixTime};
+use chrono::Duration;
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{
+    Angle, BootTime, DebugTimeRepair, NavFile, NavFileBuilder, NavFix, NavFixTime, SignedDuration,
+};
 use gt_loader::DebugTimeRepairConfig;
 use gt_track_builder::{FileMeta, SegmentationConfig, TrackLayoutConfig};
 use gt_types::FileSource;
@@ -18,10 +21,7 @@ struct ClockFix {
 
 impl ClockFix {
     fn to_fix(self) -> Result<NavFix, Box<dyn Error>> {
-        let timestamp = |micros| {
-            DateTime::<Utc>::from_timestamp_micros(UTC_EPOCH_US + micros)
-                .ok_or("invalid fixture time")
-        };
+        let timestamp = |micros| Timestamp::from_microsecond(UTC_EPOCH_US + micros);
         let time = match (self.receiver_us, self.system_us) {
             (Some(gps), Some(sys)) => NavFixTime::Both {
                 gps: timestamp(gps)?,
@@ -56,6 +56,7 @@ impl ClockRecording {
             point.fix = fix.to_fix()?;
         }
         if let Some(threshold) = self.repair_tag {
+            let threshold = SignedDuration::new(threshold.num_seconds(), threshold.subsec_nanos());
             file.set_debug_time_repair_tag(DebugTimeRepair::new(threshold)?);
         }
         let mut bytes = Vec::new();
@@ -307,7 +308,7 @@ fn permanent_deletion_preserves_retained_readings_and_selects_a_new_reference() 
             .debug_time_repair_tag()
             .unwrap()
             .backward_jump_threshold(),
-        Duration::seconds(5)
+        SignedDuration::from_secs(5)
     );
     let file = gt_loader::load_bytes(&retained, "retained.gtd".to_owned()).unwrap();
     assert_eq!(

@@ -17,13 +17,14 @@
 
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Annotation, Constellation, DateTime, MarkerIcon, Meta, NavFileBuilder, NavFix,
-    NavFixTime, Satellite, SatelliteReport, Utc, Velocity,
+    Angle, Annotation, Constellation, MarkerIcon, Meta, NavFileBuilder, NavFix, NavFixTime,
+    Satellite, SatelliteReport, Velocity,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let t = |s: &str| s.parse::<DateTime<Utc>>().expect("valid timestamp");
+    let t = |s: &str| s.parse::<Timestamp>().expect("valid timestamp");
     let first_fix_time = t("2024-06-01T08:00:00Z");
     let second_fix_time = t("2024-06-01T08:00:10Z");
 

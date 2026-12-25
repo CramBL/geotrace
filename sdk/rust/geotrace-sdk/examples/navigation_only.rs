@@ -8,12 +8,13 @@
 use std::env;
 use std::error::Error;
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, DateTime, Duration, NavFileBuilder, NavFix, NavFixTime, SolutionState, Velocity,
+    Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration, SolutionState, Velocity,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let start = DateTime::from_timestamp(1_792_670_400, 0).ok_or("timestamp")?;
+    let start = Timestamp::from_second(1_792_670_400)?;
     let mut recorder = NavFileBuilder::new()
         .with_title("Basic navigation recording")?
         .open();
@@ -29,12 +30,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         .build();
     recorder.add(first);
     recorder.add(NavFix::status_only(
-        NavFixTime::Receiver(start + Duration::seconds(2)),
+        NavFixTime::Receiver(start + SignedDuration::from_secs(2)),
         SolutionState::NoFix,
     ));
     recorder.add(
         NavFix::builder()
-            .time(NavFixTime::Receiver(start + Duration::seconds(5)))
+            .time(NavFixTime::Receiver(start + SignedDuration::from_secs(5)))
             .lat(Angle::degrees(55.671))
             .lon(Angle::degrees(12.562))
             .state(SolutionState::Fix)

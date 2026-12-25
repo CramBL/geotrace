@@ -3,11 +3,13 @@ use std::path::Path;
 use std::slice;
 use std::{env, fs};
 
+use chrono::{DateTime, Duration};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, BootTime, Constellation, DateTime, Duration, NavFile, NavFileBuilder, NavFix,
-    NavFixTime, PositionProvenance, SatelliteCoverage, SatelliteEvidence, SatelliteIdentity,
+    Angle, BootTime, Constellation, NavFile, NavFileBuilder, NavFix, NavFixTime,
+    PositionProvenance, SatelliteCoverage, SatelliteEvidence, SatelliteIdentity,
     SatelliteMembership, SatelliteObservationReport, SatelliteReportPlacement, SatelliteScope,
-    SatelliteUsage, SatelliteUsageReport, SolutionDimension, SolutionState,
+    SatelliteUsage, SatelliteUsageReport, SignedDuration, SolutionDimension, SolutionState,
 };
 use gt_history::{
     Database, DatabaseRef, DbError, HistoryAccess, HistoryDatabase, IdentityRename, LogAttachment,
@@ -6059,7 +6061,7 @@ const CLOCK_STEP_BACK_TIMES: [i64; 4] = [
 #[case::insert(false)]
 #[case::replacement(true)]
 fn version_3_satellite_evidence_retains_metadata_and_samples_in_history(#[case] replacement: bool) {
-    let time = NavFixTime::Receiver(DateTime::from_timestamp_micros(5_000_000).unwrap());
+    let time = NavFixTime::Receiver(Timestamp::from_microsecond(5_000_000).unwrap());
     let mut recorder = NavFileBuilder::new().open();
     recorder.add_nav_fix(
         NavFix::builder()
@@ -6087,10 +6089,10 @@ fn version_3_satellite_evidence_retains_metadata_and_samples_in_history(#[case] 
         .build();
     let observations = SatelliteObservationReport::builder()
         .time(NavFixTime::Host(
-            time.effective() + Duration::milliseconds(400),
+            time.effective() + SignedDuration::from_millis(400),
         ))
         .placement(SatelliteReportPlacement::new(
-            time.effective() + Duration::milliseconds(400),
+            time.effective() + SignedDuration::from_millis(400),
             2,
         ))
         .scope(SatelliteScope::Global)
@@ -6099,9 +6101,9 @@ fn version_3_satellite_evidence_retains_metadata_and_samples_in_history(#[case] 
         .satellites(Vec::new())
         .build();
     let mut repeated_usage = usage.clone();
-    repeated_usage.time = NavFixTime::Receiver(time.effective() + Duration::milliseconds(200));
+    repeated_usage.time = NavFixTime::Receiver(time.effective() + SignedDuration::from_millis(200));
     repeated_usage.placement = Some(SatelliteReportPlacement::new(
-        time.effective() + Duration::milliseconds(250),
+        time.effective() + SignedDuration::from_millis(250),
         1,
     ));
     file.nav_points_mut()[0].set_satellite_evidence(SatelliteEvidence::new(
@@ -6561,10 +6563,10 @@ fn navigation_only_source_facts_and_inferred_positions_survive_history() {
 fn boot_clock_readings_and_reference_survive_history_reopening_and_shelving(
     #[case] replacement: bool,
 ) {
-    let start = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let start = Timestamp::from_second(1_700_000_000).unwrap();
     let mut recorder = NavFileBuilder::new().open();
     for (index, boot_us) in [Some(0), None, Some(u64::MAX - 1)].into_iter().enumerate() {
-        let time = start + Duration::seconds(index as i64 * 600);
+        let time = start + SignedDuration::from_secs(index as i64 * 600);
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Host(time))

@@ -37,20 +37,22 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
+    use geotrace_sdk::jiff::Timestamp;
+    use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
+
     use crate::app::test_util::recordings;
 
     use super::*;
-    use geotrace_sdk::{
-        Angle, DateTime, Duration as SdkDuration, NavFileBuilder, NavFix, NavFixTime,
-    };
 
     fn make_gtd(start_secs: i64, n: u32) -> Vec<u8> {
-        let t0 = DateTime::from_timestamp(start_secs, 0).expect("valid timestamp");
+        let t0 = Timestamp::from_second(start_secs).expect("valid timestamp");
         let mut recorder = NavFileBuilder::new().open();
         for i in 0..n {
             recorder.add_nav_fix(
                 NavFix::builder()
-                    .time(NavFixTime::Receiver(t0 + SdkDuration::seconds(i as i64)))
+                    .time(NavFixTime::Receiver(
+                        t0 + SignedDuration::from_secs(i as i64),
+                    ))
                     .lat(Angle::degrees(51.5))
                     .lon(Angle::degrees(-0.1))
                     .heading(Angle::degrees(0.0))

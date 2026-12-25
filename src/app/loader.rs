@@ -1747,8 +1747,9 @@ mod tests {
     use std::sync::LazyLock;
     use std::time::{Duration, Instant};
 
-    use chrono::{DateTime, Datelike as _, Duration as ChronoDuration, TimeZone as _};
-    use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime};
+    use chrono::{DateTime, Datelike as _, Duration as ChronoDuration};
+    use geotrace_sdk::jiff::Timestamp;
+    use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
     use gt_logfile::{LogChronology, LogParseError};
     use gt_store::{
         DatabaseRef, HistoryDatabase, LogAttachmentId, ReadOnlyHistoryDatabase, Recordings,
@@ -2736,13 +2737,13 @@ mod tests {
 
     #[test]
     fn bundled_logs_parse_with_recording_end_as_year_reference() {
-        let start = Utc.with_ymd_and_hms(2025, 5, 23, 10, 0, 0).unwrap();
+        let start = "2025-05-23T10:00:00Z".parse::<Timestamp>().unwrap();
         let mut recorder = NavFileBuilder::new().open();
         for second in 0..5_i64 {
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(
-                        start + ChronoDuration::seconds(second),
+                        start + SignedDuration::from_secs(second),
                     ))
                     .lat(Angle::degrees(55.6761))
                     .lon(Angle::degrees(12.5683))
@@ -2784,7 +2785,8 @@ mod tests {
             panic!("expected a recording completion");
         };
 
-        let expected_end = start + ChronoDuration::seconds(4);
+        let expected_end =
+            DateTime::from_timestamp(start.as_second(), 0).unwrap() + ChronoDuration::seconds(4);
         assert_eq!(file.tracks.len(), 1);
         assert_eq!(bundled_logs.len(), 1);
         let parsed_bundled = bundled_logs.first().expect("one parsed bundled log");

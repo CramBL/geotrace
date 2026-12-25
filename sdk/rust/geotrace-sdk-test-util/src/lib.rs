@@ -3,10 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, AnnotationField, ColorHexField, Constellation, DateTime, Duration, Error, IconNameField,
-    MarkerLabelField, NavFile, NavFileBuilder, NavFix, NavFixTime, NavRecorder, Satellite,
-    SatelliteReport, Utc, VariantPathField,
+    Angle, AnnotationField, ColorHexField, Constellation, Error, IconNameField, MarkerLabelField,
+    NavFile, NavFileBuilder, NavFix, NavFixTime, NavRecorder, Satellite, SatelliteReport,
+    SignedDuration, VariantPathField,
 };
 use hdf5_pure::{
     AttrValue, Datatype, DatatypeByteOrder, FileBuilder, FixedPointType, GroupBuilder,
@@ -49,7 +50,7 @@ impl GtdFileContents {
             let mut markers = fb.create_group("markers");
             markers
                 .create_dataset("time")
-                .with_data::<i64>(&vec![base().timestamp_micros(); count])
+                .with_data::<i64>(&vec![base().as_microsecond(); count])
                 .with_shape(&[count as u64]);
             markers
                 .create_dataset("lat")
@@ -74,7 +75,7 @@ impl GtdFileContents {
             let count = event_markers.len();
             let mut grp = fb.create_group("event_markers");
             grp.create_dataset("sys_time_us")
-                .with_data::<u64>(&vec![base().timestamp_micros().cast_unsigned(); count])
+                .with_data::<u64>(&vec![base().as_microsecond().cast_unsigned(); count])
                 .with_shape(&[count as u64]);
             grp.create_dataset("lat")
                 .with_data::<f64>(&vec![55.0; count])
@@ -192,19 +193,19 @@ pub fn report_with(offset_ms: i64, constellation: Constellation, prn: u32) -> Sa
 }
 
 /// [`base`] plus `offset_ms` milliseconds.
-pub fn t_ms(offset_ms: i64) -> DateTime<Utc> {
-    base() + Duration::milliseconds(offset_ms)
+pub fn t_ms(offset_ms: i64) -> Timestamp {
+    base() + SignedDuration::from_millis(offset_ms)
 }
 
 /// [`base`] plus `offset_secs` seconds.
-pub fn t_s(offset_secs: i64) -> DateTime<Utc> {
-    base() + Duration::seconds(offset_secs)
+pub fn t_s(offset_secs: i64) -> Timestamp {
+    base() + SignedDuration::from_secs(offset_secs)
 }
 
 /// 2025-05-23 11:33:20 UTC, the instant [`t_ms`] and [`t_s`] count from.
 #[expect(clippy::expect_used, reason = "the fixed timestamp is in range")]
-pub fn base() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_748_000_000, 0).expect("in range")
+pub fn base() -> Timestamp {
+    Timestamp::from_second(1_748_000_000).expect("in range")
 }
 
 /// `nav_file` written to bytes and read back.
@@ -298,7 +299,7 @@ pub fn add_nav_points_group_of_one_fix(fb: &mut FileBuilder) {
     let mut nav_points = fb.create_group("nav_points");
     nav_points
         .create_dataset("time")
-        .with_data::<i64>(&[base().timestamp_micros()])
+        .with_data::<i64>(&[base().as_microsecond()])
         .with_shape(&[1]);
     for (name, value) in [
         ("lat", 55.0),

@@ -25,21 +25,22 @@
     reason = "the fixture indexes its own arrays of a known length"
 )]
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Annotation, Constellation as SdkConst, DateTime, Duration, MarkerIcon as SdkIcon,
-    NavFileBuilder, NavFix, NavFixTime, Satellite as SdkSat, SatelliteReport, Utc, Velocity,
+    Angle, Annotation, Constellation as SdkConst, MarkerIcon as SdkIcon, NavFileBuilder, NavFix,
+    NavFixTime, Satellite as SdkSat, SatelliteReport, SignedDuration, Velocity,
 };
 use gt_types::GeneratedMarkerKind;
 use uom::si::f64::Length;
 use uom::si::length::kilometer;
 
 /// 2024-06-15 08:00:00 UTC
-fn base() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_718_438_400, 0).expect("fixed timestamp is always valid")
+fn base() -> Timestamp {
+    Timestamp::from_second(1_718_438_400).expect("fixed timestamp is always valid")
 }
 
-fn offset(base: DateTime<Utc>, secs: i64) -> DateTime<Utc> {
-    base + Duration::seconds(secs)
+fn offset(base: Timestamp, secs: i64) -> Timestamp {
+    base + SignedDuration::from_secs(secs)
 }
 
 fn a(deg: f64) -> Angle {
@@ -50,11 +51,7 @@ fn v(mps: f64) -> Velocity {
     Velocity::meter_per_second(mps)
 }
 
-fn satellite_report(
-    time: DateTime<Utc>,
-    tracked_prns: &[u32],
-    fix_prns: &[u32],
-) -> SatelliteReport {
+fn satellite_report(time: Timestamp, tracked_prns: &[u32], fix_prns: &[u32]) -> SatelliteReport {
     let tracked: Vec<SdkSat> = tracked_prns
         .iter()
         .map(|&prn| {

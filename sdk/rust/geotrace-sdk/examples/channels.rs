@@ -20,13 +20,13 @@
 
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Channel, ChannelUnit, DateTime, Duration, NavFile, NavFileBuilder, NavFix, NavFixTime,
-    Unit, Utc,
+    Angle, Channel, ChannelUnit, NavFile, NavFileBuilder, NavFix, NavFixTime, SignedDuration, Unit,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let t0 = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+    let t0 = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
 
     let mut recorder = NavFileBuilder::new().with_title("Channel tour")?.open();
     recorder.add(
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Three samples, one second apart. A real recorder would sample faster
     // than the fixes. The channel keeps its own clock either way.
-    let times: Vec<DateTime<Utc>> = (0..3).map(|i| t0 + Duration::seconds(i)).collect();
+    let times: Vec<Timestamp> = (0..3).map(|i| t0 + SignedDuration::from_secs(i)).collect();
 
     // A scalar channel: one value per timestamp.
     recorder.add(

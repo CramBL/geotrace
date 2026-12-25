@@ -22,7 +22,8 @@
 
 use std::{env, error::Error, fs};
 
-use geotrace_sdk::{Angle, DateTime, NavFileBuilder, NavFix, NavFixTime, Velocity};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Velocity};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut recorder = NavFileBuilder::new()
@@ -40,8 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             eprintln!("Skipping malformed row: {line}");
             continue;
         };
-        let time = DateTime::from_timestamp(timestamp.parse::<i64>()?, 0)
-            .ok_or("timestamp outside the representable range")?;
+        let time = Timestamp::from_second(timestamp.parse::<i64>()?)?;
         recorder.add(
             NavFix::builder()
                 .time(NavFixTime::Receiver(time))

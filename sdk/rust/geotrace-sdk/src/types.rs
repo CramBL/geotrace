@@ -2,9 +2,9 @@ mod recorded_content;
 
 use std::{fs::File, io, path::Path, time::SystemTime};
 
-use chrono::{DateTime, Duration, FixedOffset, Local, Utc};
 use geotrace_sdk_units::snr;
 use geotrace_sdk_units::{ChannelUnit, PhysicalQuantity};
+use jiff::{SignedDuration, ZonedDateTime};
 use strum::IntoEnumIterator as _;
 
 use crate::bundled_log::BundledLog;
@@ -24,13 +24,13 @@ use crate::{
 pub enum NavFixTime {
     /// Receiver and host timestamps.
     Both {
-        gps: DateTime<Utc>,
-        sys: DateTime<Utc>,
+        gps: jiff::Timestamp,
+        sys: jiff::Timestamp,
     },
     /// Host timestamp with an unreported receiver timestamp.
-    Host(DateTime<Utc>),
+    Host(jiff::Timestamp),
     /// The receiver's timestamp, with no host clock recorded.
-    Receiver(DateTime<Utc>),
+    Receiver(jiff::Timestamp),
 }
 
 /// The two timestamps a recorder holds for one fix or satellite report, either
@@ -38,8 +38,8 @@ pub enum NavFixTime {
 /// its own field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordedFixTimestamps {
-    pub gps: Option<DateTime<Utc>>,
-    pub sys: Option<DateTime<Utc>>,
+    pub gps: Option<jiff::Timestamp>,
+    pub sys: Option<jiff::Timestamp>,
 }
 
 /// Configuration for debug time repair.
@@ -53,8 +53,8 @@ impl DebugTimeRepair {
     ///
     /// The threshold is the minimum backward jump that starts a later repeated
     /// span of time.
-    pub fn new(backward_jump_threshold: Duration) -> Result<Self, DebugTimeRepairError> {
-        let Some(backward_jump_threshold_micros) = backward_jump_threshold.num_microseconds()
+    pub fn new(backward_jump_threshold: SignedDuration) -> Result<Self, DebugTimeRepairError> {
+        let Ok(backward_jump_threshold_micros) = i64::try_from(backward_jump_threshold.as_micros())
         else {
             return Err(DebugTimeRepairError::ThresholdOutOfRange);
         };
@@ -63,8 +63,8 @@ impl DebugTimeRepair {
     }
 
     /// The minimum backward jump that starts a later repeated span of time.
-    pub fn backward_jump_threshold(self) -> Duration {
-        Duration::microseconds(self.backward_jump_threshold_micros)
+    pub fn backward_jump_threshold(self) -> SignedDuration {
+        SignedDuration::from_micros(self.backward_jump_threshold_micros)
     }
 
     pub(crate) fn backward_jump_threshold_micros(self) -> i64 {
@@ -107,7 +107,7 @@ pub enum NavFileOpenMode {
 impl NavFileOpenMode {
     /// Create the explicit debug time repair mode.
     pub fn debug_time_repair(
-        backward_jump_threshold: Duration,
+        backward_jump_threshold: SignedDuration,
     ) -> Result<Self, DebugTimeRepairError> {
         DebugTimeRepair::new(backward_jump_threshold).map(Self::DebugTimeRepair)
     }
@@ -126,14 +126,14 @@ impl NavFixTime {
         }
     }
 
-    pub fn gps_time(self) -> Option<DateTime<Utc>> {
+    pub fn gps_time(self) -> Option<jiff::Timestamp> {
         match self {
             Self::Receiver(gps) | Self::Both { gps, .. } => Some(gps),
             Self::Host(_) => None,
         }
     }
 
-    pub fn sys_time(self) -> Option<DateTime<Utc>> {
+    pub fn sys_time(self) -> Option<jiff::Timestamp> {
         match self {
             Self::Host(sys) | Self::Both { sys, .. } => Some(sys),
             Self::Receiver(_) => None,
@@ -141,7 +141,7 @@ impl NavFixTime {
     }
 
     /// The receiver's timestamp where the fix has one, else the host clock's.
-    pub fn effective(self) -> DateTime<Utc> {
+    pub fn effective(self) -> jiff::Timestamp {
         match self {
             Self::Receiver(gps) | Self::Both { gps, .. } => gps,
             Self::Host(sys) => sys,
@@ -365,7 +365,7 @@ impl Constellation {
 pub struct Annotation {
     pub(crate) label: Option<String>,
     pub(crate) icon: AnnotationIcon,
-    pub(crate) time: DateTime<Utc>,
+    pub(crate) time: jiff::Timestamp,
 }
 
 #[bon::bon]
@@ -376,7 +376,7 @@ impl Annotation {
     /// row. Returns `Err` if `label` does not fit a [`MarkerLabelField`](crate::MarkerLabelField).
     #[builder(finish_fn = build)]
     pub fn new(
-        #[builder(into)] time: DateTime<Utc>,
+        #[builder(into)] time: jiff::Timestamp,
         #[builder(into)] label: Option<String>,
         #[builder(into, default = AnnotationIcon::Icon(MarkerIcon::Pin))] icon: AnnotationIcon,
     ) -> Result<Self, Error> {
@@ -397,7 +397,7 @@ impl Annotation {
         self.icon
     }
 
-    pub fn time(&self) -> DateTime<Utc> {
+    pub fn time(&self) -> jiff::Timestamp {
         self.time
     }
 }
@@ -622,7 +622,7 @@ pub struct Meta {
     pub(crate) travel_mode: Option<TravelMode>,
     pub(crate) sdk_version: Option<String>,
     pub(crate) sdk_git_commit: Option<String>,
-    pub(crate) sdk_commit_time: Option<DateTime<Utc>>,
+    pub(crate) sdk_commit_time: Option<jiff::Timestamp>,
 }
 
 impl Meta {
@@ -665,7 +665,7 @@ impl Meta {
     }
 
     /// Committer timestamp of [`Meta::sdk_git_commit`], in UTC.
-    pub fn sdk_commit_time(&self) -> Option<DateTime<Utc>> {
+    pub fn sdk_commit_time(&self) -> Option<jiff::Timestamp> {
         self.sdk_commit_time
     }
 
@@ -736,26 +736,26 @@ impl NavFix {
             .build()
     }
 
-    pub fn gps_time(&self) -> Option<DateTime<Utc>> {
+    pub fn gps_time(&self) -> Option<jiff::Timestamp> {
         self.time.gps_time()
     }
 
-    pub fn sys_time(&self) -> Option<DateTime<Utc>> {
+    pub fn sys_time(&self) -> Option<jiff::Timestamp> {
         self.time.sys_time()
     }
 
     /// The receiver's timestamp where the fix has one, else the host clock's.
-    pub fn effective_gps_time(&self) -> DateTime<Utc> {
+    pub fn effective_gps_time(&self) -> jiff::Timestamp {
         self.time.effective()
     }
 }
 
 impl SatelliteReport {
-    pub fn gps_time(&self) -> Option<DateTime<Utc>> {
+    pub fn gps_time(&self) -> Option<jiff::Timestamp> {
         self.time.gps_time()
     }
 
-    pub fn sys_time(&self) -> Option<DateTime<Utc>> {
+    pub fn sys_time(&self) -> Option<jiff::Timestamp> {
         self.time.sys_time()
     }
 }
@@ -885,8 +885,8 @@ impl EventMarker {
 /// boot-clock reading of the same moment. Build a value with [`EventTime::builder`]:
 ///
 /// ```no_run
-/// # use geotrace_sdk::{BootTime, DateTime, EventKind, EventTime, NavFileBuilder, Utc};
-/// # fn record(event: &impl EventKind, now: DateTime<Utc>, boot: BootTime) {
+/// # use geotrace_sdk::{BootTime, EventKind, EventTime, NavFileBuilder, jiff};
+/// # fn record(event: &impl EventKind, now: jiff::Timestamp, boot: BootTime) {
 /// let mut recorder = NavFileBuilder::new().open();
 /// recorder.add_event(event, now);
 /// recorder.add_event(event, EventTime::builder().sys_time(now).boot_time(boot).build());
@@ -897,13 +897,13 @@ impl EventMarker {
 pub struct EventTime {
     /// The host timestamp of the event.
     #[builder(into)]
-    pub sys_time: DateTime<Utc>,
+    pub sys_time: jiff::Timestamp,
     /// The boot-clock reading recorded with the event.
     pub boot_time: Option<BootTime>,
 }
 
-impl From<DateTime<Utc>> for EventTime {
-    fn from(sys_time: DateTime<Utc>) -> Self {
+impl From<jiff::Timestamp> for EventTime {
+    fn from(sys_time: jiff::Timestamp) -> Self {
         Self {
             sys_time,
             boot_time: None,
@@ -911,15 +911,15 @@ impl From<DateTime<Utc>> for EventTime {
     }
 }
 
-impl From<DateTime<FixedOffset>> for EventTime {
-    fn from(sys_time: DateTime<FixedOffset>) -> Self {
-        Self::from(sys_time.with_timezone(&Utc))
+impl From<ZonedDateTime> for EventTime {
+    fn from(sys_time: ZonedDateTime) -> Self {
+        Self::from(sys_time.timestamp())
     }
 }
 
-impl From<DateTime<Local>> for EventTime {
-    fn from(sys_time: DateTime<Local>) -> Self {
-        Self::from(sys_time.with_timezone(&Utc))
+impl From<&ZonedDateTime> for EventTime {
+    fn from(sys_time: &ZonedDateTime) -> Self {
+        Self::from(sys_time.timestamp())
     }
 }
 
@@ -932,9 +932,11 @@ impl From<Timestamp> for EventTime {
     }
 }
 
-impl From<SystemTime> for EventTime {
-    fn from(sys_time: SystemTime) -> Self {
-        Self::from(DateTime::<Utc>::from(sys_time))
+impl TryFrom<SystemTime> for EventTime {
+    type Error = jiff::Error;
+
+    fn try_from(sys_time: SystemTime) -> Result<Self, Self::Error> {
+        jiff::Timestamp::try_from(sys_time).map(Self::from)
     }
 }
 
@@ -1129,7 +1131,7 @@ pub struct Channel {
     /// Vector component labels (`["x", "y", "z"]`), or empty for a scalar
     /// channel. When non-empty, `values` holds one column per component.
     pub(crate) components: Vec<String>,
-    pub(crate) times: Vec<DateTime<Utc>>,
+    pub(crate) times: Vec<jiff::Timestamp>,
     /// Boot-clock readings, one per sample. A sample without a reading has
     /// `None`.
     pub(crate) boot_times: Vec<Option<BootTime>>,
@@ -1169,7 +1171,7 @@ impl Channel {
             labels.into_iter().map(Into::into).collect()
         })]
         components: Option<Vec<String>>,
-        times: Vec<DateTime<Utc>>,
+        times: Vec<jiff::Timestamp>,
         boot_times: Option<Vec<Option<BootTime>>>,
         values: Vec<f64>,
     ) -> Result<Self, ChannelError> {
@@ -1284,7 +1286,7 @@ impl Channel {
     }
 
     /// The sample timestamps, one per row of [`values`](Self::values).
-    pub fn times(&self) -> &[DateTime<Utc>] {
+    pub fn times(&self) -> &[jiff::Timestamp] {
         &self.times
     }
 
@@ -1677,7 +1679,7 @@ mod tests {
     }
 
     fn a_nav_file() -> NavFile {
-        let time = DateTime::from_timestamp(1_748_000_000, 0).expect("a valid timestamp");
+        let time = jiff::Timestamp::from_second(1_748_000_000).expect("a valid timestamp");
         let lat = Angle::degrees(51.5);
         let lon = Angle::degrees(-0.1);
         NavFile {

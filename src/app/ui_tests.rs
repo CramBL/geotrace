@@ -2,8 +2,9 @@ use egui::TextEdit;
 use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use egui_kittest::{Harness, Node, kittest::Queryable as _};
-use geotrace_sdk::{DateTime, Utc};
+use geotrace_sdk::jiff::Timestamp as SdkTimestamp;
 use gt_instance_lock::{DataDirectoryLock, DataDirectoryOwnership};
 use gt_log_view::{FilterEffect, FilterGroupId, LoadedLog};
 use gt_pending_writes::PendingWrites;
@@ -73,6 +74,10 @@ fn node_outside_the_side_panel<'h>(harness: &'h Harness<'_, App>, label: &'h str
 
 fn base_time() -> DateTime<Utc> {
     DateTime::from_timestamp(RECORDING_FIXTURE_START_SECS, 0).expect("fixed timestamp is valid")
+}
+
+fn sdk_base_time() -> SdkTimestamp {
+    SdkTimestamp::from_second(RECORDING_FIXTURE_START_SECS).expect("fixed timestamp is valid")
 }
 
 fn load_three_overlapping_files(harness: &mut Harness<App>) {

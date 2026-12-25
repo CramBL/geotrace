@@ -1,4 +1,5 @@
-use geotrace_sdk::{DateTime, NavFixTime, RecordedFixTimestamps, Utc};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{NavFixTime, RecordedFixTimestamps};
 use geotrace_sdk_test_util as test_util;
 use rstest::rstest;
 
@@ -23,9 +24,9 @@ use rstest::rstest;
 )]
 fn a_fix_time_reads_back_the_clocks_that_stamped_it(
     #[case] time: NavFixTime,
-    #[case] gps_time: Option<DateTime<Utc>>,
-    #[case] sys_time: Option<DateTime<Utc>>,
-    #[case] effective: DateTime<Utc>,
+    #[case] gps_time: Option<Timestamp>,
+    #[case] sys_time: Option<Timestamp>,
+    #[case] effective: Timestamp,
 ) {
     assert_eq!(time.gps_time(), gps_time);
     assert_eq!(time.sys_time(), sys_time);

@@ -1,4 +1,3 @@
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{BootTime, NavPoint};
 use pyo3::prelude::*;
 
@@ -8,6 +7,7 @@ use crate::navigation::{
     PySolutionDimension, PySolutionMethod, PySolutionState,
 };
 use crate::satellite::PySatelliteReport;
+use crate::timestamps::PyTimestamp;
 
 /// A navigation fix with all associated independent satellite reports.
 ///
@@ -40,15 +40,15 @@ impl PyNavPoint {
 
     /// GPS-receiver timestamp (timezone-aware UTC), or `None` when unreported.
     #[getter]
-    fn gps_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.fix.gps_time().map(|time| time.fixed_offset())
+    fn gps_time(&self) -> Option<PyTimestamp> {
+        self.inner.fix.gps_time().map(PyTimestamp)
     }
 
     /// System-clock timestamp (timezone-aware UTC), or `None` when the recorder
     /// did not supply one.
     #[getter]
-    fn sys_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.fix.sys_time().map(|time| time.fixed_offset())
+    fn sys_time(&self) -> Option<PyTimestamp> {
+        self.inner.fix.sys_time().map(PyTimestamp)
     }
 
     /// Exact microseconds from the producer's boot-clock origin, or `None` when absent.

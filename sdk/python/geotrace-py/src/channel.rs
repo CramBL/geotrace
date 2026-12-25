@@ -1,12 +1,11 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{Angle, BootTime, Channel, ChannelUnit, Unit, Velocity};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::timestamps;
+use crate::timestamps::{self, PyTimestamp};
 
 /// A recognized channel unit or an explicit display-only custom unit.
 ///
@@ -129,7 +128,7 @@ impl PyChannel {
     #[pyo3(signature = (name, times, values, *, unit=None, period_deg=None, description=None, components=None, boot_times=None))]
     fn new(
         name: String,
-        times: Vec<DateTime<FixedOffset>>,
+        times: Vec<PyTimestamp>,
         values: Vec<f64>,
         unit: Option<&Bound<'_, PyAny>>,
         period_deg: Option<f64>,
@@ -152,7 +151,7 @@ impl PyChannel {
             .maybe_period(period_deg.map(Angle::degrees))
             .maybe_description(description)
             .maybe_components(components)
-            .times(times.into_iter().map(|t| t.to_utc()).collect())
+            .times(times.into_iter().map(|t| t.0).collect())
             .maybe_boot_times(boot_times)
             .values(values)
             .build()
@@ -203,11 +202,12 @@ impl PyChannel {
 
     /// The sample timestamps, one per row of `values`.
     #[getter]
-    fn times(&self) -> Vec<DateTime<FixedOffset>> {
+    fn times(&self) -> Vec<PyTimestamp> {
         self.inner
             .times()
             .iter()
-            .map(|t| t.fixed_offset())
+            .copied()
+            .map(PyTimestamp)
             .collect()
     }
 

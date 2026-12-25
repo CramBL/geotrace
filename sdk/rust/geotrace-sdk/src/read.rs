@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use geotrace_sdk_units::{ChannelUnit, snr};
 use hdf5_pure::{
     AttrValue, Dataset, Datatype, DatatypeByteOrder, FixedPointType, FloatingPointType,
 };
+use jiff::Timestamp;
 use strum::IntoEnumIterator as _;
 
 use crate::builder::ABSENT_TIMESTAMP_MICROS;
@@ -814,7 +814,7 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
                     us,
                 )
             })
-            .collect::<Result<Vec<DateTime<Utc>>, Error>>()?;
+            .collect::<Result<Vec<Timestamp>, Error>>()?;
 
         let boot_times = read_boot_times(&grp, &ColumnContext::Channel(name.clone()), times.len())?;
 
@@ -886,13 +886,15 @@ fn decode_timestamp(
     location: FieldLocation,
     record: usize,
     micros: i64,
-) -> Result<DateTime<Utc>, Error> {
-    DateTime::from_timestamp_micros(micros).ok_or(Error::TimestampOutOfRange {
-        group: location.group,
-        dataset: location.dataset,
-        record,
-        micros,
-    })
+) -> Result<Timestamp, Error> {
+    Timestamp::from_microsecond(micros)
+        .ok()
+        .ok_or(Error::TimestampOutOfRange {
+            group: location.group,
+            dataset: location.dataset,
+            record,
+            micros,
+        })
 }
 
 /// [`ABSENT_TIMESTAMP_MICROS`] decodes to `None`.
@@ -900,7 +902,7 @@ pub(crate) fn decode_optional_timestamp(
     location: FieldLocation,
     record: usize,
     stored: u64,
-) -> Result<Option<DateTime<Utc>>, Error> {
+) -> Result<Option<Timestamp>, Error> {
     if stored == ABSENT_TIMESTAMP_MICROS {
         return Ok(None);
     }
@@ -1045,8 +1047,8 @@ fn inspect_nav_points(file: &SizeCheckedFile, out: &mut String) -> u64 {
             out,
             "  {:<22}{} → {}",
             "time",
-            first.format(TIME_FORMAT),
-            last.format(TIME_FORMAT)
+            first.strftime(TIME_FORMAT),
+            last.strftime(TIME_FORMAT)
         )
         .ok();
     }
@@ -1392,8 +1394,8 @@ fn inspect_event_markers(file: &SizeCheckedFile, out: &mut String) {
             out,
             "  {:<22}{} → {}",
             "time",
-            earliest.format(TIME_FORMAT),
-            latest.format(TIME_FORMAT)
+            earliest.strftime(TIME_FORMAT),
+            latest.strftime(TIME_FORMAT)
         )
         .ok();
     }
@@ -1542,8 +1544,8 @@ fn inspect_channels(file: &SizeCheckedFile, out: &mut String) {
                 out,
                 "    {:<20}{} → {}",
                 "time",
-                first.format(TIME_FORMAT),
-                last.format(TIME_FORMAT)
+                first.strftime(TIME_FORMAT),
+                last.strftime(TIME_FORMAT)
             )
             .ok();
         }
@@ -1690,23 +1692,23 @@ fn fmt_count(n: u64) -> String {
 
 /// The first and the last timestamp of a microsecond dataset, in the order the
 /// file holds them.
-fn first_and_last_time(micros: &[i64]) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let first = DateTime::from_timestamp_micros(*micros.first()?)?;
-    let last = DateTime::from_timestamp_micros(*micros.last()?)?;
+fn first_and_last_time(micros: &[i64]) -> Option<(Timestamp, Timestamp)> {
+    let first = Timestamp::from_microsecond(*micros.first()?).ok()?;
+    let last = Timestamp::from_microsecond(*micros.last()?).ok()?;
     Some((first, last))
 }
 
 /// The earliest and the latest timestamp of a microsecond dataset, skipping the
 /// rows holding [`ABSENT_TIMESTAMP_MICROS`].
-fn earliest_and_latest_time(micros: &[u64]) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+fn earliest_and_latest_time(micros: &[u64]) -> Option<(Timestamp, Timestamp)> {
     let stamped = || {
         micros
             .iter()
             .copied()
             .filter(|&value| value != ABSENT_TIMESTAMP_MICROS)
     };
-    let earliest = DateTime::from_timestamp_micros(stamped().min()?.cast_signed())?;
-    let latest = DateTime::from_timestamp_micros(stamped().max()?.cast_signed())?;
+    let earliest = Timestamp::from_microsecond(stamped().min()?.cast_signed()).ok()?;
+    let latest = Timestamp::from_microsecond(stamped().max()?.cast_signed()).ok()?;
     Some((earliest, latest))
 }
 

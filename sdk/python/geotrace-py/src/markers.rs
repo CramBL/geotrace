@@ -1,4 +1,3 @@
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{
     Annotation, AnnotationIcon, EventMarker, EventMarkerColor, EventMarkerIconChoice,
     EventMarkerPoint, EventMarkerStyle, EventTime, Marker, MarkerIcon,
@@ -9,6 +8,7 @@ use pyo3::prelude::*;
 use crate::enums::PyMarkerIcon;
 use crate::errors;
 use crate::event_time::PyEventTime;
+use crate::timestamps::PyTimestamp;
 
 /// A user-defined map annotation with an optional label and an icon.
 ///
@@ -25,13 +25,9 @@ pub struct PyAnnotation {
 impl PyAnnotation {
     #[new]
     #[pyo3(signature = (time, *, label=None, icon=PyMarkerIcon::Pin))]
-    fn new(
-        time: DateTime<FixedOffset>,
-        label: Option<String>,
-        icon: PyMarkerIcon,
-    ) -> PyResult<Self> {
+    fn new(time: PyTimestamp, label: Option<String>, icon: PyMarkerIcon) -> PyResult<Self> {
         let inner = Annotation::builder()
-            .time(time.to_utc())
+            .time(time.0)
             .maybe_label(label)
             .icon(MarkerIcon::from(icon))
             .build()
@@ -41,8 +37,8 @@ impl PyAnnotation {
 
     /// Timestamp (timezone-aware UTC).
     #[getter]
-    fn time(&self) -> DateTime<FixedOffset> {
-        self.inner.time().fixed_offset()
+    fn time(&self) -> PyTimestamp {
+        PyTimestamp(self.inner.time())
     }
 
     /// Display label, or `None`.
@@ -135,8 +131,8 @@ impl PyMarker {
 
     /// Annotation timestamp (timezone-aware UTC).
     #[getter]
-    fn time(&self) -> DateTime<FixedOffset> {
-        self.inner.annotation.time().fixed_offset()
+    fn time(&self) -> PyTimestamp {
+        PyTimestamp(self.inner.annotation.time())
     }
 
     fn __repr__(&self) -> String {

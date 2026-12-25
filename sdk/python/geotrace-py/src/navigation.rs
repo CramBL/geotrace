@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{
     ConstellationSet, PositionProvenance, SatelliteCoverage, SatelliteIdentity,
     SatelliteMembership, SatelliteObservation, SatelliteObservationReport, SatelliteScope,
@@ -14,7 +13,7 @@ use strum::IntoEnumIterator as _;
 
 use crate::enums::{PyConstellation, PythonEnumValue};
 use crate::python_enum::PythonEnumMirror;
-use crate::timestamps::{self, TimestampArguments};
+use crate::timestamps::{self, PyTimestamp, TimestampArguments};
 
 macro_rules! navigation_enum {
     ($python:ident, $rust:ident, $name:literal, $($variant:ident),+ $(,)?) => {
@@ -344,8 +343,8 @@ macro_rules! evidence_report {
                 scope: &PySatelliteScope,
                 coverage: PySatelliteCoverage,
                 reported_count: Option<u32>,
-                gps_time: Option<DateTime<FixedOffset>>,
-                sys_time: Option<DateTime<FixedOffset>>,
+                gps_time: Option<PyTimestamp>,
+                sys_time: Option<PyTimestamp>,
             ) -> PyResult<Self> {
                 let time = timestamps::nav_fix_time_or_value_error(TimestampArguments { gps_time, sys_time })?;
                 Ok(Self {
@@ -386,21 +385,23 @@ macro_rules! evidence_report {
 
             /// Original receiver timestamp in UTC, or `None` when unreported.
             #[getter]
-            fn gps_time(&self) -> Option<DateTime<FixedOffset>> {
-                self.inner.time.gps_time().map(|time| time.fixed_offset())
+            fn gps_time(&self) -> Option<PyTimestamp> {
+                self.inner.time.gps_time().map(PyTimestamp)
             }
 
             /// Original host timestamp in UTC, or `None` when unreported.
             #[getter]
-            fn sys_time(&self) -> Option<DateTime<FixedOffset>> {
-                self.inner.time.sys_time().map(|time| time.fixed_offset())
+            fn sys_time(&self) -> Option<PyTimestamp> {
+                self.inner.time.sys_time().map(PyTimestamp)
             }
 
             /// Placement timestamp on the common navigation clock,
             /// or `None` when placement is unreported.
             #[getter]
-            fn normalized_time(&self) -> Option<DateTime<FixedOffset>> {
-                self.inner.placement.map(|placement| placement.normalized_time.fixed_offset())
+            fn normalized_time(&self) -> Option<PyTimestamp> {
+                self.inner
+                    .placement
+                    .map(|placement| PyTimestamp(placement.normalized_time))
             }
 
             /// Zero-based insertion order across usage and observation reports,

@@ -1,10 +1,9 @@
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{Constellation, Satellite, SatelliteReport};
 use geotrace_sdk_units::snr;
 use pyo3::prelude::*;
 
 use crate::enums::PyConstellation;
-use crate::timestamps::{self, TimestampArguments};
+use crate::timestamps::{self, PyTimestamp, TimestampArguments};
 
 /// One tracked satellite with optional signal metrics.
 ///
@@ -119,8 +118,8 @@ impl PySatelliteReport {
     #[pyo3(signature = (tracked, *, gps_time=None, sys_time=None))]
     fn new(
         tracked: Vec<PySatellite>,
-        gps_time: Option<DateTime<FixedOffset>>,
-        sys_time: Option<DateTime<FixedOffset>>,
+        gps_time: Option<PyTimestamp>,
+        sys_time: Option<PyTimestamp>,
     ) -> PyResult<Self> {
         let time =
             timestamps::nav_fix_time_or_value_error(TimestampArguments { gps_time, sys_time })?;
@@ -144,16 +143,16 @@ impl PySatelliteReport {
     /// GPS-domain timestamp (timezone-aware UTC), or `None` for a report
     /// constructed without one, or read from a file that stores none.
     #[getter]
-    fn gps_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.gps_time().map(|time| time.fixed_offset())
+    fn gps_time(&self) -> Option<PyTimestamp> {
+        self.inner.gps_time().map(PyTimestamp)
     }
 
     /// System-clock timestamp at capture time (timezone-aware UTC), or `None`
     /// for a report constructed without one, or read from a file that stores
     /// none.
     #[getter]
-    fn sys_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.sys_time().map(|time| time.fixed_offset())
+    fn sys_time(&self) -> Option<PyTimestamp> {
+        self.inner.sys_time().map(PyTimestamp)
     }
 
     fn __eq__(&self, other: &Self) -> bool {

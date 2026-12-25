@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use chrono::{TimeZone as _, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, Constellation, NavFile, NavFix, NavFixTime, PositionProvenance, SatelliteCoverage,
     SatelliteIdentity, SatelliteObservation, SatelliteObservationReport, SatelliteReportPlacement,
@@ -25,7 +25,7 @@ fn cpp_polling_example_preserves_navigation_facts_and_host_orphan_time()
     let points = file.nav_points();
     assert_eq!(points.len(), 3);
     for (point, seconds) in [(&points[0], 1_700_000_000), (&points[2], 1_700_000_010)] {
-        let time = Utc.timestamp_opt(seconds, 0).single().ok_or("timestamp")?;
+        let time = Timestamp::from_second(seconds)?;
         let expected = NavFix::builder()
             .time(NavFixTime::Host(time))
             .lat(Angle::degrees(0.0))
@@ -38,10 +38,7 @@ fn cpp_polling_example_preserves_navigation_facts_and_host_orphan_time()
         assert!(point.satellite_evidence().observations.is_empty());
     }
     let carrier = &points[1];
-    let time = Utc
-        .timestamp_opt(1_700_000_002, 0)
-        .single()
-        .ok_or("timestamp")?;
+    let time = Timestamp::from_second(1_700_000_002)?;
     assert_eq!(carrier.fix.time, NavFixTime::Receiver(time));
     assert!((carrier.fix.lon.as_degrees() - 2.0).abs() < 1e-12);
     assert_eq!(

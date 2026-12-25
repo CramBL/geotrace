@@ -1,7 +1,6 @@
 use std::fmt::Display;
 
-use chrono::DateTime;
-
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, NavFix, NavFixTime, PositionProvenance, RecordedFixTimestamps,
     SolutionDimension, SolutionMethod, SolutionState, Velocity,
@@ -265,7 +264,7 @@ pub(crate) fn invalid_field(field: impl Display) -> GtdStatus {
 pub extern "C" fn gtd_nav_fix_v2_init() -> GtdNavFixV2 {
     let mut fix = GtdNavFixV2::from(
         NavFix::builder()
-            .time(NavFixTime::Host(DateTime::UNIX_EPOCH))
+            .time(NavFixTime::Host(Timestamp::UNIX_EPOCH))
             .lat(Angle::degrees(0.0))
             .lon(Angle::degrees(0.0))
             .build(),
@@ -279,7 +278,7 @@ pub extern "C" fn gtd_nav_fix_v2_init() -> GtdNavFixV2 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gtd_nav_fix_v2_status_only_init(state: u32) -> GtdNavFixV2 {
     let mut fix = GtdNavFixV2::from(NavFix::status_only(
-        NavFixTime::Host(DateTime::UNIX_EPOCH),
+        NavFixTime::Host(Timestamp::UNIX_EPOCH),
         SolutionState::Unknown,
     ));
     fix.sys_time = timestamp::gtd_ts_none();

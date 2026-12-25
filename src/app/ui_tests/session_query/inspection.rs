@@ -1,9 +1,8 @@
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
-use chrono::TimeDelta;
 use egui_kittest::Harness;
-use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime};
+use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 use gt_session_bridge::test_util::TestEndpoint;
 use gt_session_bridge::{
     ErrorCode, GetRecording, GetTrack, ListRecordings, MAX_TRACKS_PER_PAGE, RecordingReference,
@@ -240,7 +239,7 @@ fn full_loaded_and_stored_track_pages_with_large_metadata_fit_the_wire_reply() {
         builder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(
-                    ui_tests::base_time() + TimeDelta::seconds(index as i64),
+                    ui_tests::sdk_base_time() + SignedDuration::from_secs(index as i64),
                 ))
                 .lat(Angle::degrees(51.5))
                 .lon(Angle::degrees(-0.1))

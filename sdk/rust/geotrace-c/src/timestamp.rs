@@ -3,7 +3,7 @@
 use std::ffi::c_char;
 use std::fmt::Display;
 
-use chrono::{DateTime, Utc};
+use geotrace_sdk::jiff::Timestamp;
 
 use crate::error::{self, GtdStatus};
 
@@ -22,7 +22,7 @@ impl GtdTimestamp {
     pub(crate) fn to_optional_datetime(
         self,
         argument_name: impl Display,
-    ) -> Result<Option<DateTime<Utc>>, GtdStatus> {
+    ) -> Result<Option<Timestamp>, GtdStatus> {
         if self.unix_micros == TS_NONE_SENTINEL {
             return Ok(None);
         }
@@ -41,7 +41,7 @@ impl GtdTimestamp {
     pub(crate) fn to_required_datetime(
         self,
         argument_name: impl Display,
-    ) -> Result<DateTime<Utc>, GtdStatus> {
+    ) -> Result<Timestamp, GtdStatus> {
         self.to_optional_datetime(&argument_name)?.ok_or_else(|| {
             error::set_last_error(format!("{argument_name} must not be gtd_ts_none()"));
             GtdStatus::GTD_ERR_NULL_ARGUMENT
@@ -49,9 +49,9 @@ impl GtdTimestamp {
     }
 }
 
-pub(crate) fn ts_from_datetime(dt: DateTime<Utc>) -> GtdTimestamp {
+pub(crate) fn ts_from_datetime(ts: Timestamp) -> GtdTimestamp {
     GtdTimestamp {
-        unix_micros: dt.timestamp_micros(),
+        unix_micros: ts.as_microsecond(),
     }
 }
 

@@ -1,9 +1,9 @@
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{Meta, TravelMode};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::enums::{PyTravelMode, TravelModeArg};
+use crate::timestamps::PyTimestamp;
 
 /// Optional file-level metadata for a `.gtd` file.
 ///
@@ -89,8 +89,8 @@ impl PyMeta {
 
     /// Committer timestamp of `sdk_git_commit` (timezone-aware UTC), or `None`.
     #[getter]
-    fn sdk_commit_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.sdk_commit_time().map(|time| time.fixed_offset())
+    fn sdk_commit_time(&self) -> Option<PyTimestamp> {
+        self.inner.sdk_commit_time().map(PyTimestamp)
     }
 
     fn __eq__(&self, other: &Self) -> bool {

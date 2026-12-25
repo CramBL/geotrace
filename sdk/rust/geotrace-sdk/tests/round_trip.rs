@@ -4,11 +4,11 @@
 )]
 #![expect(clippy::cognitive_complexity, reason = "comprehensive round-trip test")]
 
-use geotrace_sdk::{Angle, ChannelUnit, Duration, Unit, Velocity};
 use geotrace_sdk::{
-    Annotation, AnnotationIcon, Channel, Constellation, MarkerIcon, Meta, MetaStringWithNul,
-    NavFileBuilder, NavFix, NavFixTime, PositionProvenance, Satellite, SatelliteReport,
-    SolutionDimension, SolutionMethod, SolutionState, TravelMode,
+    Angle, Annotation, AnnotationIcon, Channel, ChannelUnit, Constellation, MarkerIcon, Meta,
+    MetaStringWithNul, NavFileBuilder, NavFix, NavFixTime, PositionProvenance, Satellite,
+    SatelliteReport, SignedDuration, SolutionDimension, SolutionMethod, SolutionState, TravelMode,
+    Unit, Velocity,
 };
 use geotrace_sdk_test_util as test_util;
 use geotrace_sdk_test_util::{Lat, Lon};
@@ -17,8 +17,8 @@ use rstest::rstest;
 #[test]
 fn all_fields_present() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = test_util::base();
-    let t1 = t0 + Duration::seconds(1);
-    let tmid = t0 + Duration::milliseconds(500);
+    let t1 = t0 + SignedDuration::from_secs(1);
+    let tmid = t0 + SignedDuration::from_millis(500);
 
     let mut recorder = NavFileBuilder::new()
         .with_title("Test trace")?
@@ -212,7 +212,9 @@ fn no_satellite_data() -> Result<(), Box<dyn std::error::Error>> {
     for i in 0..3 {
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(t0 + Duration::seconds(i64::from(i))))
+                .time(NavFixTime::Receiver(
+                    t0 + SignedDuration::from_secs(i64::from(i)),
+                ))
                 .lat(Angle::degrees(0.0))
                 .lon(Angle::degrees(0.0))
                 .heading(Angle::degrees(0.0))
@@ -280,7 +282,7 @@ fn a_large_recording_round_trips() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut recorder = NavFileBuilder::new().open();
     for i in 0..FIX_COUNT {
-        let time = NavFixTime::Receiver(t0 + Duration::seconds(i64::from(i)));
+        let time = NavFixTime::Receiver(t0 + SignedDuration::from_secs(i64::from(i)));
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(time)
@@ -302,7 +304,7 @@ fn a_large_recording_round_trips() -> Result<(), Box<dyn std::error::Error>> {
         let point = &rt.nav_points()[usize::try_from(i)?];
         assert_eq!(
             point.fix.time,
-            NavFixTime::Receiver(t0 + Duration::seconds(i64::from(i)))
+            NavFixTime::Receiver(t0 + SignedDuration::from_secs(i64::from(i)))
         );
         assert_eq!(point.fix.lat.as_degrees(), lat_deg(i));
         assert_eq!(point.fix.lon.as_degrees(), lon_deg(i));
@@ -487,8 +489,8 @@ fn no_travel_mode_deserialises_as_none() -> Result<(), Box<dyn std::error::Error
 #[test]
 fn channels_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = test_util::base();
-    let t1 = t0 + Duration::milliseconds(100);
-    let t2 = t0 + Duration::milliseconds(200);
+    let t1 = t0 + SignedDuration::from_millis(100);
+    let t2 = t0 + SignedDuration::from_millis(200);
 
     let mut recorder = NavFileBuilder::new().open();
     recorder.add_nav_fix(
@@ -556,7 +558,7 @@ fn a_bare_channel_round_trips_with_no_optional_fields() -> Result<(), Box<dyn st
     recorder.add_channel(
         Channel::builder()
             .name("raw")
-            .times(vec![t0, t0 + Duration::seconds(1)])
+            .times(vec![t0, t0 + SignedDuration::from_secs(1)])
             .values(vec![1.0, 2.0])
             .build()?,
     );
@@ -631,7 +633,7 @@ fn a_custom_unit_round_trips_without_scaling_metadata() -> Result<(), Box<dyn st
 #[test]
 fn a_vector_channel_round_trips() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = test_util::base();
-    let t1 = t0 + Duration::milliseconds(80);
+    let t1 = t0 + SignedDuration::from_millis(80);
 
     let mut recorder = NavFileBuilder::new().open();
     recorder.add_channel(
@@ -674,7 +676,7 @@ fn a_single_component_vector_channel_round_trips() -> Result<(), Box<dyn std::er
             .name("tilt")
             .unit(Unit::DEG)
             .components(["angle"])
-            .times(vec![t0, t0 + Duration::seconds(1)])
+            .times(vec![t0, t0 + SignedDuration::from_secs(1)])
             .values(vec![10.0, 20.0])
             .build()?,
     );
@@ -754,7 +756,7 @@ fn a_vector_channel_preserves_nan_holes() -> Result<(), Box<dyn std::error::Erro
         Channel::builder()
             .name("accel")
             .components(["x", "y"].map(String::from).to_vec())
-            .times(vec![t0, t0 + Duration::seconds(1)])
+            .times(vec![t0, t0 + SignedDuration::from_secs(1)])
             .values(vec![1.0, f64::NAN, f64::NAN, 4.0])
             .build()?,
     );
@@ -771,7 +773,7 @@ fn a_vector_channel_preserves_nan_holes() -> Result<(), Box<dyn std::error::Erro
 #[rstest]
 #[case::receiver_and_host_clock(NavFixTime::Both {
     gps: test_util::base(),
-    sys: test_util::base() + Duration::milliseconds(250),
+    sys: test_util::base() + SignedDuration::from_millis(250),
 })]
 #[case::host_clock_only(NavFixTime::Host(test_util::base()))]
 #[case::receiver_only(NavFixTime::Receiver(test_util::base()))]
