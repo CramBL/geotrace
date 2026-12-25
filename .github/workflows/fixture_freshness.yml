@@ -28,6 +28,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  JUST_COLOR: always
+  JUST_VERBOSE: 1
+  JUST_TIMESTAMP: true
   RUST_BACKTRACE: 1
   # The directories the capture recipes write into. Three are absent: gt-snap's
   # map-matching responses change with every OpenStreetMap edit, so its captures
@@ -44,6 +47,9 @@ jobs:
   freshness:
     name: Fixture freshness
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -51,10 +57,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       # Restore-only, so this workflow never writes a cache. zizmor does not
       # read save-if, hence the ignore.
@@ -62,6 +66,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
         with:
           shared-key: app
+          cache-bin: false
           save-if: false
 
       - name: Install tools

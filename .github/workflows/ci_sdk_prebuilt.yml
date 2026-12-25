@@ -20,6 +20,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  JUST_COLOR: always
+  JUST_VERBOSE: 1
+  JUST_TIMESTAMP: true
   RUST_BACKTRACE: 1
 
 # Use bash on every runner (Git Bash on Windows), so every run block below is
@@ -32,6 +35,7 @@ jobs:
   changes:
     name: Detect SDK changes
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       sdk: ${{ steps.decide.outputs.sdk }}
       shared-os: ${{ github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]' }}
@@ -92,8 +96,11 @@ jobs:
   build-shared:
     name: Build shared / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     # Shared-library demo targets Unix only: the Windows CMake setup defaults to
     # static linking (the standard Windows distribution story).  The static demo
@@ -109,15 +116,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: sdk-c
+          cache-bin: false
           save-if: false
 
       - name: Build geotrace-c (shared)
@@ -140,6 +146,7 @@ jobs:
   consume-shared:
     name: Consume shared / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: [changes, build-shared]
 
     strategy:
@@ -182,8 +189,11 @@ jobs:
   build-static:
     name: Build static / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     strategy:
       fail-fast: false
@@ -196,15 +206,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: sdk-c
+          cache-bin: false
           save-if: false
 
       - name: Build geotrace-c (static)
@@ -239,6 +248,7 @@ jobs:
   consume-static:
     name: Consume static / ${{ matrix.os }}${{ matrix.gen_label && format(' / {0}', matrix.gen_label) || '' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: [changes, build-static]
 
     strategy:
@@ -307,6 +317,7 @@ jobs:
 
   ci-sdk-prebuilt:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [changes, build-shared, consume-shared, build-static, consume-static]
     permissions:
       contents: none

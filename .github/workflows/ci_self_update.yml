@@ -27,10 +27,12 @@ jobs:
   self-update:
     name: self-update / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04", "macos-15"]') }}
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,16 +49,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libgl1 libxkbcommon0 libwayland-client0 libx11-6 libxcursor1 libxi6 libxrandr2 libxcb1
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
-          cache-on-failure: true
+          shared-key: app
+          cache-bin: false
+          save-if: false
 
       - name: Run the self-updater test
         env:

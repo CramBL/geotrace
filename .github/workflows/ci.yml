@@ -36,6 +36,9 @@ jobs:
   check-clippy-examples:
     name: check-clippy-examples / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      # Keep unused Rust versions out of the cache compiler identity.
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     strategy:
       fail-fast: false
@@ -48,16 +51,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
-          components: clippy
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
+          cache-bin: false
           save-if: false
 
       - name: check
@@ -123,6 +124,8 @@ jobs:
   test:
     name: test / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     strategy:
       fail-fast: false
@@ -135,16 +138,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       # Writer for the `app` group: the widest dependency set here.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
           cache-on-failure: true
 
@@ -196,6 +198,8 @@ jobs:
   quality:
     name: quality / ubuntu-latest
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -203,16 +207,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
-          components: rustfmt
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
+          cache-bin: false
           save-if: false
 
       # `cbindgen` generates sdk/c/geotrace.h. Its version is pinned: another

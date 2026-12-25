@@ -83,6 +83,8 @@ jobs:
   build-archives:
     name: archive / ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
     strategy:
       fail-fast: false
       matrix:
@@ -106,16 +108,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       # Restore-only: a tag builds once. zizmor does not read save-if, hence the ignore.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
         with:
           key: ${{ matrix.target }}
+          cache-bin: false
           save-if: false
 
       - name: Remove Git Bash link.exe shim (Windows)
@@ -263,15 +264,15 @@ jobs:
       - verify-versions
     if: needs.meta.outputs.publish == 'true' && needs.meta.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Record the build provenance
         shell: bash
