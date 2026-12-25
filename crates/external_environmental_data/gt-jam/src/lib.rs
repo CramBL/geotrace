@@ -21,8 +21,8 @@
 
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
 use h3o::Resolution;
+use jiff::civil::Date;
 
 pub mod calendar;
 pub mod dataset;
@@ -38,7 +38,7 @@ pub mod wire;
 ///
 /// [`calendar::day_outlook`] determines whether the day is worth requesting,
 /// not this function.
-pub fn dataset_url(base_url: &str, day: NaiveDate) -> String {
+pub fn dataset_url(base_url: &str, day: Date) -> String {
     format!(
         "{base_url}{DATASET_PATH_PREFIX}{file_name}",
         file_name = dataset_file_name(day)
@@ -47,15 +47,15 @@ pub fn dataset_url(base_url: &str, day: NaiveDate) -> String {
 
 /// The name the host serves `day`'s dataset under, and the name it is
 /// captured and cached as.
-pub fn dataset_file_name(day: NaiveDate) -> String {
-    let date = day.format(DATE_FORMAT);
+pub fn dataset_file_name(day: Date) -> String {
+    let date = day.strftime(DATE_FORMAT);
     let resolution = u8::from(H3_RESOLUTION);
     format!("{date}{RESOLUTION_MARKER}{resolution}{DATASET_EXTENSION}")
 }
 
 /// Read a day written as [`dataset_file_name`] and [`dataset_url`] write it.
-pub fn parse_day(day: &str) -> Result<NaiveDate, chrono::ParseError> {
-    NaiveDate::parse_from_str(day, DATE_FORMAT)
+pub fn parse_day(day: &str) -> Result<Date, jiff::Error> {
+    Date::strptime(DATE_FORMAT, day)
 }
 
 /// One day captured under [`captures_dir`] by `just jam-captures`.
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn dataset_url_addresses_the_day_on_the_default_host() {
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+        let day = Date::constant(2026, 7, 20);
         assert_eq!(
             dataset_url(DEFAULT_BASE_URL, day),
             "https://gpsjam.org/data/2026-07-20-h3_4.csv"
@@ -157,12 +157,12 @@ mod tests {
     #[case(2022, 2, 1, "https://mirror.example/data/2022-02-01-h3_4.csv")]
     #[case(2026, 12, 31, "https://mirror.example/data/2026-12-31-h3_4.csv")]
     fn dataset_url_zero_pads_and_honors_the_configured_host(
-        #[case] year: i32,
-        #[case] month: u32,
-        #[case] day: u32,
+        #[case] year: i16,
+        #[case] month: i8,
+        #[case] day: i8,
         #[case] expected: &str,
     ) {
-        let day = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        let day = Date::new(year, month, day).unwrap();
         assert_eq!(dataset_url("https://mirror.example", day), expected);
     }
 
@@ -170,12 +170,12 @@ mod tests {
     #[case(2026, 7, 20, "2026-07-20-h3_4.csv")]
     #[case(2022, 2, 14, "2022-02-14-h3_4.csv")]
     fn dataset_file_name_is_the_tail_of_the_url(
-        #[case] year: i32,
-        #[case] month: u32,
-        #[case] day: u32,
+        #[case] year: i16,
+        #[case] month: i8,
+        #[case] day: i8,
         #[case] expected: &str,
     ) {
-        let day = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        let day = Date::new(year, month, day).unwrap();
         assert_eq!(dataset_file_name(day), expected);
         assert!(dataset_url(DEFAULT_BASE_URL, day).ends_with(expected));
     }

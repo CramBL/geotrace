@@ -30,7 +30,7 @@ use std::error::Error;
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use reqwest::header::CONTENT_TYPE;
 use serde_json::{Value, json};
 
@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             capture.day.to_owned(),
             json!({
                 "day": capture.day,
-                "captured_at": Utc::now().to_rfc3339(),
+                "captured_at": Timestamp::now().to_string(),
                 "host": host,
                 "http_status": status,
                 "content_type": content_type,

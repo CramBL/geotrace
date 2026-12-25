@@ -8,7 +8,7 @@
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use gt_hdf5_archive::day_index::{DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, InterruptedDelete, PruneProgressSink, RowLevel,
@@ -20,6 +20,8 @@ use gt_hdf5_archive::{
 use gt_jam::dataset::JamDataset;
 use gt_jam::wire::HexObservation;
 use h3o::CellIndex;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use parking_lot::Mutex;
 
 pub mod schema;
@@ -33,7 +35,7 @@ pub enum JamStoreError {
     Corrupt(String),
 
     #[error("{day} is already stored")]
-    DayAlreadyStored { day: NaiveDate },
+    DayAlreadyStored { day: Date },
 
     #[error(transparent)]
     DeclinedRecovery(#[from] DeclinedRecovery),
@@ -73,10 +75,10 @@ impl From<hdf5::Error> for JamStoreError {
 /// One day's entry in the archive index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredDay {
-    pub day: NaiveDate,
+    pub day: Date,
     /// Cells the day published.
     pub cells: u32,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     /// Host that served it.
     pub host: String,
 }
@@ -128,35 +130,34 @@ impl ReadOnlyJamStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        Ok(DayIndex::new(&days)
+        DayIndex::new(&days)
             .entries()?
             .into_iter()
-            .map(|entry| StoredDay {
-                day: entry.day,
-                cells: entry.rows,
-                fetched_at: entry.fetched_at,
-                host: entry.host,
+            .map(|entry| {
+                Ok(StoredDay {
+                    day: jiff_date(entry.day)?,
+                    cells: entry.rows,
+                    fetched_at: jiff_timestamp(entry.fetched_at)?,
+                    host: entry.host,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Whether `day` has already been stored.
-    pub fn contains(&self, day: NaiveDate) -> Result<bool, JamStoreError> {
+    pub fn contains(&self, day: Date) -> Result<bool, JamStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        Ok(DayIndex::new(&days).row_of(day)?.is_some())
+        Ok(DayIndex::new(&days).row_of(chrono_date(day)?)?.is_some())
     }
 
     /// The observations stored for `day`, or [`None`] if it is not stored.
-    pub fn observations(
-        &self,
-        day: NaiveDate,
-    ) -> Result<Option<Vec<HexObservation>>, JamStoreError> {
+    pub fn observations(&self, day: Date) -> Result<Option<Vec<HexObservation>>, JamStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        let Some(rows) = DayIndex::new(&days).extent_of(day)? else {
+        let Some(rows) = DayIndex::new(&days).extent_of(chrono_date(day)?)? else {
             return Ok(None);
         };
         let group = file.group(schema::OBSERVATIONS_GROUP)?;
@@ -180,7 +181,7 @@ impl ReadOnlyJamStore {
     }
 
     /// The stored day, indexed for lookup and drawing.
-    pub fn dataset(&self, day: NaiveDate) -> Result<Option<JamDataset>, JamStoreError> {
+    pub fn dataset(&self, day: Date) -> Result<Option<JamDataset>, JamStoreError> {
         Ok(self
             .observations(day)?
             .map(|observations| JamDataset::new(day, observations)))
@@ -283,16 +284,17 @@ impl JamStore {
     /// Fails with [`JamStoreError::DayAlreadyStored`] if the day is present.
     pub fn insert_day(
         &self,
-        day: NaiveDate,
+        day: Date,
         host: &str,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Timestamp,
         observations: &[HexObservation],
     ) -> Result<(), JamStoreError> {
         let mut archive = self.inner.archive.lock();
         let file = archive.open_read_write()?;
         let days = file.group(schema::DAYS_GROUP)?;
         let index = DayIndex::new(&days);
-        if index.row_of(day)?.is_some() {
+        let indexed_day = chrono_date(day)?;
+        if index.row_of(indexed_day)?.is_some() {
             return Err(JamStoreError::DayAlreadyStored { day });
         }
 
@@ -300,7 +302,7 @@ impl JamStore {
         let offset = Column::new(&group, schema::OBS_CELL).rows()?;
 
         Column::new(&group, schema::OBS_DAY)
-            .append(&vec![day.to_epoch_days(); observations.len()])?;
+            .append(&vec![indexed_day.to_epoch_days(); observations.len()])?;
         Column::new(&group, schema::OBS_CELL).append(
             &observations
                 .iter()
@@ -329,7 +331,7 @@ impl JamStore {
 
         // The day index goes last: rows an interrupted insert leaves behind
         // stay unindexed, and the next open cuts them.
-        index.insert_or_replace(day, placement, fetched_at, host)?;
+        index.insert_or_replace(indexed_day, placement, chrono_timestamp(fetched_at)?, host)?;
         Ok(())
     }
 }
@@ -353,6 +355,53 @@ fn with_layout<T>(
         levels: &levels,
     })?)
 }
+
+fn chrono_date(day: Date) -> Result<NaiveDate, JamStoreError> {
+    NaiveDate::from_ymd_opt(
+        i32::from(day.year()),
+        u32::from(day.month().cast_unsigned()),
+        u32::from(day.day().cast_unsigned()),
+    )
+    .ok_or_else(|| JamStoreError::Corrupt(format!("{day} is out of date range")))
+}
+
+fn jiff_date(day: NaiveDate) -> Result<Date, JamStoreError> {
+    let year = i16::try_from(day.year())
+        .map_err(|err| JamStoreError::Corrupt(format!("{day} year: {err}")))?;
+    let month = i8::try_from(day.month())
+        .map_err(|err| JamStoreError::Corrupt(format!("{day} month: {err}")))?;
+    let day_of_month = i8::try_from(day.day())
+        .map_err(|err| JamStoreError::Corrupt(format!("{day} day: {err}")))?;
+    Date::new(year, month, day_of_month)
+        .map_err(|err| JamStoreError::Corrupt(format!("{day}: {err}")))
+}
+
+fn chrono_timestamp(timestamp: Timestamp) -> Result<DateTime<Utc>, JamStoreError> {
+    let nanos = timestamp.subsec_nanosecond();
+    let (seconds, subsec_nanos) = if nanos < 0 {
+        (
+            timestamp.as_second() - 1,
+            (nanos + NANOS_PER_SECOND).cast_unsigned(),
+        )
+    } else {
+        (timestamp.as_second(), nanos.cast_unsigned())
+    };
+    DateTime::from_timestamp(seconds, subsec_nanos)
+        .ok_or_else(|| JamStoreError::Corrupt(format!("{timestamp} is out of timestamp range")))
+}
+
+fn jiff_timestamp(timestamp: DateTime<Utc>) -> Result<Timestamp, JamStoreError> {
+    Timestamp::new(
+        timestamp.timestamp(),
+        timestamp
+            .timestamp_subsec_nanos()
+            .min((NANOS_PER_SECOND - 1).cast_unsigned())
+            .cast_signed(),
+    )
+    .map_err(|err| JamStoreError::Corrupt(format!("{timestamp}: {err}")))
+}
+
+const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 /// Name of the archive file, joined to the data directory by the caller.
 pub const FILE_NAME: &str = "jamming.h5";

@@ -104,11 +104,18 @@ impl BackfillDataset for InterferenceBackfill {
     ];
 
     fn coverage_start() -> NaiveDate {
-        gt_jam::calendar::COVERAGE_START
+        civil_date::to_chrono(gt_jam::calendar::COVERAGE_START).unwrap_or_default()
     }
 
     fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_jam::calendar::fetchable_days(from, to, today_utc)
+        gt_jam::calendar::fetchable_days(
+            civil_date::to_jiff(from),
+            civil_date::to_jiff(to),
+            civil_date::to_jiff(today_utc),
+        )
+        .into_iter()
+        .filter_map(civil_date::to_chrono)
+        .collect()
     }
 }
 
@@ -489,7 +496,9 @@ mod tests {
 
     /// Pinned at both ends of the coverage window and across a leap day.
     #[rstest]
-    #[case::coverage_start(gt_jam::calendar::COVERAGE_START)]
+    #[case::coverage_start(
+        civil_date::to_chrono(gt_jam::calendar::COVERAGE_START).expect("coverage start")
+    )]
     #[case::a_leap_day(fixtures::date(2024, 2, 29))]
     #[case::new_years_eve(fixtures::date(2026, 12, 31))]
     #[case::the_first_of_a_month(fixtures::date(2026, 8, 1))]
@@ -524,16 +533,12 @@ mod tests {
     #[test]
     fn presets_stay_inside_the_coverage_window() {
         let today = Utc::now().date_naive();
+        let coverage_start =
+            civil_date::to_chrono(gt_jam::calendar::COVERAGE_START).expect("coverage start");
         for preset in InterferenceBackfill::PRESETS {
-            assert!(
-                TestBackfillUi::preset_start(today, preset.days_back)
-                    >= gt_jam::calendar::COVERAGE_START
-            );
+            assert!(TestBackfillUi::preset_start(today, preset.days_back) >= coverage_start);
         }
-        assert_eq!(
-            TestBackfillUi::preset_start(today, None),
-            gt_jam::calendar::COVERAGE_START
-        );
+        assert_eq!(TestBackfillUi::preset_start(today, None), coverage_start);
     }
 
     /// The widest preset of a bounded dataset and where it starts today.

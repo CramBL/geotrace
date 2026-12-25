@@ -14,9 +14,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{NaiveDate, NaiveTime, TimeDelta, Utc};
+use chrono::{NaiveDate, NaiveTime, TimeDelta};
 use egui::Context;
-
 use gt_fetch::{Transport, TransportSource};
 use gt_jam::calendar::{self, DayOutlook};
 use gt_jam::dataset::JamDataset;
@@ -34,8 +33,11 @@ use gt_store::{
 };
 use gt_types::{Generation, TimeRange, TrackRef};
 use gt_ui_types::{ArcIdentity, JammingContextSample, JammingPoint, JammingSeries};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::civil_date;
 use super::context_line::{self, ContextSampleCache, ContextSource, ContextSpan};
 use super::day_fetch_dispatch::{self, DayFetch};
 use super::day_fetch_queue::DayFetchQueue;
@@ -43,6 +45,7 @@ use super::day_fetch_transport::DayFetchTransport;
 use super::day_index_read_retry::DayIndexReadRetry;
 use super::environment_storage::PrunedDays;
 use super::fix_positions::FixPositionTimeline;
+use super::tec;
 use super::track_day_values::{ArchivedTrackValues, TrackValuesByArchivedDays};
 use super::unarchived_day::UnarchivedDay;
 
@@ -50,21 +53,21 @@ use super::unarchived_day::UnarchivedDay;
 enum JamMessage {
     /// The host has no dataset for the day.
     Missing {
-        day: NaiveDate,
+        day: Date,
         pending: bool,
     },
     Stored {
-        day: NaiveDate,
+        day: Date,
         cells: usize,
     },
     Unarchived(UnarchivedDay),
 }
 
 impl JamMessage {
-    fn day(&self) -> NaiveDate {
+    fn day(&self) -> Date {
         match self {
             Self::Stored { day, .. } | Self::Missing { day, .. } => *day,
-            Self::Unarchived(unarchived) => unarchived.day(),
+            Self::Unarchived(unarchived) => civil_date::to_jiff(unarchived.day()),
         }
     }
 }
@@ -95,7 +98,7 @@ impl ResolvedTrackInterference {
     /// One point per fix, valued from the dataset of the fix's own day.
     fn resolve(
         store: Option<&ReadOnlyJamStore>,
-        datasets: &mut FxHashMap<NaiveDate, Option<JamDataset>>,
+        datasets: &mut FxHashMap<Date, Option<JamDataset>>,
         track: &gt_types::LoadedTrack,
     ) -> Self {
         let plot_points: Vec<JammingPoint> = track
@@ -104,7 +107,7 @@ impl ResolvedTrackInterference {
             .enumerate()
             .map(|(index, point)| {
                 let time = point.tpv.time().utc();
-                let day = time.date_naive();
+                let day = civil_date::to_jiff(time.date_naive());
                 let dataset = datasets.entry(day).or_insert_with(|| {
                     store.and_then(|store| {
                         store
@@ -166,18 +169,18 @@ pub struct JammingScheduler {
     /// on ingest, so the display toggle does not open the archive per frame.
     /// Ordered so the days a plot span holds are a range query. Assumes this
     /// process is the archive's only writer.
-    archived_cells: BTreeMap<NaiveDate, u32>,
+    archived_cells: BTreeMap<Date, u32>,
     day_index_read: DayIndexReadRetry,
     /// The day the overlay draws, and its cells, loaded from the archive on
     /// demand and kept until the shown day changes. A day is never
     /// re-ingested - `insert_day` rejects one already stored - so a loaded
     /// day cannot go out of date.
-    shown: Option<(NaiveDate, JamDataset)>,
+    shown: Option<(Date, JamDataset)>,
     /// Which day the overlay shows, and the stepper's bounds.
     selection: DaySelection,
     /// Days the host has no dataset for, which the legend distinguishes from
     /// a day nothing was downloaded for.
-    refused: FxHashSet<NaiveDate>,
+    refused: FxHashSet<Date>,
     interference_by_track: TrackValuesByArchivedDays<ResolvedTrackInterference>,
     /// The line drawn across the plot's whole span, one sample per archived
     /// day.
@@ -273,7 +276,10 @@ impl JammingScheduler {
         let Some(store) = self.store.clone() else {
             return;
         };
-        let Some(days) = calendar::days_spanned(range.start, range.end) else {
+        let Some(days) = calendar::days_spanned(
+            tec::jiff_timestamp(range.start),
+            tec::jiff_timestamp(range.end),
+        ) else {
             log::info!(
                 "A recording spanning {} is past the {}-day limit; no interference days queued",
                 range.duration(),
@@ -290,7 +296,8 @@ impl JammingScheduler {
                 continue;
             }
             let needs_fetch = store.read().contains(day).map(|archived| !archived);
-            self.days.request_recording_day(day, needs_fetch);
+            self.days
+                .request_recording_day(civil_date::to_chrono(day).unwrap_or_default(), needs_fetch);
         }
         self.start_next();
     }
@@ -302,8 +309,19 @@ impl JammingScheduler {
     pub fn backfill(&mut self, from: NaiveDate, to: NaiveDate) -> Option<usize> {
         let store = self.store.clone()?;
         let total = self.days.start_backfill(
-            calendar::fetchable_days(from, to, calendar::today_utc()),
-            |day| store.read().contains(day).map(|archived| !archived),
+            calendar::fetchable_days(
+                civil_date::to_jiff(from),
+                civil_date::to_jiff(to),
+                calendar::today_utc(),
+            )
+            .into_iter()
+            .filter_map(civil_date::to_chrono),
+            |day| {
+                store
+                    .read()
+                    .contains(civil_date::to_jiff(day))
+                    .map(|archived| !archived)
+            },
         );
         log::info!("Backfilling interference for {total} days between {from} and {to}");
         self.start_next();
@@ -328,21 +346,31 @@ impl JammingScheduler {
         let store = self.store.as_ref()?;
         Some(ArchiveUsage::measure(
             store.read().path(),
-            self.archived_cells.keys().copied(),
+            self.archived_cells
+                .keys()
+                .copied()
+                .filter_map(civil_date::to_chrono),
         ))
     }
 
     /// How many archived days a delete of `pruned` would remove.
     pub fn archived_days_covered(&self, pruned: PrunedDays) -> usize {
-        pruned.count_covered(self.archived_cells.keys().copied())
+        pruned.count_covered(
+            self.archived_cells
+                .keys()
+                .copied()
+                .filter_map(civil_date::to_chrono),
+        )
     }
 
     /// Drop what this scheduler holds for the days a delete removed from the
     /// archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.archived_cells.retain(|day, _| !pruned.covers(*day));
+        self.archived_cells
+            .retain(|day, _| !pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()));
         self.interference_by_track.forget_pruned_days(pruned);
-        self.refused.retain(|day| !pruned.covers(*day));
+        self.refused
+            .retain(|day| !pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()));
         self.context.forget_pruned_days(pruned);
         self.days.forget_pruned_days(pruned);
     }
@@ -361,14 +389,16 @@ impl JammingScheduler {
     pub fn poll(&mut self) {
         self.reread_the_day_index_when_due(Instant::now());
         while let Ok(message) = self.rx.try_recv() {
-            self.days.finish_day(message.day());
+            self.days
+                .finish_day(civil_date::to_chrono(message.day()).unwrap_or_default());
             match message {
                 JamMessage::Stored { day, cells } => {
                     log::info!("Archived {cells} interference cells for {day}");
                     self.archived_cells
                         .insert(day, u32::try_from(cells).unwrap_or(u32::MAX));
-                    self.days.mark_archived(day);
-                    self.context.forget(day);
+                    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
+                    self.days.mark_archived(chrono_day);
+                    self.context.forget(chrono_day);
                 }
                 JamMessage::Missing { day, pending } => {
                     log::info!(
@@ -399,7 +429,7 @@ impl JammingScheduler {
     }
 
     /// Cells archived for `day`.
-    fn archived_cells(&self, day: NaiveDate) -> usize {
+    fn archived_cells(&self, day: Date) -> usize {
         self.archived_cells
             .get(&day)
             .map_or(0, |&cells| cells as usize)
@@ -417,7 +447,7 @@ impl JammingScheduler {
         let mut live: FxHashSet<TrackRef> = FxHashSet::default();
         // Shared across tracks: recordings loaded together often span the same
         // day.
-        let mut datasets: FxHashMap<NaiveDate, Option<JamDataset>> = FxHashMap::default();
+        let mut datasets: FxHashMap<Date, Option<JamDataset>> = FxHashMap::default();
 
         for (fi, file) in files.files().iter().enumerate() {
             for (ti, track) in file.tracks.iter().enumerate() {
@@ -484,10 +514,11 @@ impl JammingScheduler {
 
     /// The days inside `span` the archive holds cells for, oldest first.
     fn archived_days_in(&self, span: ContextSpan) -> Vec<NaiveDate> {
+        let span_days = span.days();
         self.archived_cells
-            .range(span.days())
+            .range(civil_date::to_jiff(*span_days.start())..=civil_date::to_jiff(*span_days.end()))
             .filter(|&(_, &cells)| cells > 0)
-            .map(|(&day, _)| day)
+            .filter_map(|(&day, _)| civil_date::to_chrono(day))
             .collect()
     }
 
@@ -512,11 +543,15 @@ impl JammingScheduler {
     /// track's points change exactly when this set does.
     fn days_available_for(&self, track: &gt_types::LoadedTrack) -> Vec<NaiveDate> {
         let range = track.metadata.time_range;
-        calendar::days_spanned(range.start, range.end)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|day| self.archived_cells(*day) > 0)
-            .collect()
+        calendar::days_spanned(
+            tec::jiff_timestamp(range.start),
+            tec::jiff_timestamp(range.end),
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|day| self.archived_cells(*day) > 0)
+        .filter_map(civil_date::to_chrono)
+        .collect()
     }
 
     /// The selected day's cells and the day selection, borrowed apart so the
@@ -539,7 +574,7 @@ impl JammingScheduler {
         (dataset, &mut self.selection)
     }
 
-    fn load_dataset(&self, day: NaiveDate) -> Option<JamDataset> {
+    fn load_dataset(&self, day: Date) -> Option<JamDataset> {
         if self
             .archived_cells
             .get(&day)
@@ -590,14 +625,14 @@ impl JammingScheduler {
                 fetch.transport.as_ref(),
                 &fetch.archive,
                 &base_url,
-                fetch.day,
+                civil_date::to_jiff(fetch.day),
             )
         });
     }
 }
 
 /// How many cells the archive holds for each day it holds.
-fn archived_cells_of(store: &ReadOnlyJamStore) -> Result<BTreeMap<NaiveDate, u32>, JamStoreError> {
+fn archived_cells_of(store: &ReadOnlyJamStore) -> Result<BTreeMap<Date, u32>, JamStoreError> {
     Ok(store
         .days()?
         .into_iter()
@@ -620,10 +655,11 @@ fn context_day(
     else {
         return Vec::new();
     };
+    let jam_day = civil_date::to_jiff(day);
     let Some(dataset) = store.and_then(|store| {
         store
-            .dataset(day)
-            .inspect_err(|err| log::error!("Reading interference cells for {day}: {err}"))
+            .dataset(jam_day)
+            .inspect_err(|err| log::error!("Reading interference cells for {jam_day}: {err}"))
             .ok()
             .flatten()
     }) else {
@@ -656,15 +692,16 @@ fn ingest(
     transport: &impl Transport,
     archive: &WritableArchive<JamStore>,
     base_url: &str,
-    day: NaiveDate,
+    day: Date,
 ) -> JamMessage {
+    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
     match transport::fetch_day(transport, base_url, day) {
         FetchOutcome::Served(csv) => {
             let reporter = ParseWarningReporter::default();
             let observations = match wire::parse_dataset(&csv, &reporter) {
                 Ok(observations) => observations,
                 Err(err) => {
-                    return UnarchivedDay::failed(day, err.to_string()).into();
+                    return UnarchivedDay::failed(chrono_day, err.to_string()).into();
                 }
             };
             let unusable = reporter.warnings().len() + reporter.suppressed();
@@ -676,39 +713,42 @@ fn ingest(
             }
             archive
                 .write(
-                    EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-                    |store| match store.insert_day(day, base_url, Utc::now(), &observations) {
+                    EnvironmentArchive::AircraftInterference.day_insert_registration(chrono_day),
+                    |store| match store.insert_day(day, base_url, Timestamp::now(), &observations) {
                         Ok(()) => JamMessage::Stored {
                             day,
                             cells: observations.len(),
                         },
-                        Err(err) => UnarchivedDay::failed(day, err.to_string()).into(),
+                        Err(err) => UnarchivedDay::failed(chrono_day, err.to_string()).into(),
                     },
                 )
-                .unwrap_or_else(|rejection| UnarchivedDay::rejected(day, rejection).into())
+                .unwrap_or_else(|rejection| UnarchivedDay::rejected(chrono_day, rejection).into())
         }
         FetchOutcome::Missing => JamMessage::Missing {
             day,
             pending: calendar::awaiting_publication(day, calendar::today_utc()),
         },
-        FetchOutcome::Failed(detail) => UnarchivedDay::failed(day, detail).into(),
+        FetchOutcome::Failed(detail) => UnarchivedDay::failed(chrono_day, detail).into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, TimeDelta};
-    use rstest::rstest;
-    use tempfile::TempDir;
+    use std::ops::RangeInclusive;
 
+    use chrono::{DateTime, TimeDelta, Utc};
     use gt_fetch::HttpResponse;
     use gt_fetch::test_util::ScriptedTransport;
     use gt_jam::DEFAULT_BASE_URL;
+    use gt_jam::dataset;
+    use gt_jam::wire::HexObservation;
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_pending_writes::{WriteAccess, WriteRejection};
     use gt_store::WritableDayArchive as _;
     use gt_test_utils::pending_writes;
     use gt_types::{LoadedFile, LoadedTrack, fixtures};
+    use rstest::rstest;
+    use tempfile::TempDir;
 
     use crate::app::backfill::BackfillProgress;
     use crate::app::day_failures::DayFailure;
@@ -742,15 +782,12 @@ mod tests {
     }
 
     /// Archive `day` as the fetch worker does, with the write registered.
-    fn archive_day(
-        store: &InterferenceArchive,
-        day: NaiveDate,
-        observations: &[gt_jam::wire::HexObservation],
-    ) {
+    fn archive_day(store: &InterferenceArchive, day: Date, observations: &[HexObservation]) {
+        let chrono_day = civil_date::to_chrono(day).expect("a calendar date");
         writable(store)
             .write(
-                EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-                |archive| archive.insert_day(day, "host", Utc::now(), observations),
+                EnvironmentArchive::AircraftInterference.day_insert_registration(chrono_day),
+                |archive| archive.insert_day(day, "host", Timestamp::now(), observations),
             )
             .expect("the registry takes the write")
             .expect("insert");
@@ -773,7 +810,7 @@ mod tests {
     #[test]
     fn a_backfill_queues_only_the_unarchived_days_in_range() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        for archived in [fixtures::date(2026, 7, 21), fixtures::date(2026, 7, 22)] {
+        for archived in [Date::constant(2026, 7, 21), Date::constant(2026, 7, 22)] {
             archive_day(&store, archived, &[]);
         }
 
@@ -807,8 +844,8 @@ mod tests {
     /// Every outcome retires its day, so a range of missing or failing days
     /// still reaches its total.
     #[rstest]
-    #[case::stored(JamMessage::Stored { day: fixtures::date(2026, 7, 20), cells: 1 })]
-    #[case::missing(JamMessage::Missing { day: fixtures::date(2026, 7, 20), pending: false })]
+    #[case::stored(JamMessage::Stored { day: Date::constant(2026, 7, 20), cells: 1 })]
+    #[case::missing(JamMessage::Missing { day: Date::constant(2026, 7, 20), pending: false })]
     #[case::failed(UnarchivedDay::failed(fixtures::date(2026, 7, 20), "boom".to_owned()).into())]
     #[case::rejected(
         UnarchivedDay::rejected(fixtures::date(2026, 7, 20), WriteRejection::ShuttingDown).into()
@@ -972,7 +1009,7 @@ mod tests {
         #[case] expected: WriteRejection,
     ) {
         let (_dir, store) = archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         let transport = ScriptedTransport::always(Ok(HttpResponse {
             status: 200,
             body: "hex,count_good_aircraft,count_bad_aircraft\n84005c7ffffffff,412,3\n".to_owned(),
@@ -999,7 +1036,7 @@ mod tests {
     #[test]
     fn the_status_reports_the_queue_and_the_archived_recording_days() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2026, 7, 20), &[]);
+        archive_day(&store, Date::constant(2026, 7, 20), &[]);
 
         scheduler.request_days_for(range(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
@@ -1043,7 +1080,7 @@ mod tests {
         scheduler
             .tx
             .send(JamMessage::Stored {
-                day: fixtures::date(2026, 7, 20),
+                day: Date::constant(2026, 7, 20),
                 cells: 1,
             })
             .expect("send");
@@ -1083,7 +1120,7 @@ mod tests {
         assert_eq!(scheduler.days.queued(), 0);
 
         // Already archived: skipped.
-        let archived = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let archived = Date::constant(2026, 7, 20);
         archive_day(&store, archived, &[]);
         scheduler.request_days_for(range(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
@@ -1099,11 +1136,11 @@ mod tests {
     #[test]
     fn a_day_index_read_that_failed_on_another_process_is_run_again_and_finds_the_days() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_day(&store, archived, &[]);
         let failed = scheduler.day_index_read.record_read(
             &scheduler.ctx,
-            Err::<BTreeMap<NaiveDate, u32>, _>(JamStoreError::HeldByAnotherProcess),
+            Err::<BTreeMap<Date, u32>, _>(JamStoreError::HeldByAnotherProcess),
         );
         assert_eq!(failed, None);
         assert_eq!(scheduler.archived_days_covered(PrunedDays::All), 0);
@@ -1118,7 +1155,7 @@ mod tests {
     #[test]
     fn a_deleted_day_a_recording_spans_is_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let archived = Date::constant(2026, 7, 20);
         archive_day(&store, archived, &[]);
         scheduler.archived_cells.insert(archived, 0);
         let recording = range(
@@ -1179,7 +1216,7 @@ mod tests {
     #[test]
     fn an_ingested_day_records_the_host_it_came_from() {
         let (_dir, store) = archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         let transport = ScriptedTransport::always(Ok(HttpResponse {
             status: 200,
             body: "hex,count_good_aircraft,count_bad_aircraft\n84005c7ffffffff,412,3\n".to_owned(),
@@ -1198,7 +1235,7 @@ mod tests {
     #[test]
     fn a_day_the_host_does_not_have_is_not_a_failure() {
         let (_dir, store) = archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         let transport = ScriptedTransport::always(Ok(HttpResponse {
             status: 404,
             body: r#"{"message":"File not found"}"#.to_owned(),
@@ -1213,7 +1250,7 @@ mod tests {
     #[test]
     fn an_unparsable_body_is_a_failure() {
         let (_dir, store) = archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         let transport = ScriptedTransport::always(Ok(HttpResponse {
             status: 200,
             body: "<html>captive portal</html>".to_owned(),
@@ -1242,7 +1279,7 @@ mod tests {
         ));
 
         let (_, selection) = scheduler.overlay_state();
-        assert_eq!(selection.day(), NaiveDate::from_ymd_opt(2026, 7, 20));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 20)));
     }
 
     /// Once stepped, a later load does not move the overlay.
@@ -1260,14 +1297,14 @@ mod tests {
             fixtures::utc_instant(2026, 7, 20, 9, 0),
         ));
         let (_, selection) = scheduler.overlay_state();
-        assert_eq!(selection.day(), NaiveDate::from_ymd_opt(2026, 7, 24));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 24)));
     }
 
     /// A day the host refused reads differently from one never downloaded.
     #[test]
     fn a_refused_day_is_not_reported_as_undownloaded() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         scheduler.request_days_for(range(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
             fixtures::utc_instant(2026, 7, 20, 9, 0),
@@ -1324,7 +1361,7 @@ mod tests {
     fn plot_points_come_from_the_fixs_own_day() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         let track = track_with_time_range();
-        let day = track.metadata.time_range.start.date_naive();
+        let day = civil_date::to_jiff(track.metadata.time_range.start.date_naive());
         let (latitude, longitude) = track
             .resolved_position_at(0)
             .expect("the fixture track is placed");
@@ -1368,13 +1405,14 @@ mod tests {
     fn query_values_keep_their_identity_until_an_archived_day_changes_them() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         let mut track = track_with_time_range();
-        let recorded = track.metadata.time_range.start.date_naive();
-        let next = recorded
-            .checked_add_days(chrono::Days::new(1))
-            .expect("the day after the recording");
+        let recorded = civil_date::to_jiff(track.metadata.time_range.start.date_naive());
+        let next = recorded.tomorrow().expect("the day after the recording");
         track.metadata.time_range = TimeRange::new(
             track.metadata.time_range.start,
-            next.and_time(NaiveTime::MIN).and_utc(),
+            civil_date::to_chrono(next)
+                .expect("a calendar date")
+                .and_time(NaiveTime::MIN)
+                .and_utc(),
         );
         let (latitude, longitude) = track
             .resolved_position_at(0)
@@ -1447,7 +1485,7 @@ mod tests {
         let later = recorded
             .checked_add_days(chrono::Days::new(3))
             .expect("a later day");
-        for archived in [recorded, later] {
+        for archived in [civil_date::to_jiff(recorded), civil_date::to_jiff(later)] {
             archive_day(
                 &store,
                 archived,
@@ -1491,14 +1529,49 @@ mod tests {
     #[test]
     fn the_context_line_needs_a_recording_to_place_a_day_at() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_day(&store, archived, &[]);
         scheduler.archived_cells.insert(archived, 1);
 
         let timeline = Arc::new(FixPositionTimeline::default());
-        let line = context_line_over(&mut scheduler, &timeline, archived..=archived);
+        let chrono_day = civil_date::to_chrono(archived).expect("a calendar date");
+        let line = context_line_over(&mut scheduler, &timeline, chrono_day..=chrono_day);
 
         assert!(line.is_empty());
+    }
+
+    #[rstest]
+    #[case::past_jiff_max(
+        fixtures::utc_instant(2024, 5, 10, 0, 0).timestamp() as f64..=f64::MAX
+    )]
+    #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
+    fn context_line_keeps_archived_days_when_span_exceeds_jiff_date_bounds(
+        #[case] x_range: RangeInclusive<f64>,
+    ) {
+        let (_dir, store, mut scheduler) = scheduler_with_archive();
+        let track = track_with_time_range();
+        let (latitude, longitude) = track
+            .resolved_position_at(0)
+            .expect("the fixture track is placed");
+        let cell = dataset::cell_at(latitude, longitude).expect("cell");
+        let archived = civil_date::to_jiff(track.metadata.time_range.start.date_naive());
+        archive_day(
+            &store,
+            archived,
+            &[HexObservation {
+                cell,
+                good: 90,
+                bad: 10,
+            }],
+        );
+        scheduler.archived_cells.insert(archived, 1);
+        let mut positions = FixPositions::default();
+        let files = files_holding(track);
+        let timeline = Arc::clone(positions.timeline(&files));
+
+        let line = scheduler.context_line(ContextSpan::covering(x_range), &timeline);
+
+        assert_eq!(line.len(), 1);
     }
 
     /// With nothing archived, the track contributes no series at all.
@@ -1516,7 +1589,7 @@ mod tests {
     #[test]
     fn changing_the_host_drops_only_the_hosts_own_state() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         scheduler.request_days_for(range(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
             fixtures::utc_instant(2026, 7, 20, 17, 0),
@@ -1542,7 +1615,7 @@ mod tests {
     #[test]
     fn setting_the_same_host_changes_nothing() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         scheduler.refused.insert(day);
         scheduler.request_days_for(range(
             fixtures::utc_instant(2026, 7, 20, 8, 0),

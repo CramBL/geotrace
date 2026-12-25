@@ -17,11 +17,13 @@ use gt_test_utils::{
 use gt_types::{Channel, DataCategory, FileIdx, FixRef, TrackIdx, TrackRef};
 use gt_ui_theme::MIDDLE_DOT;
 use gt_ui_types::{DisplayCategory, MapElementRef, MapEligibility, PointVisibility, StaleRunNote};
+use jiff::Timestamp;
 use rstest::rstest;
 use uom::si::f64::Length;
 use uom::si::length::kilometer;
 
 use crate::app::App;
+use crate::app::civil_date;
 use crate::app::environment_storage;
 use crate::app::query;
 use crate::app::query_run::QuerySeries;
@@ -304,7 +306,14 @@ fn install_interference_archive(
         environment_storage::archive_one_day(
             &store,
             EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-            |archive| archive.insert_day(day, "host", chrono::Utc::now(), &observations),
+            |archive| {
+                archive.insert_day(
+                    civil_date::to_jiff(day),
+                    "host",
+                    Timestamp::now(),
+                    &observations,
+                )
+            },
         );
     }
     ui_tests::install_interference_scheduler(harness, &store);

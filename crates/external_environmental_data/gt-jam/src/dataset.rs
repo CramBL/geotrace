@@ -7,9 +7,9 @@
 
 use std::ops::RangeInclusive;
 
-use chrono::NaiveDate;
 use gt_types::coordinates::{Latitude, Longitude};
 use h3o::{CellIndex, LatLng};
+use jiff::civil::Date;
 
 use crate::H3_RESOLUTION;
 use crate::wire::HexObservation;
@@ -55,7 +55,7 @@ impl IndexedCell {
 /// One published UTC day of [`HexObservation`]s.
 #[derive(Debug, Clone)]
 pub struct JamDataset {
-    day: NaiveDate,
+    day: Date,
     /// Sorted by cell index, one entry per cell.
     cells: Vec<IndexedCell>,
 }
@@ -65,7 +65,7 @@ impl JamDataset {
     ///
     /// Repeated cells keep their first observation, matching
     /// [`crate::wire::parse_dataset`], whose output this normally is.
-    pub fn new(day: NaiveDate, observations: Vec<HexObservation>) -> Self {
+    pub fn new(day: Date, observations: Vec<HexObservation>) -> Self {
         let mut cells: Vec<IndexedCell> = observations.into_iter().map(IndexedCell::new).collect();
         cells.sort_by_key(|indexed| indexed.observation.cell);
         cells.dedup_by_key(|indexed| indexed.observation.cell);
@@ -73,7 +73,7 @@ impl JamDataset {
     }
 
     /// The UTC day these observations cover.
-    pub const fn day(&self) -> NaiveDate {
+    pub const fn day(&self) -> Date {
         self.day
     }
 
@@ -167,8 +167,8 @@ mod tests {
 
     use super::*;
 
-    fn day() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, 20).unwrap()
+    fn day() -> Date {
+        Date::constant(2026, 7, 20)
     }
 
     fn cell(hex: &str) -> CellIndex {

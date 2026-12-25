@@ -10,9 +10,8 @@
 
 use std::time::Duration;
 
-use chrono::NaiveDate;
-
 use gt_fetch::{Classified, HttpRequest, HttpResponse, Transport};
+use jiff::civil::Date;
 
 /// What one fetch produced.
 #[derive(Debug, Clone, PartialEq, Eq, strum::EnumCount, strum::IntoStaticStr)]
@@ -28,7 +27,7 @@ pub enum FetchOutcome {
 }
 
 /// Fetch `day` from `base_url`, retrying transient failures once.
-pub fn fetch_day(transport: &impl Transport, base_url: &str, day: NaiveDate) -> FetchOutcome {
+pub fn fetch_day(transport: &impl Transport, base_url: &str, day: Date) -> FetchOutcome {
     let request = HttpRequest::get(crate::dataset_url(base_url, day));
     gt_fetch::send_classified(transport, &request, classify, FetchOutcome::Failed)
 }
@@ -80,8 +79,8 @@ mod tests {
     use crate::DEFAULT_BASE_URL;
 
     /// A day inside the coverage window.
-    fn day() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, 20).unwrap()
+    fn day() -> Date {
+        Date::constant(2026, 7, 20)
     }
 
     fn fetch(script: Vec<TransportResponse<String>>) -> (FetchOutcome, Vec<String>) {

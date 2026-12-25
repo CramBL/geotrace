@@ -6,6 +6,8 @@
 
 use gt_types::MetricKind;
 use gt_ui_types::{JammingContextSample, JammingSeries};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 
 use crate::series::PlacedTrackSeries;
 
@@ -38,8 +40,8 @@ pub(super) struct JammingHover {
 
 impl JammingHover {
     pub(super) fn of_archived_day(sample: JammingContextSample) -> Self {
-        let day = chrono::DateTime::from_timestamp(sample.start_secs as i64, 0)
-            .map(|time| time.date_naive().to_string())
+        let day = Timestamp::from_second(sample.start_secs as i64)
+            .map(|time| Offset::UTC.to_datetime(time).date().to_string())
             .unwrap_or_default();
         Self {
             lines: gt_jam::text::cell_summary(

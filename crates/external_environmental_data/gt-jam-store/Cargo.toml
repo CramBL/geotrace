@@ -18,6 +18,7 @@ gt-hdf5-archive = { path = "../../gt-hdf5-archive" }
 gt-jam = { path = "../gt-jam" }
 h3o.workspace = true
 hdf5.workspace = true
+jiff.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 
