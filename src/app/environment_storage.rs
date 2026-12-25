@@ -620,14 +620,14 @@ impl App {
 mod tests {
     use std::sync::Arc;
 
-    use parking_lot::Mutex;
-
-    use chrono::{TimeDelta, Utc};
-    use rstest::rstest;
-
+    use chrono::TimeDelta;
     use gt_pending_writes::{PendingWrites, WriteAccess};
     use gt_types::fixtures;
+    use jiff::Timestamp;
+    use parking_lot::Mutex;
+    use rstest::rstest;
 
+    use crate::app::civil_date;
     use crate::app::test_util::day_archive;
 
     use super::*;
@@ -684,7 +684,14 @@ mod tests {
             archive_one_day(
                 &solar_flares,
                 EnvironmentArchive::SolarFlares.day_insert_registration(day(offset)),
-                |store| store.insert_or_replace_day(day(offset), "host", Utc::now(), &[]),
+                |store| {
+                    store.insert_or_replace_day(
+                        civil_date::to_jiff(day(offset)),
+                        "host",
+                        Timestamp::now(),
+                        &[],
+                    )
+                },
             );
         }
         archives.open.solar_flares = solar_flares.writer(pending_writes);

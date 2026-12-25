@@ -29,6 +29,7 @@ use gt_ui_types::{
     CalloutStore, ContextLines, GeomagneticSeries, JammingSeries, SnapErrorSeries, TecSeries,
     TrackDataVisibility,
 };
+use jiff::{SignedDuration, Timestamp};
 
 use crate::plot_widget::{
     self, ArchiveOverlays, PlotFrameOutcome, PlotState, PlotViewRequest, TRACK_PLOT_ID_SALT,
@@ -67,13 +68,18 @@ pub fn track0() -> TrackRef {
 /// One archived X2.2 flare peaking `offset_secs` after the first fix, its
 /// published begin 28 minutes before the peak and its end 23 minutes after.
 pub fn flare_peaking_at(offset_secs: i64) -> MarkedFlare {
-    let peak = at_second(offset_secs);
+    let peak = Timestamp::from_second(FIRST_FIX_SECS + offset_secs).expect("a flare peak");
     MarkedFlare {
         flare: SolarFlare {
             id: format!("{peak}-FLR-001"),
-            begin: peak - TimeDelta::minutes(28),
+            begin: peak
+                .checked_sub(SignedDuration::from_mins(28))
+                .expect("a flare begin"),
             peak,
-            end: Some(peak + TimeDelta::minutes(23)),
+            end: Some(
+                peak.checked_add(SignedDuration::from_mins(23))
+                    .expect("a flare end"),
+            ),
             classification: "X2.2".parse().expect("a published class"),
             source_location: None,
             active_region: None,

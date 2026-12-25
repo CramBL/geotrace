@@ -21,7 +21,7 @@
 
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 pub use class::{FlareClass, FlareClassification, RadioBlackoutClass};
 pub use flare::{MarkedFlare, SolarFlare};
@@ -43,13 +43,13 @@ pub type ApiKey = gt_fetch::SecretToken;
 /// The UTC days one request covers, inclusive of both ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateWindow {
-    pub start: NaiveDate,
-    pub end: NaiveDate,
+    pub start: Date,
+    pub end: Date,
 }
 
 impl DateWindow {
     /// The window covering `day` alone.
-    pub const fn covering_utc_day(day: NaiveDate) -> Self {
+    pub const fn covering_utc_day(day: Date) -> Self {
         Self {
             start: day,
             end: day,
@@ -61,15 +61,15 @@ impl DateWindow {
 pub fn flare_url(base_url: &str, window: DateWindow, key: &ApiKey) -> String {
     format!(
         "{base_url}{FLARE_PATH}?startDate={start}&endDate={end}&api_key={api_key}",
-        start = window.start.format(DATE_FORMAT),
-        end = window.end.format(DATE_FORMAT),
+        start = window.start.strftime(DATE_FORMAT),
+        end = window.end.strftime(DATE_FORMAT),
         api_key = key.expose_secret(),
     )
 }
 
 /// Read a date as the endpoint writes them, `2024-05-09`.
-pub fn parse_date(date: &str) -> Result<NaiveDate, chrono::ParseError> {
-    NaiveDate::parse_from_str(date, DATE_FORMAT)
+pub fn parse_date(date: &str) -> Result<Date, jiff::Error> {
+    Date::strptime(DATE_FORMAT, date)
 }
 
 /// One response captured under [`captures_dir`] by `just flare-captures`.
@@ -91,7 +91,7 @@ pub struct CapturedWindow {
 impl CapturedWindow {
     /// The window that was requested, or the error in one of its declared
     /// dates.
-    pub fn window(&self) -> Result<DateWindow, chrono::ParseError> {
+    pub fn window(&self) -> Result<DateWindow, jiff::Error> {
         Ok(DateWindow {
             start: parse_date(self.start)?,
             end: parse_date(self.end)?,
@@ -157,8 +157,8 @@ pub const CAPTURE_MANIFEST: &str = "capture.json";
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
-    use gt_types::fixtures;
+    use jiff::Timestamp;
+    use jiff::tz::Offset;
     use rstest::rstest;
 
     use super::*;
@@ -170,8 +170,8 @@ mod tests {
     #[test]
     fn flare_url_addresses_the_window_on_the_default_host() {
         let window = DateWindow {
-            start: fixtures::date(2024, 5, 9),
-            end: fixtures::date(2024, 5, 11),
+            start: Date::constant(2024, 5, 9),
+            end: Date::constant(2024, 5, 11),
         };
         assert_eq!(
             flare_url(DEFAULT_BASE_URL, window, &key("KEY")),
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn flare_url_honors_the_configured_host_and_covers_one_day() {
-        let window = DateWindow::covering_utc_day(fixtures::date(2024, 5, 9));
+        let window = DateWindow::covering_utc_day(Date::constant(2024, 5, 9));
         assert_eq!(
             flare_url("https://proxy.example", window, &key("KEY")),
             "https://proxy.example/DONKI/FLR?startDate=2024-05-09&endDate=2024-05-09&api_key=KEY"
@@ -212,7 +212,7 @@ mod tests {
             "error sending request for url ({})",
             flare_url(
                 DEFAULT_BASE_URL,
-                DateWindow::covering_utc_day(fixtures::date(2024, 5, 9)),
+                DateWindow::covering_utc_day(Date::constant(2024, 5, 9)),
                 &key
             )
         );
@@ -250,9 +250,10 @@ mod tests {
     /// capture cannot change meaning as time passes.
     #[test]
     fn no_captured_window_reaches_into_the_future() {
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         for capture in CAPTURED_WINDOWS {
             assert!(
-                capture.window().expect("declared dates").end < Utc::now().date_naive(),
+                capture.window().expect("declared dates").end < today,
                 "{}: {}",
                 capture.name,
                 capture.purpose

@@ -70,8 +70,8 @@ pub const REQUEST_INTERVAL: Duration = Duration::from_secs(4);
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
     use gt_fetch::test_util::{self as scripted_transport, ScriptedTransport, TransportResponse};
+    use jiff::civil::Date;
     use rstest::rstest;
 
     use super::*;
@@ -82,7 +82,7 @@ mod tests {
     }
 
     fn window() -> DateWindow {
-        DateWindow::covering_utc_day(NaiveDate::from_ymd_opt(2024, 5, 9).unwrap_or(NaiveDate::MIN))
+        DateWindow::covering_utc_day(Date::constant(2024, 5, 9))
     }
 
     fn fetch(
