@@ -43,10 +43,8 @@ pub(super) fn history_table(
     request_the_track_table_of_the_open_shelf(worker, shelf);
     let listing = listing_rows(visible, shelf.as_ref());
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-    // The header row and the gap under it come out of the listing's budget
-    // before the scrolling body gets what is left.
-    let max_scroll_height =
-        (max_listing_height - row_height - ui.spacing().item_spacing.y).max(0.0);
+    // Reserve the header row before sizing the scrolling body.
+    let max_scroll_height = (max_listing_height - row_height).max(0.0);
 
     let floors = metadata_column_floors(ui, entries, entries_revision);
     let plan = floors.column_plan(ui);
@@ -88,6 +86,7 @@ pub(super) fn history_table(
     let mut table = TableBuilder::new(ui)
         .id_salt(HISTORY_TABLE_ID)
         .striped(true)
+        .edge_margin(egui::Vec2b::FALSE)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .auto_shrink([false, true])
         .max_scroll_height((max_scroll_height - sort_height).max(0.0))
@@ -233,7 +232,7 @@ impl MetadataColumnFloors {
             &specs,
             ColumnBudget {
                 available_width: ui.available_width() - ui.spacing().scroll.allocated_width(),
-                gap: ui.spacing().item_spacing.x,
+                gap: ui.visuals().table.cell_margin.sum().x,
                 pixels_per_point: ui.pixels_per_point(),
             },
         )

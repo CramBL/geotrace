@@ -557,9 +557,11 @@ impl LoadFailures {
         let mut action = None;
         ui.set_max_width(ui.available_width().min(ui.clip_rect().width()));
         let multiple = self.retained.len() > 1;
-        let row_height = ui.spacing().interact_size.y
-            + ui.text_style_height(&TextStyle::Small)
-            + ui.spacing().item_spacing.y;
+        let button_height = (ui.text_style_height(&TextStyle::Button)
+            + ui.spacing().button_padding.y * 2.0)
+            .max(ui.spacing().interact_size.y);
+        let row_height =
+            button_height + ui.text_style_height(&TextStyle::Small) + ui.spacing().item_spacing.y;
         if multiple {
             let mut list = ScrollArea::vertical()
                 .id_salt(PROBLEM_LIST_ID_SALT)
@@ -572,9 +574,11 @@ impl LoadFailures {
                     .iter()
                     .position(|row| Some(row.failure_id) == self.selected)
             {
-                list = list.vertical_scroll_offset(
-                    index as f32 * (row_height + ui.spacing().item_spacing.y),
-                );
+                let stride = row_height + ui.spacing().item_spacing.y;
+                let content_height =
+                    (self.retained.len() as f32 * stride - ui.spacing().item_spacing.y).max(0.0);
+                let max_offset = (content_height - PROBLEM_LIST_MAX_HEIGHT).max(0.0);
+                list = list.vertical_scroll_offset((index as f32 * stride).min(max_offset));
             }
             list.show_rows(ui, row_height, self.retained.len(), |ui, range| {
                 for row in self.retained.get(range).unwrap_or_default() {

@@ -72,7 +72,7 @@ mod tests {
             ColorImage::filled([satellite_tile_size_px() as usize; 2], Color32::WHITE),
             TextureOptions::NEAREST,
         );
-        assert_eq!(texture.size(), [512; 2]);
+        assert_eq!(texture.resolution(), [512; 2]);
         let texture_id = texture.id();
         let requested = Rc::new(RefCell::new(BTreeSet::new()));
         let map = rendered.map_mut().expect("the rendered map");
@@ -105,7 +105,7 @@ mod tests {
             .iter()
             .find_map(|primitive| match &primitive.primitive {
                 Primitive::Mesh(mesh) if mesh.texture_id == texture_id => Some(mesh),
-                Primitive::Mesh(_) | Primitive::Callback(_) => None,
+                Primitive::Mesh(_) | Primitive::Callback(_) | Primitive::Clear(_) => None,
             })
             .expect("the satellite raster texture is drawn");
         assert!(!mesh.indices.is_empty());

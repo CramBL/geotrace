@@ -351,14 +351,14 @@ fn every_equation_asset_is_black_with_its_coverage_in_alpha(#[case] document: Re
         let decoded = super::decode_image(equation.image).expect("the asset decodes");
         assert!(
             decoded
-                .pixels
+                .pixels()
                 .iter()
                 .all(|pixel| pixel.r() == 0 && pixel.g() == 0 && pixel.b() == 0),
             "{} holds a pixel that is not black",
             equation.image.asset_name
         );
         let peak_coverage = decoded
-            .pixels
+            .pixels()
             .iter()
             .map(egui::Color32::a)
             .max()

@@ -63,7 +63,6 @@ impl ReducedChannel {
         ui.text_style_height(&TextStyle::Body)
             + spacing
             + column_format::header_height(ui)
-            + spacing
             + SampleRowHeights::of(ui).listing(self.sample_count().min(rows))
     }
 
@@ -92,6 +91,7 @@ impl ReducedChannel {
         let mut table = TableBuilder::new(ui)
             .id_salt(("query_aggregate_samples", table_index))
             .striped(true)
+            .edge_margin(egui::Vec2b::FALSE)
             .sense(Sense::hover())
             .auto_shrink([false, true])
             .min_scrolled_height(0.0)
@@ -242,7 +242,7 @@ impl AggregateSampleExpansion {
 struct SampleRowHeights {
     /// One row's own height, the same as a row of the match's own table.
     row: f32,
-    /// What a row takes on display: rows are separated by the item spacing.
+    /// Inner row height plus vertical cell margins.
     stride: f32,
 }
 
@@ -251,7 +251,7 @@ impl SampleRowHeights {
         let row = ui.text_style_height(&TextStyle::Monospace) + ROW_PADDING;
         Self {
             row,
-            stride: row + ui.spacing().item_spacing.y,
+            stride: row + ui.visuals().table.cell_margin.sum().y,
         }
     }
 
