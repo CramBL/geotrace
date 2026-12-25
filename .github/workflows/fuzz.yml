@@ -19,6 +19,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  JUST_COLOR: always
+  JUST_VERBOSE: 1
+  JUST_TIMESTAMP: true
+  FUZZ_DURATION: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 600 || 60 }}
+
 defaults:
   run:
     shell: bash
@@ -27,6 +34,7 @@ jobs:
   changes:
     name: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       pull-requests: read
     outputs:
@@ -48,6 +56,8 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
+              - 'justfile'
+              - 'scripts/nightly.txt'
               - '.github/actions/install-tools/**'
               - '.github/workflows/fuzz.yml'
             log_parser:
@@ -61,27 +71,44 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
+              - 'justfile'
+              - 'scripts/nightly.txt'
               - '.github/actions/install-tools/**'
               - '.github/workflows/fuzz.yml'
 
   decode:
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     needs: changes
     if: needs.changes.outputs.decode == 'true'
-    env:
+    env: &fuzz-env
       RUSTUP_HOME: ${{ github.workspace }}/../rustup
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust nightly
-        run: rustup toolchain install --profile minimal nightly --target x86_64-unknown-linux-gnu
-
-      - name: Install cargo-fuzz
+      - &install-tools
+        name: Install tools
         uses: $/.github/actions/install-tools
         with:
-          tools: cargo-fuzz
+          tools: cargo-fuzz just
+
+      - &install-nightly
+        name: Install the pinned nightly
+        run: |
+          just nightly
+          echo "RUSTUP_TOOLCHAIN=$(just --evaluate NIGHTLY)" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fuzz-decode
+          cache-bin: false
+          workspaces: sdk/rust/geotrace-sdk/fuzz -> sdk/rust/geotrace-sdk/fuzz/target
+          save-if: ${{ github.ref == 'refs/heads/trunk' }}
 
       - name: Seed the corpus with the gold fixtures and the past crash inputs
         run: |
@@ -95,17 +122,14 @@ jobs:
         working-directory: sdk/rust/geotrace-sdk
         run: |
           set -euo pipefail
-          # A short run gates PRs/pushes, the weekly schedule fuzzes longer.
-          duration=60
-          [ "${{ github.event_name }}" = "schedule" ] && duration=600
           # Pin the gnu target: cargo-fuzz ships as a musl-static binary, so it
           # otherwise defaults to the musl target, whose static libc the address
           # sanitizer cannot link against.
           # --sanitizer address is cargo-fuzz's default. Passing it explicitly
           # keeps the address sanitizer on if that default ever changes.
-          cargo +nightly fuzz run decode --target x86_64-unknown-linux-gnu \
+          cargo fuzz run decode --target x86_64-unknown-linux-gnu \
             --sanitizer address -- \
-            -max_total_time="$duration" -rss_limit_mb=4096
+            -max_total_time="$FUZZ_DURATION" -rss_limit_mb=4096
 
       - name: Upload crash artifacts
         if: failure()
@@ -118,22 +142,22 @@ jobs:
 
   log_parser:
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 30 }}
     needs: changes
     if: needs.changes.outputs.log_parser == 'true'
-    env:
-      RUSTUP_HOME: ${{ github.workspace }}/../rustup
+    env: *fuzz-env
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
+      - *install-tools
+      - *install-nightly
 
-      - name: Install Rust nightly
-        run: rustup toolchain install --profile minimal nightly --target x86_64-unknown-linux-gnu
-
-      - name: Install cargo-fuzz
-        uses: $/.github/actions/install-tools
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          tools: cargo-fuzz
+          shared-key: fuzz-log-parser
+          cache-bin: false
+          workspaces: crates/gt-logfile/fuzz -> crates/gt-logfile/fuzz/target
+          save-if: ${{ github.ref == 'refs/heads/trunk' }}
 
       - name: Seed the corpus with the journal fixtures
         run: |
@@ -146,15 +170,12 @@ jobs:
         working-directory: crates/gt-logfile
         run: |
           set -euo pipefail
-          # A short run gates PRs/pushes, the weekly schedule fuzzes longer.
-          duration=60
-          [ "${{ github.event_name }}" = "schedule" ] && duration=600
           # Pin the gnu target and the sanitizer, for the reasons the decode
           # job above states.
           for target in parse_log recognise_message; do
-            cargo +nightly fuzz run "$target" --target x86_64-unknown-linux-gnu \
+            cargo fuzz run "$target" --target x86_64-unknown-linux-gnu \
               --sanitizer address -- \
-              -max_total_time="$duration" -rss_limit_mb=4096
+              -max_total_time="$FUZZ_DURATION" -rss_limit_mb=4096
           done
 
       - name: Upload crash artifacts
