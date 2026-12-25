@@ -17,6 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  JUST_COLOR: always
+  JUST_VERBOSE: 1
+  JUST_TIMESTAMP: true
   RUST_BACKTRACE: 1
   # Must match the LLVM major the SDK dev image installs (`Dockerfile`, sdk-dev
   # stage): clang-format output differs between majors. setup-cpp installs
@@ -45,6 +48,7 @@ jobs:
   changes:
     name: Detect SDK changes
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       sdk: ${{ steps.decide.outputs.sdk }}
       build-c-lib-matrix: ${{ steps.matrices.outputs.build-c-lib }}
@@ -112,8 +116,11 @@ jobs:
   build-c-lib:
     name: Build geotrace-c / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     # AddressSanitizer resolves faults in Rust frames to `.rs` files and lines
     # only when `geotrace-c` is built with `-Zsanitizer=address`. Cargo accepts
@@ -129,25 +136,24 @@ jobs:
         with:
           persist-credentials: false
 
+      # RUSTUP_TOOLCHAIN overrides rust-toolchain.toml so the cache step keys on
+      # the selected compiler and `rustup target add` installs into it.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: ${{ matrix.toolchain || 'stable' }}
-
-      # rust-toolchain.toml pins 1.99.1 and takes precedence over the toolchain
-      # the action installs. RUSTUP_TOOLCHAIN takes precedence over the file.
-      # This step comes first: the cache step keys on the selected compiler, and
-      # `rustup target add` adds the target to the selected toolchain.
-      - name: Select the row's toolchain
-        if: matrix.toolchain != ''
         env:
           MATRIX_TOOLCHAIN: ${{ matrix.toolchain }}
-        run: echo "RUSTUP_TOOLCHAIN=$MATRIX_TOOLCHAIN" >> "$GITHUB_ENV"
+        run: |
+          if [ -n "$MATRIX_TOOLCHAIN" ]; then
+            rustup toolchain install --profile minimal "$MATRIX_TOOLCHAIN"
+            echo "RUSTUP_TOOLCHAIN=$MATRIX_TOOLCHAIN" >> "$GITHUB_ENV"
+          else
+            rustup toolchain install --profile minimal
+          fi
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ${{ matrix.cache_key }}
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
           cache-on-failure: true
 
@@ -219,6 +225,7 @@ jobs:
   lint-c:
     name: C SDK Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [changes, build-c-lib]
     if: needs.changes.outputs.sdk == 'true'
 
@@ -257,6 +264,7 @@ jobs:
   lint-cpp:
     name: C++ SDK Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [changes, build-c-lib]
     if: needs.changes.outputs.sdk == 'true'
 
@@ -290,8 +298,11 @@ jobs:
   lint-rust-sdk:
     name: Rust SDK Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -299,11 +310,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       # Restore-only: the python-sdk job writes this key on trunk.
       - name: Cache Cargo (geotrace-py workspace)
@@ -311,6 +319,7 @@ jobs:
         with:
           workspaces: "sdk/python/geotrace-py -> sdk/python/geotrace-py/target"
           shared-key: sdk-py
+          cache-bin: false
           save-if: false
 
       - name: Check geotrace-py formatting
@@ -335,8 +344,11 @@ jobs:
   sdk-msrv:
     name: SDK MSRV (Rust 1.89)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -345,14 +357,15 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust 1.89
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: "1.89"
+        run: |
+          rustup toolchain install --profile minimal 1.89
+          echo "RUSTUP_TOOLCHAIN=1.89" >> "$GITHUB_ENV"
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: sdk-msrv
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
           cache-on-failure: true
 
@@ -367,8 +380,11 @@ jobs:
   sdk-doc:
     name: SDK Docs
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -376,15 +392,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
+          cache-bin: false
           save-if: false
 
       - name: Build docs
@@ -395,6 +410,7 @@ jobs:
   c-sdk:
     name: C SDK / ${{ matrix.os }} / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: [changes, build-c-lib]
     if: needs.changes.outputs.sdk == 'true'
 
@@ -481,6 +497,7 @@ jobs:
   cpp-sdk:
     name: C++ SDK / ${{ matrix.os }} / C++${{ matrix.cxx_std }} / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: [changes, build-c-lib]
     if: needs.changes.outputs.sdk == 'true'
 
@@ -595,8 +612,11 @@ jobs:
   python-sdk:
     name: Python SDK / ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     strategy:
       fail-fast: false
@@ -613,10 +633,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       # The Python version is not part of the cache key, so one leg writes for all.
       - name: Cache Cargo (geotrace-py workspace)
@@ -624,6 +642,7 @@ jobs:
         with:
           workspaces: "sdk/python/geotrace-py -> sdk/python/geotrace-py/target"
           shared-key: sdk-py
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/trunk' && matrix.python-version == '3.13' }}
           cache-on-failure: true
 
@@ -680,6 +699,7 @@ jobs:
   find-package-consumer:
     name: find_package consumer
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [changes, build-c-lib]
     if: needs.changes.outputs.sdk == 'true'
 
@@ -741,8 +761,11 @@ jobs:
   vcpkg-sdk:
     name: vcpkg overlay port
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -750,16 +773,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       # The overlay port runs its own `cargo build`.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: sdk-c
+          cache-bin: false
           save-if: false
 
       - name: Set up SDK toolchain
@@ -798,6 +820,7 @@ jobs:
 
   ci-sdk:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs:
       - changes
       - build-c-lib

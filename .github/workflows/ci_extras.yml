@@ -17,6 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  JUST_COLOR: always
+  JUST_VERBOSE: 1
+  JUST_TIMESTAMP: true
   RUST_BACKTRACE: 1
   IN_GEOTRACE_CONTAINER: "1"
 
@@ -24,6 +27,9 @@ jobs:
   extras:
     name: Extras
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
 
     steps:
       - name: Checkout
@@ -31,21 +37,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # 2026-03-27
-        with:
-          toolchain: stable
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
+          cache-bin: false
           save-if: false
 
       - name: Install tools
         uses: $/.github/actions/install-tools
         with:
-          tools: cargo-msrv cargo-shear cargo-sort just typos zizmor
+          tools: cargo-shear cargo-sort just typos zizmor
 
       - name: Check dependency sort order
         run: just sort-check
@@ -56,14 +61,42 @@ jobs:
       - name: Spell-check (typos)
         run: just typos
 
-      - name: Check MSRV
-        run: just msrv
-
       - name: Vulnerability scan (osv-scanner)
         run: just osv-scanner
 
       - name: Lint workflows (zizmor)
         run: zizmor .
+
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: msrv
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+
+      - name: Install tools
+        uses: $/.github/actions/install-tools
+        with:
+          tools: cargo-msrv just
+
+      - name: Check MSRV
+        run: just msrv
 
   # This job checks the links a pull request or a push adds, and does nothing
   # on a schedule or a dispatch. links.yml requests every URL the tracked files
@@ -71,6 +104,7 @@ jobs:
   lychee:
     name: Links
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -91,11 +125,13 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'push'
         env:
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: just lychee-added "$BASE"
 
   ci-extras:
     runs-on: ubuntu-latest
-    needs: [extras, lychee]
+    timeout-minutes: 30
+    needs: [extras, msrv, lychee]
     permissions:
       contents: none
     if: always()
