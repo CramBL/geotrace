@@ -80,11 +80,8 @@ impl App {
         ui.add_space(4.0);
 
         let usage = self.environment_usage();
-        let days_before_cutoff = self
-            .environment_storage_ui
-            .cutoff()
-            .map(|cutoff| self.environment_days_covered(PrunedDays::Before(cutoff)))
-            .unwrap_or_default();
+        let days_before_cutoff =
+            self.environment_days_covered(PrunedDays::Before(self.environment_storage_ui.cutoff()));
         let state = EnvironmentStorageState {
             usage: &usage,
             days_before_cutoff,

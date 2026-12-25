@@ -6,13 +6,15 @@
 
 use std::sync::mpsc;
 
-use chrono::{Months, NaiveDate, Utc};
 use egui::Context;
 use gt_pending_writes::{WriteRegistration, WriteRejection};
 use gt_store::{
     ArchiveUsage, EnvironmentArchive, FlareStore, IonexStore, JamStore, PerArchive, PruneProgress,
     PruneProgressSink, SolarStore, StoredDayArchive, WritableArchive,
 };
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 use strum::IntoEnumIterator as _;
 
 use super::App;
@@ -20,6 +22,7 @@ use super::background_thread;
 use super::day_fetch_queue::DayFetchQueue;
 use super::environment_storage_ui::DeleteBlocker;
 use super::modals::{self, EnvironmentPruneChoice, EnvironmentPrunePrompt};
+use super::tec;
 
 /// Archive one day through `handle` with the write registered, as a fetch
 /// worker archives one.
@@ -43,11 +46,11 @@ pub enum PrunedDays {
     /// Every day the archive held.
     All,
     /// Every archived day before this one.
-    Before(NaiveDate),
+    Before(Date),
 }
 
 impl PrunedDays {
-    pub fn covers(self, day: NaiveDate) -> bool {
+    pub fn covers(self, day: Date) -> bool {
         match self {
             Self::Before(cutoff) => day < cutoff,
             Self::All => true,
@@ -55,7 +58,7 @@ impl PrunedDays {
     }
 
     /// How many of `days` a delete would remove.
-    pub fn count_covered(self, days: impl IntoIterator<Item = NaiveDate>) -> usize {
+    pub fn count_covered(self, days: impl IntoIterator<Item = Date>) -> usize {
         days.into_iter().filter(|day| self.covers(*day)).count()
     }
 }
@@ -89,11 +92,13 @@ pub struct PruneRequest {
 /// Deleting a day the schedulers still need would put it straight back on
 /// their fetch queues.
 pub fn auto_prune_cutoff(
-    today: NaiveDate,
+    today: Date,
     max_age_months: u32,
-    oldest_needed_day: Option<NaiveDate>,
-) -> Option<NaiveDate> {
-    let configured = today.checked_sub_months(Months::new(max_age_months))?;
+    oldest_needed_day: Option<Date>,
+) -> Option<Date> {
+    let configured = today
+        .checked_sub(Span::new().try_months(i64::from(max_age_months)).ok()?)
+        .ok()?;
     Some(oldest_needed_day.map_or(configured, |needed| configured.min(needed)))
 }
 
@@ -434,9 +439,13 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, file)| {
-                file.tracks
-                    .iter()
-                    .any(|track| pruned.covers(track.metadata.time_range.start.date_naive()))
+                file.tracks.iter().any(|track| {
+                    pruned.covers(
+                        Offset::UTC
+                            .to_datetime(tec::jiff_timestamp(track.metadata.time_range.start))
+                            .date(),
+                    )
+                })
             })
             .filter_map(|(index, file)| {
                 names
@@ -449,7 +458,7 @@ impl App {
 
     /// The earliest day the fetch schedulers still count for the recordings
     /// loaded this session.
-    fn oldest_needed_environment_day(&self) -> Option<NaiveDate> {
+    fn oldest_needed_environment_day(&self) -> Option<Date> {
         [
             self.jamming.fetch_queue(),
             self.geomagnetic_indices.fetch_queue(),
@@ -469,7 +478,7 @@ impl App {
             return None;
         }
         let days = PrunedDays::Before(auto_prune_cutoff(
-            Utc::now().date_naive(),
+            Offset::UTC.to_datetime(Timestamp::now()).date(),
             settings.auto_prune_max_age_months,
             self.oldest_needed_environment_day(),
         )?);
@@ -620,20 +629,21 @@ impl App {
 mod tests {
     use std::sync::Arc;
 
-    use chrono::TimeDelta;
     use gt_pending_writes::{PendingWrites, WriteAccess};
     use gt_types::fixtures;
     use jiff::Timestamp;
     use parking_lot::Mutex;
     use rstest::rstest;
 
-    use crate::app::civil_date;
     use crate::app::test_util::day_archive;
 
     use super::*;
 
-    fn day(offset: i64) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, 20).unwrap_or_default() + TimeDelta::days(offset)
+    fn day(offset: i64) -> Date {
+        Span::new()
+            .try_days(offset)
+            .and_then(|span| Date::constant(2026, 7, 20).checked_add(span))
+            .unwrap_or(Date::constant(2026, 7, 20))
     }
 
     /// The archives a delete acts on, beside the handle its remaining days
@@ -684,14 +694,7 @@ mod tests {
             archive_one_day(
                 &solar_flares,
                 EnvironmentArchive::SolarFlares.day_insert_registration(day(offset)),
-                |store| {
-                    store.insert_or_replace_day(
-                        civil_date::to_jiff(day(offset)),
-                        "host",
-                        Timestamp::now(),
-                        &[],
-                    )
-                },
+                |store| store.insert_or_replace_day(day(offset), "host", Timestamp::now(), &[]),
             );
         }
         archives.open.solar_flares = solar_flares.writer(pending_writes);
@@ -715,8 +718,8 @@ mod tests {
         fixtures::date(2025, 7, 26)
     )]
     fn the_auto_prune_cutoff_keeps_the_days_the_schedulers_need(
-        #[case] oldest_needed_day: Option<NaiveDate>,
-        #[case] expected: NaiveDate,
+        #[case] oldest_needed_day: Option<Date>,
+        #[case] expected: Date,
     ) {
         assert_eq!(
             auto_prune_cutoff(fixtures::date(2026, 8, 21), 12, oldest_needed_day),
@@ -731,7 +734,7 @@ mod tests {
     #[case::every_day(PrunedDays::All, day(9), true)]
     fn a_delete_covers_the_days_it_removes(
         #[case] pruned: PrunedDays,
-        #[case] day: NaiveDate,
+        #[case] day: Date,
         #[case] covered: bool,
     ) {
         assert_eq!(pruned.covers(day), covered);

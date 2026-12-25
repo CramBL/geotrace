@@ -4,9 +4,9 @@
 use std::fmt::Display;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use gt_hdf5_archive::prune::DeleteState;
 use gt_hdf5_archive::{ReadOnlyDayArchive as _, WritableDayArchive};
+use jiff::Timestamp;
 use tempfile::TempDir;
 
 pub mod conformance;
@@ -48,8 +48,8 @@ pub fn column_rows(
 }
 
 /// The instant every day a store fixture archives was fetched at.
-pub fn fetched_at() -> DateTime<Utc> {
-    DateTime::from_timestamp(FETCH_INSTANT_UNIX_SECS, 0).unwrap_or(DateTime::UNIX_EPOCH)
+pub fn fetched_at() -> Timestamp {
+    Timestamp::from_second(FETCH_INSTANT_UNIX_SECS).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 /// A day archive of `A` in a temp directory of its own, under the file name

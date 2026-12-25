@@ -8,25 +8,25 @@
 
 use std::fmt::Debug;
 
-use chrono::NaiveDate;
 use gt_hdf5_archive::prune::InterruptedDeleteRecovery;
 use gt_hdf5_archive::{
     DayArchiveError, ReadOnlyDayArchive as _, SchemaVersions, WritableDayArchive,
 };
+use jiff::civil::Date;
 
 use crate::day_archive;
 
 /// What one store does with one day of its own payload.
 pub struct StoredDayOperations<A, D> {
     /// Writes one day into the archive, returning the payload it wrote.
-    pub insert_a_day: fn(&A, NaiveDate) -> Result<D, String>,
+    pub insert_a_day: fn(&A, Date) -> Result<D, String>,
 
     /// What the archive holds for one day, [`None`] where it holds nothing
     /// for that day.
-    pub read_a_day: fn(&A, NaiveDate) -> Result<Option<D>, String>,
+    pub read_a_day: fn(&A, Date) -> Result<Option<D>, String>,
 
     /// The days the archive's day index holds, oldest first.
-    pub indexed_days: fn(&A) -> Result<Vec<NaiveDate>, String>,
+    pub indexed_days: fn(&A) -> Result<Vec<Date>, String>,
 }
 
 impl<A, D> Clone for StoredDayOperations<A, D> {
@@ -72,7 +72,7 @@ where
 
 /// A day written into an archive is in it again once the file is closed and
 /// opened afresh.
-pub fn an_archive_reopens_with_its_days<A, D>(days: &StoredDayOperations<A, D>, day: NaiveDate)
+pub fn an_archive_reopens_with_its_days<A, D>(days: &StoredDayOperations<A, D>, day: Date)
 where
     A: WritableDayArchive,
     A::Error: DayArchiveError,
@@ -97,7 +97,7 @@ where
 /// falls in.
 pub fn any_date_round_trips_through_the_day_index<A, D>(
     days: &StoredDayOperations<A, D>,
-    date: NaiveDate,
+    date: Date,
 ) where
     A: WritableDayArchive,
     A::Error: DayArchiveError,
@@ -117,7 +117,7 @@ pub fn any_date_round_trips_through_the_day_index<A, D>(
 /// held reads back as nothing.
 pub fn deleting_every_day_empties_the_archive<A, D>(
     days: &StoredDayOperations<A, D>,
-    dates: &[NaiveDate],
+    dates: &[Date],
 ) where
     A: WritableDayArchive,
     A::Error: DayArchiveError,
@@ -146,7 +146,7 @@ pub fn deleting_every_day_empties_the_archive<A, D>(
 /// declines the recovery then succeeds and finds the day still indexed.
 pub fn a_settled_archive_reports_no_interrupted_delete<A, D>(
     days: &StoredDayOperations<A, D>,
-    day: NaiveDate,
+    day: Date,
 ) where
     A: WritableDayArchive,
     A::Error: DayArchiveError,

@@ -85,5 +85,4 @@ mod test_util;
 pub mod time_types;
 pub mod tpv;
 pub mod track;
-pub mod utc_days;
 pub mod versioned;

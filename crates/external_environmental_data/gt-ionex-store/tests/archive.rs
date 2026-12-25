@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use chrono::{Datelike as _, NaiveDate};
 use gt_hdf5_archive::day_index;
 use gt_hdf5_archive::prune::{
     DeclinedRecovery, DeleteState, InterruptedDelete, InterruptedDeleteRecovery,
@@ -28,24 +27,8 @@ fn day(offset: i64) -> Date {
         .unwrap_or(Date::constant(2024, 5, 10))
 }
 
-fn chrono_date(day: Date) -> NaiveDate {
-    NaiveDate::from_ymd_opt(
-        i32::from(day.year()),
-        u32::from(day.month().cast_unsigned()),
-        u32::from(day.day().cast_unsigned()),
-    )
-    .unwrap_or_default()
-}
-
-fn jiff_date(day: NaiveDate) -> Result<Date, String> {
-    let year = i16::try_from(day.year()).map_err(|err| format!("{day} year: {err}"))?;
-    let month = i8::try_from(day.month()).map_err(|err| format!("{day} month: {err}"))?;
-    let day_of_month = i8::try_from(day.day()).map_err(|err| format!("{day} day: {err}"))?;
-    Date::new(year, month, day_of_month).map_err(|err| format!("{day}: {err}"))
-}
-
 fn fetched_at() -> Timestamp {
-    Timestamp::from_second(day_archive::fetched_at().timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
+    day_archive::fetched_at()
 }
 
 fn epoch(day: Date, hour: i64) -> Timestamp {
@@ -134,8 +117,7 @@ fn day_with_a_gap(day: Date) -> Result<GlobalIonosphereMaps, String> {
     ))
 }
 
-fn insert_a_day(store: &IonexStore, day: NaiveDate) -> Result<GlobalIonosphereMaps, String> {
-    let day = jiff_date(day)?;
+fn insert_a_day(store: &IonexStore, day: Date) -> Result<GlobalIonosphereMaps, String> {
     let maps = published_day(day)?;
     store
         .insert_or_replace_day(day, HOST, fetched_at(), IonexProduct::Final, &maps)
@@ -143,19 +125,18 @@ fn insert_a_day(store: &IonexStore, day: NaiveDate) -> Result<GlobalIonosphereMa
     Ok(maps)
 }
 
-fn read_a_day(store: &IonexStore, day: NaiveDate) -> Result<Option<GlobalIonosphereMaps>, String> {
-    let day = jiff_date(day)?;
+fn read_a_day(store: &IonexStore, day: Date) -> Result<Option<GlobalIonosphereMaps>, String> {
     store
         .day_maps(day)
         .map_err(|err| format!("read {day}: {err}"))
 }
 
-fn indexed_days(store: &IonexStore) -> Result<Vec<NaiveDate>, String> {
+fn indexed_days(store: &IonexStore) -> Result<Vec<Date>, String> {
     Ok(store
         .archived_days()
         .map_err(|err| format!("archived days: {err}"))?
         .into_iter()
-        .map(|archived| chrono_date(archived.day))
+        .map(|archived| archived.day)
         .collect())
 }
 
@@ -360,7 +341,7 @@ fn two_days_in_one_archive_keep_their_own_maps() {
 
 #[test]
 fn an_archive_reopens_with_its_days() {
-    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, chrono_date(day(0)));
+    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, day(0));
 }
 
 #[rstest]
@@ -368,7 +349,7 @@ fn an_archive_reopens_with_its_days() {
 #[case::the_map_coverage_start(COVERAGE_START)]
 #[case::far_future(Date::constant(2999, 1, 1))]
 fn any_date_round_trips_through_the_day_index(#[case] date: Date) {
-    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, chrono_date(date));
+    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, date);
 }
 
 #[test]
@@ -523,9 +504,7 @@ fn deleting_days_before_a_cutoff_keeps_the_maps_of_the_rest() {
             .expect("insert");
     }
 
-    let removed = store
-        .delete_days_before(chrono_date(day(1)), None)
-        .expect("delete days");
+    let removed = store.delete_days_before(day(1), None).expect("delete days");
 
     assert_eq!(removed, 1);
     assert_eq!(store.day_maps(day(0)).expect("archive read"), None);
@@ -544,10 +523,7 @@ fn deleting_days_before_a_cutoff_keeps_the_maps_of_the_rest() {
 
 #[test]
 fn deleting_every_day_empties_the_archive() {
-    conformance::deleting_every_day_empties_the_archive(
-        &DAY_OPERATIONS,
-        &[chrono_date(day(0)), chrono_date(day(1))],
-    );
+    conformance::deleting_every_day_empties_the_archive(&DAY_OPERATIONS, &[day(0), day(1)]);
 }
 
 /// The product and grid a day was archived from sit in columns beside the day
@@ -569,9 +545,7 @@ fn the_columns_beside_the_day_index_move_with_the_days_that_stay() {
         .insert_or_replace_day(day(1), HOST, fetched_at(), IonexProduct::Rapid, &kept)
         .expect("insert");
 
-    store
-        .delete_days_before(chrono_date(day(1)), None)
-        .expect("delete days");
+    store.delete_days_before(day(1), None).expect("delete days");
 
     assert_eq!(
         store.archived_product(day(1)).expect("product"),
@@ -641,10 +615,7 @@ fn a_declined_recovery_keeps_the_interrupted_days_and_an_accepted_one_discards_t
 
 #[test]
 fn a_settled_archive_reports_no_interrupted_delete() {
-    conformance::a_settled_archive_reports_no_interrupted_delete(
-        &DAY_OPERATIONS,
-        chrono_date(day(0)),
-    );
+    conformance::a_settled_archive_reports_no_interrupted_delete(&DAY_OPERATIONS, day(0));
 }
 
 const HOST: &str = "https://sideshow.jpl.nasa.gov/pub/iono_daily";

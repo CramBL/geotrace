@@ -7,12 +7,12 @@
 
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
 use gt_flare_store::FlareStore;
 use gt_ionex_store::IonexStore;
 use gt_jam_store::JamStore;
 use gt_pending_writes::{WriteKind, WriteRegistration};
 use gt_solar_store::SolarStore;
+use jiff::civil::Date;
 use strum::{EnumCount, EnumIter};
 
 use crate::{DayArchiveError, SharedArchive, Store, WritableDayArchive};
@@ -103,7 +103,7 @@ impl EnvironmentArchive {
     }
 
     /// What the insert of one downloaded day registers under.
-    pub fn day_insert_registration(self, day: NaiveDate) -> WriteRegistration {
+    pub fn day_insert_registration(self, day: Date) -> WriteRegistration {
         WriteRegistration {
             label: format!("Archiving {} for {day}", self.label_in_sentence()),
             kind: WriteKind::ArchiveDayInsert {

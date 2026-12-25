@@ -2,7 +2,6 @@
 
 use std::fs;
 
-use chrono::NaiveDate;
 use gt_hdf5_archive::WritableDayArchive as _;
 use gt_jam::CAPTURED_DAYS;
 use gt_jam::wire::{self, ParseWarningReporter};
@@ -92,15 +91,7 @@ fn days_stored_after_a_delete_reuse_the_space_it_freed() {
     let cutoff = first
         .checked_add(Span::new().days(STORED_DAYS / 2))
         .expect("date in range");
-    let chrono_cutoff = NaiveDate::from_ymd_opt(
-        i32::from(cutoff.year()),
-        u32::from(cutoff.month().cast_unsigned()),
-        u32::from(cutoff.day().cast_unsigned()),
-    )
-    .expect("valid cutoff date");
-    let removed = store
-        .delete_days_before(chrono_cutoff, None)
-        .expect("delete days");
+    let removed = store.delete_days_before(cutoff, None).expect("delete days");
     let pruned = fs::metadata(&path).expect("archive metadata").len();
     store_days(STORED_DAYS..STORED_DAYS + STORED_DAYS / 2);
     let refilled = fs::metadata(&path).expect("archive metadata").len();

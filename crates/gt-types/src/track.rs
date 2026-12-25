@@ -1,3 +1,12 @@
+use std::ops::{AddAssign, Range, RangeInclusive};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use chrono::{DateTime, Datelike as _, Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use rustc_hash::FxHashMap;
+use uom::si::f64::Length;
+
 use crate::channel::Channel;
 use crate::coordinates::{Latitude, Longitude};
 use crate::extent::Extent;
@@ -11,12 +20,6 @@ use crate::placed_point::PlacedPoints;
 use crate::sat_label::SatLabelAnchor;
 use crate::satellites::Satellites;
 use crate::time_types::GpsTime;
-use chrono::{DateTime, Days, Duration, NaiveDate, Utc};
-use rustc_hash::FxHashMap;
-use std::ops::{AddAssign, Range, RangeInclusive};
-use std::path::PathBuf;
-use std::sync::Arc;
-use uom::si::f64::Length;
 
 /// Normalised Web Mercator bounding box, with all values in `[0.0, 1.0]`.
 ///
@@ -239,19 +242,36 @@ impl TimeRange {
 
     /// The UTC days this range touches, oldest first.
     ///
-    /// [`None`] when the range touches more than `max_days` of them, or when
-    /// [`Self::end`] precedes [`Self::start`].
-    pub fn utc_days(self, max_days: usize) -> Option<Vec<NaiveDate>> {
-        let (first, last) = (self.start.date_naive(), self.end.date_naive());
+    /// [`None`] when the range touches more than `max_days` of them, when
+    /// [`Self::end`] precedes [`Self::start`], or when an endpoint falls
+    /// outside [`Date::MIN`]..=[`Date::MAX`].
+    pub fn utc_days(self, max_days: usize) -> Option<Vec<Date>> {
+        let first = chrono_date_to_jiff(self.start.date_naive())?;
+        let last = chrono_date_to_jiff(self.end.date_naive())?;
         if last < first {
             return None;
         }
-        // A range of centuries is rejected without being walked: the bound
-        // stops one day past the cap.
-        let bound = first.checked_add_days(Days::new(u64::try_from(max_days).ok()?))?;
-        let days = crate::utc_days::days_in_range(first..=last.min(bound), |_| true);
-        (days.len() <= max_days).then_some(days)
+        let mut days = Vec::new();
+        let mut day = first;
+        while day <= last {
+            if days.len() >= max_days {
+                return None;
+            }
+            days.push(day);
+            let Ok(next) = day.tomorrow() else {
+                break;
+            };
+            day = next;
+        }
+        Some(days)
     }
+}
+
+fn chrono_date_to_jiff(date: NaiveDate) -> Option<Date> {
+    let year = i16::try_from(date.year()).ok()?;
+    let month = i8::try_from(date.month()).ok()?;
+    let day = i8::try_from(date.day()).ok()?;
+    Date::new(year, month, day).ok()
 }
 
 /// Which marker types a track must have to pass the marker filter.
@@ -935,7 +955,7 @@ pub const SKY_REPORT_MAX_AGE_SECS: i64 = 10;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Duration, NaiveDate, Utc};
+    use chrono::{DateTime, Duration, Utc};
     use rstest::rstest;
     use strum::{EnumCount, IntoEnumIterator};
     use uom::si::f64::Length;
@@ -1147,10 +1167,25 @@ mod tests {
         fixtures::utc_instant(2026, 7, 20, 0, 0),
         None
     )]
+    #[case::at_max_date(
+        fixtures::utc_instant(9999, 12, 31, 0, 0),
+        fixtures::utc_instant(9999, 12, 31, 23, 0),
+        Some(vec![Date::MAX])
+    )]
+    #[case::past_max_date(
+        fixtures::utc_instant(10_000, 1, 1, 0, 0),
+        fixtures::utc_instant(10_000, 1, 1, 12, 0),
+        None
+    )]
+    #[case::before_min_date(
+        fixtures::utc_instant(-10_000, 1, 1, 0, 0),
+        fixtures::utc_instant(-10_000, 1, 1, 12, 0),
+        None
+    )]
     fn utc_days_walks_the_range_up_to_the_cap(
         #[case] start: chrono::DateTime<Utc>,
         #[case] end: chrono::DateTime<Utc>,
-        #[case] expected: Option<Vec<NaiveDate>>,
+        #[case] expected: Option<Vec<Date>>,
     ) {
         assert_eq!(TimeRange::new(start, end).utc_days(3), expected);
     }

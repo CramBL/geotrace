@@ -1,5 +1,5 @@
-use chrono::NaiveDate;
 use gt_pending_writes::WriteRejection;
+use jiff::civil::Date;
 
 use super::day_fetch_queue::DayFetchQueue;
 
@@ -8,32 +8,32 @@ use super::day_fetch_queue::DayFetchQueue;
 /// next to each one's `Stored` variant.
 pub enum UnarchivedDay {
     /// The fetch, the parse or the insert returned an error.
-    Failed { day: NaiveDate, detail: String },
+    Failed { day: Date, detail: String },
     /// The day was downloaded, then discarded unarchived because
     /// [`gt_store::WritableArchive::write`] returned a [`WriteRejection`].
     Rejected {
-        day: NaiveDate,
+        day: Date,
         rejection: WriteRejection,
     },
     /// The day was not fetched because a host needing a credential the user
     /// has not set was not requested, and nothing was lost.
-    Unavailable { day: NaiveDate, detail: String },
+    Unavailable { day: Date, detail: String },
 }
 
 impl UnarchivedDay {
-    pub fn failed(day: NaiveDate, detail: String) -> Self {
+    pub fn failed(day: Date, detail: String) -> Self {
         Self::Failed { day, detail }
     }
 
-    pub fn rejected(day: NaiveDate, rejection: WriteRejection) -> Self {
+    pub fn rejected(day: Date, rejection: WriteRejection) -> Self {
         Self::Rejected { day, rejection }
     }
 
-    pub fn unavailable(day: NaiveDate, detail: String) -> Self {
+    pub fn unavailable(day: Date, detail: String) -> Self {
         Self::Unavailable { day, detail }
     }
 
-    pub fn day(&self) -> NaiveDate {
+    pub fn day(&self) -> Date {
         match *self {
             Self::Failed { day, .. }
             | Self::Rejected { day, .. }

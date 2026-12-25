@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use chrono::NaiveDate;
 use egui::Ui;
 use gt_ui_theme::EM_DASH;
+use jiff::civil::Date;
 
 use super::environment_storage::PrunedDays;
 
@@ -24,17 +24,17 @@ pub enum DayArchiveState {
 /// each.
 #[derive(Debug, Default)]
 pub struct DayArchiveCoverage {
-    days: BTreeMap<NaiveDate, DayArchiveState>,
+    days: BTreeMap<Date, DayArchiveState>,
 }
 
 impl DayArchiveCoverage {
-    pub fn record(&mut self, day: NaiveDate, state: DayArchiveState) {
+    pub fn record(&mut self, day: Date, state: DayArchiveState) {
         self.days.insert(day, state);
     }
 
     /// Report `day` as fully archived, ignoring a day missing from this set:
     /// a backfilled day is not part of the count.
-    pub fn mark_archived(&mut self, day: NaiveDate) {
+    pub fn mark_archived(&mut self, day: Date) {
         if let Some(state) = self.days.get_mut(&day) {
             *state = DayArchiveState::Archived;
         }
@@ -50,16 +50,16 @@ impl DayArchiveCoverage {
         }
     }
 
-    pub fn oldest_day(&self) -> Option<NaiveDate> {
+    pub fn oldest_day(&self) -> Option<Date> {
         self.days.keys().next().copied()
     }
 
-    pub fn holds(&self, day: NaiveDate) -> bool {
+    pub fn holds(&self, day: Date) -> bool {
         self.days.contains_key(&day)
     }
 
     /// Take `day` out of the count, for a day that has moved to another set.
-    pub fn forget(&mut self, day: NaiveDate) {
+    pub fn forget(&mut self, day: Date) {
         self.days.remove(&day);
     }
 
@@ -98,7 +98,7 @@ impl ArchivedDayCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DayFetchStatus {
     /// The day being fetched right now.
-    pub fetching: Option<NaiveDate>,
+    pub fetching: Option<Date>,
     /// Days waiting behind it.
     pub queued: usize,
     /// UTC days the recordings loaded this session span, inside the source's
@@ -176,7 +176,7 @@ mod tests {
     )]
     #[case::queued_without_a_request_in_flight(None, 2, "2 days queued")]
     fn the_queue_line_states_what_is_in_flight_and_what_waits(
-        #[case] fetching: Option<NaiveDate>,
+        #[case] fetching: Option<Date>,
         #[case] queued: usize,
         #[case] expected: &str,
     ) {

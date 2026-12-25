@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use chrono::NaiveDate;
 use egui::Context;
 use gt_fetch::Connection;
 use gt_pending_writes::PendingWrites;
 use gt_store::WritableArchive;
+use jiff::civil::Date;
 
 use super::background_thread;
 use super::day_fetch_queue::DayFetchQueue;
@@ -18,7 +18,7 @@ use super::day_fetch_transport::DayFetchTransport;
 /// and the connection to request it on.
 pub struct DayFetch<W> {
     pub archive: WritableArchive<W>,
-    pub day: NaiveDate,
+    pub day: Date,
     pub transport: Arc<Connection>,
 }
 
@@ -55,7 +55,7 @@ pub fn spawn_fetch_thread<M: Send + 'static>(
     ctx: &Context,
     tx: &mpsc::Sender<M>,
     thread_name_prefix: &str,
-    day: NaiveDate,
+    day: Date,
     fetch: impl FnOnce() -> M + Send + 'static,
 ) {
     let ctx = ctx.clone();
@@ -80,8 +80,8 @@ mod tests {
     /// A test double for one of the day archives, which nothing here calls into.
     struct TestArchive;
 
-    fn day() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, 20).expect("a valid date")
+    fn day() -> Date {
+        Date::constant(2026, 7, 20)
     }
 
     fn queue_with_one_day() -> DayFetchQueue {

@@ -1,7 +1,6 @@
 //! The environment data section of the settings window's Application page:
 //! what each archive holds, and the controls that delete days from them.
 
-use chrono::{Datelike as _, Days, NaiveDate, Utc};
 use egui::{Button, Checkbox, DragValue, Grid, RichText, Ui};
 use egui_extras::DatePickerButton;
 use egui_phosphor::regular::BROOM as ICON_BROOM;
@@ -9,11 +8,12 @@ use gt_pending_writes::WriteAccess;
 use gt_store::{ArchiveUsage, EnvironmentArchive};
 use gt_ui_theme::EM_DASH;
 use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 use strum::IntoEnumIterator as _;
 
 use super::archive_recovery::{ArchiveUnavailable, UnavailableArchives};
 use super::archives_unreachable::ArchivesUnreachable;
-use super::civil_date;
 use super::environment_storage::{
     CoveredDayCounts, EnvironmentUsage, PruneRequest, PruneScope, PrunedDays,
 };
@@ -95,15 +95,13 @@ pub fn show_auto_prune_age(
 }
 
 /// Session state of the section: the day its prune deletes everything before.
-///
-/// Held as the [`jiff::civil::Date`] [`DatePickerButton`] edits.
 pub struct EnvironmentStorageUi {
     cutoff: Date,
 }
 
 impl Default for EnvironmentStorageUi {
     fn default() -> Self {
-        Self::with_today(Utc::now().date_naive())
+        Self::with_today(Offset::UTC.to_datetime(Timestamp::now()).date())
     }
 }
 
@@ -112,20 +110,17 @@ impl EnvironmentStorageUi {
     ///
     /// `today` is a parameter so a snapshot of the settings window does not
     /// change every day.
-    pub fn with_today(today: NaiveDate) -> Self {
+    pub fn with_today(today: Date) -> Self {
         Self {
-            cutoff: civil_date::to_jiff(
-                today
-                    .checked_sub_days(Days::new(DEFAULT_CUTOFF_DAYS))
-                    .unwrap_or(today),
-            ),
+            cutoff: Span::new()
+                .try_days(DEFAULT_CUTOFF_DAYS)
+                .and_then(|span| today.checked_sub(span))
+                .unwrap_or(today),
         }
     }
 
-    /// The day the prune deletes everything before, or [`None`] for a picked
-    /// date that is not one.
-    pub fn cutoff(&self) -> Option<NaiveDate> {
-        civil_date::to_chrono(self.cutoff)
+    pub const fn cutoff(&self) -> Date {
+        self.cutoff
     }
 
     /// What each archive holds and the controls acting on it. Returns the
@@ -160,8 +155,8 @@ impl EnvironmentStorageUi {
         ui.horizontal(|ui| {
             ui.label(PRUNE_LABEL)
                 .on_hover_text("UTC days. Every archive loses the days before this one.");
-            let today = Utc::now().date_naive();
-            let years = EARLIEST_PICKABLE_YEAR..=i16::try_from(today.year()).unwrap_or(i16::MAX);
+            let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+            let years = EARLIEST_PICKABLE_YEAR..=today.year();
             ui.add_enabled(
                 state.deletes_blocked_by.is_none(),
                 DatePickerButton::new(&mut self.cutoff)
@@ -175,10 +170,10 @@ impl EnvironmentStorageUi {
                     .map_or_else(String::new, DeleteBlocker::hover_text),
             );
 
-            let request = self.cutoff().map(|cutoff| PruneRequest {
+            let request = PruneRequest {
                 scope: PruneScope::Every,
-                days: PrunedDays::Before(cutoff),
-            });
+                days: PrunedDays::Before(self.cutoff()),
+            };
             let covered = state.days_before_cutoff.total();
             let enabled = state.deletes_blocked_by.is_none() && covered > 0;
             let button = ui.add_enabled(
@@ -196,7 +191,7 @@ impl EnvironmentStorageUi {
                 ))
                 .clicked()
             {
-                requested = request;
+                requested = Some(request);
             }
         });
         requested
@@ -305,7 +300,7 @@ const TOTAL_LABEL: &str = "Total";
 
 /// Days back from today the cutoff starts at, the range the download controls
 /// also open on.
-const DEFAULT_CUTOFF_DAYS: u64 = 30;
+const DEFAULT_CUTOFF_DAYS: i64 = 30;
 
 /// Earliest year the cutoff picker offers: archives key their days from the
 /// Unix epoch.
@@ -326,8 +321,11 @@ mod tests {
 
     use super::*;
 
-    fn day(offset: i64) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, 1).unwrap_or_default() + chrono::TimeDelta::days(offset)
+    fn day(offset: i64) -> Date {
+        Span::new()
+            .try_days(offset)
+            .and_then(|span| Date::constant(2026, 7, 1).checked_add(span))
+            .unwrap_or(Date::constant(2026, 7, 1))
     }
 
     fn usage(bytes: u64, days: usize, span: Option<(i64, i64)>) -> ArchiveUsage {
@@ -499,9 +497,8 @@ mod tests {
                 scope: PruneScope::Every,
                 days: PrunedDays::Before(
                     day(2)
-                        - chrono::TimeDelta::days(
-                            i64::try_from(DEFAULT_CUTOFF_DAYS).unwrap_or_default()
-                        )
+                        .checked_sub(Span::new().days(DEFAULT_CUTOFF_DAYS))
+                        .expect("cutoff date"),
                 ),
             })
         );

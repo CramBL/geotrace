@@ -1,12 +1,12 @@
 //! The column primitives, against a real HDF5 file in a temp directory.
 
-use chrono::{DateTime, NaiveDate, Utc};
-use hdf5::{File, Group};
-use rstest::rstest;
-use tempfile::TempDir;
-
 use gt_hdf5_archive::day_index::{DayIndex, RowPlacement};
 use gt_hdf5_archive::{Column, ColumnFormat, attributes, dates};
+use hdf5::{File, Group};
+use jiff::civil::Date;
+use jiff::{Span, Timestamp};
+use rstest::rstest;
+use tempfile::TempDir;
 
 fn archive() -> Result<(TempDir, File), String> {
     let dir = tempfile::tempdir().map_err(|err| format!("temp dir: {err}"))?;
@@ -31,8 +31,11 @@ fn day_index(file: &File) -> Result<Group, String> {
     Ok(group)
 }
 
-fn day(offset: i64) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 8, 16).unwrap_or_default() + chrono::TimeDelta::days(offset)
+fn day(offset: i64) -> Date {
+    Span::new()
+        .try_days(offset)
+        .and_then(|span| Date::constant(2026, 8, 16).checked_add(span))
+        .unwrap_or(Date::constant(2026, 8, 16))
 }
 
 #[test]
@@ -90,7 +93,7 @@ fn a_day_is_indexed_with_its_extent_and_provenance() {
     let (_dir, file) = archive().unwrap();
     let group = day_index(&file).unwrap();
     let index = DayIndex::new(&group);
-    let fetched_at = DateTime::<Utc>::default();
+    let fetched_at = Timestamp::UNIX_EPOCH;
 
     index
         .insert_or_replace(
@@ -126,7 +129,7 @@ fn a_day_stored_again_is_repointed_in_place() {
         RowPlacement { offset: 3, rows: 2 },
     ] {
         index
-            .insert_or_replace(day(0), placement, DateTime::<Utc>::default(), HOST)
+            .insert_or_replace(day(0), placement, Timestamp::UNIX_EPOCH, HOST)
             .expect("store");
     }
 
@@ -145,7 +148,7 @@ fn entries_come_back_oldest_first() {
             .insert_or_replace(
                 day(offset),
                 RowPlacement { offset: 0, rows: 1 },
-                DateTime::<Utc>::default(),
+                Timestamp::UNIX_EPOCH,
                 HOST,
             )
             .expect("store");
@@ -157,17 +160,28 @@ fn entries_come_back_oldest_first() {
             .expect("entries")
             .into_iter()
             .map(|entry| entry.day)
-            .collect::<Vec<NaiveDate>>(),
+            .collect::<Vec<Date>>(),
         [day(0), day(1), day(2)]
     );
 }
 
 #[rstest]
-#[case::epoch(0, NaiveDate::from_ymd_opt(1970, 1, 1))]
-#[case::before_epoch(-1, NaiveDate::from_ymd_opt(1969, 12, 31))]
+#[case::epoch(0, Some(Date::constant(1970, 1, 1)))]
+#[case::before_epoch(-1, Some(Date::constant(1969, 12, 31)))]
 #[case::past_the_calendar(i32::MAX, None)]
-fn a_stored_day_reads_back_as_its_date(#[case] days: i32, #[case] expected: Option<NaiveDate>) {
+fn a_stored_day_reads_back_as_its_date(#[case] days: i32, #[case] expected: Option<Date>) {
     assert_eq!(dates::date_from_epoch_days(days).ok(), expected);
+}
+
+#[rstest]
+#[case::min(Date::MIN)]
+#[case::before_epoch(Date::constant(1969, 12, 31))]
+#[case::epoch(Date::constant(1970, 1, 1))]
+#[case::after_epoch(Date::constant(1970, 1, 2))]
+#[case::max(Date::MAX)]
+fn any_date_round_trips_through_epoch_days(#[case] date: Date) {
+    let encoded = dates::epoch_days_from_date(date).expect("epoch days");
+    assert_eq!(dates::date_from_epoch_days(encoded).ok(), Some(date));
 }
 
 #[rstest]
@@ -177,7 +191,7 @@ fn a_stored_day_reads_back_as_its_date(#[case] days: i32, #[case] expected: Opti
 fn a_stored_timestamp_reads_back_as_an_instant(#[case] seconds: i64, #[case] readable: bool) {
     assert_eq!(
         dates::timestamp_from_seconds(seconds)
-            .map(|timestamp| timestamp.timestamp())
+            .map(Timestamp::as_second)
             .ok(),
         readable.then_some(seconds)
     );

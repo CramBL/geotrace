@@ -13,7 +13,6 @@ doctest = false
 test = false
 
 [dependencies]
-chrono.workspace = true
 gt-flare = { path = "../gt-flare" }
 gt-hdf5-archive = { path = "../../gt-hdf5-archive" }
 hdf5.workspace = true

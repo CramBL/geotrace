@@ -8,12 +8,14 @@ use gt_store::{
     HistoryDatabase as _, JamStore, ReadOnlyHistoryDatabase as _, Recordings, RecordingsHandle,
 };
 use gt_test_utils::{ControlLabel, HarnessInteraction as _, TestHarness, recording_fixtures};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 use rstest::rstest;
 
 use crate::app::App;
 use crate::app::archive_recovery::UnavailableArchives;
 use crate::app::association_batches::RecordingOperationOrigin;
-use crate::app::civil_date;
 use crate::app::history_open::{
     AUTO_PRUNE_RECORDINGS_MOST_LINES, AUTO_PRUNE_TITLE, CLEAR_LOCK_BUTTON_LABEL,
 };
@@ -21,6 +23,7 @@ use crate::app::instance_wait::TakenOverInstance;
 use crate::app::settings_ui::SettingsPage;
 use crate::app::storage::{DatabasesPending, OPENING_DATABASES};
 use crate::app::storage_controls::AUTO_STORE_LABEL;
+use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::harness::{self, TestDroppedFile};
 use crate::app::ui_tests;
@@ -197,7 +200,7 @@ fn a_storage_open_that_never_reports_still_runs_the_loads_that_waited() {
 fn the_environment_auto_prune_runs_when_the_archives_land() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = gt_store::Store::open_in(dir.path());
-    let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or_default();
+    let old = Date::constant(2020, 1, 1);
     let archive = store
         .open_or_create_archive::<JamStore>()
         .expect("the interference archive");
@@ -242,12 +245,12 @@ fn a_storage_landing_after_the_close_began_installs_no_worker() {
     );
 }
 
-fn archived_days(store: &gt_store::ReadOnlyJamStore) -> Vec<chrono::NaiveDate> {
+fn archived_days(store: &gt_store::ReadOnlyJamStore) -> Vec<Date> {
     store
         .days()
         .expect("read the archive index")
         .into_iter()
-        .filter_map(|stored| civil_date::to_chrono(stored.day))
+        .map(|stored| stored.day)
         .collect()
 }
 
@@ -255,7 +258,7 @@ fn archived_days(store: &gt_store::ReadOnlyJamStore) -> Vec<chrono::NaiveDate> {
 /// auto-pruning is off, which is how a fresh install runs.
 #[test]
 fn environment_auto_pruning_is_off_until_it_is_ticked() {
-    let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or_default();
+    let old = Date::constant(2020, 1, 1);
     let (mut harness, _dir, store) = ui_tests::app_with_interference_days(&[old]);
 
     assert!(harness.state().environment_auto_prune_request().is_none());
@@ -269,9 +272,11 @@ fn environment_auto_pruning_is_off_until_it_is_ticked() {
 /// and keep the ones inside it.
 #[test]
 fn environment_auto_pruning_deletes_the_days_past_the_configured_age() {
-    let today = chrono::Utc::now().date_naive();
-    let recent = today - chrono::TimeDelta::days(2);
-    let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or_default();
+    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let recent = today
+        .checked_sub(Span::new().days(2))
+        .expect("two days ago");
+    let old = Date::constant(2020, 1, 1);
     let (mut harness, _dir, store) = ui_tests::app_with_interference_days(&[old, recent]);
     ui_tests::enable_environment_auto_prune(&mut harness, 12);
 
@@ -288,8 +293,10 @@ fn environment_auto_pruning_deletes_the_days_past_the_configured_age() {
 /// would fetch it again as soon as it went.
 #[test]
 fn environment_auto_pruning_keeps_the_days_the_loaded_recording_needs() {
-    let recorded = ui_tests::base_time().date_naive();
-    let before_the_recording = recorded - chrono::TimeDelta::days(1);
+    let recorded = Offset::UTC
+        .to_datetime(tec::jiff_timestamp(ui_tests::base_time()))
+        .date();
+    let before_the_recording = recorded.yesterday().expect("day before");
     let (mut harness, _dir, store) =
         ui_tests::app_with_interference_days(&[before_the_recording, recorded]);
     ui_tests::enable_environment_auto_prune(&mut harness, 1);
@@ -317,7 +324,7 @@ fn environment_auto_pruning_keeps_the_days_the_loaded_recording_needs() {
 /// the process has no rewrite to wait for.
 #[test]
 fn environment_pruning_does_not_start_during_shutdown() {
-    let old = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or_default();
+    let old = Date::constant(2020, 1, 1);
     let (mut harness, _dir, store) = ui_tests::app_with_interference_days(&[old]);
     ui_tests::enable_environment_auto_prune(&mut harness, 12);
     harness.state().pending_writes.begin_shutdown();

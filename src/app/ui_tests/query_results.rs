@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use chrono::{NaiveDate, TimeDelta};
+use chrono::TimeDelta;
 use egui::Role;
 use egui_kittest::{Harness, OsThreshold, kittest::NodeT as _, kittest::Queryable as _};
 use egui_phosphor::regular::COPY as ICON_COPY;
@@ -18,15 +18,17 @@ use gt_types::{Channel, DataCategory, FileIdx, FixRef, TrackIdx, TrackRef};
 use gt_ui_theme::MIDDLE_DOT;
 use gt_ui_types::{DisplayCategory, MapElementRef, MapEligibility, PointVisibility, StaleRunNote};
 use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 use rstest::rstest;
 use uom::si::f64::Length;
 use uom::si::length::kilometer;
 
 use crate::app::App;
-use crate::app::civil_date;
 use crate::app::environment_storage;
 use crate::app::query;
 use crate::app::query_run::QuerySeries;
+use crate::app::tec;
 use crate::app::test_util;
 use crate::app::test_util::harness::{self, QUERY_WINDOW_TITLE, ResultsTable, TestDroppedFile};
 use crate::app::test_util::recordings;
@@ -263,7 +265,7 @@ fn renaming_a_recording_identity_keeps_its_query_results_current() {
 fn install_interference_archive_covering_loaded_fixes(
     harness: &mut Harness<'_, App>,
 ) -> tempfile::TempDir {
-    let mut observations_by_day: BTreeMap<NaiveDate, Vec<HexObservation>> = BTreeMap::new();
+    let mut observations_by_day: BTreeMap<Date, Vec<HexObservation>> = BTreeMap::new();
     {
         let state = harness.state();
         let shared = state.shared.borrow();
@@ -275,7 +277,11 @@ fn install_interference_archive_covering_loaded_fixes(
                         continue;
                     };
                     let observations = observations_by_day
-                        .entry(point.fix.tpv.time().utc().date_naive())
+                        .entry(
+                            Offset::UTC
+                                .to_datetime(tec::jiff_timestamp(point.fix.tpv.time().utc()))
+                                .date(),
+                        )
                         .or_default();
                     if !observations
                         .iter()
@@ -296,7 +302,7 @@ fn install_interference_archive_covering_loaded_fixes(
 
 fn install_interference_archive(
     harness: &mut Harness<'_, App>,
-    observations_by_day: BTreeMap<NaiveDate, Vec<HexObservation>>,
+    observations_by_day: BTreeMap<Date, Vec<HexObservation>>,
 ) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = gt_store::Store::open_in(dir.path())
@@ -306,14 +312,7 @@ fn install_interference_archive(
         environment_storage::archive_one_day(
             &store,
             EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-            |archive| {
-                archive.insert_day(
-                    civil_date::to_jiff(day),
-                    "host",
-                    Timestamp::now(),
-                    &observations,
-                )
-            },
+            |archive| archive.insert_day(day, "host", Timestamp::now(), &observations),
         );
     }
     ui_tests::install_interference_scheduler(harness, &store);
@@ -384,7 +383,7 @@ fn query_capture_resolves_interference_for_a_replacement_on_the_same_day() {
     let _archive = self::install_interference_archive(
         &mut harness,
         BTreeMap::from([(
-            start.date_naive(),
+            Offset::UTC.to_datetime(tec::jiff_timestamp(start)).date(),
             vec![
                 HexObservation {
                     cell: original_cell,

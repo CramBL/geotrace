@@ -5,15 +5,15 @@
 
 use std::collections::hash_map::Entry;
 
-use chrono::NaiveDate;
 use gt_loaded_files::{LoadedFilesView, RecordingData};
 use gt_types::{Generation, TrackRef, Versionable, Versioned};
+use jiff::civil::Date;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::environment_storage::PrunedDays;
 
 struct ResolvedTrackValues<T> {
-    archived_days: Vec<NaiveDate>,
+    archived_days: Vec<Date>,
     values: T,
 }
 
@@ -52,7 +52,7 @@ impl<T> TrackValuesByArchivedDays<T> {
     pub fn resolve(
         &mut self,
         track: TrackRef,
-        archived_days: Vec<NaiveDate>,
+        archived_days: Vec<Date>,
         resolve: impl FnOnce() -> T,
     ) -> &T {
         let resolved = match self.by_track.entry(track) {
@@ -72,7 +72,7 @@ impl<T> TrackValuesByArchivedDays<T> {
         self.retain(|track, _| loaded.contains(track));
     }
 
-    pub fn forget_day(&mut self, day: NaiveDate) {
+    pub fn forget_day(&mut self, day: Date) {
         self.retain(|_, resolved| !resolved.archived_days.contains(&day));
     }
 
@@ -110,8 +110,8 @@ mod tests {
 
     use super::*;
 
-    fn day(day_of_month: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, day_of_month).unwrap_or_default()
+    fn day(day_of_month: i8) -> Date {
+        Date::new(2026, 7, day_of_month).unwrap_or_default()
     }
 
     fn track(index: usize) -> TrackRef {

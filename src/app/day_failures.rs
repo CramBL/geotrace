@@ -4,15 +4,15 @@
 //! Shared by every day-keyed fetch worker: what a failed day is and how it
 //! reads is the same whichever host it came from.
 
-use chrono::NaiveDate;
 use egui::{RichText, Ui};
 use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_ui_theme::labels::LabelWithHover;
+use jiff::civil::Date;
 
 /// A day that could not be added to an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DayFailure {
-    pub day: NaiveDate,
+    pub day: Date,
     pub detail: String,
 }
 
@@ -59,7 +59,7 @@ mod tests {
 
     use super::*;
 
-    fn failure(day_of_july: u32) -> DayFailure {
+    fn failure(day_of_july: i8) -> DayFailure {
         DayFailure {
             day: fixtures::date(2026, 7, day_of_july),
             detail: "Kp: HTTP 500 Internal Server Error".to_owned(),

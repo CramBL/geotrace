@@ -11,7 +11,7 @@ doctest = false
 
 [features]
 default = ["tracks"]
-archive = ["dep:gt-hdf5-archive", "dep:hdf5", "dep:tempfile"]
+archive = ["dep:gt-hdf5-archive", "dep:hdf5", "dep:jiff", "dep:tempfile"]
 history = ["dep:gt-history-types", "dep:hdf5-pure", "dep:tempfile"]
 ionex = ["dep:gt-ionex", "dep:jiff"]
 snapshot = [

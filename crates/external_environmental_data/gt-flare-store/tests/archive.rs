@@ -1,6 +1,5 @@
 //! Round-trip flare days through a real archive file in a temp directory.
 
-use chrono::{Datelike as _, NaiveDate};
 use gt_flare::SolarFlare;
 use gt_flare::class::FlareClassification;
 use gt_flare_store::{FILE_NAME, FlareStore, FlareStoreError, ReadOnlyFlareStore, schema};
@@ -22,24 +21,8 @@ fn day(offset: i64) -> Date {
         .unwrap_or(Date::constant(2024, 5, 9))
 }
 
-fn chrono_date(day: Date) -> NaiveDate {
-    NaiveDate::from_ymd_opt(
-        i32::from(day.year()),
-        u32::from(day.month().cast_unsigned()),
-        u32::from(day.day().cast_unsigned()),
-    )
-    .unwrap_or_default()
-}
-
-fn jiff_date(day: NaiveDate) -> Result<Date, String> {
-    let year = i16::try_from(day.year()).map_err(|err| format!("{day} year: {err}"))?;
-    let month = i8::try_from(day.month()).map_err(|err| format!("{day} month: {err}"))?;
-    let day_of_month = i8::try_from(day.day()).map_err(|err| format!("{day} day: {err}"))?;
-    Date::new(year, month, day_of_month).map_err(|err| format!("{day}: {err}"))
-}
-
 fn fetched_at() -> Timestamp {
-    Timestamp::from_second(day_archive::fetched_at().timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
+    day_archive::fetched_at()
 }
 
 fn at(day: Date, hour: i8, minute: i8) -> Timestamp {
@@ -77,8 +60,7 @@ fn flare_day(day: Date) -> Option<Vec<SolarFlare>> {
     ])
 }
 
-fn insert_a_day(store: &FlareStore, day: NaiveDate) -> Result<Vec<SolarFlare>, String> {
-    let day = jiff_date(day)?;
+fn insert_a_day(store: &FlareStore, day: Date) -> Result<Vec<SolarFlare>, String> {
     let flares = flare_day(day).ok_or_else(|| format!("a day of flares for {day}"))?;
     store
         .insert_or_replace_day(day, HOST, fetched_at(), &flares)
@@ -86,18 +68,18 @@ fn insert_a_day(store: &FlareStore, day: NaiveDate) -> Result<Vec<SolarFlare>, S
     Ok(flares)
 }
 
-fn read_a_day(store: &FlareStore, day: NaiveDate) -> Result<Option<Vec<SolarFlare>>, String> {
+fn read_a_day(store: &FlareStore, day: Date) -> Result<Option<Vec<SolarFlare>>, String> {
     store
-        .flares(jiff_date(day)?)
+        .flares(day)
         .map_err(|err| format!("read {day}: {err}"))
 }
 
-fn indexed_days(store: &FlareStore) -> Result<Vec<NaiveDate>, String> {
+fn indexed_days(store: &FlareStore) -> Result<Vec<Date>, String> {
     Ok(store
         .archived_days()
         .map_err(|err| format!("archived days: {err}"))?
         .into_iter()
-        .map(|entry| chrono_date(entry.day))
+        .map(|entry| entry.day)
         .collect())
 }
 
@@ -281,15 +263,15 @@ fn days_stored_from_two_threads_both_reach_the_archive() {
 
 #[test]
 fn an_archive_reopens_with_its_days() {
-    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, chrono_date(day(0)));
+    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, day(0));
 }
 
 #[rstest]
-#[case::the_catalog_coverage_start(NaiveDate::from_ymd_opt(2010, 4, 3))]
-#[case::before_epoch(NaiveDate::from_ymd_opt(1969, 12, 31))]
-#[case::far_future(NaiveDate::from_ymd_opt(2999, 1, 1))]
-fn any_date_round_trips_through_the_day_index(#[case] date: Option<NaiveDate>) {
-    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, date.expect("date"));
+#[case::the_catalog_coverage_start(Date::constant(2010, 4, 3))]
+#[case::before_epoch(Date::constant(1969, 12, 31))]
+#[case::far_future(Date::constant(2999, 1, 1))]
+fn any_date_round_trips_through_the_day_index(#[case] date: Date) {
+    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, date);
 }
 
 #[test]
@@ -435,9 +417,7 @@ fn deleting_days_before_a_cutoff_keeps_the_flares_of_the_rest() {
             .expect("store");
     }
 
-    let removed = store
-        .delete_days_before(chrono_date(day(1)), None)
-        .expect("delete days");
+    let removed = store.delete_days_before(day(1), None).expect("delete days");
 
     assert_eq!(removed, 1);
     assert_eq!(store.flares(day(0)).expect("flares"), None);
@@ -446,7 +426,7 @@ fn deleting_days_before_a_cutoff_keeps_the_flares_of_the_rest() {
 
 #[test]
 fn deleting_every_day_empties_the_archive() {
-    conformance::deleting_every_day_empties_the_archive(&DAY_OPERATIONS, &[chrono_date(day(0))]);
+    conformance::deleting_every_day_empties_the_archive(&DAY_OPERATIONS, &[day(0)]);
 }
 
 /// Write access taken from an instance part-way through a delete must not
@@ -509,10 +489,7 @@ fn a_declined_recovery_keeps_the_interrupted_days_and_an_accepted_one_discards_t
 
 #[test]
 fn a_settled_archive_reports_no_interrupted_delete() {
-    conformance::a_settled_archive_reports_no_interrupted_delete(
-        &DAY_OPERATIONS,
-        chrono_date(day(0)),
-    );
+    conformance::a_settled_archive_reports_no_interrupted_delete(&DAY_OPERATIONS, day(0));
 }
 
 /// The base URL the archive records. The API key is never part of it.

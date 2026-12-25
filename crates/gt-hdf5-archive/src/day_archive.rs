@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::prune::{
     DeclinedRecovery, InterruptedDelete, InterruptedDeleteRecovery, PruneProgressSink,
@@ -140,7 +140,7 @@ pub trait WritableDayArchive: Sized {
     /// written.
     fn delete_days_before(
         &self,
-        cutoff: NaiveDate,
+        cutoff: Date,
         report: PruneProgressSink<'_>,
     ) -> Result<usize, Self::Error>;
 

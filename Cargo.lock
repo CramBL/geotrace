@@ -2655,7 +2655,6 @@ dependencies = [
 name = "gt-flare-store"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-flare",
  "gt-hdf5-archive",
  "gt-test-utils",
@@ -2694,9 +2693,9 @@ dependencies = [
 name = "gt-hdf5-archive"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-hdf5-archive",
  "hdf5-metno",
+ "jiff",
  "log",
  "rstest",
  "tempfile",
@@ -2821,7 +2820,6 @@ dependencies = [
 name = "gt-ionex-store"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-hdf5-archive",
  "gt-ionex",
  "gt-test-utils",
@@ -2859,7 +2857,6 @@ dependencies = [
 name = "gt-jam-store"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-hdf5-archive",
  "gt-jam",
  "gt-test-utils",
@@ -3258,7 +3255,6 @@ dependencies = [
 name = "gt-solar-store"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-hdf5-archive",
  "gt-solar",
  "gt-test-utils",
@@ -3289,6 +3285,7 @@ dependencies = [
  "gt-solar-store",
  "gt-types",
  "hdf5-pure",
+ "jiff",
  "log",
  "parking_lot 0.13.0",
  "rstest",
@@ -3354,6 +3351,7 @@ dependencies = [
  "chrono",
  "geo-types",
  "geotrace-sdk-units",
+ "jiff",
  "proptest",
  "rstar",
  "rstest",

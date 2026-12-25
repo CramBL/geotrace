@@ -9,7 +9,6 @@
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use gt_flare::SolarFlare;
 use gt_flare::class::{FlareClass, FlareClassification};
 use gt_hdf5_archive::day_index::{DayIndex, RowPlacement};
@@ -131,18 +130,16 @@ impl ReadOnlyFlareStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        DayIndex::new(&days)
+        Ok(DayIndex::new(&days)
             .entries()?
             .into_iter()
-            .map(|entry| {
-                Ok(ArchivedFlareDay {
-                    day: jiff_date(entry.day)?,
-                    flares: entry.rows,
-                    fetched_at: jiff_timestamp(entry.fetched_at)?,
-                    host: entry.host,
-                })
+            .map(|entry| ArchivedFlareDay {
+                day: entry.day,
+                flares: entry.rows,
+                fetched_at: entry.fetched_at,
+                host: entry.host,
             })
-            .collect()
+            .collect())
     }
 
     /// Whether `day` is archived.
@@ -150,7 +147,7 @@ impl ReadOnlyFlareStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        Ok(DayIndex::new(&days).row_of(chrono_date(day)?)?.is_some())
+        Ok(DayIndex::new(&days).row_of(day)?.is_some())
     }
 
     /// The flares archived for `day`, or [`None`] if the day is not archived.
@@ -158,7 +155,7 @@ impl ReadOnlyFlareStore {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        let Some(rows) = DayIndex::new(&days).extent_of(chrono_date(day)?)? else {
+        let Some(rows) = DayIndex::new(&days).extent_of(day)? else {
             return Ok(None);
         };
         let events = file.group(schema::EVENTS_GROUP)?;
@@ -251,7 +248,7 @@ impl WritableDayArchive for FlareStore {
 
     fn delete_days_before(
         &self,
-        cutoff: NaiveDate,
+        cutoff: Date,
         report: PruneProgressSink<'_>,
     ) -> Result<usize, FlareStoreError> {
         let mut archive = self.inner.archive.lock();
@@ -294,12 +291,7 @@ impl FlareStore {
         // The day index goes last: events an interrupted store leaves behind
         // stay unindexed, and the next open cuts them.
         let days = file.group(schema::DAYS_GROUP)?;
-        DayIndex::new(&days).insert_or_replace(
-            chrono_date(day)?,
-            placement,
-            chrono_timestamp(fetched_at)?,
-            host,
-        )?;
+        DayIndex::new(&days).insert_or_replace(day, placement, fetched_at, host)?;
         Ok(())
     }
 }
@@ -494,53 +486,6 @@ fn timestamp_from_seconds(seconds: i64) -> Result<Timestamp, FlareStoreError> {
     Timestamp::from_second(seconds)
         .map_err(|err| FlareStoreError::Corrupt(format!("timestamp {seconds}: {err}")))
 }
-
-fn chrono_date(day: Date) -> Result<NaiveDate, FlareStoreError> {
-    NaiveDate::from_ymd_opt(
-        i32::from(day.year()),
-        u32::from(day.month().cast_unsigned()),
-        u32::from(day.day().cast_unsigned()),
-    )
-    .ok_or_else(|| FlareStoreError::Corrupt(format!("{day} is out of date range")))
-}
-
-fn jiff_date(day: NaiveDate) -> Result<Date, FlareStoreError> {
-    let year = i16::try_from(day.year())
-        .map_err(|err| FlareStoreError::Corrupt(format!("{day} year: {err}")))?;
-    let month = i8::try_from(day.month())
-        .map_err(|err| FlareStoreError::Corrupt(format!("{day} month: {err}")))?;
-    let day_of_month = i8::try_from(day.day())
-        .map_err(|err| FlareStoreError::Corrupt(format!("{day} day: {err}")))?;
-    Date::new(year, month, day_of_month)
-        .map_err(|err| FlareStoreError::Corrupt(format!("{day}: {err}")))
-}
-
-fn chrono_timestamp(timestamp: Timestamp) -> Result<DateTime<Utc>, FlareStoreError> {
-    let nanos = timestamp.subsec_nanosecond();
-    let (seconds, subsec_nanos) = if nanos < 0 {
-        (
-            timestamp.as_second() - 1,
-            (nanos + NANOS_PER_SECOND).cast_unsigned(),
-        )
-    } else {
-        (timestamp.as_second(), nanos.cast_unsigned())
-    };
-    DateTime::from_timestamp(seconds, subsec_nanos)
-        .ok_or_else(|| FlareStoreError::Corrupt(format!("{timestamp} is out of timestamp range")))
-}
-
-fn jiff_timestamp(timestamp: DateTime<Utc>) -> Result<Timestamp, FlareStoreError> {
-    Timestamp::new(
-        timestamp.timestamp(),
-        timestamp
-            .timestamp_subsec_nanos()
-            .min((NANOS_PER_SECOND - 1).cast_unsigned())
-            .cast_signed(),
-    )
-    .map_err(|err| FlareStoreError::Corrupt(format!("{timestamp}: {err}")))
-}
-
-const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 /// The archive's name in messages about its columns.
 const ARCHIVE_NAME: &str = "solar flare archive";

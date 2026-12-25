@@ -19,6 +19,7 @@ bon.workspace = true
 chrono.workspace = true
 geo-types.workspace = true
 geotrace-sdk-units = { path = "../../sdk/rust/geotrace-sdk-units" }
+jiff.workspace = true
 rstar.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true

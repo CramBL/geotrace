@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// The oldest and newest day an archive holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArchivedDaySpan {
-    pub oldest: NaiveDate,
-    pub newest: NaiveDate,
+    pub oldest: Date,
+    pub newest: Date,
 }
 
 impl ArchivedDaySpan {
@@ -34,7 +34,7 @@ pub struct ArchiveUsage {
 
 impl ArchiveUsage {
     /// Measure the file at `path` against the `days` it is keyed by.
-    pub fn measure(path: &Path, days: impl IntoIterator<Item = NaiveDate>) -> Self {
+    pub fn measure(path: &Path, days: impl IntoIterator<Item = Date>) -> Self {
         let mut usage = Self {
             bytes: std::fs::metadata(path).map(|file| file.len()).ok(),
             ..Self::default()

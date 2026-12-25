@@ -11,6 +11,7 @@ use gt_pending_writes::PendingWrites;
 use gt_store::JamStore;
 use gt_test_utils::recording_fixtures::{self, RECORDING_FIXTURE_START_SECS};
 use gt_test_utils::{By, HarnessInteraction as _, SyntheticGtdSpec, TestHarness};
+use jiff::civil::Date;
 
 use super::App;
 use crate::app::log_viewer::filters;
@@ -300,7 +301,7 @@ fn two_live_track_ranges() -> [gt_store::TrackRange; 2] {
 /// the archive back so a test can read what a delete left in it.
 fn install_interference_archive(
     harness: &mut Harness<'_, App>,
-    days: &[chrono::NaiveDate],
+    days: &[Date],
 ) -> (tempfile::TempDir, gt_store::InterferenceArchive) {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = gt_store::Store::open_in(dir.path())
@@ -329,7 +330,7 @@ fn install_interference_scheduler(
 }
 
 fn app_with_interference_days<'a>(
-    days: &[chrono::NaiveDate],
+    days: &[Date],
 ) -> (
     Harness<'a, App>,
     tempfile::TempDir,

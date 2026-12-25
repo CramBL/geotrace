@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use egui::Context;
 
 use gt_fetch::{SecretToken, Transport, TransportSource};
@@ -39,7 +39,6 @@ use jiff::civil::Date;
 use jiff::tz::Offset;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::civil_date;
 use super::context_line::{self, ContextSampleCache, ContextSource, ContextSpan};
 use super::day_fetch_dispatch::{self, DayFetch};
 use super::day_fetch_queue::DayFetchQueue;
@@ -63,7 +62,7 @@ impl MapDayMessage {
     fn day(&self) -> Date {
         match self {
             Self::Stored(FetchedMapDay { day, .. }) | Self::WriteFailed { day, .. } => *day,
-            Self::Unarchived(unarchived) => civil_date::to_jiff(unarchived.day()),
+            Self::Unarchived(unarchived) => unarchived.day(),
         }
     }
 }
@@ -223,7 +222,6 @@ impl TecMapScheduler {
         self.selection.adopt_default(jiff_timestamp(range.start));
         let recording_days: Vec<Date> = days
             .into_iter()
-            .map(civil_date::to_jiff)
             .filter(|day| !calendar::fetchable_products(*day, today).is_empty())
             .collect();
         let mut background: BTreeSet<Date> = recording_days
@@ -232,19 +230,15 @@ impl TecMapScheduler {
             .collect();
         for day in &recording_days {
             background.remove(day);
-            self.days.request_recording_day(
-                civil_date::to_chrono(*day).unwrap_or_default(),
-                day_needs_fetch(store.read(), *day, today),
-            );
+            self.days
+                .request_recording_day(*day, day_needs_fetch(store.read(), *day, today));
         }
         for day in background {
             if calendar::fetchable_products(day, today).is_empty() {
                 continue;
             }
-            self.days.request_background_day(
-                civil_date::to_chrono(day).unwrap_or_default(),
-                day_needs_fetch(store.read(), day, today),
-            );
+            self.days
+                .request_background_day(day, day_needs_fetch(store.read(), day, today));
         }
         self.start_next();
     }
@@ -260,17 +254,13 @@ impl TecMapScheduler {
     ///
     /// Returns how many days were queued, or [`None`] when there is no archive
     /// to write them to.
-    pub fn backfill(&mut self, from: NaiveDate, to: NaiveDate) -> Option<usize> {
+    pub fn backfill(&mut self, from: Date, to: Date) -> Option<usize> {
         let store = self.store.clone()?;
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-        let fetchable: Vec<NaiveDate> =
-            calendar::fetchable_days(civil_date::to_jiff(from), civil_date::to_jiff(to), today)
-                .into_iter()
-                .filter_map(civil_date::to_chrono)
-                .collect();
-        let total = self.days.start_backfill(fetchable, |day| {
-            day_needs_fetch(store.read(), civil_date::to_jiff(day), today)
-        });
+        let fetchable = calendar::fetchable_days(from, to, today);
+        let total = self
+            .days
+            .start_backfill(fetchable, |day| day_needs_fetch(store.read(), day, today));
         log::info!("Backfilling TEC maps for {total} days between {from} and {to}");
         self.start_next();
         Some(total)
@@ -294,35 +284,26 @@ impl TecMapScheduler {
         let store = self.store.as_ref()?;
         Some(ArchiveUsage::measure(
             store.read().path(),
-            self.archived_days
-                .iter()
-                .copied()
-                .filter_map(civil_date::to_chrono),
+            self.archived_days.iter().copied(),
         ))
     }
 
     /// How many archived days a delete of `pruned` would remove.
     pub fn archived_days_covered(&self, pruned: PrunedDays) -> usize {
-        pruned.count_covered(
-            self.archived_days
-                .iter()
-                .copied()
-                .filter_map(civil_date::to_chrono),
-        )
+        pruned.count_covered(self.archived_days.iter().copied())
     }
 
     /// Drop what this scheduler holds for the days a delete removed from the
     /// archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.archived_days
-            .retain(|day| !pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()));
+        self.archived_days.retain(|day| !pruned.covers(*day));
         self.plot_points.forget_pruned_days(pruned);
         self.context.forget_pruned_days(pruned);
         self.quiet_time.forget_pruned_days(pruned);
         if self
             .shown
             .as_ref()
-            .is_some_and(|(day, _)| pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()))
+            .is_some_and(|(day, _)| pruned.covers(*day))
         {
             self.shown = None;
         }
@@ -343,8 +324,7 @@ impl TecMapScheduler {
     pub fn poll(&mut self) {
         self.reread_the_day_index_when_due(Instant::now());
         while let Ok(message) = self.rx.try_recv() {
-            self.days
-                .finish_day(civil_date::to_chrono(message.day()).unwrap_or_default());
+            self.days.finish_day(message.day());
             match message {
                 MapDayMessage::Stored(FetchedMapDay {
                     day,
@@ -375,17 +355,13 @@ impl TecMapScheduler {
                     }
                     self.invalidate_day_values(day);
                     self.archived_days.insert(day);
-                    self.days
-                        .mark_archived(civil_date::to_chrono(day).unwrap_or_default());
+                    self.days.mark_archived(day);
                     log::info!("Archived {map_count} {product} TEC maps for {day} from {mirror}");
                 }
                 MapDayMessage::WriteFailed { day, error } => {
                     self.invalidate_day_values(day);
                     log::error!("Archiving TEC maps for {day}: {error}");
-                    self.days.report_failure(
-                        civil_date::to_chrono(day).unwrap_or_default(),
-                        error.to_string(),
-                    );
+                    self.days.report_failure(day, error.to_string());
                 }
                 MapDayMessage::Unarchived(unarchived) => {
                     unarchived.log_and_record_failure("TEC maps", &mut self.days);
@@ -397,11 +373,9 @@ impl TecMapScheduler {
 
     fn invalidate_day_values(&mut self, day: Date) {
         if self.archived_days.contains(&day) {
-            self.plot_points
-                .forget_day(civil_date::to_chrono(day).unwrap_or_default());
+            self.plot_points.forget_day(day);
         }
-        self.context
-            .forget(civil_date::to_chrono(day).unwrap_or_default());
+        self.context.forget(day);
         self.quiet_time.forget(day);
         if self.shown.as_ref().is_some_and(|(shown, _)| *shown == day) {
             self.shown = None;
@@ -553,30 +527,16 @@ impl TecMapScheduler {
         span: ContextSpan,
         positions: &Arc<FixPositionTimeline>,
     ) -> Arc<Vec<TecContextSample>> {
-        let span_days = span.days();
         let source = ContextSource {
             span,
-            archived_days: self
-                .archived_days
-                .range(
-                    civil_date::to_jiff(*span_days.start())..=civil_date::to_jiff(*span_days.end()),
-                )
-                .copied()
-                .filter_map(civil_date::to_chrono)
-                .collect(),
+            archived_days: self.archived_days.range(span.days()).copied().collect(),
             positions: Some(ArcIdentity::of(positions)),
         };
         let store = self.store.clone();
         let positions = Arc::clone(positions);
         self.context.resolve(
             source,
-            |day| {
-                context_day(
-                    store.as_ref().map(TecMapArchive::read),
-                    &positions,
-                    civil_date::to_jiff(day),
-                )
-            },
+            |day| context_day(store.as_ref().map(TecMapArchive::read), &positions, day),
             |day| {
                 Some(TecContextSample {
                     x_secs: context_line::midnight_secs(day),
@@ -586,12 +546,14 @@ impl TecMapScheduler {
         )
     }
 
-    fn archived_days_spanned_by(&self, track: &LoadedTrack) -> Vec<NaiveDate> {
+    fn archived_days_spanned_by(&self, track: &LoadedTrack) -> Vec<Date> {
         let range = track.metadata.time_range;
-        gt_types::utc_days::days_in_range(
-            range.start.date_naive()..=range.end.date_naive(),
-            |day| self.archived_days.contains(&civil_date::to_jiff(day)),
-        )
+        let start = Offset::UTC.to_datetime(jiff_timestamp(range.start)).date();
+        let end = Offset::UTC.to_datetime(jiff_timestamp(range.end)).date();
+        if end < start {
+            return Vec::new();
+        }
+        self.archived_days.range(start..=end).copied().collect()
     }
 
     /// One point per fix, interpolated from the maps archived for the fix's
@@ -647,7 +609,7 @@ impl TecMapScheduler {
                 &fetch.archive,
                 &mirrors,
                 earthdata_token.as_ref(),
-                civil_date::to_jiff(fetch.day),
+                fetch.day,
             )
         });
     }
@@ -737,7 +699,6 @@ fn ingest(
     day: Date,
 ) -> MapDayMessage {
     let today = Offset::UTC.to_datetime(Timestamp::now()).date();
-    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
     let (mirror, product, maps, skipped) =
         match transport::fetch_day_maps(transport, mirrors, earthdata_token, day, today) {
             transport::DayFetch::Fetched {
@@ -747,25 +708,22 @@ fn ingest(
                 skipped,
             } => (mirror, product, maps, skipped),
             transport::DayFetch::Missing => {
-                return UnarchivedDay::failed(
-                    chrono_day,
-                    "no map published by any mirror".to_owned(),
-                )
-                .into();
+                return UnarchivedDay::failed(day, "no map published by any mirror".to_owned())
+                    .into();
             }
             transport::DayFetch::Failed(failure) => {
                 let detail = failure.to_string();
                 return if failure.failed_only_for_a_missing_earthdata_token() {
-                    UnarchivedDay::unavailable(chrono_day, detail).into()
+                    UnarchivedDay::unavailable(day, detail).into()
                 } else {
-                    UnarchivedDay::failed(chrono_day, detail).into()
+                    UnarchivedDay::failed(day, detail).into()
                 };
             }
         };
 
     archive
         .write(
-            EnvironmentArchive::IonosphericTec.day_insert_registration(chrono_day),
+            EnvironmentArchive::IonosphericTec.day_insert_registration(day),
             |store| {
                 let outcome = store.insert_or_replace_day(
                     day,
@@ -784,7 +742,7 @@ fn ingest(
                 .after_write(outcome)
             },
         )
-        .unwrap_or_else(|rejection| UnarchivedDay::rejected(chrono_day, rejection).into())
+        .unwrap_or_else(|rejection| UnarchivedDay::rejected(day, rejection).into())
 }
 
 pub(super) fn chrono_timestamp(timestamp: Timestamp) -> DateTime<Utc> {
@@ -808,7 +766,13 @@ pub(super) fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
             .min((NANOS_PER_SECOND - 1).cast_unsigned())
             .cast_signed(),
     )
-    .unwrap_or(Timestamp::UNIX_EPOCH)
+    .unwrap_or_else(|_| {
+        if timestamp.timestamp() < 0 {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        }
+    })
 }
 
 const NANOS_PER_SECOND: i32 = 1_000_000_000;
@@ -905,8 +869,7 @@ mod tests {
     ) {
         writable(store)
             .write(
-                EnvironmentArchive::IonosphericTec
-                    .day_insert_registration(civil_date::to_chrono(day).unwrap_or_default()),
+                EnvironmentArchive::IonosphericTec.day_insert_registration(day),
                 write,
             )
             .expect("the registry takes the write")
@@ -2589,9 +2552,8 @@ mod tests {
             4,
             1800,
         ));
-        let archived_chrono = civil_date::to_chrono(archived).expect("a calendar date");
         assert!(scheduler.plot_series(files.view()).is_empty());
-        scheduler.days.await_recording_day(archived_chrono);
+        scheduler.days.await_recording_day(archived);
 
         let error_detail = "write error";
         for (product, tecu) in [(IonexProduct::Rapid, 10.0), (IonexProduct::Final, 30.0)] {
@@ -2600,7 +2562,7 @@ mod tests {
             let maps = ionex_fixtures::uniform_maps(archived, &[(22, tecu), (24, tecu)]);
             let message = writable(&store)
                 .write(
-                    EnvironmentArchive::IonosphericTec.day_insert_registration(archived_chrono),
+                    EnvironmentArchive::IonosphericTec.day_insert_registration(archived),
                     |archive| {
                         let outcome = archive
                             .insert_or_replace_day(
@@ -2638,7 +2600,7 @@ mod tests {
         assert_eq!(scheduler.days.fetch_status().recording_days.archived, 1);
         let failures: Vec<_> = fail_final
             .then(|| DayFailure {
-                day: archived_chrono,
+                day: archived,
                 detail: format!("archive error: {error_detail}"),
             })
             .into_iter()
@@ -2652,6 +2614,16 @@ mod tests {
     #[case::after_epoch_with_subseconds("2024-05-10T18:30:00.25Z".parse().unwrap())]
     fn timestamps_survive_the_round_trip_through_chrono(#[case] original: Timestamp) {
         assert_eq!(jiff_timestamp(chrono_timestamp(original)), original);
+    }
+
+    #[rstest]
+    #[case::before_min(fixtures::utc_instant(-10_000, 1, 1, 0, 0), Timestamp::MIN)]
+    #[case::after_max(fixtures::utc_instant(10_000, 1, 1, 0, 0), Timestamp::MAX)]
+    fn out_of_range_chrono_timestamps_clamp_to_jiff_bounds(
+        #[case] input: DateTime<Utc>,
+        #[case] expected: Timestamp,
+    ) {
+        assert_eq!(jiff_timestamp(input), expected);
     }
 
     /// Column the record label starts at.

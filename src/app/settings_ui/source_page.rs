@@ -92,16 +92,16 @@ pub(super) const BASE_URL_LABEL: &str = "Base URL";
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
     use egui_kittest::kittest::Queryable as _;
     use gt_test_utils::TestHarness;
+    use jiff::civil::Date;
 
     use super::*;
 
     #[test]
     fn the_slots_stack_endpoint_status_failures_backfill() {
         let failures = [DayFailure {
-            day: NaiveDate::from_ymd_opt(2026, 7, 21).unwrap_or_default(),
+            day: Date::constant(2026, 7, 21),
             detail: "Kp: HTTP 500 Internal Server Error".to_owned(),
         }];
         let mut harness = TestHarness::builder().ui(|ui| {

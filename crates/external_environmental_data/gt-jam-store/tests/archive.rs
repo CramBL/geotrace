@@ -3,7 +3,6 @@
 use std::fs;
 use std::str::FromStr as _;
 
-use chrono::{Datelike as _, NaiveDate};
 use gt_hdf5_archive::day_index;
 use gt_hdf5_archive::prune::{
     DeclinedRecovery, DeleteState, InterruptedDelete, InterruptedDeleteRecovery,
@@ -24,24 +23,8 @@ fn day(offset: i64) -> Date {
         .unwrap_or(Date::constant(2026, 7, 20))
 }
 
-fn chrono_date(day: Date) -> NaiveDate {
-    NaiveDate::from_ymd_opt(
-        i32::from(day.year()),
-        u32::from(day.month().cast_unsigned()),
-        u32::from(day.day().cast_unsigned()),
-    )
-    .unwrap_or_default()
-}
-
-fn jiff_date(day: NaiveDate) -> Result<Date, String> {
-    let year = i16::try_from(day.year()).map_err(|err| format!("{day} year: {err}"))?;
-    let month = i8::try_from(day.month()).map_err(|err| format!("{day} month: {err}"))?;
-    let day_of_month = i8::try_from(day.day()).map_err(|err| format!("{day} day: {err}"))?;
-    Date::new(year, month, day_of_month).map_err(|err| format!("{day}: {err}"))
-}
-
 fn fetched_at() -> Timestamp {
-    Timestamp::from_second(day_archive::fetched_at().timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
+    day_archive::fetched_at()
 }
 
 /// `count` observations with distinct cells and recognisable counts. A cell
@@ -62,26 +45,26 @@ fn observations(count: usize) -> Vec<HexObservation> {
         .collect()
 }
 
-fn insert_a_day(store: &JamStore, day: NaiveDate) -> Result<Vec<HexObservation>, String> {
+fn insert_a_day(store: &JamStore, day: Date) -> Result<Vec<HexObservation>, String> {
     let observations = observations(4);
     store
-        .insert_day(jiff_date(day)?, HOST, fetched_at(), &observations)
+        .insert_day(day, HOST, fetched_at(), &observations)
         .map_err(|err| format!("insert {day}: {err}"))?;
     Ok(observations)
 }
 
-fn read_a_day(store: &JamStore, day: NaiveDate) -> Result<Option<Vec<HexObservation>>, String> {
+fn read_a_day(store: &JamStore, day: Date) -> Result<Option<Vec<HexObservation>>, String> {
     store
-        .observations(jiff_date(day)?)
+        .observations(day)
         .map_err(|err| format!("read {day}: {err}"))
 }
 
-fn indexed_days(store: &JamStore) -> Result<Vec<NaiveDate>, String> {
+fn indexed_days(store: &JamStore) -> Result<Vec<Date>, String> {
     Ok(store
         .days()
         .map_err(|err| format!("days: {err}"))?
         .into_iter()
-        .map(|stored| chrono_date(stored.day))
+        .map(|stored| stored.day)
         .collect())
 }
 
@@ -242,7 +225,7 @@ fn days_inserted_from_two_threads_both_reach_the_archive() {
 
 #[test]
 fn an_archive_reopens_with_its_days() {
-    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, chrono_date(day(0)));
+    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, day(0));
 }
 
 #[test]
@@ -260,11 +243,11 @@ fn a_stored_day_indexes_for_lookup() {
 }
 
 #[rstest]
-#[case::before_epoch(NaiveDate::from_ymd_opt(1969, 12, 31))]
-#[case::coverage_start(NaiveDate::from_ymd_opt(2022, 2, 14))]
-#[case::far_future(NaiveDate::from_ymd_opt(2999, 1, 1))]
-fn any_date_round_trips_through_the_day_index(#[case] date: Option<NaiveDate>) {
-    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, date.expect("date"));
+#[case::before_epoch(Date::constant(1969, 12, 31))]
+#[case::coverage_start(Date::constant(2022, 2, 14))]
+#[case::far_future(Date::constant(2999, 1, 1))]
+fn any_date_round_trips_through_the_day_index(#[case] date: Date) {
+    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, date);
 }
 
 #[test]
@@ -381,7 +364,7 @@ fn deleting_days_before_a_cutoff_keeps_the_rest(
     }
 
     let removed = store
-        .delete_days_before(chrono_date(day(cutoff_offset)), None)
+        .delete_days_before(day(cutoff_offset), None)
         .expect("delete days");
 
     assert_eq!(removed, 3 - expected.len());
@@ -409,14 +392,7 @@ fn deleting_days_before_a_cutoff_keeps_the_rest(
 
 #[test]
 fn deleting_every_day_empties_the_archive() {
-    conformance::deleting_every_day_empties_the_archive(
-        &DAY_OPERATIONS,
-        &[
-            chrono_date(day(0)),
-            chrono_date(day(1)),
-            chrono_date(day(2)),
-        ],
-    );
+    conformance::deleting_every_day_empties_the_archive(&DAY_OPERATIONS, &[day(0), day(1), day(2)]);
 }
 
 /// A day deleted and fetched again is stored where the delete freed room for
@@ -431,9 +407,7 @@ fn a_day_can_be_stored_again_after_it_was_deleted() {
         .insert_day(day(1), HOST, fetched_at(), &observations(2))
         .expect("insert");
 
-    store
-        .delete_days_before(chrono_date(day(1)), None)
-        .expect("delete days");
+    store.delete_days_before(day(1), None).expect("delete days");
     store
         .insert_day(day(0), HOST, fetched_at(), &observations(3))
         .expect("insert again");
@@ -509,10 +483,7 @@ fn a_declined_recovery_keeps_the_interrupted_days_and_an_accepted_one_discards_t
 
 #[test]
 fn a_settled_archive_reports_no_interrupted_delete() {
-    conformance::a_settled_archive_reports_no_interrupted_delete(
-        &DAY_OPERATIONS,
-        chrono_date(day(0)),
-    );
+    conformance::a_settled_archive_reports_no_interrupted_delete(&DAY_OPERATIONS, day(0));
 }
 
 /// Cells copied from the captured day.
