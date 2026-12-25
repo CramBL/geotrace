@@ -19,6 +19,8 @@ mod release 'scripts/release.just'
 # Arguments that select packages themselves, in place of a recipe's default selection.
 SELECTS := '(^|\s)(-p|--package|--workspace)(\s|=|$)'
 
+NIGHTLY := trim(read(justfile_directory() / "scripts/nightly.txt"))
+
 [default]
 [private]
 default:
@@ -165,6 +167,11 @@ doc *ARGS:
     PYO3_BUILD_EXTENSION_MODULE=1 cargo doc --manifest-path sdk/python/geotrace-py/Cargo.toml --workspace --no-deps
     cargo doc --manifest-path sdk/rust/geotrace-sdk/fuzz/Cargo.toml --workspace --no-deps
     cargo doc --manifest-path crates/gt-logfile/fuzz/Cargo.toml --workspace --no-deps
+
+# Install the pinned nightly toolchain for fuzzing.
+[group("native")]
+nightly:
+    rustup toolchain install --no-self-update --profile minimal {{ NIGHTLY }}
 
 [group("ci")]
 ci: build-images ci-essentials ci-extras ci-sdks
