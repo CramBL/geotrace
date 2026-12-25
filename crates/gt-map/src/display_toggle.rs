@@ -807,8 +807,8 @@ mod tests {
         mask.set_visible(DisplayCategory::TecHeatmap, case.tec_shown);
         let mut variant = SkyGlyphVariant::default();
         let mut day_selection = DaySelection::new(
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 20),
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 31).unwrap_or_default(),
+            Some(Date::constant(2026, 7, 20)),
+            Date::constant(2026, 7, 31),
         );
         let mut instant = TecInstantSelection::new(
             Some("2024-05-10T18:00:00Z".parse().unwrap()),

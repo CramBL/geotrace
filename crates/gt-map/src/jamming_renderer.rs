@@ -7,7 +7,6 @@
 
 use std::ops::RangeInclusive;
 
-use chrono::NaiveDate;
 use egui::{Color32, Pos2, RichText, Shape, Stroke, Ui};
 use gt_jam::dataset::JamDataset;
 use gt_jam::wire::HexObservation;
@@ -15,6 +14,7 @@ use gt_types::mercator::MercPoint;
 use gt_types::{Latitude, Longitude, mercator};
 use gt_ui_theme::INTERFERENCE_FILL_ALPHA;
 use h3o::{CellIndex, LatLng};
+use jiff::civil::Date;
 
 use walkers::{MapMemory, Plugin, Projector};
 
@@ -149,11 +149,11 @@ impl<'a> JammingRenderer<'a> {
 pub(crate) struct InterferenceCellLabel {
     observation: HexObservation,
     low_sample: bool,
-    day: NaiveDate,
+    day: Date,
 }
 
 impl InterferenceCellLabel {
-    fn of(cell: &CellShape, day: NaiveDate) -> Self {
+    fn of(cell: &CellShape, day: Date) -> Self {
         Self {
             observation: cell.observation,
             low_sample: cell.low_sample,
@@ -442,7 +442,7 @@ mod tests {
     /// Cells outside the viewport are not projected.
     #[test]
     fn only_cells_in_the_window_are_returned() {
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         let baltic = observation(BALTIC, 100, 3);
         let wyoming = observation("8426b45ffffffff", 100, 3);
         let dataset = JamDataset::new(day, vec![baltic, wyoming]);
@@ -670,7 +670,7 @@ mod tests {
     /// The pointer picks the cell it is inside, not merely a nearby one.
     #[test]
     fn the_pointer_picks_the_cell_it_is_in() {
-        let day = NaiveDate::from_ymd_opt(2026, 7, 20).expect("date");
+        let day = Date::constant(2026, 7, 20);
         let center_cell = CellIndex::from_str(BALTIC).expect("cell index");
         let observations: Vec<HexObservation> = center_cell
             .grid_disk::<Vec<_>>(1)

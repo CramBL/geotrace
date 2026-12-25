@@ -1,6 +1,6 @@
 //! Which day the overlay shows, and what to say when it has nothing to draw.
 
-use chrono::{Days, NaiveDate};
+use jiff::civil::Date;
 
 use crate::calendar::{self, COVERAGE_START, DayOutlook};
 
@@ -60,15 +60,15 @@ impl EmptyReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DaySelection {
     /// The day being shown. [`None`] before any track is loaded.
-    day: Option<NaiveDate>,
+    day: Option<Date>,
     /// Today, UTC, as the clamp's upper bound.
-    today: NaiveDate,
+    today: Date,
     /// Whether the user has moved the selection themselves.
     stepped: bool,
 }
 
 impl DaySelection {
-    pub const fn new(day: Option<NaiveDate>, today: NaiveDate) -> Self {
+    pub const fn new(day: Option<Date>, today: Date) -> Self {
         Self {
             day,
             today,
@@ -76,7 +76,7 @@ impl DaySelection {
         }
     }
 
-    pub const fn day(&self) -> Option<NaiveDate> {
+    pub const fn day(&self) -> Option<Date> {
         self.day
     }
 
@@ -84,7 +84,7 @@ impl DaySelection {
     ///
     /// Once the user steps, later calls are ignored. Taking the minimum
     /// keeps the day the same whichever order concurrent loads finish in.
-    pub fn adopt_default(&mut self, day: NaiveDate) {
+    pub fn adopt_default(&mut self, day: Date) {
         if self.stepped {
             return;
         }
@@ -92,14 +92,14 @@ impl DaySelection {
     }
 
     /// The day one step back, or [`None`] at the start of coverage.
-    pub fn previous(&self) -> Option<NaiveDate> {
-        let previous = self.day?.checked_sub_days(Days::new(1))?;
+    pub fn previous(&self) -> Option<Date> {
+        let previous = self.day?.yesterday().ok()?;
         (previous >= COVERAGE_START).then_some(previous)
     }
 
     /// The day one step forward, or [`None`] at today.
-    pub fn next(&self) -> Option<NaiveDate> {
-        let next = self.day?.checked_add_days(Days::new(1))?;
+    pub fn next(&self) -> Option<Date> {
+        let next = self.day?.tomorrow().ok()?;
         (next <= self.today).then_some(next)
     }
 
@@ -159,17 +159,16 @@ impl DaySelection {
 mod tests {
     use std::collections::HashSet;
 
-    use gt_types::fixtures;
     use rstest::rstest;
     use strum::{EnumCount as _, IntoEnumIterator as _};
 
     use super::*;
 
-    fn today() -> NaiveDate {
-        fixtures::date(2026, 7, 31)
+    fn today() -> Date {
+        Date::constant(2026, 7, 31)
     }
 
-    fn selection(day: NaiveDate) -> DaySelection {
+    fn selection(day: Date) -> DaySelection {
         DaySelection::new(Some(day), today())
     }
 
@@ -177,33 +176,33 @@ mod tests {
     fn the_first_loaded_track_picks_the_day() {
         let mut selection = DaySelection::new(None, today());
         assert_eq!(selection.day(), None);
-        selection.adopt_default(fixtures::date(2026, 7, 20));
-        assert_eq!(selection.day(), Some(fixtures::date(2026, 7, 20)));
+        selection.adopt_default(Date::constant(2026, 7, 20));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 20)));
     }
 
     /// A second track must not move the overlay off the day the user chose.
     #[test]
     fn a_later_track_does_not_move_a_chosen_day() {
         let mut selection = DaySelection::new(None, today());
-        selection.adopt_default(fixtures::date(2026, 7, 20));
+        selection.adopt_default(Date::constant(2026, 7, 20));
         selection.step_back();
-        assert_eq!(selection.day(), Some(fixtures::date(2026, 7, 19)));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 19)));
 
-        selection.adopt_default(fixtures::date(2026, 7, 25));
-        assert_eq!(selection.day(), Some(fixtures::date(2026, 7, 19)));
+        selection.adopt_default(Date::constant(2026, 7, 25));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 19)));
     }
 
     /// Files load on their own threads and finish in any order, so the day
     /// must not depend on which arrived first.
     #[rstest]
-    #[case::ascending([fixtures::date(2026, 7, 20), fixtures::date(2026, 7, 25)])]
-    #[case::descending([fixtures::date(2026, 7, 25), fixtures::date(2026, 7, 20)])]
-    fn concurrent_loads_settle_on_the_earliest_day(#[case] order: [NaiveDate; 2]) {
+    #[case::ascending([Date::constant(2026, 7, 20), Date::constant(2026, 7, 25)])]
+    #[case::descending([Date::constant(2026, 7, 25), Date::constant(2026, 7, 20)])]
+    fn concurrent_loads_settle_on_the_earliest_day(#[case] order: [Date; 2]) {
         let mut selection = DaySelection::new(None, today());
         for day in order {
             selection.adopt_default(day);
         }
-        assert_eq!(selection.day(), Some(fixtures::date(2026, 7, 20)));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 20)));
     }
 
     /// Stepping to the coverage edge still counts as stepping.
@@ -211,7 +210,7 @@ mod tests {
     fn a_step_that_cannot_move_does_not_lock_the_default() {
         let mut selection = DaySelection::new(Some(COVERAGE_START), today());
         selection.step_back();
-        selection.adopt_default(fixtures::date(2026, 7, 20));
+        selection.adopt_default(Date::constant(2026, 7, 20));
         assert_eq!(
             selection.day(),
             Some(COVERAGE_START),
@@ -221,12 +220,12 @@ mod tests {
 
     #[test]
     fn stepping_moves_one_day_at_a_time() {
-        let mut selection = selection(fixtures::date(2026, 7, 20));
+        let mut selection = selection(Date::constant(2026, 7, 20));
         selection.step_forward();
-        assert_eq!(selection.day(), Some(fixtures::date(2026, 7, 21)));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 21)));
         selection.step_back();
         selection.step_back();
-        assert_eq!(selection.day(), Some(fixtures::date(2026, 7, 19)));
+        assert_eq!(selection.day(), Some(Date::constant(2026, 7, 19)));
     }
 
     #[test]
@@ -247,39 +246,39 @@ mod tests {
 
     #[rstest]
     #[case::no_track(None, 0, false, Some(EmptyReason::NoTrack))]
-    #[case::archived(Some(fixtures::date(2026, 7, 20)), 44_546, false, None)]
+    #[case::archived(Some(Date::constant(2026, 7, 20)), 44_546, false, None)]
     #[case::before_coverage(
-        Some(fixtures::date(2020, 1, 1)),
+        Some(Date::constant(2020, 1, 1)),
         0,
         false,
         Some(EmptyReason::BeforeCoverage)
     )]
     #[case::in_future(
-        Some(fixtures::date(2027, 1, 1)),
+        Some(Date::constant(2027, 1, 1)),
         0,
         false,
         Some(EmptyReason::InFuture)
     )]
     #[case::not_fetched(
-        Some(fixtures::date(2026, 7, 20)),
+        Some(Date::constant(2026, 7, 20)),
         0,
         false,
         Some(EmptyReason::NotFetched)
     )]
     #[case::awaiting(
-        Some(fixtures::date(2026, 7, 30)),
+        Some(Date::constant(2026, 7, 30)),
         0,
         true,
         Some(EmptyReason::AwaitingPublication)
     )]
     #[case::not_published(
-        Some(fixtures::date(2026, 7, 20)),
+        Some(Date::constant(2026, 7, 20)),
         0,
         true,
         Some(EmptyReason::NotPublished)
     )]
     fn every_empty_state_has_its_own_reason(
-        #[case] day: Option<NaiveDate>,
+        #[case] day: Option<Date>,
         #[case] archived_cells: usize,
         #[case] host_refused: bool,
         #[case] expected: Option<EmptyReason>,
@@ -296,11 +295,11 @@ mod tests {
     fn every_reason_is_reachable() {
         let reached: HashSet<&'static str> = [
             DaySelection::new(None, today()).empty_reason(0, false),
-            DaySelection::new(Some(fixtures::date(2020, 1, 1)), today()).empty_reason(0, false),
-            DaySelection::new(Some(fixtures::date(2027, 1, 1)), today()).empty_reason(0, false),
-            DaySelection::new(Some(fixtures::date(2026, 7, 30)), today()).empty_reason(0, true),
-            DaySelection::new(Some(fixtures::date(2026, 7, 20)), today()).empty_reason(0, false),
-            DaySelection::new(Some(fixtures::date(2026, 7, 20)), today()).empty_reason(0, true),
+            DaySelection::new(Some(Date::constant(2020, 1, 1)), today()).empty_reason(0, false),
+            DaySelection::new(Some(Date::constant(2027, 1, 1)), today()).empty_reason(0, false),
+            DaySelection::new(Some(Date::constant(2026, 7, 30)), today()).empty_reason(0, true),
+            DaySelection::new(Some(Date::constant(2026, 7, 20)), today()).empty_reason(0, false),
+            DaySelection::new(Some(Date::constant(2026, 7, 20)), today()).empty_reason(0, true),
         ]
         .into_iter()
         .flatten()

@@ -770,7 +770,14 @@ mod tests {
                 archive
                     .write(
                         EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-                        |interference| interference.insert_day(day, "host", Utc::now(), &[]),
+                        |interference| {
+                            interference.insert_day(
+                                civil_date::to_jiff(day),
+                                "host",
+                                Timestamp::now(),
+                                &[],
+                            )
+                        },
                     )
                     .expect("the registry takes the write")
                     .expect("insert interference");

@@ -2,15 +2,16 @@
 
 use std::fs;
 
-use chrono::{DateTime, Utc};
-
+use chrono::NaiveDate;
 use gt_hdf5_archive::WritableDayArchive as _;
 use gt_jam::CAPTURED_DAYS;
 use gt_jam::wire::{self, ParseWarningReporter};
 use gt_jam_store::{FILE_NAME, JamStore};
+use jiff::civil::Date;
+use jiff::{Span, Timestamp};
 
 /// The day every measurement here is made against, and its observations.
-fn captured_day() -> Result<(chrono::NaiveDate, Vec<gt_jam::wire::HexObservation>), String> {
+fn captured_day() -> Result<(Date, Vec<gt_jam::wire::HexObservation>), String> {
     let capture = CAPTURED_DAYS
         .iter()
         .find(|capture| capture.is_served())
@@ -32,7 +33,7 @@ fn a_published_day_round_trips_and_stays_small() {
     let path = dir.path().join(FILE_NAME);
     let store = JamStore::open_or_create(&path).expect("create");
     store
-        .insert_day(day, HOST, DateTime::<Utc>::default(), &parsed)
+        .insert_day(day, HOST, Timestamp::UNIX_EPOCH, &parsed)
         .expect("insert");
 
     assert_eq!(store.observations(day).expect("read back"), Some(parsed));
@@ -53,7 +54,7 @@ fn a_published_day_is_queryable_after_storing() {
     let dir = tempfile::tempdir().expect("temp dir");
     let store = JamStore::open_or_create(&dir.path().join(FILE_NAME)).expect("create");
     store
-        .insert_day(day, HOST, DateTime::<Utc>::default(), &parsed)
+        .insert_day(day, HOST, Timestamp::UNIX_EPOCH, &parsed)
         .expect("insert");
 
     let dataset = store.dataset(day).expect("dataset").expect("stored");
@@ -75,9 +76,11 @@ fn days_stored_after_a_delete_reuse_the_space_it_freed() {
         for offset in offsets {
             store
                 .insert_day(
-                    first + chrono::TimeDelta::days(offset),
+                    first
+                        .checked_add(Span::new().days(offset))
+                        .expect("date in range"),
                     HOST,
-                    DateTime::<Utc>::default(),
+                    Timestamp::UNIX_EPOCH,
                     &parsed,
                 )
                 .expect("insert");
@@ -86,8 +89,18 @@ fn days_stored_after_a_delete_reuse_the_space_it_freed() {
     store_days(0..STORED_DAYS);
     let filled = fs::metadata(&path).expect("archive metadata").len();
 
-    let cutoff = first + chrono::TimeDelta::days(STORED_DAYS / 2);
-    let removed = store.delete_days_before(cutoff, None).expect("delete days");
+    let cutoff = first
+        .checked_add(Span::new().days(STORED_DAYS / 2))
+        .expect("date in range");
+    let chrono_cutoff = NaiveDate::from_ymd_opt(
+        i32::from(cutoff.year()),
+        u32::from(cutoff.month().cast_unsigned()),
+        u32::from(cutoff.day().cast_unsigned()),
+    )
+    .expect("valid cutoff date");
+    let removed = store
+        .delete_days_before(chrono_cutoff, None)
+        .expect("delete days");
     let pruned = fs::metadata(&path).expect("archive metadata").len();
     store_days(STORED_DAYS..STORED_DAYS + STORED_DAYS / 2);
     let refilled = fs::metadata(&path).expect("archive metadata").len();

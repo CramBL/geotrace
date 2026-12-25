@@ -13,6 +13,7 @@ use rstest::rstest;
 use crate::app::App;
 use crate::app::archive_recovery::UnavailableArchives;
 use crate::app::association_batches::RecordingOperationOrigin;
+use crate::app::civil_date;
 use crate::app::history_open::{
     AUTO_PRUNE_RECORDINGS_MOST_LINES, AUTO_PRUNE_TITLE, CLEAR_LOCK_BUTTON_LABEL,
 };
@@ -246,7 +247,7 @@ fn archived_days(store: &gt_store::ReadOnlyJamStore) -> Vec<chrono::NaiveDate> {
         .days()
         .expect("read the archive index")
         .into_iter()
-        .map(|stored| stored.day)
+        .filter_map(|stored| civil_date::to_chrono(stored.day))
         .collect()
 }
 

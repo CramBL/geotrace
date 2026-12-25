@@ -16,7 +16,7 @@ pub fn archive_an_empty_interference_day(store: &InterferenceArchive, day: Naive
     environment_storage::archive_one_day(
         store,
         EnvironmentArchive::AircraftInterference.day_insert_registration(day),
-        |archive| archive.insert_day(day, "host", Utc::now(), &[]),
+        |archive| archive.insert_day(civil_date::to_jiff(day), "host", Timestamp::now(), &[]),
     );
 }
 

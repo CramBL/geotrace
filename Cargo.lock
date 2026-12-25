@@ -2838,13 +2838,13 @@ dependencies = [
 name = "gt-jam"
 version = "0.20.0"
 dependencies = [
- "chrono",
  "gt-fetch",
  "gt-jam",
  "gt-types",
  "gt-ui-types",
  "h3o",
  "insta",
+ "jiff",
  "parking_lot 0.13.0",
  "proptest",
  "reqwest",
@@ -2864,6 +2864,7 @@ dependencies = [
  "gt-test-utils",
  "h3o",
  "hdf5-metno",
+ "jiff",
  "parking_lot 0.13.0",
  "rstest",
  "tempfile",

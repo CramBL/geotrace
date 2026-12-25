@@ -4,18 +4,18 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, TimeDelta, Utc};
-use hdf5::File;
-use hdf5::plist::file_create::FileSpaceStrategy;
-
 use gt_hdf5_archive::WritableDayArchive as _;
 use gt_hdf5_archive::{ArchiveFile, attributes};
 use gt_jam::CAPTURED_DAYS;
 use gt_jam::wire::{self, HexObservation, ParseWarningReporter};
 use gt_jam_store::{FILE_NAME, JamStore};
+use hdf5::File;
+use hdf5::plist::file_create::FileSpaceStrategy;
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 /// The day the archive is filled with, and its observations.
-fn captured_day() -> Result<(chrono::NaiveDate, Vec<HexObservation>), String> {
+fn captured_day() -> Result<(Date, Vec<HexObservation>), String> {
     let capture = CAPTURED_DAYS
         .iter()
         .find(|capture| capture.is_served())
@@ -69,7 +69,7 @@ fn rewrite_with_the_default_file_space(path: &Path) -> Result<(), String> {
 #[test]
 fn an_archive_from_before_the_paged_strategy_is_rebuilt_and_reads_back() {
     let (day, parsed) = captured_day().expect("a captured day");
-    let fetched_at = DateTime::<Utc>::default();
+    let fetched_at = Timestamp::UNIX_EPOCH;
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join(FILE_NAME);
     {
@@ -114,15 +114,15 @@ fn a_rebuilt_archive_stores_days_again() {
     {
         let store = JamStore::open_or_create(&path).expect("create");
         store
-            .insert_day(day, HOST, DateTime::<Utc>::default(), &parsed)
+            .insert_day(day, HOST, Timestamp::UNIX_EPOCH, &parsed)
             .expect("insert");
     }
     rewrite_with_the_default_file_space(&path).expect("rewrite");
 
     let store = JamStore::open_or_create(&path).expect("open");
-    let next = day + TimeDelta::days(1);
+    let next = day.tomorrow().expect("next day");
     store
-        .insert_day(next, HOST, DateTime::<Utc>::default(), &parsed)
+        .insert_day(next, HOST, Timestamp::UNIX_EPOCH, &parsed)
         .expect("insert after the rebuild");
 
     assert_eq!(store.observations(next).expect("read back"), Some(parsed));

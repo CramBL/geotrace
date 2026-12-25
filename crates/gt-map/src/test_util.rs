@@ -1378,7 +1378,9 @@ pub fn an_interference_cell_around(position: (f64, f64)) -> JamDataset {
         .expect("a position on the globe")
         .to_cell(gt_jam::H3_RESOLUTION);
     JamDataset::new(
-        epoch().date_naive(),
+        Offset::UTC
+            .to_datetime(Timestamp::from_second(epoch().timestamp()).expect("epoch"))
+            .date(),
         vec![HexObservation {
             cell,
             good: 98,
@@ -1401,7 +1403,12 @@ pub fn an_interference_ring_around(position: (f64, f64)) -> JamDataset {
         .zip(INTERFERENCE_RING_TALLIES)
         .map(|(cell, (good, bad))| HexObservation { cell, good, bad })
         .collect();
-    JamDataset::new(epoch().date_naive(), observations)
+    JamDataset::new(
+        Offset::UTC
+            .to_datetime(Timestamp::from_second(epoch().timestamp()).expect("epoch"))
+            .date(),
+        observations,
+    )
 }
 
 /// One straight snapped edge running west to east through `merc`, matched to a
