@@ -11,6 +11,7 @@ use gt_types::satellites::Satellites;
 use gt_types::time_types::GpsTime;
 use gt_types::track::MeasuredTrackGeometry;
 use gt_types::{NavPoint, PlacedPoints};
+use jiff::SignedDuration;
 use uom::si::angle::degree;
 use uom::si::f64::Angle;
 
@@ -71,7 +72,7 @@ pub fn fix_without_a_satellite_report_at(second: i64, lat: Latitude, lon: Longit
 /// A fix at 55°N 12°E `second` seconds past the Unix epoch by the receiver's
 /// clock, with a host clock `host_ahead` past the receiver's, no heading and
 /// no satellite report.
-pub fn fix_with_host_clock_ahead(second: i64, host_ahead: Duration) -> NavPoint {
+pub fn fix_with_host_clock_ahead(second: i64, host_ahead: SignedDuration) -> NavPoint {
     fixtures::nav_point_with_host_clock(
         time_at_second(second),
         host_ahead,

@@ -2,7 +2,6 @@ use std::error::Error;
 use std::slice;
 use std::sync::Arc;
 
-use chrono::Duration;
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, DebugTimeRepair, NavFile, NavFileBuilder, NavFix, NavFixTime, SignedDuration,
@@ -42,7 +41,7 @@ impl ClockFix {
 
 struct ClockRecording {
     fixes: Vec<ClockFix>,
-    repair_tag: Option<Duration>,
+    repair_tag: Option<SignedDuration>,
 }
 
 impl ClockRecording {
@@ -56,7 +55,6 @@ impl ClockRecording {
             point.fix = fix.to_fix()?;
         }
         if let Some(threshold) = self.repair_tag {
-            let threshold = SignedDuration::new(threshold.num_seconds(), threshold.subsec_nanos());
             file.set_debug_time_repair_tag(DebugTimeRepair::new(threshold)?);
         }
         let mut bytes = Vec::new();
@@ -170,7 +168,7 @@ fn full_recording_reference_survives_missing_pairs_backward_steps_and_resegmenta
 
     let config = SegmentationConfig {
         track_layout: TrackLayoutConfig {
-            track_split_gap: Duration::microseconds(2),
+            track_split_gap: SignedDuration::from_micros(2),
             ..TrackLayoutConfig::default()
         },
         ..SegmentationConfig::default()
@@ -287,7 +285,7 @@ fn permanent_deletion_preserves_retained_readings_and_selects_a_new_reference() 
                 boot_us: Some(u64::try_from(i).unwrap()),
             })
             .collect(),
-        repair_tag: Some(Duration::seconds(5)),
+        repair_tag: Some(SignedDuration::from_secs(5)),
     }
     .bytes()
     .unwrap();
@@ -322,15 +320,15 @@ fn permanent_deletion_preserves_retained_readings_and_selects_a_new_reference() 
 }
 
 struct RepairFixture {
-    tag: Option<Duration>,
-    explicit: Option<Duration>,
+    tag: Option<SignedDuration>,
+    explicit: Option<SignedDuration>,
     last_system_offset_us: i64,
 }
 
 #[rstest]
-#[case::explicit_only(RepairFixture { tag: None, explicit: Some(Duration::seconds(2)), last_system_offset_us: 5_000_000 })]
-#[case::tag_only(RepairFixture { tag: Some(Duration::seconds(3)), explicit: None, last_system_offset_us: 6_000_000 })]
-#[case::explicit_overrides_tag(RepairFixture { tag: Some(Duration::seconds(3)), explicit: Some(Duration::seconds(2)), last_system_offset_us: 5_000_000 })]
+#[case::explicit_only(RepairFixture { tag: None, explicit: Some(SignedDuration::from_secs(2)), last_system_offset_us: 5_000_000 })]
+#[case::tag_only(RepairFixture { tag: Some(SignedDuration::from_secs(3)), explicit: None, last_system_offset_us: 6_000_000 })]
+#[case::explicit_overrides_tag(RepairFixture { tag: Some(SignedDuration::from_secs(3)), explicit: Some(SignedDuration::from_secs(2)), last_system_offset_us: 5_000_000 })]
 fn effective_repair_configuration_and_shifted_system_time_are_preserved(
     #[case] RepairFixture {
         tag,

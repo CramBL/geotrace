@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta};
+use chrono::DateTime;
 use egui_kittest::Harness;
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{Angle, Channel, NavFileBuilder, NavFix, NavFixTime, SignedDuration, Unit};
@@ -118,12 +118,12 @@ pub fn bytes_starting_at(start_secs: i64, point_count: usize) -> Vec<u8> {
 /// A recording with one three-component accelerometer sample per fix.
 /// The `accel.x` values exceed 1 g in [`ACCEL_HIGH_RANGES`].
 pub fn accel_channel_gtd_bytes(speed_kmh: f64) -> Vec<u8> {
-    self::accel_channel_gtd_bytes_with_sample_offset(speed_kmh, TimeDelta::zero())
+    self::accel_channel_gtd_bytes_with_sample_offset(speed_kmh, SignedDuration::ZERO)
 }
 
 pub fn accel_channel_gtd_bytes_with_sample_offset(
     speed_kmh: f64,
-    sample_offset: TimeDelta,
+    sample_offset: SignedDuration,
 ) -> Vec<u8> {
     let spec = accel_channel_spec(speed_kmh);
     let channel = accel_channel(&spec, sample_offset);
@@ -134,7 +134,7 @@ pub fn accel_channel_gtd_bytes_with_sample_offset(
 /// fixes have no position.
 pub fn accel_channel_gtd_bytes_without_positions(
     speed_kmh: f64,
-    sample_offset: TimeDelta,
+    sample_offset: SignedDuration,
 ) -> Vec<u8> {
     let spec = SyntheticGtdSpec {
         start_lat_deg: f64::NAN,
@@ -161,18 +161,12 @@ fn accel_channel_spec(speed_kmh: f64) -> SyntheticGtdSpec {
     }
 }
 
-fn accel_channel(spec: &SyntheticGtdSpec, sample_offset: TimeDelta) -> Channel {
+fn accel_channel(spec: &SyntheticGtdSpec, sample_offset: SignedDuration) -> Channel {
     let mut times = Vec::with_capacity(spec.point_count);
     let mut values = Vec::with_capacity(spec.point_count * 3);
+    let start = gt_types::jiff_timestamp(spec.start);
     for i in 0..spec.point_count {
-        let dt = spec.start + TimeDelta::seconds(i as i64) + sample_offset;
-        times.push(
-            Timestamp::from_duration(SignedDuration::new(
-                dt.timestamp(),
-                dt.timestamp_subsec_nanos().cast_signed(),
-            ))
-            .expect("fixture timestamp in jiff range"),
-        );
+        times.push(start + SignedDuration::from_secs(i as i64) + sample_offset);
         let x = if ACCEL_HIGH_RANGES.iter().any(|r| r.contains(&i)) {
             1.5
         } else {
@@ -268,7 +262,7 @@ pub fn seed_two_track_recording(path: &Path) {
 
 pub fn store_recording_with_shelved_middle_track(
     path: &Path,
-    debug_time_repair_threshold: Option<TimeDelta>,
+    debug_time_repair_threshold: Option<SignedDuration>,
 ) -> DatabaseRef {
     let start = Timestamp::from_second(1_748_000_000).unwrap();
     let mut recorder = NavFileBuilder::new().open();
@@ -299,7 +293,7 @@ pub fn store_recording_with_shelved_middle_track(
     let mut segmentation = self::segmentation();
     if let Some(threshold) = debug_time_repair_threshold {
         meta.debug_tag = Some(RecordingDebugTag::TimeRepair);
-        segmentation.track_split_gap_us = threshold.num_microseconds().unwrap();
+        segmentation.track_split_gap_us = i64::try_from(threshold.as_micros()).unwrap();
     }
     Recordings::open_or_create(path)
         .unwrap()

@@ -1,10 +1,10 @@
 //! What the query window's map buttons frame: the camera box a reveal flies
 //! to, against the recordings the global filter keeps.
 
-use chrono::Duration;
 use gt_filter::GlobalFilter;
 use gt_map::test_util::{self, CENTER_LON, MapScene, WALKING_STEP_DEGREES};
 use gt_ui_types::MatchRevealTarget;
+use jiff::SignedDuration;
 
 /// The query window's map buttons frame what the run drew. A match whose
 /// points the time window hides is drawn nowhere. The camera stays on the
@@ -51,7 +51,8 @@ fn revealing_matches_of_a_recording_under_the_minimum_duration_leaves_the_camera
     // fixes is inside the time window: the recording runs for 29 minutes.
     let mut map = MapScene::of(files)
         .draw_state(|state| {
-            state.filter = GlobalFilter::default().with_minimum_duration(Some(Duration::hours(5)));
+            state.filter =
+                GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(5)));
         })
         .overlays(|overlays| {
             overlays.query_matches = Some(test_util::a_run_drawing(test_util::track0(), 20..30))

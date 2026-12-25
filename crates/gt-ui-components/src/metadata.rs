@@ -1,5 +1,5 @@
-use chrono::Duration;
 use gt_types::{FileMetadata, TravelMode};
+use jiff::SignedDuration;
 
 use crate::{DetailRow, DetailsLayout};
 
@@ -11,7 +11,7 @@ pub struct MetadataView<'a> {
     /// The caller supplies the identity in its display form.
     pub identity: Option<&'a str>,
     pub notes: Option<&'a str>,
-    pub debug_time_repair_threshold: Option<Duration>,
+    pub debug_time_repair_threshold: Option<SignedDuration>,
 }
 
 impl<'a> MetadataView<'a> {
@@ -39,7 +39,7 @@ impl<'a> MetadataView<'a> {
         let repair_details = self.debug_time_repair_threshold.map(|threshold| {
             format!(
                 "Backward jump threshold {}s. System/boot deltas are computed from system timestamps loaded with debug time repair. Differences between shifted spans include synthetic shifts.",
-                threshold.as_seconds_f64(),
+                threshold.as_secs_f64(),
             )
         });
         let rows: Vec<_> = [

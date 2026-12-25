@@ -81,11 +81,8 @@ impl SkyTrail {
         )? else {
             return None;
         };
-        let fraction = time.signed_duration_since(earlier.time).as_seconds_f64()
-            / later
-                .time
-                .signed_duration_since(earlier.time)
-                .as_seconds_f64();
+        let fraction = time.signed_duration_since(earlier.time).as_secs_f64()
+            / later.time.signed_duration_since(earlier.time).as_secs_f64();
         Some(TrailMarker {
             sample: earlier,
             azimuth: earlier.azimuth + (later.azimuth - earlier.azimuth) * fraction as f32,

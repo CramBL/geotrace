@@ -45,8 +45,8 @@ use gt_ui_types::{
     SnappedEdgeInfo, SnappedEdgeSpan, SnappedSegment, SnappedTrackGeometry, SnappedTracks,
     TrackDataVisibility, TrackRanges, TrackSpaceWeatherWarning, WarningLevelExplanation,
 };
-use jiff::Timestamp;
 use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
 
@@ -381,10 +381,11 @@ fn a_recording_over(points: Vec<NavPoint>) -> Vec<LoadedFile> {
 fn a_track_over(points: Vec<NavPoint>) -> LoadedTrack {
     let first = points.first().map_or_else(epoch, |p| p.tpv.time().utc());
     let last = points.last().map_or_else(epoch, |p| p.tpv.time().utc());
+    let time_range = TimeRange::new(first, last);
     LoadedTrack {
         metadata: gt_types::TrackMetadata {
-            duration: last - first,
-            time_range: TimeRange::new(first, last),
+            duration: time_range.duration(),
+            time_range,
             tpv_count: points.len(),
             ..gt_test_utils::empty_track_metadata()
         },
@@ -444,10 +445,11 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
         .and_then(|measured| gt_types::PlacedPoints::new(&points, &measured.resolved_positions))
         .map_or_else(Vec::new, gt_track_builder::build_sat_label_anchors);
 
+    let time_range = TimeRange::new(first_fix, first_fix + span);
     let track = LoadedTrack {
         metadata: gt_types::TrackMetadata {
-            duration: span,
-            time_range: TimeRange::new(first_fix, first_fix + span),
+            duration: time_range.duration(),
+            time_range,
             has_custom_markers: true,
             tpv_count: points.len(),
             // Counted from the points: `SkySection::resolve` short-circuits on
@@ -474,7 +476,7 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
         generated_markers: vec![gt_types::GeneratedMarker {
             time: first_fix,
             kind: gt_types::GeneratedMarkerKind::GnssFixRegained {
-                fix_lost_duration: Duration::milliseconds(12_300),
+                fix_lost_duration: SignedDuration::from_millis(12_300),
             },
             lat: latitude,
             lon: longitude,
@@ -495,8 +497,8 @@ pub fn a_recording_with_every_marker_kind() -> LoadedFile {
             total_distance: gt_types::TotalDistance::Measured(Length::new::<kilometer>(
                 RECORDING_DISTANCE_KM,
             )),
-            total_duration: span,
-            time_range: Some(TimeRange::new(first_fix, first_fix + span)),
+            total_duration: time_range.duration(),
+            time_range: Some(time_range),
             ..gt_test_utils::empty_file_metadata()
         },
         source: FileSource::GtdPath(std::path::PathBuf::from(RECORDING_FILENAME)),

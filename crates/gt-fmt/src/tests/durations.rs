@@ -1,67 +1,63 @@
-use chrono::TimeDelta;
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::MINUS_SIGN;
 
 #[rstest]
-#[case::zero(TimeDelta::zero(), "0s")]
-#[case::one_millisecond(TimeDelta::milliseconds(1), "0.1s")]
-#[case::a_third_of_a_second(TimeDelta::milliseconds(333), "0.4s")]
-#[case::just_under_a_second(TimeDelta::milliseconds(999), "0.9s")]
-#[case::exactly_one_second(TimeDelta::milliseconds(1_000), "1s")]
-#[case::negative_under_a_second(TimeDelta::milliseconds(-500), "0s")]
-#[case::seconds_below_two_minutes(TimeDelta::seconds(45), "45s")]
-#[case::minutes_and_seconds(TimeDelta::minutes(1) + TimeDelta::seconds(30), "1m30s")]
-#[case::just_under_two_minutes(TimeDelta::minutes(1) + TimeDelta::seconds(59), "1m59s")]
-#[case::exactly_two_minutes(TimeDelta::minutes(2), "2m")]
-#[case::minutes_alone(TimeDelta::minutes(20), "20m")]
+#[case::zero(SignedDuration::ZERO, "0s")]
+#[case::one_millisecond(SignedDuration::from_millis(1), "0.1s")]
+#[case::a_third_of_a_second(SignedDuration::from_millis(333), "0.4s")]
+#[case::just_under_a_second(SignedDuration::from_millis(999), "0.9s")]
+#[case::exactly_one_second(SignedDuration::from_millis(1_000), "1s")]
+#[case::negative_under_a_second(SignedDuration::from_millis(-500), "0s")]
+#[case::seconds_below_two_minutes(SignedDuration::from_secs(45), "45s")]
+#[case::minutes_and_seconds(SignedDuration::from_mins(1) + SignedDuration::from_secs(30), "1m30s")]
+#[case::just_under_two_minutes(SignedDuration::from_mins(1) + SignedDuration::from_secs(59), "1m59s")]
+#[case::exactly_two_minutes(SignedDuration::from_mins(2), "2m")]
+#[case::minutes_alone(SignedDuration::from_mins(20), "20m")]
 #[case::hours_and_minutes(
-    TimeDelta::hours(1) + TimeDelta::minutes(28) + TimeDelta::seconds(15),
+    SignedDuration::from_hours(1) + SignedDuration::from_mins(28) + SignedDuration::from_secs(15),
     "1h28m"
 )]
-#[case::hours_alone(TimeDelta::hours(2), "2h")]
+#[case::hours_alone(SignedDuration::from_hours(2), "2h")]
 #[case::three_hours_drop_the_minutes(
-    TimeDelta::hours(3) + TimeDelta::minutes(45) + TimeDelta::seconds(10),
+    SignedDuration::from_hours(3) + SignedDuration::from_mins(45) + SignedDuration::from_secs(10),
     "3h"
 )]
-#[case::just_under_two_days(TimeDelta::hours(47), "47h")]
-#[case::exactly_two_days(TimeDelta::hours(48), "2d")]
-#[case::days_and_hours(TimeDelta::hours(53), "2d5h")]
-#[case::nearly_five_days(TimeDelta::hours(119), "4d23h")]
-fn the_terse_reading_keeps_every_scale(#[case] duration: TimeDelta, #[case] expected: &str) {
+#[case::just_under_two_days(SignedDuration::from_hours(47), "47h")]
+#[case::exactly_two_days(SignedDuration::from_hours(48), "2d")]
+#[case::days_and_hours(SignedDuration::from_hours(53), "2d5h")]
+#[case::nearly_five_days(SignedDuration::from_hours(119), "4d23h")]
+fn the_terse_reading_keeps_every_scale(#[case] duration: SignedDuration, #[case] expected: &str) {
     assert_eq!(crate::format_human_terse_duration(duration), expected);
 }
 
 #[rstest]
-#[case::zero(TimeDelta::zero(), "0s")]
-#[case::one_microsecond(TimeDelta::microseconds(1), "1µs")]
-#[case::sub_millisecond(TimeDelta::microseconds(900), "900µs")]
-#[case::whole_milliseconds(TimeDelta::milliseconds(4), "4ms")]
-#[case::milliseconds_with_a_fraction(TimeDelta::microseconds(4_500), "4.5ms")]
-#[case::milliseconds_to_the_microsecond(TimeDelta::microseconds(250_125), "250.125ms")]
-#[case::just_under_a_second(TimeDelta::microseconds(999_999), "999.999ms")]
-#[case::whole_seconds(TimeDelta::seconds(4), "4s")]
-#[case::seconds_with_a_fraction(TimeDelta::milliseconds(1_500), "1.5s")]
-#[case::seconds_cut_at_milliseconds(TimeDelta::microseconds(1_500_400), "1.5s")]
-#[case::just_under_a_minute(TimeDelta::microseconds(59_999_999), "59.999s")]
-#[case::a_minute(TimeDelta::seconds(60), "1m")]
-#[case::past_a_minute(TimeDelta::seconds(90), "1m30s")]
-#[case::negative_microseconds(TimeDelta::microseconds(-900), &format!("{MINUS_SIGN}900µs"))]
-#[case::negative_past_a_minute(TimeDelta::seconds(-90), &format!("{MINUS_SIGN}1m30s"))]
-fn the_microsecond_reading_keeps_every_scale(#[case] duration: TimeDelta, #[case] expected: &str) {
+#[case::zero(SignedDuration::ZERO, "0s")]
+#[case::one_microsecond(SignedDuration::from_micros(1), "1µs")]
+#[case::sub_millisecond(SignedDuration::from_micros(900), "900µs")]
+#[case::whole_milliseconds(SignedDuration::from_millis(4), "4ms")]
+#[case::milliseconds_with_a_fraction(SignedDuration::from_micros(4_500), "4.5ms")]
+#[case::milliseconds_to_the_microsecond(SignedDuration::from_micros(250_125), "250.125ms")]
+#[case::just_under_a_second(SignedDuration::from_micros(999_999), "999.999ms")]
+#[case::whole_seconds(SignedDuration::from_secs(4), "4s")]
+#[case::seconds_with_a_fraction(SignedDuration::from_millis(1_500), "1.5s")]
+#[case::seconds_cut_at_milliseconds(SignedDuration::from_micros(1_500_400), "1.5s")]
+#[case::just_under_a_minute(SignedDuration::from_micros(59_999_999), "59.999s")]
+#[case::a_minute(SignedDuration::from_secs(60), "1m")]
+#[case::past_a_minute(SignedDuration::from_secs(90), "1m30s")]
+#[case::negative_microseconds(SignedDuration::from_micros(-900), &format!("{MINUS_SIGN}900µs"))]
+#[case::negative_past_a_minute(SignedDuration::from_secs(-90), &format!("{MINUS_SIGN}1m30s"))]
+#[case::outside_i64_microseconds(SignedDuration::from_secs(i64::MAX / 1_000), "106751991167d7h")]
+#[case::maximum(SignedDuration::MAX, "106751991167300d15h")]
+#[case::minimum(SignedDuration::MIN, &format!("{MINUS_SIGN}106751991167300d15h"))]
+fn the_microsecond_reading_keeps_every_scale(
+    #[case] duration: SignedDuration,
+    #[case] expected: &str,
+) {
     assert_eq!(
         crate::format_human_terse_duration_with_microseconds(duration),
         expected
-    );
-}
-
-/// [`chrono::TimeDelta::num_microseconds`] overflows past about 292 000
-/// years, where the terse reading stands on its own.
-#[test]
-fn a_duration_past_the_microsecond_range_reads_in_days() {
-    assert_eq!(
-        crate::format_human_terse_duration_with_microseconds(TimeDelta::MAX),
-        "106751991167d7h"
     );
 }
 

@@ -214,8 +214,8 @@ pub fn marker_test_data() -> Vec<CustomMarker> {
     markers
 }
 
-fn format_duration(duration: Duration) -> String {
-    let total_ms = duration.num_milliseconds();
+fn format_duration(duration: SignedDuration) -> String {
+    let total_ms = duration.as_millis();
     let h = total_ms / 3_600_000;
     let m = (total_ms % 3_600_000) / 60_000;
     let s = (total_ms % 60_000) as f64 / 1000.0;
@@ -443,7 +443,7 @@ mod tests {
         assert!(regain_marker.is_some_and(|m| {
             m.label.contains(
                 &GeneratedMarkerKind::GnssFixRegained {
-                    fix_lost_duration: Duration::zero(),
+                    fix_lost_duration: SignedDuration::ZERO,
                 }
                 .to_string(),
             )

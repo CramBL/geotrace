@@ -2,7 +2,6 @@
 
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::Duration;
 use egui_kittest::{Harness, kittest::Queryable as _};
 use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 use gt_loaded_files::{FileHistory, RecordingLoadOrigin};
@@ -115,7 +114,7 @@ fn merging_loaded_tracks_cancels_a_pending_shelve_and_clears_its_stored_row_mapp
         });
     }
     let app = harness.state_mut();
-    app.processing_config.track_layout.track_split_gap = Duration::hours(2);
+    app.processing_config.track_layout.track_split_gap = SignedDuration::from_hours(2);
     app.apply_resegmentation();
     assert_eq!(tracks_of_the_loaded_recording(&harness), Some(1));
     let shared = harness.state().shared.borrow();
@@ -331,7 +330,7 @@ fn the_tree_uses_cached_visibility_for_a_late_history_load(#[case] purge_reply_f
         harness.state_mut().handle_history_response(purged);
     }
     let app = harness.state_mut();
-    app.processing_config.track_layout.track_split_gap = Duration::days(1);
+    app.processing_config.track_layout.track_split_gap = SignedDuration::from_hours(24);
     app.processing_config
         .generated_markers
         .detect_clock_discontinuities = true;

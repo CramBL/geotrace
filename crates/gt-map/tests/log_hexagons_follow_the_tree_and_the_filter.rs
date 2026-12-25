@@ -16,6 +16,7 @@ use gt_ui_types::{
     DisplayCategory, EventMarkerVisibility, GeneratedMarkerVisibility, LogMatchGlyph, LogMatches,
     TrackDataVisibility,
 };
+use jiff::SignedDuration;
 
 /// The map every case drives: `files` framed with no filter active over the
 /// settling frames, holding `matches`, with `filter` set after that.
@@ -93,7 +94,7 @@ fn pointing_at_the_hexagon_on_fix(
     None,
 ))]
 #[case::the_recording_is_shorter_than_the_minimum_duration(
-    GlobalFilter::default().with_minimum_duration(Some(Duration::hours(5)))
+    GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(5)))
 )]
 fn no_log_hexagon_is_drawn_for_a_recording_the_filter_rejects(#[case] filter: GlobalFilter) {
     let files = test_util::a_recording_of(FIX_COUNT, STANDING_STEP_DEGREES);
@@ -166,7 +167,7 @@ fn no_log_hexagon_is_hovered_for_an_entry_the_time_window_hides() {
     None,
 ))]
 #[case::the_recording_is_shorter_than_the_minimum_duration(
-    GlobalFilter::default().with_minimum_duration(Some(Duration::hours(5)))
+    GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(5)))
 )]
 fn no_log_hexagon_is_hovered_or_clicked_on_a_recording_the_filter_rejects(
     #[case] filter: GlobalFilter,
@@ -212,7 +213,7 @@ fn a_hexagon_stands_for_no_entry_the_time_window_hides() {
 /// many hexagons the map would draw.
 #[rstest::rstest]
 #[case::the_recording_is_shorter_than_the_minimum_duration(
-    GlobalFilter::default().with_minimum_duration(Some(Duration::hours(5))),
+    GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(5))),
     0
 )]
 #[case::the_time_window_keeps_the_first_fifteen_entries(test_util::window_ending_at(14), 15)]

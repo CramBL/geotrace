@@ -12,6 +12,7 @@ use gt_types::markers::EventMarker;
 use gt_types::nav_point::NavPoint;
 use gt_types::time_types::{EventTime, SysTime};
 use gt_types::track::{FileSource, LoadedFile};
+use jiff::SignedDuration;
 
 /// A measured fix, distinguished only by its timestamp: every one of them
 /// shares a position.
@@ -82,7 +83,7 @@ fn recorded_time_spans_every_fix_when_one_steps_backwards() {
 
     let file = build(&points, vec![]);
 
-    assert_eq!(file.metadata.total_duration, Duration::seconds(10));
+    assert_eq!(file.metadata.total_duration, SignedDuration::from_secs(10));
 }
 
 /// A recording whose clock steps back an hour in the middle, which

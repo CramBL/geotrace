@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use chrono::Duration;
+use jiff::SignedDuration;
 
 use crate::satellites::{Constellation, Prn, SatSample, Satellite, Snr};
 use crate::{
@@ -83,7 +83,7 @@ pub struct SkyEvidence<'a> {
 pub struct NearbySkyEvidence<'a> {
     pub point_index: PointIdx,
     pub evidence: SkyEvidence<'a>,
-    pub age: Duration,
+    pub age: SignedDuration,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -244,7 +244,7 @@ impl LoadedTrack {
         geometry: SkyGeometry,
     ) -> Option<NearbySkyEvidence<'_>> {
         let time = point_index.get(&self.points)?.tpv.time();
-        let max_age = Duration::seconds(SKY_REPORT_MAX_AGE_SECS);
+        let max_age = SignedDuration::from_secs(SKY_REPORT_MAX_AGE_SECS).unsigned_abs();
         let observations = self.points.iter().enumerate().flat_map(|(index, point)| {
             point
                 .satellite_evidence
@@ -253,7 +253,7 @@ impl LoadedTrack {
                 .enumerate()
                 .filter_map(move |(report_index, report)| {
                     if !report.supports_sky_geometry(geometry)
-                        || (time - report.metadata.normalized_time).abs() > max_age
+                        || (time - report.metadata.normalized_time).unsigned_abs() > max_age
                     {
                         return None;
                     }
@@ -274,7 +274,7 @@ impl LoadedTrack {
                 .enumerate()
                 .filter_map(move |(report_index, report)| {
                     if geometry != SkyGeometry::Identities
-                        || (time - report.metadata.normalized_time).abs() > max_age
+                        || (time - report.metadata.normalized_time).unsigned_abs() > max_age
                     {
                         return None;
                     }

@@ -1,4 +1,4 @@
-use chrono::Duration;
+use jiff::SignedDuration;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
@@ -11,31 +11,28 @@ pub struct AssociationConfig {
 impl Default for AssociationConfig {
     fn default() -> Self {
         Self {
-            log_association_window: AssociationWindow(Duration::seconds(60)),
+            log_association_window: AssociationWindow(SignedDuration::from_secs(60)),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AssociationWindow(Duration);
+pub struct AssociationWindow(SignedDuration);
 
 impl AssociationWindow {
     pub fn try_from_seconds(seconds: u64) -> Result<Self, InvalidAssociationWindow> {
         let seconds = i64::try_from(seconds).map_err(|_error| InvalidAssociationWindow)?;
-        let duration = Duration::try_seconds(seconds).ok_or(InvalidAssociationWindow)?;
-        Self::try_from(duration)
+        Self::try_from(SignedDuration::from_secs(seconds))
     }
 
-    pub const MAX: Self = Self(Duration::days(365));
-    pub const ZERO: Self = Self(Duration::zero());
+    pub const MAX: Self = Self(SignedDuration::from_hours(365 * 24));
+    pub const ZERO: Self = Self(SignedDuration::ZERO);
 }
 
 impl Serialize for AssociationWindow {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let nanoseconds = self
-            .0
-            .num_nanoseconds()
-            .ok_or_else(|| serde::ser::Error::custom(InvalidAssociationWindow))?;
+        let nanoseconds = i64::try_from(self.0.as_nanos())
+            .map_err(|_error| serde::ser::Error::custom(InvalidAssociationWindow))?;
         serializer.serialize_i64(nanoseconds)
     }
 }
@@ -43,14 +40,14 @@ impl Serialize for AssociationWindow {
 impl<'de> Deserialize<'de> for AssociationWindow {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let nanoseconds = i64::deserialize(deserializer)?;
-        Self::try_from(Duration::nanoseconds(nanoseconds)).map_err(serde::de::Error::custom)
+        Self::try_from(SignedDuration::from_nanos(nanoseconds)).map_err(serde::de::Error::custom)
     }
 }
 
-impl TryFrom<Duration> for AssociationWindow {
+impl TryFrom<SignedDuration> for AssociationWindow {
     type Error = InvalidAssociationWindow;
 
-    fn try_from(duration: Duration) -> Result<Self, Self::Error> {
+    fn try_from(duration: SignedDuration) -> Result<Self, Self::Error> {
         if duration < Self::ZERO.0 || duration > Self::MAX.0 {
             return Err(InvalidAssociationWindow);
         }
@@ -58,7 +55,7 @@ impl TryFrom<Duration> for AssociationWindow {
     }
 }
 
-impl From<AssociationWindow> for Duration {
+impl From<AssociationWindow> for SignedDuration {
     fn from(window: AssociationWindow) -> Self {
         window.0
     }

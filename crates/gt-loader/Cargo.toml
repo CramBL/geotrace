@@ -15,6 +15,7 @@ geotrace-sdk = { path = "../../sdk/rust/geotrace-sdk" }
 gt-fmt = { path = "../gt-fmt" }
 gt-track-builder = { path = "../gt-track-builder" }
 gt-types = { path = "../gt-types" }
+jiff.workspace = true
 thiserror.workspace = true
 uom.workspace = true
 

@@ -11,6 +11,7 @@ use gt_types::{
     PositionProvenance, SatelliteCoverage, SatelliteObservationReport, SatelliteReportMetadata,
     SatelliteScope, SatelliteUsageReport, SolutionState,
 };
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::segment::{self, FileMeta, SegmentationConfig};
@@ -31,10 +32,10 @@ fn compute_fix_stats_all_with_fix() {
         test_util::fix_with_a_satellite_in_fix(60),
     ];
     let stats = segment::compute_fix_stats(&pts).expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(60));
-    assert_eq!(stats.time_without_fix, Duration::zero());
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(60));
+    assert_eq!(stats.time_without_fix, SignedDuration::ZERO);
     assert_eq!(stats.fix_loss_count, 0);
-    assert_eq!(stats.max_continuous_no_fix, Duration::zero());
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::ZERO);
 }
 
 #[test]
@@ -44,10 +45,10 @@ fn compute_fix_stats_all_without_fix() {
         test_util::fix_with_a_satellite_in_view_only(120),
     ];
     let stats = segment::compute_fix_stats(&pts).expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::zero());
-    assert_eq!(stats.time_without_fix, Duration::seconds(120));
+    assert_eq!(stats.time_with_fix, SignedDuration::ZERO);
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(120));
     assert_eq!(stats.fix_loss_count, 0);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(120));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(120));
 }
 
 #[test]
@@ -58,10 +59,10 @@ fn compute_fix_stats_fix_then_lost() {
         test_util::fix_with_a_satellite_in_view_only(180),
     ];
     let stats = segment::compute_fix_stats(&pts).expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(60));
-    assert_eq!(stats.time_without_fix, Duration::seconds(120));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(60));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(120));
     assert_eq!(stats.fix_loss_count, 1);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(120));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(120));
 }
 
 #[test]
@@ -75,10 +76,10 @@ fn compute_fix_stats_multiple_losses() {
         test_util::fix_with_a_satellite_in_view_only(450),
     ];
     let stats = segment::compute_fix_stats(&pts).expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(200));
-    assert_eq!(stats.time_without_fix, Duration::seconds(250));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(200));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(250));
     assert_eq!(stats.fix_loss_count, 2);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(200));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(200));
 }
 
 #[test]
@@ -90,8 +91,8 @@ fn compute_fix_stats_ignores_points_without_sat_data() {
         test_util::fix_with_a_satellite_in_fix(90),
     ];
     let stats = segment::compute_fix_stats(&pts).expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(90));
-    assert_eq!(stats.time_without_fix, Duration::zero());
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(90));
+    assert_eq!(stats.time_without_fix, SignedDuration::ZERO);
     assert_eq!(stats.fix_loss_count, 0);
 }
 
@@ -119,10 +120,10 @@ fn build_loaded_file_file_fix_stats_aggregates_tracks() {
     );
     assert_eq!(f.tracks.len(), 2, "expected two tracks");
     let stats = f.metadata.fix_stats.expect("fix stats should be present");
-    assert_eq!(stats.time_with_fix, Duration::seconds(60 + 60));
-    assert_eq!(stats.time_without_fix, Duration::seconds(120 + 60));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(60 + 60));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(120 + 60));
     assert_eq!(stats.fix_loss_count, 2);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(120));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(120));
 }
 
 proptest::proptest! {
@@ -143,17 +144,17 @@ proptest::proptest! {
             StateSample { second, state }.point()
         }).collect();
         let expected_total = points.windows(2).map(|pair| {
-            let [left, right] = pair else { return Duration::zero() };
-            (right.tpv.time() - left.tpv.time()).max(Duration::zero())
-        }).sum::<Duration>();
+            let [left, right] = pair else { return SignedDuration::ZERO };
+            (right.tpv.time() - left.tpv.time()).max(SignedDuration::ZERO)
+        }).sum::<SignedDuration>();
         let stats = segment::compute_fix_stats(&points);
-        proptest::prop_assert_eq!(stats.map_or(Duration::zero(), FixStats::total_duration), expected_total);
-        proptest::prop_assert_eq!(stats.is_some(), expected_total > Duration::zero());
+        proptest::prop_assert_eq!(stats.map_or(SignedDuration::ZERO, FixStats::total_duration), expected_total);
+        proptest::prop_assert_eq!(stats.is_some(), expected_total > SignedDuration::ZERO);
         if let Some(stats) = stats {
-            proptest::prop_assert!(stats.time_with_fix >= Duration::zero());
-            proptest::prop_assert!(stats.time_without_fix >= Duration::zero());
-            proptest::prop_assert!(stats.time_estimated_only >= Duration::zero());
-            proptest::prop_assert!(stats.time_unknown >= Duration::zero());
+            proptest::prop_assert!(stats.time_with_fix >= SignedDuration::ZERO);
+            proptest::prop_assert!(stats.time_without_fix >= SignedDuration::ZERO);
+            proptest::prop_assert!(stats.time_estimated_only >= SignedDuration::ZERO);
+            proptest::prop_assert!(stats.time_unknown >= SignedDuration::ZERO);
             proptest::prop_assert!(stats.max_continuous_no_fix <= stats.time_without_fix + stats.time_estimated_only);
             proptest::prop_assert!((0.0..=1.0).contains(&stats.known_state_coverage()));
             proptest::prop_assert!(stats.availability().is_none_or(|fraction| (0.0..=1.0).contains(&fraction)));
@@ -213,12 +214,12 @@ fn navigation_intervals_and_markers_use_the_same_state_observations() {
     assert_eq!(
         stats,
         FixStats {
-            time_with_fix: Duration::seconds(20),
-            time_without_fix: Duration::seconds(20),
-            time_estimated_only: Duration::seconds(10),
-            time_unknown: Duration::seconds(10),
+            time_with_fix: SignedDuration::from_secs(20),
+            time_without_fix: SignedDuration::from_secs(20),
+            time_estimated_only: SignedDuration::from_secs(10),
+            time_unknown: SignedDuration::from_secs(10),
             fix_loss_count: 1,
-            max_continuous_no_fix: Duration::seconds(20),
+            max_continuous_no_fix: SignedDuration::from_secs(20),
         }
     );
     assert_eq!(stats.availability(), Some(0.4));
@@ -253,7 +254,7 @@ fn navigation_intervals_and_markers_use_the_same_state_observations() {
             (
                 test_util::time_at_second(30),
                 GeneratedMarkerKind::GnssFixRegained {
-                    fix_lost_duration: Duration::seconds(30)
+                    fix_lost_duration: SignedDuration::from_secs(30)
                 },
                 points
                     .get(2)
@@ -284,8 +285,8 @@ fn positive_duration_without_known_state_is_unknown(#[case] state: Option<Soluti
     ];
     let file = build_file(&points);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_unknown, Duration::seconds(10));
-    assert_eq!(stats.known_duration(), Duration::zero());
+    assert_eq!(stats.time_unknown, SignedDuration::from_secs(10));
+    assert_eq!(stats.known_duration(), SignedDuration::ZERO);
     assert_eq!(stats.availability(), None);
     assert!(stats.known_state_coverage().abs() < f64::EPSILON);
     assert!(
@@ -320,8 +321,8 @@ fn sparse_state_observations_cover_intermediate_positions_and_preserve_unknown_e
             .state = Some(SolutionState::Fix);
     }
     let stats = segment::compute_fix_stats(&points).expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(5));
-    assert_eq!(stats.time_unknown, Duration::seconds(2));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(5));
+    assert_eq!(stats.time_unknown, SignedDuration::from_secs(2));
     assert!((stats.known_state_coverage() - 5.0 / 7.0).abs() < f64::EPSILON);
     assert_eq!(FixStats::default().availability(), None);
     assert!(FixStats::default().known_state_coverage().abs() < f64::EPSILON);
@@ -347,9 +348,9 @@ fn no_fix_and_estimated_only_form_one_continuous_absence() {
     .collect();
     let file = build_file(&points);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(40));
-    assert_eq!(stats.time_without_fix, Duration::seconds(20));
-    assert_eq!(stats.time_estimated_only, Duration::seconds(20));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(40));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_estimated_only, SignedDuration::from_secs(20));
     assert_eq!(stats.fix_loss_count, 1);
     assert_eq!(
         file.tracks
@@ -360,7 +361,7 @@ fn no_fix_and_estimated_only_form_one_continuous_absence() {
             .expect("recovery")
             .kind,
         GeneratedMarkerKind::GnssFixRegained {
-            fix_lost_duration: Duration::seconds(50)
+            fix_lost_duration: SignedDuration::from_secs(50)
         }
     );
 }
@@ -395,8 +396,11 @@ fn equal_time_explicit_state_uses_first_recorded_point(
     ];
     let file = build_file(&points);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(fix_seconds));
-    assert_eq!(stats.time_unknown, Duration::seconds(10 - fix_seconds));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(fix_seconds));
+    assert_eq!(
+        stats.time_unknown,
+        SignedDuration::from_secs(10 - fix_seconds)
+    );
     assert_eq!(stats.fix_loss_count, 0);
     assert!(
         file.tracks
@@ -428,11 +432,11 @@ fn backward_steps_reset_evidence_intervals_and_loss_recovery() {
     .collect();
     let file = build_file(&points);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(20));
-    assert_eq!(stats.time_without_fix, Duration::seconds(10));
-    assert_eq!(stats.time_estimated_only, Duration::seconds(10));
-    assert_eq!(stats.time_unknown, Duration::zero());
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(10));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(10));
+    assert_eq!(stats.time_estimated_only, SignedDuration::from_secs(10));
+    assert_eq!(stats.time_unknown, SignedDuration::ZERO);
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(10));
     assert_eq!(stats.fix_loss_count, 2);
     let markers = &file.tracks.first().expect("track").generated_markers;
     assert_eq!(
@@ -464,14 +468,14 @@ fn file_aggregation_weights_durations_and_resets_at_track_boundaries() {
     let file = build_file(&points);
     assert_eq!(file.tracks.len(), 2);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(20));
-    assert_eq!(stats.time_without_fix, Duration::seconds(20));
-    assert_eq!(stats.time_estimated_only, Duration::seconds(20));
-    assert_eq!(stats.time_unknown, Duration::seconds(10));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_estimated_only, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_unknown, SignedDuration::from_secs(10));
     assert_eq!(stats.availability(), Some(1.0 / 3.0));
     assert!((stats.known_state_coverage() - 6.0 / 7.0).abs() < f64::EPSILON);
     assert_eq!(stats.fix_loss_count, 1);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(40));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(40));
     assert!(
         file.tracks
             .get(1)
@@ -546,8 +550,8 @@ fn associated_usage_observes_state_at_fix_time_and_observation_only_carriers_are
     let file = build_file(&[start, carrier, synthesized, end]);
     let stats = file.metadata.fix_stats.expect("positive duration");
     assert_eq!(file.metadata.fix_stats, baseline.metadata.fix_stats);
-    assert_eq!(stats.time_with_fix, Duration::seconds(10));
-    assert_eq!(stats.time_without_fix, Duration::seconds(10));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(10));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(10));
     assert_eq!(stats.fix_loss_count, 1);
     let markers: Vec<_> = file
         .tracks
@@ -576,7 +580,7 @@ fn associated_usage_observes_state_at_fix_time_and_observation_only_carriers_are
             (
                 test_util::time_at_second(20),
                 GeneratedMarkerKind::GnssFixRegained {
-                    fix_lost_duration: Duration::seconds(20)
+                    fix_lost_duration: SignedDuration::from_secs(20)
                 }
             ),
         ]
@@ -609,8 +613,11 @@ fn equal_time_fallback_observations_use_shared_report_precedence(
     ];
     let file = build_file(&points);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_with_fix, Duration::seconds(fix_seconds));
-    assert_eq!(stats.time_without_fix, Duration::seconds(10 - fix_seconds));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(fix_seconds));
+    assert_eq!(
+        stats.time_without_fix,
+        SignedDuration::from_secs(10 - fix_seconds)
+    );
     assert!(
         file.tracks
             .first()
@@ -654,9 +661,9 @@ fn navigation_count_precedes_associated_counts_and_scoped_zero_supplies_no_state
         .point(),
     ]);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_without_fix, Duration::seconds(10));
-    assert_eq!(stats.time_unknown, Duration::zero());
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(10));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(10));
+    assert_eq!(stats.time_unknown, SignedDuration::ZERO);
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(10));
     assert!(
         file.tracks
             .first()
@@ -685,7 +692,7 @@ fn explicit_unknown_ends_an_observed_loss_chain() {
     .collect();
     let file = build_file(&points);
     let stats = file.metadata.fix_stats.expect("positive duration");
-    assert_eq!(stats.time_unknown, Duration::seconds(10));
+    assert_eq!(stats.time_unknown, SignedDuration::from_secs(10));
     assert_eq!(stats.fix_loss_count, 1);
     let markers = &file.tracks.first().expect("track").generated_markers;
     assert_eq!(

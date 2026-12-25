@@ -1694,8 +1694,8 @@ mod tests {
     use std::cell::Cell;
 
     use super::{AnalysisConfig, LoadedFile};
-    use chrono::Duration;
     use egui_plot::PlotPoint;
+    use jiff::SignedDuration;
 
     /// For the tests that are not about suppression, so they need no `Cell`
     /// of their own.
@@ -1751,7 +1751,7 @@ mod tests {
     /// One recording per entry, its host clock that far past its receiver's
     /// own on every fix.
     fn series_of_recordings_with_host_clocks(
-        host_ahead: &[Duration],
+        host_ahead: &[SignedDuration],
     ) -> Vec<crate::series::PlacedTrackSeries> {
         let start = chrono::DateTime::from_timestamp(T as i64, 0).unwrap_or_default();
         let files: Vec<LoadedFile> = host_ahead
@@ -1777,9 +1777,9 @@ mod tests {
         #[case] visible: &[bool],
         #[case] expected: Option<&str>,
     ) {
-        let host_ahead: Vec<Duration> = host_ahead_hours
+        let host_ahead: Vec<SignedDuration> = host_ahead_hours
             .iter()
-            .map(|&hours| Duration::hours(hours))
+            .map(|&hours| SignedDuration::from_hours(hours))
             .collect();
         let series = series_of_recordings_with_host_clocks(&host_ahead);
 

@@ -366,7 +366,7 @@ impl LogAssociationDialog {
             None if overlapping => (
                 format!(
                     "overlaps {} {MIDDLE_DOT} {} of log",
-                    gt_fmt::format_human_terse_duration(gt_types::chrono_duration(candidate.overlap)),
+                    gt_fmt::format_human_terse_duration(candidate.overlap),
                     gt_fmt::format_fraction_percent(candidate.fraction_of_log)
                 ),
                 "Every line within the association window of one of this recording's fixes takes its position".to_owned(),

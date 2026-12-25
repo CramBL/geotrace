@@ -341,7 +341,7 @@ fn membership_selection_requires_identity_evidence(
 #[case::fractional_offset(10_000, Some(-400))]
 fn borrowing_uses_normalized_report_time(
     #[case] target_ms: i64,
-    #[case] expected_age_ms: Option<i64>,
+    #[case] expected_age_ms: Option<i128>,
 ) {
     let mut source = point(10_000);
     let mut report = observation(10_400);
@@ -353,7 +353,7 @@ fn borrowing_uses_normalized_report_time(
     let track = gt_test_utils::loaded_track_with_points(vec![source, point(target_ms)]);
     let borrowed = track.nearest_sky_evidence(PointIdx::new(1), SkyGeometry::Position);
     assert_eq!(
-        borrowed.map(|report| report.age.num_milliseconds()),
+        borrowed.map(|report| report.age.as_millis()),
         expected_age_ms
     );
     if let Some(borrowed) = borrowed {

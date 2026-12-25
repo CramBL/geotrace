@@ -269,7 +269,7 @@ fn a_later_settings_input_takes_effect_on_the_next_apply() {
             .processing_config
             .track_layout
             .track_split_gap,
-        gt_types::chrono_duration(SignedDuration::from_secs(30))
+        SignedDuration::from_secs(30)
     );
     assert_eq!(
         harness.state().shared.borrow().loaded_files[0].tracks.len(),

@@ -1,5 +1,5 @@
-use chrono::TimeDelta;
 use gt_types::FixStats;
+use jiff::SignedDuration;
 use rstest::rstest;
 
 #[rstest]
@@ -17,10 +17,10 @@ fn navigation_availability_uses_known_duration(
     #[case] text: &str,
 ) {
     let stats = FixStats {
-        time_with_fix: TimeDelta::seconds(fix),
-        time_without_fix: TimeDelta::seconds(no_fix),
-        time_estimated_only: TimeDelta::seconds(estimated),
-        time_unknown: TimeDelta::seconds(unknown),
+        time_with_fix: SignedDuration::from_secs(fix),
+        time_without_fix: SignedDuration::from_secs(no_fix),
+        time_estimated_only: SignedDuration::from_secs(estimated),
+        time_unknown: SignedDuration::from_secs(unknown),
         ..FixStats::default()
     };
     assert_eq!(
@@ -49,19 +49,19 @@ fn a_fraction_reads_as_a_whole_percent_rounded_half_up_and_clamped(
 #[test]
 fn navigation_summary_formats_duration_weighted_percentages() {
     let stats = FixStats {
-        time_with_fix: TimeDelta::seconds(20),
-        time_without_fix: TimeDelta::seconds(20),
-        time_estimated_only: TimeDelta::seconds(10),
-        time_unknown: TimeDelta::seconds(10),
+        time_with_fix: SignedDuration::from_secs(20),
+        time_without_fix: SignedDuration::from_secs(20),
+        time_estimated_only: SignedDuration::from_secs(10),
+        time_unknown: SignedDuration::from_secs(10),
         fix_loss_count: 1,
-        max_continuous_no_fix: TimeDelta::seconds(20),
+        max_continuous_no_fix: SignedDuration::from_secs(20),
     };
     let summary = crate::NavigationSummary(stats);
     assert_eq!(summary.coverage_value(), "83%");
     assert!((summary.0.known_state_coverage() - 50.0 / 60.0).abs() < f64::EPSILON);
     let mut aggregate = stats;
     aggregate += FixStats {
-        time_with_fix: TimeDelta::seconds(100),
+        time_with_fix: SignedDuration::from_secs(100),
         ..FixStats::default()
     };
     assert_eq!(

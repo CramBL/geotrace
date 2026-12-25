@@ -61,11 +61,7 @@ impl LogViewerWindow {
                     ui.add(
                         Label::new(uptime.map_or_else(
                             || EM_DASH.to_owned(),
-                            |uptime| {
-                                gt_fmt::format_human_terse_duration(gt_types::chrono_duration(
-                                    uptime,
-                                ))
-                            },
+                            gt_fmt::format_human_terse_duration,
                         ))
                         .selectable(true),
                     );
@@ -119,7 +115,8 @@ impl LogViewerWindow {
                             RichText::new(format!(
                                 "steps back {}",
                                 gt_fmt::format_human_terse_duration(
-                                    gt_types::chrono_duration(anomaly.timestamp_step).abs()
+                                    SignedDuration::try_from(anomaly.timestamp_step.unsigned_abs())
+                                        .unwrap_or(SignedDuration::MAX)
                                 )
                             ))
                             .color(amber),

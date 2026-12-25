@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
-use chrono::Duration;
 use gt_types::track::FixStats;
 use gt_types::{NavPoint, NavigationEvidenceSource, SatelliteReportMetadata, SolutionState};
+use jiff::SignedDuration;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum ObservationPriority {
@@ -109,14 +109,14 @@ impl<'a> NavigationRun<'a> {
         let Some(last) = self.points.last() else {
             return stats;
         };
-        let mut current_absence = Duration::zero();
+        let mut current_absence = SignedDuration::ZERO;
         for pair in self.observations.windows(2) {
             let [left, right] = pair else { continue };
             let interval = right.point.tpv.time() - left.point.tpv.time();
             match left.state {
                 SolutionState::Fix => {
                     stats.time_with_fix += interval;
-                    current_absence = Duration::zero();
+                    current_absence = SignedDuration::ZERO;
                     if matches!(
                         right.state,
                         SolutionState::NoFix | SolutionState::EstimatedOnly
@@ -134,7 +134,7 @@ impl<'a> NavigationRun<'a> {
                 }
                 SolutionState::Unknown => {
                     stats.time_unknown += interval;
-                    current_absence = Duration::zero();
+                    current_absence = SignedDuration::ZERO;
                 }
             }
         }

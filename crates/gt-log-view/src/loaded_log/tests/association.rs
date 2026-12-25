@@ -1,8 +1,8 @@
-use chrono::Duration;
 use gt_history_types::StoredLogSettings;
 use gt_loaded_files::LoadedFiles;
 use gt_logfile::{ClockEligibility, YearResolution};
 use gt_types::{AssociationWindow, TimeRange};
+use jiff::SignedDuration;
 
 use crate::loaded_log::tests::fixtures;
 use crate::loaded_log::{LoadedLog, LoadedLogs};
@@ -86,13 +86,13 @@ fn unresolved_attachments_retain_their_window_through_year_resolution_and_window
     let mut files = LoadedFiles::new();
     files.push(
         test_util::recording_of(gt_test_utils::fixtures::nav_points_from(
-            gt_types::chrono_timestamp(time) + Duration::milliseconds(250),
+            gt_types::chrono_timestamp(time + SignedDuration::from_millis(250)),
             1,
             1,
         )),
         test_util::stored_in_history(&attachment.recording),
     );
-    let window = AssociationWindow::try_from(Duration::milliseconds(250)).unwrap();
+    let window = AssociationWindow::try_from(SignedDuration::from_millis(250)).unwrap();
     let settings = StoredLogSettings {
         association_window: Some(window),
         ..fixtures::settings()
@@ -256,7 +256,8 @@ fn recognized_reset_clock_entries_have_no_absolute_placement_or_january_coverage
         .chronology()
         .resolved()
         .expect("summary resolves years");
-    let november = gt_types::chrono_timestamp(resolved.timestamp(0).expect("first entry"));
+    let november_timestamp = resolved.timestamp(0).expect("first entry");
+    let november = gt_types::chrono_timestamp(november_timestamp);
     let files = test_util::loaded(vec![
         test_util::recording_of(gt_test_utils::fixtures::nav_points_from(january, 60, 1)),
         test_util::recording_of(gt_test_utils::fixtures::nav_points_from(november, 3, 3600)),
@@ -277,7 +278,10 @@ fn recognized_reset_clock_entries_have_no_absolute_placement_or_january_coverage
     );
     assert_eq!(
         log.entry_time_range(),
-        Some(TimeRange::new(november, november + Duration::hours(2)))
+        Some(TimeRange::new(
+            november,
+            gt_types::chrono_timestamp(november_timestamp + SignedDuration::from_hours(2))
+        ))
     );
 
     test_util::anchor_to(&mut log, &files, 0);

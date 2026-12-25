@@ -463,8 +463,7 @@ fn trail_fade(time: GpsTime, scrub: Option<GpsTime>) -> f32 {
     let Some(scrub) = scrub else {
         return 1.0;
     };
-    let secs_behind =
-        (scrub.signed_duration_since(time).num_milliseconds() as f32).algebraic_div(1000.0);
+    let secs_behind = (scrub.signed_duration_since(time).as_millis() as f32).algebraic_div(1000.0);
     if secs_behind < 0.0 {
         // Ahead of the satellite: not travelled yet, so it stays a ghost.
         return 0.0;

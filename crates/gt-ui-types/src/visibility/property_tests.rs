@@ -7,6 +7,7 @@ use gt_types::{
     PositionProvenance, RecordedLatitude, RecordedLongitude, SolutionState, TimePositionVelocity,
     TrackIdx, TrackRef,
 };
+use jiff::SignedDuration;
 use proptest::prelude::*;
 
 use super::{EligibilityWithheld, MapEligibilityResult, PointVisibility};
@@ -217,7 +218,7 @@ impl VisibilityScenario {
         if !self.track_filter_passes {
             fixture
                 .filter
-                .set_minimum_duration(Some(TimeDelta::hours(1)));
+                .set_minimum_duration(Some(SignedDuration::from_hours(1)));
         }
         if !self.element_time_passes && !self.element.is_missing() {
             withhold_element_by_time(&mut fixture, point);

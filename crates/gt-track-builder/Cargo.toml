@@ -21,6 +21,7 @@ geotrace-sdk-units = { path = "../../sdk/rust/geotrace-sdk-units" }
 gt-analysis = { path = "../gt-analysis" }
 gt-geo-math = { path = "../gt-geo-math" }
 gt-types = { path = "../gt-types" }
+jiff.workspace = true
 rstar.workspace = true
 rustc-hash.workspace = true
 uom.workspace = true

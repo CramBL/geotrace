@@ -363,6 +363,7 @@ mod tests {
         PointIdx, PositionProvenance, SolutionState, TimeRange, TrackLod, TrackMetadata, mercator,
     };
     use gt_ui_types::{DrawLayer, FileVisibility, TrackRanges, TrackVisibility};
+    use jiff::SignedDuration;
     use rustc_hash::FxHashMap;
     use strum::IntoEnumIterator;
 
@@ -417,7 +418,7 @@ mod tests {
             generated_markers: vec![GeneratedMarker {
                 time: t(1),
                 kind: GeneratedMarkerKind::GnssFixRegained {
-                    fix_lost_duration: Duration::seconds(1),
+                    fix_lost_duration: SignedDuration::from_secs(1),
                 },
                 lat,
                 lon,
@@ -526,7 +527,7 @@ mod tests {
         0
     )]
     #[case::the_recording_is_shorter_than_the_minimum_duration(
-        GlobalFilter::default().with_minimum_duration(Some(Duration::seconds(60))),
+        GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_secs(60))),
         0
     )]
     fn snapped_tracks_are_counted_for_the_recordings_the_filter_keeps(

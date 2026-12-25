@@ -117,15 +117,15 @@ pub(crate) fn generated_marker_header(kind: &GeneratedMarkerKind) -> String {
     match kind {
         GeneratedMarkerKind::GnssFixRegained { fix_lost_duration } => format!(
             "{kind} ({} since last Fix)",
-            format_fix_duration(fix_lost_duration.num_milliseconds())
+            format_fix_duration(fix_lost_duration.as_millis())
         ),
         GeneratedMarkerKind::ClockDiscontinuity { step } => {
-            format!("{kind} ({})", signed_offset(step.num_milliseconds()))
+            format!("{kind} ({})", signed_offset(step.as_millis()))
         }
         GeneratedMarkerKind::ClockOffsetExcursion {
             deviation, samples, ..
         } => {
-            let magnitude = signed_offset(deviation.num_milliseconds());
+            let magnitude = signed_offset(deviation.as_millis());
             if *samples > 1 {
                 format!("{kind} ({magnitude} over {samples} samples)")
             } else {
@@ -147,10 +147,10 @@ pub(crate) fn generated_marker_header(kind: &GeneratedMarkerKind) -> String {
     }
 }
 
-/// A signed clock quantity, e.g. `-1m8s`.  `saturating_abs`, not `abs`: avoids
-/// the `i64::MIN` panic surface, matching the structural `.abs()` avoidance in
+/// A signed clock quantity, e.g. `-1m8s`. `saturating_abs`, not `abs`: avoids
+/// the `i128::MIN` panic surface, matching the structural `.abs()` avoidance in
 /// the detectors.
-fn signed_offset(ms: i64) -> String {
+fn signed_offset(ms: i128) -> String {
     let sign = if ms < 0 { "-" } else { "+" };
     format!("{sign}{}", format_fix_duration(ms.saturating_abs()))
 }
@@ -227,7 +227,7 @@ fn slip_change(from: Option<f32>, to: Option<Option<f32>>, unit: &str) -> String
 
 /// Formats `total_ms` milliseconds as a human-readable duration string (e.g. `"12.3s"`, `"1m30s"`).
 /// Negative values are clamped to zero.
-fn format_fix_duration(total_ms: i64) -> String {
+fn format_fix_duration(total_ms: i128) -> String {
     let total_ms = total_ms.max(0);
     let secs = total_ms / 1000;
     let frac_cs = (total_ms % 1000) / 10;

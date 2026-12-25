@@ -1674,11 +1674,12 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
-    use chrono::{DateTime, TimeDelta};
+    use chrono::DateTime;
     use gt_types::{
         FileIdx, FileSource, GeneratedMarkerKindTag, LoadedFile, LoadedTrack, TimeRange,
         TotalDistance, TrackIdx, TrackMetadata,
     };
+    use jiff::SignedDuration;
     use uom::si::f64::Length;
     use uom::si::length::kilometer;
 
@@ -2159,7 +2160,7 @@ mod tests {
             chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::hours(12),
             chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::minutes(18 * 60 + 30),
         ));
-        metadata.total_duration = chrono::TimeDelta::minutes(88);
+        metadata.total_duration = SignedDuration::from_mins(88);
         let mut harness = TestHarness::builder()
             .size(egui::vec2(520.0, 320.0))
             .ui_state(
@@ -2188,8 +2189,10 @@ mod tests {
 
     #[rstest::rstest]
     #[case::regular(None)]
-    #[case::repaired(Some(TimeDelta::milliseconds(1_250)))]
-    fn recording_details_identify_debug_time_repair(#[case] repair_threshold: Option<TimeDelta>) {
+    #[case::repaired(Some(SignedDuration::from_millis(1_250)))]
+    fn recording_details_identify_debug_time_repair(
+        #[case] repair_threshold: Option<SignedDuration>,
+    ) {
         let mut metadata = gt_test_utils::empty_file_metadata();
         metadata.debug_time_repair_threshold = repair_threshold;
         let mut harness = TestHarness::builder()
@@ -2810,7 +2813,7 @@ mod tests {
             metadata.total_distance,
             TotalDistance::Measured(Length::new::<kilometer>(5.0))
         );
-        assert_eq!(metadata.total_duration, chrono::Duration::minutes(20));
+        assert_eq!(metadata.total_duration, SignedDuration::from_mins(20));
         assert_eq!(
             metadata.time_range,
             Some(TimeRange::new(

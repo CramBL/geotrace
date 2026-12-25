@@ -1684,7 +1684,6 @@ fn purge_tracks_with_stored(
 mod tests {
     use std::sync::mpsc::TryRecvError;
 
-    use chrono::Duration;
     use geotrace_sdk::{DebugTimeRepair, NavFile, NavFileOpenMode, SignedDuration};
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_log_view::{AttachmentSettingsState, AttachmentSettingsStatus, LoadedLog, LoadedLogs};
@@ -2051,9 +2050,9 @@ mod tests {
 
     #[rstest]
     #[case::ordinary(None)]
-    #[case::debug_time_repair(Some(Duration::seconds(150)))]
+    #[case::debug_time_repair(Some(SignedDuration::from_secs(150)))]
     fn purging_a_middle_track_keeps_the_fixes_of_each_surviving_row(
-        #[case] debug_time_repair_threshold: Option<Duration>,
+        #[case] debug_time_repair_threshold: Option<SignedDuration>,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.h5");
@@ -2066,13 +2065,8 @@ mod tests {
         let (original, _) = HistoryAccess::lock()
             .load_recording_with_snapshot(&db, &recording)
             .unwrap();
-        let repair = debug_time_repair_threshold.map(|threshold| {
-            DebugTimeRepair::new(SignedDuration::new(
-                threshold.num_seconds(),
-                threshold.subsec_nanos(),
-            ))
-            .unwrap()
-        });
+        let repair =
+            debug_time_repair_threshold.map(|threshold| DebugTimeRepair::new(threshold).unwrap());
         let mode = repair.map_or(NavFileOpenMode::Regular, NavFileOpenMode::DebugTimeRepair);
         let original_file = NavFile::read_with_mode(original.bytes.as_slice(), mode).unwrap();
 

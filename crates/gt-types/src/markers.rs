@@ -1,9 +1,11 @@
+use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+
 use crate::coordinates::{Latitude, Longitude};
 use crate::mercator::MercPoint;
 use crate::nav_point::ResolvedPosition;
 use crate::satellites::SlipEvent;
 use crate::time_types::EventTime;
-use chrono::{DateTime, Duration, Utc};
 
 /// RGB fill color for an event marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +47,7 @@ pub enum GeneratedMarkerKind {
     ClockDiscontinuity {
         /// Signed change in the GPS−system offset from the previous sample (the
         /// size of the jump).
-        step: Duration,
+        step: SignedDuration,
     },
     /// The GPS−system clock offset left the track's baseline and returned.
     /// A whole recording gap lands in one sample's offset when the receiver
@@ -57,16 +59,16 @@ pub enum GeneratedMarkerKind {
     ClockOffsetExcursion {
         /// Signed departure from the track's baseline offset at the furthest
         /// sample of the excursion.
-        deviation: Duration,
+        deviation: SignedDuration,
         /// GPS−system offset at that same sample.
-        offset: Duration,
+        offset: SignedDuration,
         /// How many consecutive samples were out of band.
         samples: u32,
     },
     GnssFixLost,
     GnssFixRegained {
         /// Elapsed time from the preceding Fix epoch to recovery.
-        fix_lost_duration: Duration,
+        fix_lost_duration: SignedDuration,
     },
     /// The receiver lost lock on one or more satellites that should still have
     /// been trackable - each vanished while above the elevation mask, or its SNR
@@ -287,22 +289,22 @@ mod tests {
         );
         assert_eq!(
             GeneratedMarkerKind::GnssFixRegained {
-                fix_lost_duration: Duration::zero()
+                fix_lost_duration: SignedDuration::ZERO
             }
             .to_string(),
             "GNSS fix regained"
         );
         assert_eq!(
             GeneratedMarkerKind::ClockDiscontinuity {
-                step: Duration::zero()
+                step: SignedDuration::ZERO
             }
             .to_string(),
             "Clock discontinuity"
         );
         assert_eq!(
             GeneratedMarkerKind::ClockOffsetExcursion {
-                deviation: Duration::zero(),
-                offset: Duration::zero(),
+                deviation: SignedDuration::ZERO,
+                offset: SignedDuration::ZERO,
                 samples: 1,
             }
             .to_string(),
@@ -337,17 +339,17 @@ mod tests {
             match tag {
                 GeneratedMarkerKindTag::GnssFixLost => GeneratedMarkerKind::GnssFixLost,
                 GeneratedMarkerKindTag::GnssFixRegained => GeneratedMarkerKind::GnssFixRegained {
-                    fix_lost_duration: Duration::zero(),
+                    fix_lost_duration: SignedDuration::ZERO,
                 },
                 GeneratedMarkerKindTag::ClockDiscontinuity => {
                     GeneratedMarkerKind::ClockDiscontinuity {
-                        step: Duration::zero(),
+                        step: SignedDuration::ZERO,
                     }
                 }
                 GeneratedMarkerKindTag::ClockOffsetExcursion => {
                     GeneratedMarkerKind::ClockOffsetExcursion {
-                        deviation: Duration::zero(),
-                        offset: Duration::zero(),
+                        deviation: SignedDuration::ZERO,
+                        offset: SignedDuration::ZERO,
                         samples: 1,
                     }
                 }

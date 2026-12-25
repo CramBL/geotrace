@@ -34,8 +34,8 @@ error[E0423]: cannot initialize a tuple struct which contains private fields
 note: constructor is not visible here due to private fields
  --> $WORKSPACE/crates/gt-filter/src/lib.rs
   |
-  | pub struct MinimumDuration(Duration);
-  |                            ^^^^^^^^ private field
+  | pub struct MinimumDuration(SignedDuration);
+  |                            ^^^^^^^^^^^^^^ private field
 
 error[E0423]: cannot initialize a tuple struct which contains private fields
  --> tests/compile_fail/gt-ui-types/validated_filter_values_are_private.rs:9:13

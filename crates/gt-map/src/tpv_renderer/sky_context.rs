@@ -5,6 +5,7 @@ use gt_sky::{SkyHighlight, SkyPlot, SkyPlotSize};
 use gt_types::{
     LoadedTrack, NavPoint, NearbySkyEvidence, PointIdx, SKY_REPORT_MAX_AGE_SECS, SkyGeometry,
 };
+use jiff::SignedDuration;
 
 /// The sky column of the hover badge.
 pub(crate) enum SkySection<'a> {
@@ -94,16 +95,16 @@ pub(super) fn sky_section_ui(
     }
 }
 
-pub(super) fn report_age_label(age: chrono::Duration) -> String {
-    format!("Sky {:+.1}s", -age.as_seconds_f64())
+pub(super) fn report_age_label(age: SignedDuration) -> String {
+    format!("Sky {:+.1}s", -age.as_secs_f64())
 }
 
-pub(super) fn report_age_description(age: chrono::Duration) -> String {
+pub(super) fn report_age_description(age: SignedDuration) -> String {
     if age.is_zero() {
         return "Report at the same time".to_owned();
     }
-    let seconds = age.abs().as_seconds_f64();
-    let side = if age > chrono::Duration::zero() {
+    let seconds = age.unsigned_abs().as_secs_f64();
+    let side = if age > SignedDuration::ZERO {
         "earlier"
     } else {
         "later"

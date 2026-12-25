@@ -39,8 +39,7 @@ impl AssociationWindowUnit {
     }
 
     pub(super) fn measure(self, window: AssociationWindow) -> f64 {
-        gt_types::jiff_duration(window.into()).as_secs_f64() * NANOS_PER_SECOND
-            / self.nanoseconds_each()
+        SignedDuration::from(window).as_secs_f64() * NANOS_PER_SECOND / self.nanoseconds_each()
     }
 
     pub(super) fn window_of(
@@ -51,9 +50,7 @@ impl AssociationWindowUnit {
             return Err(InvalidAssociationWindow);
         }
         let nanos = (value * self.nanoseconds_each()).round();
-        AssociationWindow::try_from(gt_types::chrono_duration(SignedDuration::from_nanos(
-            nanos as i64,
-        )))
+        AssociationWindow::try_from(SignedDuration::from_nanos(nanos as i64))
     }
 
     pub(super) fn largest_value(self) -> f64 {
@@ -135,8 +132,7 @@ mod tests {
         #[case] expected: SignedDuration,
     ) {
         assert_eq!(
-            unit.window_of(value)
-                .map(|window| gt_types::jiff_duration(window.into())),
+            unit.window_of(value).map(SignedDuration::from),
             Ok(expected)
         );
     }

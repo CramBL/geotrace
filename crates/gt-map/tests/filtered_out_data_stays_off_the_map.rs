@@ -14,6 +14,7 @@ use gt_ui_types::{
     DisplayCategory, QueryMatches, SnappedSegment, SnappedTrackGeometry, SnappedTracks,
     WhiskerAnchor,
 };
+use jiff::SignedDuration;
 
 /// Snapped road geometry for track 0: one polyline beside the recorded fixes
 /// in `fixes`, one vertex per fix.
@@ -95,7 +96,7 @@ fn shapes_with(
     )
 )]
 #[case::the_recording_is_shorter_than_the_minimum_duration(
-    GlobalFilter::default().with_minimum_duration(Some(Duration::hours(5)))
+    GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(5)))
 )]
 fn a_snapped_track_of_a_filtered_out_recording_is_not_drawn(#[case] filter: GlobalFilter) {
     let files = test_util::a_walking_recording();

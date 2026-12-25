@@ -7,7 +7,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use chrono::Duration;
 use gt_history_types::{
     self as history_types, LogAttachmentReadError, StoredLogFilterCondition, fixtures,
 };
@@ -20,7 +19,7 @@ use gt_store::{
 };
 use gt_types::AssociationWindow;
 use hdf5_pure::AttrValue;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use serde_json::Value;
 
@@ -280,7 +279,7 @@ fn a_saved_year_reference_and_year_resolution_survive_filter_updates_and_reopeni
                 text: "Dec 31 23:59:59 before\nJan  1 00:00:01 after\n",
                 settings: StoredLogSettings {
                     association_window: Some(
-                        AssociationWindow::try_from(Duration::nanoseconds(987_654_321))
+                        AssociationWindow::try_from(SignedDuration::from_nanos(987_654_321))
                             .expect("window"),
                     ),
                     filters: fixtures::log_filters(),
@@ -317,8 +316,11 @@ fn a_saved_year_reference_and_year_resolution_survive_filter_updates_and_reopeni
     );
     assert_eq!(restored.settings.filters, Default::default());
     assert_eq!(
-        restored.settings.association_window.map(Duration::from),
-        Some(Duration::nanoseconds(987_654_321))
+        restored
+            .settings
+            .association_window
+            .map(SignedDuration::from),
+        Some(SignedDuration::from_nanos(987_654_321))
     );
 }
 
@@ -502,7 +504,8 @@ fn legacy_settings_upgrade_during_store_updates(
     match update {
         SettingsUpdate::AssociationWindow => {
             expected.settings.association_window = Some(
-                AssociationWindow::try_from(Duration::nanoseconds(123_456_789)).expect("window"),
+                AssociationWindow::try_from(SignedDuration::from_nanos(123_456_789))
+                    .expect("window"),
             );
             recordings
                 .set_attached_log_settings(&recording, entry.id, expected.settings.clone())
@@ -527,7 +530,7 @@ fn legacy_settings_upgrade_during_store_updates(
         SettingsUpdate::Complete => {
             expected.settings = StoredLogSettings {
                 association_window: Some(
-                    AssociationWindow::try_from(Duration::nanoseconds(123_456_789))
+                    AssociationWindow::try_from(SignedDuration::from_nanos(123_456_789))
                         .expect("window"),
                 ),
                 filters: StoredLogFilterStack::default(),

@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use geotrace_sdk_units::ChannelUnit;
+use jiff::SignedDuration;
 use jiff::civil::Date;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Velocity};
@@ -159,7 +160,7 @@ pub fn nav_point_heading(
 /// receiver's own.
 pub fn nav_point_with_host_clock(
     time: DateTime<Utc>,
-    host_ahead: Duration,
+    host_ahead: SignedDuration,
     lat: Latitude,
     lon: Longitude,
     kind: FixKind,
@@ -169,7 +170,7 @@ pub fn nav_point_with_host_clock(
         .lat(kind.recorded_latitude(lat))
         .lon(lon)
         .maybe_heading(kind.heading())
-        .sys_time(SysTime::from_utc(time + host_ahead))
+        .sys_time(SysTime::from_utc(offset_utc(time, host_ahead)))
         .build();
     NavPoint::new(tpv, kind.satellite_report(time))
 }
@@ -257,7 +258,7 @@ struct Walk {
     /// How far the host clock runs past the receiver's own on every fix.
     /// [`None`] leaves the fixes with no clock offset: without a host
     /// timestamp, there is no second clock to measure against.
-    host_ahead: Option<Duration>,
+    host_ahead: Option<SignedDuration>,
 }
 
 impl Walk {
@@ -290,7 +291,10 @@ impl Walk {
             .lon(Longitude::new(self.first_lon.as_degrees() + walked))
             .maybe_heading(self.heading)
             .maybe_velocity(self.velocity)
-            .maybe_sys_time(self.host_ahead.map(|ahead| SysTime::from_utc(time + ahead)))
+            .maybe_sys_time(
+                self.host_ahead
+                    .map(|ahead| SysTime::from_utc(offset_utc(time, ahead))),
+            )
             .build();
         NavPoint::new(tpv, None)
     }
@@ -316,7 +320,7 @@ pub fn nav_points_with_a_host_clock_from(
     start: DateTime<Utc>,
     count: usize,
     step_secs: i64,
-    host_ahead: Duration,
+    host_ahead: SignedDuration,
 ) -> Vec<NavPoint> {
     Walk {
         host_ahead: Some(host_ahead),
@@ -331,7 +335,7 @@ pub fn nav_points_with_a_host_clock_from(
 pub fn nav_points_with_host_clock_offsets_from(
     start: DateTime<Utc>,
     step_secs: i64,
-    host_ahead: &[Duration],
+    host_ahead: &[SignedDuration],
 ) -> Vec<NavPoint> {
     host_ahead
         .iter()
@@ -608,6 +612,11 @@ fn fixture_start() -> DateTime<Utc> {
     utc_instant(2026, 1, 1, 12, 0)
 }
 
+fn offset_utc(time: DateTime<Utc>, delta: SignedDuration) -> DateTime<Utc> {
+    time + Duration::seconds(delta.as_secs())
+        + Duration::nanoseconds(i64::from(delta.subsec_nanos()))
+}
+
 /// Panics on a month, a day, an hour or a minute out of range.
 #[expect(clippy::expect_used, reason = "an instant written out in a test")]
 pub fn utc_instant(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
@@ -705,7 +714,7 @@ mod tests {
     fn nav_point_with_host_clock_sets_the_host_timestamp_past_the_receivers() {
         let point = nav_point_with_host_clock(
             at(100),
-            Duration::milliseconds(300),
+            SignedDuration::from_millis(300),
             Latitude::new(55.0),
             Longitude::new(12.0),
             FixKind::Measured,
@@ -718,7 +727,7 @@ mod tests {
         );
         assert_eq!(
             point.tpv.gps_system_clock_offset(),
-            Some(Duration::milliseconds(-300))
+            Some(SignedDuration::from_millis(-300))
         );
     }
 

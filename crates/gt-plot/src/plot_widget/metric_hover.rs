@@ -1,10 +1,11 @@
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use egui_plot::{Line, PlotItem as _, PlotPoint, PlotPoints};
 use gt_egui_mipmap::LevelSelection;
 use gt_types::{
     BootClockBackwardStep, FixRef, LoadedTrack, MetricKind, PointIdx, SystemBootComparison,
     TrackRef,
 };
+use jiff::SignedDuration;
 
 use super::chips::MetricKindUi;
 use super::hover::HOVER_RADIUS_PX;
@@ -41,7 +42,7 @@ pub(super) struct MetricHover {
 struct SystemBootMetricHover {
     comparison: SystemBootComparison,
     backward_step: Option<BootClockBackwardStep>,
-    repair_threshold: Option<TimeDelta>,
+    repair_threshold: Option<SignedDuration>,
 }
 
 impl MetricHover {
@@ -135,7 +136,7 @@ impl SystemBootMetricHover {
             ui.label(format!("Boot-clock backward step {step}"));
         }
         if let Some(threshold) = self.repair_threshold {
-            ui.label(format!("Computed from system timestamps loaded with debug time repair (threshold {}s). Differences between shifted spans include synthetic shifts.", threshold.as_seconds_f64()));
+            ui.label(format!("Computed from system timestamps loaded with debug time repair (threshold {}s). Differences between shifted spans include synthetic shifts.", threshold.as_secs_f64()));
         }
     }
 }

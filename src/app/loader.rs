@@ -6,7 +6,6 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use chrono::Duration;
 use egui::Context;
 use gt_loaded_files::{FileHistory, LoadedFileId, RecordingLoadOrigin};
 use gt_loader::{BundledLog, StoredGtdBytes};
@@ -24,7 +23,7 @@ use gt_track_builder::{
     FixPlacementRule, GeneratedMarkerConfig, SegmentationConfig, TrackLayoutConfig, TrackSplitRule,
 };
 use gt_types::{LoadedFile, TrackAggregates};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use super::association_batches::{LogArrival, RecordingOperationOrigin};
 use super::load_failures::{
@@ -195,7 +194,9 @@ pub enum LoadedRecordingPlacement {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GtdLoadMode {
-    DebugTimeRepair { backward_jump_threshold: Duration },
+    DebugTimeRepair {
+        backward_jump_threshold: SignedDuration,
+    },
     Regular,
 }
 
@@ -209,8 +210,12 @@ impl GtdLoadMode {
         match stored.debug_tag {
             Some(RecordingDebugTag::TimeRepair) => {
                 let backward_jump_threshold = stored.segmentation.map_or_else(
-                    || Duration::seconds(i64::from(DEBUG_TIME_REPAIR_DEFAULT_THRESHOLD_SECONDS)),
-                    |settings| Duration::microseconds(settings.track_split_gap_us),
+                    || {
+                        SignedDuration::from_secs(i64::from(
+                            DEBUG_TIME_REPAIR_DEFAULT_THRESHOLD_SECONDS,
+                        ))
+                    },
+                    |settings| SignedDuration::from_micros(settings.track_split_gap_us),
                 );
                 Self::DebugTimeRepair {
                     backward_jump_threshold,
@@ -1107,10 +1112,7 @@ pub(crate) fn stored_segmentation_from_config(
 }
 
 fn track_split_gap_us(config: TrackLayoutConfig) -> i64 {
-    config
-        .track_split_gap
-        .num_microseconds()
-        .unwrap_or(i64::MAX)
+    i64::try_from(config.track_split_gap.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// The track layout that reproduces a recording's stored track ranges, or
@@ -1124,7 +1126,7 @@ pub(crate) fn stored_track_layout(
         StoredTrackSplitRule::Unrecognized(_) => return None,
     };
     Some(TrackLayoutConfig {
-        track_split_gap: chrono::Duration::microseconds(settings.track_split_gap_us),
+        track_split_gap: SignedDuration::from_micros(settings.track_split_gap_us),
         track_split_rule,
     })
 }
@@ -1754,7 +1756,7 @@ mod tests {
     use std::sync::LazyLock;
     use std::time::{Duration, Instant};
 
-    use chrono::{DateTime, Duration as ChronoDuration};
+    use chrono::DateTime;
     use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
     use gt_logfile::{LogChronology, LogParseError};
     use gt_store::{
@@ -1778,7 +1780,7 @@ mod tests {
         };
         let config = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: chrono::Duration::milliseconds(42_500),
+                track_split_gap: SignedDuration::from_millis(42_500),
                 track_split_rule: TrackSplitRule::ForwardGapOnly,
             },
             fix_placement_rule: FixPlacementRule::MissingHeading,
@@ -1808,7 +1810,7 @@ mod tests {
     fn history_open_config_keeps_the_stored_track_settings_and_the_current_marker_settings() {
         let stored_source = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: chrono::Duration::milliseconds(42_500),
+                track_split_gap: SignedDuration::from_millis(42_500),
                 ..TrackLayoutConfig::default()
             },
             fix_placement_rule: FixPlacementRule::MissingHeading,
@@ -1950,20 +1952,20 @@ mod tests {
     fn debug_time_repair_load_config_uses_the_debug_threshold_as_the_split_gap() {
         let current = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: chrono::Duration::seconds(900),
+                track_split_gap: SignedDuration::from_secs(900),
                 track_split_rule: TrackSplitRule::ForwardGapOnly,
             },
             ..SegmentationConfig::default()
         };
 
         let config = GtdLoadMode::DebugTimeRepair {
-            backward_jump_threshold: chrono::Duration::seconds(42),
+            backward_jump_threshold: SignedDuration::from_secs(42),
         }
         .config_for_load(current);
 
         assert_eq!(
             config.track_layout.track_split_gap,
-            chrono::Duration::seconds(42)
+            SignedDuration::from_secs(42)
         );
         assert_eq!(
             config.track_layout.track_split_rule,
@@ -2190,7 +2192,7 @@ mod tests {
                         path,
                         SegmentationConfig::default(),
                         GtdLoadMode::DebugTimeRepair {
-                            backward_jump_threshold: ChronoDuration::seconds(5),
+                            backward_jump_threshold: SignedDuration::from_secs(5),
                         },
                         None,
                         RecordingOperationOrigin::Independent,
@@ -2291,7 +2293,7 @@ mod tests {
                 assert_eq!(
                     request.mode,
                     GtdLoadMode::DebugTimeRepair {
-                        backward_jump_threshold: ChronoDuration::seconds(5)
+                        backward_jump_threshold: SignedDuration::from_secs(5)
                     }
                 );
                 assert!(request.open.is_none());
@@ -2396,7 +2398,7 @@ mod tests {
             gtd_path,
             SegmentationConfig::default(),
             GtdLoadMode::DebugTimeRepair {
-                backward_jump_threshold: chrono::Duration::milliseconds(42_500),
+                backward_jump_threshold: SignedDuration::from_millis(42_500),
             },
             None,
             RecordingOperationOrigin::Independent,
@@ -2554,7 +2556,7 @@ mod tests {
         let (db_path, db_ref, file) = load_and_store_sample(dir.path());
         let config = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: chrono::Duration::milliseconds(42_500),
+                track_split_gap: SignedDuration::from_millis(42_500),
                 ..TrackLayoutConfig::default()
             },
             ..SegmentationConfig::default()
@@ -2583,7 +2585,7 @@ mod tests {
         let stored_before = stored_track_split_gap_us(&db_path, &db_ref);
         let config = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: chrono::Duration::milliseconds(42_500),
+                track_split_gap: SignedDuration::from_millis(42_500),
                 ..TrackLayoutConfig::default()
             },
             ..SegmentationConfig::default()
@@ -2681,7 +2683,7 @@ mod tests {
         );
 
         assert_eq!(shelved, 1);
-        assert_eq!(file.metadata.total_duration, chrono::Duration::minutes(20));
+        assert_eq!(file.metadata.total_duration, SignedDuration::from_mins(20));
         assert_eq!(
             file.metadata.time_range,
             Some(gt_types::TimeRange::new(

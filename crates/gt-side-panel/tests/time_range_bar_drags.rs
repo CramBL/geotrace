@@ -6,7 +6,8 @@ use gt_filter::GlobalFilter;
 use gt_side_panel::filter::{COARSE_BAR_MINIMUM_WINDOW_SPAN, FINE_BAR_MINIMUM_WINDOW_SPAN};
 use gt_side_panel::test_util::{self, FIXES_PER_TRACK, PanelState};
 use gt_test_utils::{HarnessInteraction as _, TestHarness};
-use gt_types::LoadedFile;
+use gt_types::{LoadedFile, TimeRange};
+use jiff::SignedDuration;
 use rstest::rstest;
 
 /// A recording of three tracks whose loaded time range spans exactly `days`
@@ -109,7 +110,7 @@ fn the_active_range_bar_states_the_ends_of_the_window_and_not_of_its_viewport() 
     harness
         .state_mut()
         .filter
-        .set_minimum_duration(Some(Duration::seconds(30)));
+        .set_minimum_duration(Some(SignedDuration::from_secs(30)));
     harness.run();
     let labels = test_util::label_texts(&harness, "01/0");
     assert_eq!(
@@ -380,7 +381,7 @@ fn a_drag_away_from_the_other_handle_moves_only_the_bound_it_grabbed(
     let start = start.expect("the window keeps a start");
     let end = end.expect("the window keeps an end");
     assert!(
-        end - start > COARSE_BAR_MINIMUM_WINDOW_SPAN,
+        TimeRange::new(start, end).duration() > COARSE_BAR_MINIMUM_WINDOW_SPAN,
         "the window runs {start:?} to {end:?}"
     );
 }
@@ -407,7 +408,7 @@ fn every_drag_keeps_at_least_the_fine_minimum_between_the_window_bounds() {
             let filter = &harness.state().filter;
             if let Some((Some(start), Some(end))) = filter.time_window().bounds() {
                 assert!(
-                    end - start >= FINE_BAR_MINIMUM_WINDOW_SPAN,
+                    TimeRange::new(start, end).duration() >= FINE_BAR_MINIMUM_WINDOW_SPAN,
                     "the window runs {start:?} to {end:?}"
                 );
             }

@@ -10,7 +10,6 @@ description.workspace = true
 doctest = false
 
 [dependencies]
-chrono.workspace = true
 gt-fmt = { path = "../gt-fmt" }
 gt-geo-math = { path = "../gt-geo-math" }
 gt-loaded-files = { path = "../gt-loaded-files" }

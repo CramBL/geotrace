@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use gt_analysis::loss_of_lock::{self, SECS_PER_MIN, SlipRatePerPoint};
 use gt_analysis::satellite_utilization::{self, UtilPerPoint};
 use gt_filter::GlobalFilter;
@@ -465,7 +465,7 @@ impl MetricProvider for TrackProvider<'_> {
             QueryMetric::ClockDelta => point
                 .tpv
                 .gps_system_clock_offset()
-                .map(TimeDelta::as_seconds_f64),
+                .map(|offset| offset.as_secs_f64()),
             QueryMetric::SatsSeen => point
                 .resolved_seen_count(SatelliteQueryScope::Global)
                 .map(|count| f64::from(count.count)),

@@ -37,6 +37,7 @@ use gt_types::{
 };
 use gt_ui_components::MetadataView;
 use gt_ui_types::{DisplayCategory, DisplayMask, HighlightScope, MapHighlight, SnapCosting};
+use jiff::SignedDuration;
 use rstest::rstest;
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
@@ -1337,8 +1338,8 @@ fn a_recording_tooltip_uses_summed_navigation_durations() {
     let file = gt_test_utils::build_file("weighted.gtd", &points, FileParts::default());
     assert_eq!(file.tracks.len(), 2);
     let stats = file.metadata.fix_stats.unwrap();
-    assert_eq!(stats.time_with_fix, Duration::seconds(10));
-    assert_eq!(stats.time_without_fix, Duration::seconds(30));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(10));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(30));
     let mut files = LoadedFiles::new();
     files.push(file, FileHistory::None);
     let mut harness = make_harness(make_state_from_files(files));
@@ -1453,12 +1454,12 @@ fn the_recording_row_hover_states_an_em_dash_for_a_recording_with_no_fixes() {
 #[case::narrow_light(true, false)]
 fn snapshot_fix_stats_tooltip_content(#[case] narrow: bool, #[case] dark_mode: bool) {
     let stats = FixStats {
-        time_with_fix: Duration::seconds(20),
-        time_without_fix: Duration::seconds(20),
-        time_estimated_only: Duration::seconds(10),
-        time_unknown: Duration::seconds(10),
+        time_with_fix: SignedDuration::from_secs(20),
+        time_without_fix: SignedDuration::from_secs(20),
+        time_estimated_only: SignedDuration::from_secs(10),
+        time_unknown: SignedDuration::from_secs(10),
         fix_loss_count: 1,
-        max_continuous_no_fix: Duration::seconds(20),
+        max_continuous_no_fix: SignedDuration::from_secs(20),
     };
     let size = egui::vec2(if narrow { 220.0 } else { 330.0 }, 290.0);
     let mut h = TestHarness::builder()
@@ -1531,22 +1532,22 @@ fn navigation_statistics_show_single_state_and_empty_intervals(
     #[case] coverage: &str,
     #[case] expected: &str,
 ) {
-    let duration = Duration::seconds(60);
+    let duration = SignedDuration::from_secs(60);
     let stats = FixStats {
         time_with_fix: if state == SolutionState::Fix {
             duration
         } else {
-            Duration::zero()
+            SignedDuration::ZERO
         },
         time_unknown: if state == SolutionState::Unknown {
             duration
         } else {
-            Duration::zero()
+            SignedDuration::ZERO
         },
         time_estimated_only: if state == SolutionState::EstimatedOnly {
             duration
         } else {
-            Duration::zero()
+            SignedDuration::ZERO
         },
         ..FixStats::default()
     };
@@ -1573,7 +1574,7 @@ fn navigation_statistics_show_single_state_and_empty_intervals(
         )
         .rect();
     let node = h.inner.get_by_label(expected);
-    if stats.total_duration() > Duration::zero() {
+    if stats.total_duration() > SignedDuration::ZERO {
         assert_eq!(node.rect(), bar);
     } else {
         assert!(
@@ -2601,7 +2602,7 @@ fn the_shelve_button_confirms_over_the_track_that_the_filter_excludes() {
     harness
         .state_mut()
         .filter
-        .set_minimum_duration(Some(Duration::seconds(30)));
+        .set_minimum_duration(Some(SignedDuration::from_secs(30)));
     harness.state_mut().tree.hide_track(first_track());
     harness.run();
 
@@ -2696,7 +2697,7 @@ fn the_shelve_button_is_grayed_in_a_read_only_session() {
     let mut state = state_with_two_tracks(Some(stored_recording_ref()));
     state
         .filter
-        .set_minimum_duration(Some(Duration::seconds(30)));
+        .set_minimum_duration(Some(SignedDuration::from_secs(30)));
     state.read_only_recording_history_hover = Some(READ_ONLY_HOVER);
     let mut harness = make_harness(state);
     harness.run();
@@ -2713,7 +2714,7 @@ fn the_shelve_button_is_grayed_for_a_recording_outside_the_recording_history() {
     let mut state = state_with_two_tracks(None);
     state
         .filter
-        .set_minimum_duration(Some(Duration::seconds(30)));
+        .set_minimum_duration(Some(SignedDuration::from_secs(30)));
     let mut harness = make_harness(state);
     harness.run();
 
@@ -3012,7 +3013,7 @@ const TOOLTIP_SETTLE_FRAMES: usize = 5;
 
 /// One digit longer than the duration [`gt_test_utils::nav_test_data`] gives
 /// a track ("0:19:59"), which widens the duration column by that digit.
-const WIDER_TRACK_DURATION: chrono::TimeDelta = chrono::TimeDelta::seconds(37_199);
+const WIDER_TRACK_DURATION: SignedDuration = SignedDuration::from_secs(37_199);
 
 /// A stand-in for the read-only wording, which the app owns.
 const READ_ONLY_HOVER: &str = "This session is read-only";

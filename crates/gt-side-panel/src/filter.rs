@@ -8,6 +8,7 @@ use egui_phosphor::regular::CLOCK as ICON_CLOCK;
 use gt_filter::{GlobalFilter, TimeWindow};
 use gt_types::{LoadedFile, MarkerRequirement, TimeRange};
 use gt_ui_theme::EM_DASH;
+use jiff::SignedDuration;
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
 
@@ -40,7 +41,7 @@ impl FilterPanelState {
         active_range: Option<TimeRange>,
     ) -> Option<TimeRange> {
         let fits_inside_the_loaded_range =
-            |span: Duration| span < full_range.duration() / MINIMUM_WINDOW_SPAN_RATIO;
+            |span: SignedDuration| span < full_range.duration() / MINIMUM_WINDOW_SPAN_RATIO;
         let Some(active_range) = active_range.filter(|active_range| {
             fits_inside_the_loaded_range(active_range.duration())
                 && fits_inside_the_loaded_range(COARSE_BAR_MINIMUM_WINDOW_SPAN)
@@ -71,7 +72,7 @@ pub fn render_filter_panel(
 
     if let Some(full_range) = full_range {
         let selected = filter.time_window().intersection(full_range);
-        let selected_duration = selected.map_or(Duration::zero(), |range| range.duration());
+        let selected_duration = selected.map_or(SignedDuration::ZERO, |range| range.duration());
         let dur_str = gt_fmt::format_human_terse_duration(selected_duration);
         ui.label(format!("Time range {EM_DASH} {dur_str}"));
 
@@ -241,7 +242,7 @@ impl TimeRangeBarScale {
     /// `None` for a range that ends where it begins or before it, which no bar
     /// can lay out.
     fn new(range: TimeRange) -> Option<Self> {
-        let span_seconds = range.duration().as_seconds_f64();
+        let span_seconds = range.duration().as_secs_f64();
         (span_seconds > 0.0).then_some(Self {
             range,
             span_seconds,
@@ -273,14 +274,14 @@ impl BarSpan {
     /// `longest`, or one [`MINIMUM_WINDOW_SPAN_RATIO`]th of the span the bar
     /// lays out when that is shorter, which leaves every bar a window it can
     /// narrow.
-    fn minimum_window_span(self, longest: Duration) -> MinimumWindowSpan {
+    fn minimum_window_span(self, longest: SignedDuration) -> MinimumWindowSpan {
         MinimumWindowSpan(longest.min(self.0.duration() / MINIMUM_WINDOW_SPAN_RATIO))
     }
 }
 
 /// The span a drag on one bar leaves between the window's two bounds.
 #[derive(Debug, Clone, Copy)]
-struct MinimumWindowSpan(Duration);
+struct MinimumWindowSpan(SignedDuration);
 
 /// The span the window covers while a bound of it is absent, which is the
 /// whole loaded time range whichever bar is drawn.
@@ -301,7 +302,7 @@ enum GrabbedBound {
 #[derive(Debug, Clone, Copy)]
 struct GrabbedHandle {
     bound: GrabbedBound,
-    minimum_window_span: Duration,
+    minimum_window_span: SignedDuration,
 }
 
 /// A bar over `bar_span` with a handle for each bound of the window.
@@ -375,11 +376,13 @@ fn time_range_bar(
                 minimum_window_span: minimum_span,
             })
         });
+        let minimum_delta = Duration::seconds(grabbed.minimum_window_span.as_secs())
+            + Duration::nanoseconds(i64::from(grabbed.minimum_window_span.subsec_nanos()));
         match grabbed.bound {
             GrabbedBound::Start => {
                 let latest_start = selected_end
                     .unwrap_or(loaded_range.end)
-                    .checked_sub_signed(grabbed.minimum_window_span)
+                    .checked_sub_signed(minimum_delta)
                     .unwrap_or(DateTime::<Utc>::MIN_UTC);
                 let start = to_dt(pointer.x).min(latest_start);
                 *selected_start = (start > loaded_range.start).then_some(start);
@@ -387,7 +390,7 @@ fn time_range_bar(
             GrabbedBound::End => {
                 let earliest_end = selected_start
                     .unwrap_or(loaded_range.start)
-                    .checked_add_signed(grabbed.minimum_window_span)
+                    .checked_add_signed(minimum_delta)
                     .unwrap_or(DateTime::<Utc>::MAX_UTC);
                 let end = to_dt(pointer.x).max(earliest_end);
                 *selected_end = (end < loaded_range.end).then_some(end);
@@ -428,7 +431,7 @@ fn compute_filtered_time_range(files: &[LoadedFile], filter: &GlobalFilter) -> O
 }
 
 fn expand_range(range: TimeRange, full: TimeRange) -> TimeRange {
-    let span_secs = range.duration().num_seconds().max(60);
+    let span_secs = range.duration().as_secs().max(60);
     let padding = Duration::seconds(span_secs / 5);
     TimeRange::new(
         (range.start - padding).max(full.start),
@@ -436,7 +439,7 @@ fn expand_range(range: TimeRange, full: TimeRange) -> TimeRange {
     )
 }
 
-fn parse_duration_input(s: &str) -> Option<Duration> {
+fn parse_duration_input(s: &str) -> Option<SignedDuration> {
     let s = s.trim();
     if s.is_empty() {
         return None;
@@ -461,7 +464,7 @@ fn parse_duration_input(s: &str) -> Option<Duration> {
         return None;
     }
     if total_secs > 0 {
-        Some(Duration::seconds(total_secs))
+        Some(SignedDuration::from_secs(total_secs))
     } else {
         None
     }
@@ -476,12 +479,12 @@ const BOUND_LABEL_FORMAT: &str = "%m/%d %H:%M";
 /// The span a drag on the fine bar leaves between the window's two bounds. A
 /// window this short still covers a fix: one second is the fix interval of a
 /// receiver logging at 1 Hz.
-pub const FINE_BAR_MINIMUM_WINDOW_SPAN: Duration = Duration::seconds(1);
+pub const FINE_BAR_MINIMUM_WINDOW_SPAN: SignedDuration = SignedDuration::from_secs(1);
 
 /// The span a drag on the coarse bar leaves between the window's two bounds.
 /// The bar over the whole loaded time range takes this minimum only while the
 /// active range bar is shown under it, and frames whole days for it.
-pub const COARSE_BAR_MINIMUM_WINDOW_SPAN: Duration = Duration::hours(24);
+pub const COARSE_BAR_MINIMUM_WINDOW_SPAN: SignedDuration = SignedDuration::from_hours(24);
 
 /// How many times a minimum window span fits inside the span it applies to. A
 /// bar caps its own minimum at this fraction of the span it lays out, and the
@@ -514,7 +517,7 @@ mod tests {
     ) {
         assert_eq!(
             parse_duration_input(input),
-            expected_secs.map(Duration::seconds)
+            expected_secs.map(SignedDuration::from_secs)
         );
     }
 
@@ -536,7 +539,7 @@ mod tests {
     fn a_minimum_window_span_shorter_than_a_fifth_of_the_bar_is_that_fifth() {
         let MinimumWindowSpan(span) =
             BarSpan(sub_second_range()).minimum_window_span(FINE_BAR_MINIMUM_WINDOW_SPAN);
-        assert_eq!(span, Duration::milliseconds(180));
+        assert_eq!(span, SignedDuration::from_millis(180));
     }
 
     #[test]

@@ -4,22 +4,22 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Duration, Utc};
-use uom::si::f64::Length;
-use uom::si::length::kilometer;
-
 use gt_types::channel::Channel;
 use gt_types::{
     CustomMarker, EventMarker, EventMarkerStyle, FileMetadata, FileSource, FixStats, LoadWarning,
     LoadedFile, LoadedTrack, NavPoint, TimeRange, TotalDistance, TrackAggregates, TrackGeometry,
     TrackMetadata,
 };
+use jiff::SignedDuration;
+use uom::si::f64::Length;
+use uom::si::length::kilometer;
 
 /// Track metadata with every count zeroed, at the epoch, for tests that fill
 /// in only the fields they exercise.
 pub fn empty_track_metadata() -> TrackMetadata {
     TrackMetadata {
         index: 0,
-        duration: Duration::zero(),
+        duration: SignedDuration::ZERO,
         time_range: TimeRange::new(DateTime::UNIX_EPOCH, DateTime::UNIX_EPOCH),
         has_custom_markers: false,
         tpv_count: 0,
@@ -38,7 +38,7 @@ pub fn empty_file_metadata() -> FileMetadata {
     FileMetadata {
         filename: String::new(),
         total_distance: TotalDistance::Measured(Length::new::<kilometer>(0.0)),
-        total_duration: Duration::zero(),
+        total_duration: SignedDuration::ZERO,
         time_range: None,
         fix_stats: None,
         title: None,
@@ -165,15 +165,18 @@ pub fn segmented_recording(track_count: usize) -> LoadedFile {
             }
             track.metadata = TrackMetadata {
                 index: position + 1,
-                duration: SEGMENTED_TRACK_DURATION,
-                time_range: TimeRange::new(start, start + SEGMENTED_TRACK_DURATION),
+                duration: SignedDuration::from_mins(SEGMENTED_TRACK_MINUTES),
+                time_range: TimeRange::new(
+                    start,
+                    start + Duration::minutes(SEGMENTED_TRACK_MINUTES),
+                ),
                 fix_stats: Some(FixStats {
-                    time_with_fix: Duration::zero(),
-                    time_without_fix: Duration::zero(),
-                    time_estimated_only: Duration::zero(),
-                    time_unknown: Duration::zero(),
+                    time_with_fix: SignedDuration::ZERO,
+                    time_without_fix: SignedDuration::ZERO,
+                    time_estimated_only: SignedDuration::ZERO,
+                    time_unknown: SignedDuration::ZERO,
                     fix_loss_count: number,
-                    max_continuous_no_fix: Duration::zero(),
+                    max_continuous_no_fix: SignedDuration::ZERO,
                 }),
                 ..empty_track_metadata()
             };
@@ -183,8 +186,8 @@ pub fn segmented_recording(track_count: usize) -> LoadedFile {
     loaded_file_with_tracks(tracks)
 }
 
-/// How long each track of [`segmented_recording`] runs.
-const SEGMENTED_TRACK_DURATION: Duration = Duration::minutes(10);
+/// How long each track of [`segmented_recording`] runs, in minutes.
+const SEGMENTED_TRACK_MINUTES: i64 = 10;
 
 #[cfg(test)]
 mod tests {

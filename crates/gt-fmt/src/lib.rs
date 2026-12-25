@@ -8,6 +8,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use gt_types::track::FixStats;
 use gt_types::{LoadedTrack, SkyCounts, SolutionState};
+use jiff::SignedDuration;
 use uom::si::{
     f64,
     length::{kilometer, meter},
@@ -35,14 +36,14 @@ impl NavigationSummary {
     }
 
     pub fn coverage_value(self) -> String {
-        if self.0.total_duration() > chrono::Duration::zero() {
+        if self.0.total_duration() > SignedDuration::ZERO {
             format_fraction_percent(self.0.known_state_coverage())
         } else {
             EM_DASH.to_owned()
         }
     }
 
-    pub fn duration_buckets(self) -> [(SolutionState, chrono::Duration); 4] {
+    pub fn duration_buckets(self) -> [(SolutionState, SignedDuration); 4] {
         [
             (SolutionState::Fix, self.0.time_with_fix),
             (SolutionState::NoFix, self.0.time_without_fix),
@@ -103,8 +104,8 @@ pub fn format_kilometers(d: f64::Length) -> String {
 /// hour. Unlike [`format_human_terse_duration`] the fields are fixed-width and
 /// colon-separated, so a running position reads like a media scrubber's clock.
 /// Negative durations (a position before the start) clamp to zero.
-pub fn format_timeline_offset(d: chrono::Duration) -> String {
-    let secs = d.num_seconds().max(0);
+pub fn format_timeline_offset(d: SignedDuration) -> String {
+    let secs = d.as_secs().max(0);
     DurationClockFormat::fitting_longest_duration(secs).format_seconds(secs)
 }
 
@@ -120,15 +121,11 @@ pub fn format_timeline_offset(d: chrono::Duration) -> String {
 /// - Zero duration returns `"0s"` to avoid an empty string.
 ///
 /// Examples: `"20m"`, `"1h28m"`, `"3h"`, `"1m30s"`, `"45s"`, `"0.4s"`, `"2d5h"`.
-#[expect(
-    clippy::let_underscore_must_use,
-    reason = "writing to String cannot fail"
-)]
-pub fn format_human_terse_duration(d: chrono::Duration) -> String {
-    let total_secs = d.num_seconds();
+pub fn format_human_terse_duration(d: SignedDuration) -> String {
+    let total_secs = d.as_secs();
 
     if total_secs == 0 {
-        let millis = d.num_milliseconds();
+        let millis = d.subsec_millis();
         return if millis <= 0 {
             "0s".to_owned()
         } else {
@@ -136,8 +133,19 @@ pub fn format_human_terse_duration(d: chrono::Duration) -> String {
         };
     }
 
-    let h = d.num_hours();
-    let m = d.num_minutes() % 60;
+    let Ok(positive_secs) = u64::try_from(total_secs) else {
+        return String::new();
+    };
+    format_whole_seconds_terse_duration(positive_secs)
+}
+
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "writing to String cannot fail"
+)]
+fn format_whole_seconds_terse_duration(total_secs: u64) -> String {
+    let h = total_secs / SECONDS_PER_HOUR;
+    let m = (total_secs / 60) % 60;
     let s = total_secs % 60;
 
     if h >= 48 {
@@ -193,34 +201,39 @@ impl fmt::Display for UnitsAndThousandths {
 /// stops at milliseconds. From a minute up the reading is
 /// [`format_human_terse_duration`]'s. A negative duration is led by
 /// [`MINUS_SIGN`].
-pub fn format_human_terse_duration_with_microseconds(d: chrono::Duration) -> String {
-    let Some(micros) = d.num_microseconds() else {
-        return format_human_terse_duration(d);
-    };
+pub fn format_human_terse_duration_with_microseconds(d: SignedDuration) -> String {
+    let micros = d.as_micros();
     let sign = if micros < 0 { MINUS_SIGN } else { "" };
     let magnitude = micros.unsigned_abs();
     if magnitude == 0 {
         "0s".to_owned()
-    } else if magnitude < MICROS_PER_MILLISECOND {
-        format!("{sign}{magnitude}µs")
-    } else if magnitude < MICROS_PER_SECOND {
-        format!(
-            "{sign}{}ms",
-            UnitsAndThousandths {
-                units: magnitude / MICROS_PER_MILLISECOND,
-                thousandths: magnitude % MICROS_PER_MILLISECOND,
-            }
-        )
-    } else if magnitude < MICROS_PER_MINUTE {
-        format!(
-            "{sign}{}s",
-            UnitsAndThousandths {
-                units: magnitude / MICROS_PER_SECOND,
-                thousandths: (magnitude % MICROS_PER_SECOND) / MICROS_PER_MILLISECOND,
-            }
-        )
+    } else if let Ok(magnitude) = u64::try_from(magnitude)
+        && magnitude < MICROS_PER_MINUTE
+    {
+        if magnitude < MICROS_PER_MILLISECOND {
+            format!("{sign}{magnitude}µs")
+        } else if magnitude < MICROS_PER_SECOND {
+            format!(
+                "{sign}{}ms",
+                UnitsAndThousandths {
+                    units: magnitude / MICROS_PER_MILLISECOND,
+                    thousandths: magnitude % MICROS_PER_MILLISECOND,
+                }
+            )
+        } else {
+            format!(
+                "{sign}{}s",
+                UnitsAndThousandths {
+                    units: magnitude / MICROS_PER_SECOND,
+                    thousandths: (magnitude % MICROS_PER_SECOND) / MICROS_PER_MILLISECOND,
+                }
+            )
+        }
     } else {
-        format!("{sign}{}", format_human_terse_duration(d.abs()))
+        format!(
+            "{sign}{}",
+            format_whole_seconds_terse_duration(d.unsigned_abs().as_secs())
+        )
     }
 }
 
@@ -294,7 +307,7 @@ pub fn match_duration_seconds(track: &LoadedTrack, range: &Range<usize>) -> Opti
     let last = last_index_of_span(range)?;
     let first = track.points.get(range.start)?;
     let last = track.points.get(last)?;
-    Some((last.tpv.time().utc() - first.tpv.time().utc()).num_seconds())
+    Some((last.tpv.time() - first.tpv.time()).as_secs())
 }
 
 /// A match's duration, as `42s` under a minute and `12:34min` above it.
