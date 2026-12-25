@@ -149,9 +149,9 @@ jobs:
           cache-on-failure: true
 
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          tool: nextest,just
+          tools: cargo-nextest just
 
       # wgpu requires a GPU or a software renderer for headless test rendering.
       # Ubuntu GitHub runners have no GPU. Force Mesa's OpenGL software rasterizer.
@@ -218,9 +218,9 @@ jobs:
       # `cbindgen` generates sdk/c/geotrace.h. Its version is pinned: another
       # release lays the header out differently, which reads as drift.
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          tool: just,cbindgen@0.29.4
+          tools: just cbindgen
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -269,9 +269,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          tool: just
+          tools: just
 
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0

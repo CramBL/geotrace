@@ -29,11 +29,9 @@ jobs:
           persist-credentials: false
 
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          # lychee has no install-action manifest: the cargo-binstall
-          # fallback installs it from its own GitHub release.
-          tool: just,lychee
+          tools: just lychee
 
       - name: Every link
         run: just lychee

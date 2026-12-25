@@ -43,9 +43,9 @@ jobs:
           save-if: false
 
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          tool: just,typos,cargo-sort@2.1.3,cargo-shear,cargo-msrv,zizmor
+          tools: cargo-msrv cargo-shear cargo-sort just typos zizmor
 
       - name: Check dependency sort order
         run: just sort-check
@@ -81,11 +81,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: $/.github/actions/install-tools
         with:
-          # lychee has no install-action manifest: the cargo-binstall
-          # fallback installs it from its own GitHub release.
-          tool: just,lychee
+          tools: just lychee
 
       # A pull request is gated against its base. A push to trunk is a merged
       # pull request, gated against the commit before it.
