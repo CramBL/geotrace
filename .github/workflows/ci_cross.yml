@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       sdk: ${{ steps.decide.outputs.sdk }}
+      images: ${{ steps.filter.outputs.images == 'true' }}
 
     steps:
       - name: Checkout
@@ -50,9 +51,21 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
+              - 'Cross.toml'
+              - 'ci/images.toml'
+              - 'docker/ci/cross/**'
+              - 'scripts/ci/cross-image.sh'
+              - 'scripts/ci/install-mold.sh'
+              - 'scripts/ci/select-cross-image.sh'
               - 'tests/fixtures/gold_dataset/**'
               - '.github/actions/install-tools/**'
+              - '.github/workflows/ci-images.yml'
               - '.github/workflows/ci_cross.yml'
+            images:
+              - 'ci/images.toml'
+              - 'docker/ci/cross/**'
+              - 'scripts/ci/cross-image.sh'
+              - 'scripts/ci/install-mold.sh'
 
       - name: Decide whether to run the SDK cross suite
         id: decide
@@ -89,10 +102,18 @@ jobs:
           rustup toolchain install --profile minimal
           rustup target add armv7-unknown-linux-gnueabihf
 
+      - name: Select the cross image
+        id: image
+        env:
+          CONSTRUCTION_CHANGED: ${{ needs.changes.outputs.images }}
+        run: bash scripts/ci/select-cross-image.sh armv7 "$CONSTRUCTION_CHANGED"
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: cross-armv7-${{ steps.image.outputs.identity }}
           cache-bin: false
+          cache-targets: ${{ steps.image.outputs.candidate != 'true' }}
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
           cache-on-failure: true
 
@@ -102,7 +123,7 @@ jobs:
           tools: cross
 
       - name: Run SDK tests under QEMU (32-bit ARM)
-        run: cross test -p geotrace-sdk --target armv7-unknown-linux-gnueabihf
+        run: cross test -p geotrace-sdk --target armv7-unknown-linux-gnueabihf --profile ci-test-qemu
 
   ci-cross:
     runs-on: ubuntu-latest

@@ -1,0 +1,7 @@
+[images.armv7]
+target = "armv7-unknown-linux-gnueabihf"
+
+[images.armv7.build]
+platform = "linux/amd64"
+parent = "ghcr.io/cross-rs/armv7-unknown-linux-gnueabihf@sha256:9b56c281d53504456e98a8e4c5e8dc40ea27e8f5a29ec8c85e82cdeb5f708ddd"
+inputs = ["docker/ci/cross/Dockerfile", "scripts/ci/install-mold.sh", "scripts/ci/cross-image.sh"]
