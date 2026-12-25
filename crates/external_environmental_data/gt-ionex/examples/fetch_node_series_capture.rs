@@ -30,10 +30,7 @@ use std::io::Read as _;
 use std::time::Duration;
 use std::{fs, thread};
 
-use chrono::{NaiveDate, Utc};
 use flate2::read::GzDecoder;
-use gt_types::{Latitude, Longitude};
-
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_ionex::node_series::{CapturedNodeDay, NodeSeriesCapture};
 use gt_ionex::tec::TotalElectronContent;
@@ -41,6 +38,9 @@ use gt_ionex::{
     DEFAULT_BASE_URL, IonexProduct, NODE_SERIES_CAPTURE, NODE_SERIES_DAYS, NODE_SERIES_NODES,
     NodeSeriesNode, parse,
 };
+use gt_types::{Latitude, Longitude};
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = gt_ionex::captures_dir();
@@ -65,11 +65,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             thread::sleep(REQUEST_INTERVAL);
         }
         days.push(capture_day(&client, day)?);
-        day = day.succ_opt().ok_or("a calendar date")?;
+        day = day.tomorrow()?;
     }
 
     let capture = NodeSeriesCapture {
-        captured_at: Utc::now().to_rfc3339(),
+        captured_at: Timestamp::now().to_string(),
         base_url: DEFAULT_BASE_URL.to_owned(),
         days,
     };
@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn capture_day(
     client: &reqwest::blocking::Client,
-    day: NaiveDate,
+    day: Date,
 ) -> Result<CapturedNodeDay, Box<dyn Error>> {
     let url = IonexProduct::Final.file_url(DEFAULT_BASE_URL, day);
     let response = client.get(&url).send()?;
@@ -118,7 +118,7 @@ fn capture_day(
             .to_owned(),
         url,
         http_status,
-        interval_seconds: maps.interval().num_seconds(),
+        interval_seconds: maps.interval().as_secs(),
         peak_tecu,
         values_tecu,
     })

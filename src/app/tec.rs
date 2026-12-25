@@ -34,8 +34,12 @@ use gt_store::{
 };
 use gt_types::{Generation, LoadedFile, LoadedTrack, TimeRange, TrackRef};
 use gt_ui_types::{ArcIdentity, TecContextSample, TecPoint, TecSeries};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::civil_date;
 use super::context_line::{self, ContextSampleCache, ContextSource, ContextSpan};
 use super::day_fetch_dispatch::{self, DayFetch};
 use super::day_fetch_queue::DayFetchQueue;
@@ -52,17 +56,14 @@ use super::unarchived_day::UnarchivedDay;
 enum MapDayMessage {
     Stored(FetchedMapDay),
     Unarchived(UnarchivedDay),
-    WriteFailed {
-        day: NaiveDate,
-        error: IonexStoreError,
-    },
+    WriteFailed { day: Date, error: IonexStoreError },
 }
 
 impl MapDayMessage {
-    fn day(&self) -> NaiveDate {
+    fn day(&self) -> Date {
         match self {
             Self::Stored(FetchedMapDay { day, .. }) | Self::WriteFailed { day, .. } => *day,
-            Self::Unarchived(unarchived) => unarchived.day(),
+            Self::Unarchived(unarchived) => civil_date::to_jiff(unarchived.day()),
         }
     }
 }
@@ -74,7 +75,7 @@ impl From<UnarchivedDay> for MapDayMessage {
 }
 
 struct FetchedMapDay {
-    day: NaiveDate,
+    day: Date,
     mirror: MirrorBaseUrl,
     product: IonexProduct,
     map_count: usize,
@@ -112,7 +113,7 @@ pub struct TecMapScheduler {
     /// extended on ingest, so resolving a fix's value never reads the day
     /// index per frame. Ordered so the days a plot span holds are a range
     /// query. Assumes this process is the archive's only writer.
-    archived_days: BTreeSet<NaiveDate>,
+    archived_days: BTreeSet<Date>,
     day_index_read: DayIndexReadRetry,
     plot_points: TrackValuesByArchivedDays<Option<Arc<Vec<TecPoint>>>>,
     /// The line drawn across the plot's whole span, one sample per archived
@@ -125,7 +126,7 @@ pub struct TecMapScheduler {
     selection: TecInstantSelection,
     /// The day the heatmap draws and its maps, read from the archive on demand
     /// and kept until the shown day changes or that day is archived again.
-    shown: Option<(NaiveDate, GlobalIonosphereMaps)>,
+    shown: Option<(Date, GlobalIonosphereMaps)>,
     /// Registers every archive insert, and rejects the ones that would start
     /// after shutdown began.
     pending_writes: PendingWrites,
@@ -159,7 +160,10 @@ impl TecMapScheduler {
             plot_points: TrackValuesByArchivedDays::default(),
             context: ContextSampleCache::default(),
             quiet_time: QuietTimeDeviationCache::default(),
-            selection: TecInstantSelection::new(None, Utc::now().date_naive()),
+            selection: TecInstantSelection::new(
+                None,
+                Offset::UTC.to_datetime(Timestamp::now()).date(),
+            ),
             shown: None,
             pending_writes,
         };
@@ -215,27 +219,32 @@ impl TecMapScheduler {
             );
             return;
         };
-        let today = Utc::now().date_naive();
-        self.selection.adopt_default(range.start);
-        let recording_days: Vec<NaiveDate> = days
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+        self.selection.adopt_default(jiff_timestamp(range.start));
+        let recording_days: Vec<Date> = days
             .into_iter()
+            .map(civil_date::to_jiff)
             .filter(|day| !calendar::fetchable_products(*day, today).is_empty())
             .collect();
-        let mut background: BTreeSet<NaiveDate> = recording_days
+        let mut background: BTreeSet<Date> = recording_days
             .iter()
             .flat_map(|day| quiet_time::background_days(*day))
             .collect();
         for day in &recording_days {
             background.remove(day);
-            self.days
-                .request_recording_day(*day, day_needs_fetch(store.read(), *day, today));
+            self.days.request_recording_day(
+                civil_date::to_chrono(*day).unwrap_or_default(),
+                day_needs_fetch(store.read(), *day, today),
+            );
         }
         for day in background {
             if calendar::fetchable_products(day, today).is_empty() {
                 continue;
             }
-            self.days
-                .request_background_day(day, day_needs_fetch(store.read(), day, today));
+            self.days.request_background_day(
+                civil_date::to_chrono(day).unwrap_or_default(),
+                day_needs_fetch(store.read(), day, today),
+            );
         }
         self.start_next();
     }
@@ -253,12 +262,15 @@ impl TecMapScheduler {
     /// to write them to.
     pub fn backfill(&mut self, from: NaiveDate, to: NaiveDate) -> Option<usize> {
         let store = self.store.clone()?;
-        let today = Utc::now().date_naive();
-        let total = self
-            .days
-            .start_backfill(calendar::fetchable_days(from, to, today), |day| {
-                day_needs_fetch(store.read(), day, today)
-            });
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+        let fetchable: Vec<NaiveDate> =
+            calendar::fetchable_days(civil_date::to_jiff(from), civil_date::to_jiff(to), today)
+                .into_iter()
+                .filter_map(civil_date::to_chrono)
+                .collect();
+        let total = self.days.start_backfill(fetchable, |day| {
+            day_needs_fetch(store.read(), civil_date::to_jiff(day), today)
+        });
         log::info!("Backfilling TEC maps for {total} days between {from} and {to}");
         self.start_next();
         Some(total)
@@ -282,26 +294,35 @@ impl TecMapScheduler {
         let store = self.store.as_ref()?;
         Some(ArchiveUsage::measure(
             store.read().path(),
-            self.archived_days.iter().copied(),
+            self.archived_days
+                .iter()
+                .copied()
+                .filter_map(civil_date::to_chrono),
         ))
     }
 
     /// How many archived days a delete of `pruned` would remove.
     pub fn archived_days_covered(&self, pruned: PrunedDays) -> usize {
-        pruned.count_covered(self.archived_days.iter().copied())
+        pruned.count_covered(
+            self.archived_days
+                .iter()
+                .copied()
+                .filter_map(civil_date::to_chrono),
+        )
     }
 
     /// Drop what this scheduler holds for the days a delete removed from the
     /// archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.archived_days.retain(|day| !pruned.covers(*day));
+        self.archived_days
+            .retain(|day| !pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()));
         self.plot_points.forget_pruned_days(pruned);
         self.context.forget_pruned_days(pruned);
         self.quiet_time.forget_pruned_days(pruned);
         if self
             .shown
             .as_ref()
-            .is_some_and(|(day, _)| pruned.covers(*day))
+            .is_some_and(|(day, _)| pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()))
         {
             self.shown = None;
         }
@@ -322,7 +343,8 @@ impl TecMapScheduler {
     pub fn poll(&mut self) {
         self.reread_the_day_index_when_due(Instant::now());
         while let Ok(message) = self.rx.try_recv() {
-            self.days.finish_day(message.day());
+            self.days
+                .finish_day(civil_date::to_chrono(message.day()).unwrap_or_default());
             match message {
                 MapDayMessage::Stored(FetchedMapDay {
                     day,
@@ -353,13 +375,17 @@ impl TecMapScheduler {
                     }
                     self.invalidate_day_values(day);
                     self.archived_days.insert(day);
-                    self.days.mark_archived(day);
+                    self.days
+                        .mark_archived(civil_date::to_chrono(day).unwrap_or_default());
                     log::info!("Archived {map_count} {product} TEC maps for {day} from {mirror}");
                 }
                 MapDayMessage::WriteFailed { day, error } => {
                     self.invalidate_day_values(day);
                     log::error!("Archiving TEC maps for {day}: {error}");
-                    self.days.report_failure(day, error.to_string());
+                    self.days.report_failure(
+                        civil_date::to_chrono(day).unwrap_or_default(),
+                        error.to_string(),
+                    );
                 }
                 MapDayMessage::Unarchived(unarchived) => {
                     unarchived.log_and_record_failure("TEC maps", &mut self.days);
@@ -369,11 +395,13 @@ impl TecMapScheduler {
         self.start_next();
     }
 
-    fn invalidate_day_values(&mut self, day: NaiveDate) {
+    fn invalidate_day_values(&mut self, day: Date) {
         if self.archived_days.contains(&day) {
-            self.plot_points.forget_day(day);
+            self.plot_points
+                .forget_day(civil_date::to_chrono(day).unwrap_or_default());
         }
-        self.context.forget(day);
+        self.context
+            .forget(civil_date::to_chrono(day).unwrap_or_default());
         self.quiet_time.forget(day);
         if self.shown.as_ref().is_some_and(|(shown, _)| *shown == day) {
             self.shown = None;
@@ -410,7 +438,7 @@ impl TecMapScheduler {
     /// Show the ionosphere at `instant` for as long as the fix at that time
     /// stays hovered or selected. [`None`] hands the heatmap back to the
     /// display toggle's stepper.
-    pub fn follow_instant(&mut self, instant: Option<DateTime<Utc>>) {
+    pub fn follow_instant(&mut self, instant: Option<Timestamp>) {
         self.selection.follow(instant);
     }
 
@@ -420,7 +448,10 @@ impl TecMapScheduler {
     /// The archived day is read the first time it is shown and kept until the
     /// shown day changes.
     pub fn overlay_layer(&mut self) -> TecLayer<'_> {
-        let day = self.selection.instant().map(|instant| instant.date_naive());
+        let day = self
+            .selection
+            .instant()
+            .map(|instant| Offset::UTC.to_datetime(instant).date());
         if self
             .shown
             .as_ref()
@@ -462,7 +493,7 @@ impl TecMapScheduler {
         let mut live: FxHashSet<TrackRef> = FxHashSet::default();
         // Shared across tracks: a batch of recordings from one drive all read
         // the same day.
-        let mut archived: FxHashMap<NaiveDate, Option<GlobalIonosphereMaps>> = FxHashMap::default();
+        let mut archived: FxHashMap<Date, Option<GlobalIonosphereMaps>> = FxHashMap::default();
 
         for (fi, file) in files.files().iter().enumerate() {
             for (ti, track) in file.tracks.iter().enumerate() {
@@ -522,16 +553,30 @@ impl TecMapScheduler {
         span: ContextSpan,
         positions: &Arc<FixPositionTimeline>,
     ) -> Arc<Vec<TecContextSample>> {
+        let span_days = span.days();
         let source = ContextSource {
             span,
-            archived_days: self.archived_days.range(span.days()).copied().collect(),
+            archived_days: self
+                .archived_days
+                .range(
+                    civil_date::to_jiff(*span_days.start())..=civil_date::to_jiff(*span_days.end()),
+                )
+                .copied()
+                .filter_map(civil_date::to_chrono)
+                .collect(),
             positions: Some(ArcIdentity::of(positions)),
         };
         let store = self.store.clone();
         let positions = Arc::clone(positions);
         self.context.resolve(
             source,
-            |day| context_day(store.as_ref().map(TecMapArchive::read), &positions, day),
+            |day| {
+                context_day(
+                    store.as_ref().map(TecMapArchive::read),
+                    &positions,
+                    civil_date::to_jiff(day),
+                )
+            },
             |day| {
                 Some(TecContextSample {
                     x_secs: context_line::midnight_secs(day),
@@ -545,7 +590,7 @@ impl TecMapScheduler {
         let range = track.metadata.time_range;
         gt_types::utc_days::days_in_range(
             range.start.date_naive()..=range.end.date_naive(),
-            |day| self.archived_days.contains(&day),
+            |day| self.archived_days.contains(&civil_date::to_jiff(day)),
         )
     }
 
@@ -556,7 +601,7 @@ impl TecMapScheduler {
     /// falls outside the epochs its day was archived with has no value.
     fn resolve_points(
         store: Option<&ReadOnlyIonexStore>,
-        archived: &mut FxHashMap<NaiveDate, Option<GlobalIonosphereMaps>>,
+        archived: &mut FxHashMap<Date, Option<GlobalIonosphereMaps>>,
         track: &LoadedTrack,
     ) -> Vec<TecPoint> {
         track
@@ -564,13 +609,13 @@ impl TecMapScheduler {
             .iter()
             .enumerate()
             .map(|(index, point)| {
-                let time = point.tpv.time().utc();
-                let day = time.date_naive();
+                let time = jiff_timestamp(point.tpv.time().utc());
+                let day = Offset::UTC.to_datetime(time).date();
                 let maps = archived
                     .entry(day)
                     .or_insert_with(|| read_archived_maps(store, day));
                 TecPoint {
-                    x_secs: time.timestamp() as f64,
+                    x_secs: time.as_second() as f64,
                     // A fix of a track with no geometry is nowhere, so no map
                     // values it.
                     tecu: maps
@@ -602,7 +647,7 @@ impl TecMapScheduler {
                 &fetch.archive,
                 &mirrors,
                 earthdata_token.as_ref(),
-                fetch.day,
+                civil_date::to_jiff(fetch.day),
             )
         });
     }
@@ -617,8 +662,8 @@ impl TecMapScheduler {
 /// requested again.
 fn day_needs_fetch(
     store: &ReadOnlyIonexStore,
-    day: NaiveDate,
-    today_utc: NaiveDate,
+    day: Date,
+    today_utc: Date,
 ) -> Result<bool, IonexStoreError> {
     let Some(product) = store.archived_product(day)? else {
         return Ok(true);
@@ -635,7 +680,7 @@ fn day_needs_fetch(
 fn context_day(
     store: Option<&ReadOnlyIonexStore>,
     positions: &FixPositionTimeline,
-    day: NaiveDate,
+    day: Date,
 ) -> Vec<TecContextSample> {
     let Some(maps) = read_archived_maps(store, day) else {
         return Vec::new();
@@ -645,9 +690,9 @@ fn context_day(
         .map(|map| {
             let epoch = map.epoch();
             TecContextSample {
-                x_secs: epoch.timestamp() as f64,
+                x_secs: epoch.as_second() as f64,
                 tecu: positions
-                    .nearest_position(epoch)
+                    .nearest_position(chrono_timestamp(epoch))
                     .and_then(|(latitude, longitude)| {
                         maps.total_electron_content_at(latitude, longitude, epoch)
                     })
@@ -661,7 +706,7 @@ fn context_day(
 /// as an unarchived day.
 pub(super) fn read_archived_maps(
     store: Option<&ReadOnlyIonexStore>,
-    day: NaiveDate,
+    day: Date,
 ) -> Option<GlobalIonosphereMaps> {
     store?
         .day_maps(day)
@@ -671,7 +716,7 @@ pub(super) fn read_archived_maps(
 }
 
 /// Every day the archive holds maps for.
-fn archived_days_of(store: &ReadOnlyIonexStore) -> Result<BTreeSet<NaiveDate>, IonexStoreError> {
+fn archived_days_of(store: &ReadOnlyIonexStore) -> Result<BTreeSet<Date>, IonexStoreError> {
     Ok(store
         .archived_days()?
         .into_iter()
@@ -689,9 +734,10 @@ fn ingest(
     archive: &WritableArchive<IonexStore>,
     mirrors: &MirrorList,
     earthdata_token: Option<&SecretToken>,
-    day: NaiveDate,
+    day: Date,
 ) -> MapDayMessage {
-    let today = Utc::now().date_naive();
+    let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
     let (mirror, product, maps, skipped) =
         match transport::fetch_day_maps(transport, mirrors, earthdata_token, day, today) {
             transport::DayFetch::Fetched {
@@ -701,25 +747,33 @@ fn ingest(
                 skipped,
             } => (mirror, product, maps, skipped),
             transport::DayFetch::Missing => {
-                return UnarchivedDay::failed(day, "no map published by any mirror".to_owned())
-                    .into();
+                return UnarchivedDay::failed(
+                    chrono_day,
+                    "no map published by any mirror".to_owned(),
+                )
+                .into();
             }
             transport::DayFetch::Failed(failure) => {
                 let detail = failure.to_string();
                 return if failure.failed_only_for_a_missing_earthdata_token() {
-                    UnarchivedDay::unavailable(day, detail).into()
+                    UnarchivedDay::unavailable(chrono_day, detail).into()
                 } else {
-                    UnarchivedDay::failed(day, detail).into()
+                    UnarchivedDay::failed(chrono_day, detail).into()
                 };
             }
         };
 
     archive
         .write(
-            EnvironmentArchive::IonosphericTec.day_insert_registration(day),
+            EnvironmentArchive::IonosphericTec.day_insert_registration(chrono_day),
             |store| {
-                let outcome =
-                    store.insert_or_replace_day(day, mirror.as_ref(), Utc::now(), product, &maps);
+                let outcome = store.insert_or_replace_day(
+                    day,
+                    mirror.as_ref(),
+                    Timestamp::now(),
+                    product,
+                    &maps,
+                );
                 FetchedMapDay {
                     day,
                     mirror,
@@ -730,22 +784,42 @@ fn ingest(
                 .after_write(outcome)
             },
         )
-        .unwrap_or_else(|rejection| UnarchivedDay::rejected(day, rejection).into())
+        .unwrap_or_else(|rejection| UnarchivedDay::rejected(chrono_day, rejection).into())
 }
+
+pub(super) fn chrono_timestamp(timestamp: Timestamp) -> DateTime<Utc> {
+    let nanos = timestamp.subsec_nanosecond();
+    let (seconds, subsec_nanos) = if nanos < 0 {
+        (
+            timestamp.as_second() - 1,
+            (nanos + NANOS_PER_SECOND).cast_unsigned(),
+        )
+    } else {
+        (timestamp.as_second(), nanos.cast_unsigned())
+    };
+    DateTime::from_timestamp(seconds, subsec_nanos).unwrap_or(DateTime::UNIX_EPOCH)
+}
+
+pub(super) fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
+    Timestamp::new(
+        timestamp.timestamp(),
+        timestamp
+            .timestamp_subsec_nanos()
+            .min((NANOS_PER_SECOND - 1).cast_unsigned())
+            .cast_signed(),
+    )
+    .unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::ops::RangeInclusive;
     use std::time::Duration;
 
-    use chrono::{DateTime, Datelike as _, TimeDelta};
-    use rstest::rstest;
-    use tempfile::TempDir;
-
-    use crate::app::backfill::BackfillProgress;
-    use crate::app::day_failures::DayFailure;
-    use crate::app::day_fetch_status::{ArchivedDayCount, DayFetchStatus};
-    use crate::app::fix_positions::FixPositions;
+    use chrono::{DateTime, TimeDelta};
     use gt_fetch::BytesResponse;
     use gt_fetch::test_util::{ScriptedTransport, UrlPrefixResponses};
     use gt_ionex::quiet_time::{IonosphericStormGrade, QuietTimeDeviation};
@@ -755,6 +829,14 @@ mod tests {
     use gt_store::Store;
     use gt_test_utils::{ionex_fixtures, pending_writes};
     use gt_types::fixtures;
+    use jiff::{SignedDuration, Span};
+    use rstest::rstest;
+    use tempfile::TempDir;
+
+    use crate::app::backfill::BackfillProgress;
+    use crate::app::day_failures::DayFailure;
+    use crate::app::day_fetch_status::{ArchivedDayCount, DayFetchStatus};
+    use crate::app::fix_positions::FixPositions;
 
     use super::*;
 
@@ -818,12 +900,13 @@ mod tests {
     /// registered.
     fn write_to_archive(
         store: &TecMapArchive,
-        day: NaiveDate,
+        day: Date,
         write: impl FnOnce(&IonexStore) -> Result<(), IonexStoreError>,
     ) {
         writable(store)
             .write(
-                EnvironmentArchive::IonosphericTec.day_insert_registration(day),
+                EnvironmentArchive::IonosphericTec
+                    .day_insert_registration(civil_date::to_chrono(day).unwrap_or_default()),
                 write,
             )
             .expect("the registry takes the write")
@@ -873,10 +956,10 @@ mod tests {
 
     /// Archive `archived` as a whole day from `product`, the way a finished
     /// ingest leaves it.
-    fn archive_day(store: &TecMapArchive, archived: NaiveDate, product: IonexProduct) {
+    fn archive_day(store: &TecMapArchive, archived: Date, product: IonexProduct) {
         let maps = gt_ionex::parse::global_ionosphere_maps(&published_file()).expect("parse");
         write_to_archive(store, archived, |archive| {
-            archive.insert_or_replace_day(archived, "host", Utc::now(), product, &maps)
+            archive.insert_or_replace_day(archived, "host", Timestamp::now(), product, &maps)
         });
     }
 
@@ -887,10 +970,10 @@ mod tests {
     #[test]
     fn a_day_index_read_that_failed_on_another_process_is_run_again_and_finds_the_days() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2024, 5, 10), IonexProduct::Final);
+        archive_day(&store, Date::constant(2024, 5, 10), IonexProduct::Final);
         let failed = scheduler.day_index_read.record_read(
             &scheduler.ctx,
-            Err::<BTreeSet<NaiveDate>, _>(IonexStoreError::HeldByAnotherProcess),
+            Err::<BTreeSet<Date>, _>(IonexStoreError::HeldByAnotherProcess),
         );
         assert_eq!(failed, None);
         assert_eq!(scheduler.archived_days_covered(PrunedDays::All), 0);
@@ -939,7 +1022,7 @@ mod tests {
     #[test]
     fn a_day_archived_from_the_final_product_is_not_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2024, 5, 10), IonexProduct::Final);
+        archive_day(&store, Date::constant(2024, 5, 10), IonexProduct::Final);
 
         scheduler.request_days_for(TimeRange::new(
             fixtures::utc_instant(2024, 5, 10, 8, 0),
@@ -961,7 +1044,7 @@ mod tests {
     #[test]
     fn a_recording_day_queues_the_quiet_time_window_before_it() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2024, 5, 3), IonexProduct::Final);
+        archive_day(&store, Date::constant(2024, 5, 3), IonexProduct::Final);
 
         scheduler.request_days_for(TimeRange::new(
             fixtures::utc_instant(2024, 5, 10, 8, 0),
@@ -1003,11 +1086,25 @@ mod tests {
     #[test]
     fn a_window_reaching_before_coverage_stops_at_the_first_published_day() {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
-        let recorded = calendar::COVERAGE_START + TimeDelta::days(5);
+        let recorded = calendar::COVERAGE_START
+            .checked_add(Span::new().days(5))
+            .expect("a calendar date");
 
         scheduler.request_days_for(TimeRange::new(
-            fixtures::utc_instant(recorded.year(), recorded.month(), recorded.day(), 8, 0),
-            fixtures::utc_instant(recorded.year(), recorded.month(), recorded.day(), 17, 0),
+            fixtures::utc_instant(
+                i32::from(recorded.year()),
+                u32::from(recorded.month().cast_unsigned()),
+                u32::from(recorded.day().cast_unsigned()),
+                8,
+                0,
+            ),
+            fixtures::utc_instant(
+                i32::from(recorded.year()),
+                u32::from(recorded.month().cast_unsigned()),
+                u32::from(recorded.day().cast_unsigned()),
+                17,
+                0,
+            ),
         ));
 
         assert_eq!(
@@ -1024,7 +1121,7 @@ mod tests {
     #[test]
     fn a_day_archived_from_the_rapid_product_is_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2024, 5, 10), IonexProduct::Rapid);
+        archive_day(&store, Date::constant(2024, 5, 10), IonexProduct::Rapid);
 
         scheduler.request_days_for(TimeRange::new(
             fixtures::utc_instant(2024, 5, 10, 8, 0),
@@ -1041,7 +1138,7 @@ mod tests {
     #[test]
     fn the_current_day_is_requested_even_when_archived() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let today = Utc::now().date_naive();
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         archive_day(&store, today, IonexProduct::Final);
 
         scheduler.request_days_for(TimeRange::new(Utc::now(), Utc::now()));
@@ -1142,7 +1239,7 @@ mod tests {
             &writable(&store),
             &MirrorList::single(gt_ionex::Mirror::publishing(MirrorLayout::Cddis)),
             None,
-            fixtures::date(2024, 5, 10),
+            Date::constant(2024, 5, 10),
         );
 
         match message {
@@ -1205,7 +1302,7 @@ mod tests {
     #[test]
     fn an_ingested_day_archives_its_maps_the_product_and_the_mirror() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2024, 5, 10);
+        let ingested = Date::constant(2024, 5, 10);
         let transport = ScriptedTransport::always(Ok(BytesResponse {
             status: 200,
             body: gzipped(&published_file()),
@@ -1247,7 +1344,7 @@ mod tests {
     #[test]
     fn an_ingested_day_reads_back_as_the_file_it_came_from() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2024, 5, 10);
+        let ingested = Date::constant(2024, 5, 10);
         let transport = ScriptedTransport::always(Ok(BytesResponse {
             status: 200,
             body: gzipped(&published_file()),
@@ -1270,7 +1367,7 @@ mod tests {
             maps.total_electron_content_at(
                 gt_types::Latitude::new(87.5),
                 gt_types::Longitude::new(-180.0),
-                fixtures::utc_instant(2024, 5, 10, 0, 0),
+                "2024-05-10T00:00:00Z".parse().unwrap(),
             )
             .map(gt_ionex::tec::TotalElectronContent::tecu),
             Some(10.0),
@@ -1282,7 +1379,7 @@ mod tests {
     #[test]
     fn ingesting_a_day_twice_replaces_what_was_archived() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2024, 5, 10);
+        let ingested = Date::constant(2024, 5, 10);
         let transport = ScriptedTransport::always(Ok(BytesResponse {
             status: 200,
             body: gzipped(&published_file()),
@@ -1355,7 +1452,7 @@ mod tests {
                 .expect("an owner session opens the archive writable"),
             &publishing_host(),
             None,
-            fixtures::date(2024, 5, 10),
+            Date::constant(2024, 5, 10),
         );
 
         let MapDayMessage::Unarchived(UnarchivedDay::Rejected { rejection, .. }) = message else {
@@ -1379,7 +1476,7 @@ mod tests {
             &writable(&store),
             &publishing_host(),
             None,
-            fixtures::date(2024, 5, 10),
+            Date::constant(2024, 5, 10),
         );
 
         assert!(matches!(
@@ -1392,7 +1489,7 @@ mod tests {
     #[test]
     fn a_day_the_second_mirror_served_is_archived_under_that_mirror() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2024, 5, 10);
+        let ingested = Date::constant(2024, 5, 10);
         let transport = ScriptedTransport::by_url_prefix(UrlPrefixResponses {
             prefix: "https://second.example".to_owned(),
             matching: Ok(BytesResponse {
@@ -1454,7 +1551,7 @@ mod tests {
             &writable(&store),
             &mirrors(&["https://first.example", "https://second.example"]),
             None,
-            fixtures::date(2024, 5, 10),
+            Date::constant(2024, 5, 10),
         );
 
         match message {
@@ -1479,8 +1576,8 @@ mod tests {
     #[test]
     fn a_backfill_queues_the_days_the_refresh_rule_wants() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2024, 5, 10), IonexProduct::Final);
-        archive_day(&store, fixtures::date(2024, 5, 11), IonexProduct::Rapid);
+        archive_day(&store, Date::constant(2024, 5, 10), IonexProduct::Final);
+        archive_day(&store, Date::constant(2024, 5, 11), IonexProduct::Rapid);
 
         let queued = scheduler.backfill(fixtures::date(2024, 5, 10), fixtures::date(2024, 5, 12));
 
@@ -1518,7 +1615,7 @@ mod tests {
     /// Every outcome retires its day, and the last one ends the backfill.
     #[rstest]
     #[case::stored(MapDayMessage::Stored(FetchedMapDay {
-        day: fixtures::date(2024, 5, 10),
+        day: Date::constant(2024, 5, 10),
         mirror: MirrorBaseUrl::new(DEFAULT_BASE_URL),
         product: IonexProduct::Final,
         map_count: 13,
@@ -1558,7 +1655,7 @@ mod tests {
     #[test]
     fn the_status_reports_the_queue_and_the_archived_recording_days() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2024, 5, 10), IonexProduct::Final);
+        archive_day(&store, Date::constant(2024, 5, 10), IonexProduct::Final);
 
         scheduler.request_days_for(TimeRange::new(
             fixtures::utc_instant(2024, 5, 10, 8, 0),
@@ -1611,7 +1708,7 @@ mod tests {
         scheduler
             .tx
             .send(MapDayMessage::Stored(FetchedMapDay {
-                day: fixtures::date(2024, 5, 10),
+                day: Date::constant(2024, 5, 10),
                 mirror: MirrorBaseUrl::new(DEFAULT_BASE_URL),
                 product: IonexProduct::Final,
                 map_count: 13,
@@ -1668,12 +1765,12 @@ mod tests {
 
     /// Archive `archived` with the last two maps a published day carries: one
     /// at 22:00 and the one dated to the next day's midnight.
-    fn archive_last_maps_of(store: &TecMapArchive, archived: NaiveDate) {
+    fn archive_last_maps_of(store: &TecMapArchive, archived: Date) {
         write_to_archive(store, archived, |archive| {
             archive.insert_or_replace_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 IonexProduct::Final,
                 &ionex_fixtures::uniform_maps(archived, &[(22, 10.0), (24, 20.0)]),
             )
@@ -1687,7 +1784,7 @@ mod tests {
     #[test]
     fn a_fix_is_valued_between_the_maps_bracketing_its_own_time() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         archive_last_maps_of(&store, archived);
         scheduler.archived_days.insert(archived);
         let files = loaded_files_of(track_over(
@@ -1712,7 +1809,7 @@ mod tests {
     /// One day of maps at `step_hours` epochs, every node standing at `scale`
     /// times the hour of day. The rise is linear, so a clock time between two
     /// epochs interpolates to an exact value.
-    fn rising_maps(archived: NaiveDate, step_hours: i64, scale: f64) -> GlobalIonosphereMaps {
+    fn rising_maps(archived: Date, step_hours: i64, scale: f64) -> GlobalIonosphereMaps {
         let samples: Vec<(i64, f64)> = (0..=(24 / step_hours))
             .map(|step| {
                 let hours = step * step_hours;
@@ -1726,19 +1823,25 @@ mod tests {
     fn archive_maps(
         scheduler: &mut TecMapScheduler,
         store: &TecMapArchive,
-        archived: NaiveDate,
+        archived: Date,
         maps: &GlobalIonosphereMaps,
     ) {
         write_to_archive(store, archived, |archive| {
-            archive.insert_or_replace_day(archived, "host", Utc::now(), IonexProduct::Final, maps)
+            archive.insert_or_replace_day(
+                archived,
+                "host",
+                Timestamp::now(),
+                IonexProduct::Final,
+                maps,
+            )
         });
         scheduler.archived_days.insert(archived);
     }
 
     /// The day the deviation tests record on, far enough from the calendar's
     /// ends for a whole window to exist.
-    fn recorded_day() -> NaiveDate {
-        fixtures::date(2024, 5, 20)
+    fn recorded_day() -> Date {
+        Date::constant(2024, 5, 20)
     }
 
     /// The peak of the one loaded track, or [`None`] where its window has
@@ -1777,7 +1880,9 @@ mod tests {
             &rising_maps(recorded, 2, recorded_scale),
         );
         for days_before in 1..=quiet_time::BACKGROUND_WINDOW_DAYS as i64 {
-            let archived = recorded - TimeDelta::days(days_before);
+            let archived = recorded
+                .checked_sub(Span::new().days(days_before))
+                .expect("a calendar date");
             archive_maps(scheduler, store, archived, &rising_maps(archived, 2, 1.0));
         }
     }
@@ -1800,7 +1905,9 @@ mod tests {
             &rising_maps(recorded, 2, 1.75),
         );
         for days_before in 1..=archived_days {
-            let background = recorded - TimeDelta::days(days_before);
+            let background = recorded
+                .checked_sub(Span::new().days(days_before))
+                .expect("a calendar date");
             archive_maps(
                 &mut scheduler,
                 &store,
@@ -1862,7 +1969,9 @@ mod tests {
             &rising_maps(recorded, 1, 3.0),
         );
         for days_before in 1..=quiet_time::BACKGROUND_WINDOW_DAYS as i64 {
-            let archived = recorded - TimeDelta::days(days_before);
+            let archived = recorded
+                .checked_sub(Span::new().days(days_before))
+                .expect("a calendar date");
             let step_hours = if days_before % 2 == 0 { 2 } else { 1 };
             archive_maps(
                 &mut scheduler,
@@ -1932,7 +2041,7 @@ mod tests {
             archive.insert_or_replace_day(
                 recorded,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 IonexProduct::Final,
                 &rising_maps(recorded, 2, 3.0),
             )
@@ -1964,7 +2073,7 @@ mod tests {
     fn captured_day_maps(
         capture: &gt_ionex::node_series::NodeSeriesCapture,
         node: &str,
-        day: NaiveDate,
+        day: Date,
     ) -> GlobalIonosphereMaps {
         let captured = capture.day(day).expect("a captured day");
         let hours_per_epoch = captured.interval_seconds / 3600;
@@ -1985,8 +2094,8 @@ mod tests {
     fn captured_deviation(
         capture: &gt_ionex::node_series::NodeSeriesCapture,
         node: &str,
-        day: NaiveDate,
-        offset: TimeDelta,
+        day: Date,
+        offset: SignedDuration,
     ) -> QuietTimeDeviation {
         let value = capture
             .value_at_offset(node, day, offset)
@@ -2021,14 +2130,14 @@ mod tests {
     )]
     fn a_track_over_the_captured_storm_is_graded_as_the_capture_is(
         #[case] node: &str,
-        #[case] day_of_may: u32,
+        #[case] day_of_may: i8,
         #[case] expected_grade: IonosphericStormGrade,
         #[case] expected_epochs: usize,
         #[case] expected_run: &str,
     ) {
         let capture = gt_ionex::captured_node_series().expect("the node-series capture");
-        let recorded = fixtures::date(2024, 5, day_of_may);
-        let offset = TimeDelta::hours(20);
+        let recorded = Date::new(2024, 5, day_of_may).expect("a calendar date");
+        let offset = SignedDuration::from_hours(20);
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         for archived in quiet_time::background_days(recorded)
             .into_iter()
@@ -2044,7 +2153,8 @@ mod tests {
         // Ten minutes either side of the epoch, so every fix of the track
         // falls on the 20:00 map the storm's depletion is published in.
         let files = loaded_files_of(track_over(
-            fixtures::utc_instant(2024, 5, day_of_may, 19, 0) + TimeDelta::minutes(50),
+            fixtures::utc_instant(2024, 5, u32::from(day_of_may.cast_unsigned()), 19, 0)
+                + TimeDelta::minutes(50),
             3,
             600,
         ));
@@ -2055,10 +2165,10 @@ mod tests {
         assert_eq!(resolved.deviation.grade(), expected_grade);
         assert_eq!(
             resolved.epoch,
-            recorded
-                .and_time(chrono::NaiveTime::MIN)
-                .and_utc()
-                .checked_add_signed(offset)
+            Offset::UTC
+                .to_timestamp(recorded.at(0, 0, 0, 0))
+                .expect("a calendar date")
+                .checked_add(offset)
                 .expect("an epoch of the recorded day")
         );
         assert!(
@@ -2103,7 +2213,7 @@ mod tests {
 
         assert_eq!(
             scheduler.overlay_layer().instant.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 8, 0))
+            Some("2024-05-10T08:00:00Z".parse().unwrap())
         );
     }
 
@@ -2112,7 +2222,7 @@ mod tests {
     #[test]
     fn the_heatmap_draws_the_archived_day_of_the_shown_instant() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         archive_last_maps_of(&store, archived);
         scheduler.archived_days.insert(archived);
         scheduler.request_days_for(TimeRange::new(
@@ -2122,7 +2232,7 @@ mod tests {
 
         let layer = scheduler.overlay_layer();
         let snapshot = layer.snapshot.expect("the archived day draws");
-        assert_eq!(snapshot.instant, fixtures::utc_instant(2024, 5, 10, 22, 0));
+        assert_eq!(snapshot.instant, "2024-05-10T22:00:00Z".parse().unwrap());
         assert_eq!(snapshot.node_count(), 3 * 2);
         assert_eq!(layer.empty_reason, None);
     }
@@ -2132,7 +2242,7 @@ mod tests {
     #[test]
     fn the_heatmap_follows_the_hovered_fix() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         archive_last_maps_of(&store, archived);
         scheduler.archived_days.insert(archived);
         scheduler.request_days_for(TimeRange::new(
@@ -2140,13 +2250,13 @@ mod tests {
             fixtures::utc_instant(2024, 5, 10, 23, 0),
         ));
 
-        scheduler.follow_instant(Some(fixtures::utc_instant(2024, 5, 10, 23, 0)));
+        scheduler.follow_instant(Some("2024-05-10T23:00:00Z".parse().unwrap()));
         assert_eq!(
             scheduler
                 .overlay_layer()
                 .snapshot
                 .map(|snapshot| snapshot.instant),
-            Some(fixtures::utc_instant(2024, 5, 10, 23, 0))
+            Some("2024-05-10T23:00:00Z".parse().unwrap())
         );
 
         scheduler.follow_instant(None);
@@ -2155,7 +2265,7 @@ mod tests {
                 .overlay_layer()
                 .snapshot
                 .map(|snapshot| snapshot.instant),
-            Some(fixtures::utc_instant(2024, 5, 10, 22, 0))
+            Some("2024-05-10T22:00:00Z".parse().unwrap())
         );
     }
 
@@ -2164,14 +2274,14 @@ mod tests {
     fn following_a_fix_on_another_day_reads_that_days_maps() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         for (archived, tecu) in [
-            (fixtures::date(2024, 5, 10), 10.0),
-            (fixtures::date(2024, 5, 11), 40.0),
+            (Date::constant(2024, 5, 10), 10.0),
+            (Date::constant(2024, 5, 11), 40.0),
         ] {
             write_to_archive(&store, archived, |archive| {
                 archive.insert_or_replace_day(
                     archived,
                     "host",
-                    Utc::now(),
+                    Timestamp::now(),
                     IonexProduct::Final,
                     &ionex_fixtures::uniform_maps(archived, &[(0, tecu), (24, tecu)]),
                 )
@@ -2183,7 +2293,7 @@ mod tests {
             fixtures::utc_instant(2024, 5, 10, 13, 0),
         ));
 
-        scheduler.follow_instant(Some(fixtures::utc_instant(2024, 5, 11, 12, 0)));
+        scheduler.follow_instant(Some("2024-05-11T12:00:00Z".parse().unwrap()));
         let layer = scheduler.overlay_layer();
         let snapshot = layer.snapshot.expect("the second day draws");
         let value = snapshot
@@ -2191,7 +2301,7 @@ mod tests {
             .total_electron_content_at(
                 gt_types::Latitude::new(55.0),
                 gt_types::Longitude::new(12.5),
-                fixtures::utc_instant(2024, 5, 11, 12, 0),
+                "2024-05-11T12:00:00Z".parse().unwrap(),
             )
             .map(TotalElectronContent::tecu);
         assert_eq!(value, Some(40.0));
@@ -2201,15 +2311,15 @@ mod tests {
     /// display toggle says why.
     #[rstest]
     #[case::not_archived(
-        fixtures::utc_instant(2024, 5, 10, 12, 0),
+        "2024-05-10T12:00:00Z".parse().unwrap(),
         Some(gt_ionex::TecEmptyReason::NotArchived)
     )]
     #[case::before_coverage(
-        fixtures::utc_instant(2005, 1, 1, 12, 0),
+        "2005-01-01T12:00:00Z".parse().unwrap(),
         Some(gt_ionex::TecEmptyReason::BeforeCoverage)
     )]
     fn an_instant_without_archived_maps_draws_nothing(
-        #[case] instant: DateTime<Utc>,
+        #[case] instant: Timestamp,
         #[case] expected: Option<gt_ionex::TecEmptyReason>,
     ) {
         let (_dir, _store, mut scheduler) = scheduler_with_archive();
@@ -2236,25 +2346,25 @@ mod tests {
     #[test]
     fn archiving_a_day_again_redraws_it() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         write_to_archive(&store, archived, |archive| {
             archive.insert_or_replace_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 IonexProduct::Rapid,
                 &ionex_fixtures::uniform_maps(archived, &[(0, 10.0), (24, 10.0)]),
             )
         });
         scheduler.archived_days.insert(archived);
-        scheduler.follow_instant(Some(fixtures::utc_instant(2024, 5, 10, 12, 0)));
+        scheduler.follow_instant(Some("2024-05-10T12:00:00Z".parse().unwrap()));
         assert!(scheduler.overlay_layer().snapshot.is_some());
 
         write_to_archive(&store, archived, |archive| {
             archive.insert_or_replace_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 IonexProduct::Final,
                 &ionex_fixtures::uniform_maps(archived, &[(0, 55.0), (24, 55.0)]),
             )
@@ -2279,7 +2389,7 @@ mod tests {
             .total_electron_content_at(
                 gt_types::Latitude::new(55.0),
                 gt_types::Longitude::new(12.5),
-                fixtures::utc_instant(2024, 5, 10, 12, 0),
+                "2024-05-10T12:00:00Z".parse().unwrap(),
             )
             .map(TotalElectronContent::tecu);
         assert_eq!(value, Some(55.0));
@@ -2289,7 +2399,7 @@ mod tests {
     #[test]
     fn the_stepper_moves_by_the_archived_days_map_interval() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         archive_last_maps_of(&store, archived);
         scheduler.archived_days.insert(archived);
         scheduler.request_days_for(TimeRange::new(
@@ -2300,7 +2410,7 @@ mod tests {
         scheduler.overlay_layer().instant.step_back();
         assert_eq!(
             scheduler.overlay_layer().instant.instant(),
-            Some(fixtures::utc_instant(2024, 5, 10, 20, 0)),
+            Some("2024-05-10T20:00:00Z".parse().unwrap()),
             "the archived day publishes a map every two hours"
         );
     }
@@ -2310,7 +2420,7 @@ mod tests {
     #[test]
     fn a_track_outside_every_archived_epoch_has_no_plot_series() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         archive_last_maps_of(&store, archived);
         scheduler.archived_days.insert(archived);
         let files = loaded_files_of(track_over(
@@ -2339,10 +2449,14 @@ mod tests {
     fn context_line_over(
         scheduler: &mut TecMapScheduler,
         positions: &Arc<FixPositionTimeline>,
-        days: std::ops::RangeInclusive<NaiveDate>,
+        days: RangeInclusive<Date>,
     ) -> Arc<Vec<TecContextSample>> {
-        let midnight =
-            |day: NaiveDate| day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp() as f64;
+        let midnight = |day: Date| {
+            Offset::UTC
+                .to_timestamp(day.at(0, 0, 0, 0))
+                .expect("a calendar date")
+                .as_second() as f64
+        };
         scheduler.context_line(
             ContextSpan::covering(midnight(*days.start())..=midnight(*days.end())),
             positions,
@@ -2360,12 +2474,12 @@ mod tests {
     #[test]
     fn the_context_line_samples_every_archived_epoch() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         write_to_archive(&store, archived, |archive| {
             archive.insert_or_replace_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 IonexProduct::Final,
                 &ionex_fixtures::uniform_maps(archived, &[(0, 5.0), (2, 10.0), (4, 20.0)]),
             )
@@ -2379,7 +2493,10 @@ mod tests {
 
         let line = context_line_over(&mut scheduler, &timeline, archived..=archived);
 
-        let midnight = fixtures::utc_instant(2024, 5, 10, 0, 0).timestamp() as f64;
+        let midnight = Offset::UTC
+            .to_timestamp(archived.at(0, 0, 0, 0))
+            .expect("a calendar date")
+            .as_second() as f64;
         assert_eq!(
             line.iter()
                 .map(|sample| (sample.x_secs - midnight, sample.tecu))
@@ -2397,12 +2514,12 @@ mod tests {
     #[test]
     fn an_unarchived_day_breaks_the_context_line() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        for archived in [fixtures::date(2024, 5, 10), fixtures::date(2024, 5, 12)] {
+        for archived in [Date::constant(2024, 5, 10), Date::constant(2024, 5, 12)] {
             write_to_archive(&store, archived, |archive| {
                 archive.insert_or_replace_day(
                     archived,
                     "host",
-                    Utc::now(),
+                    Timestamp::now(),
                     IonexProduct::Final,
                     &ionex_fixtures::uniform_maps(archived, &[(0, 5.0)]),
                 )
@@ -2418,7 +2535,7 @@ mod tests {
         let line = context_line_over(
             &mut scheduler,
             &timeline,
-            fixtures::date(2024, 5, 10)..=fixtures::date(2024, 5, 12),
+            Date::constant(2024, 5, 10)..=Date::constant(2024, 5, 12),
         );
 
         assert_eq!(
@@ -2428,18 +2545,53 @@ mod tests {
     }
 
     #[rstest]
+    #[case::past_jiff_max(
+        fixtures::utc_instant(2024, 5, 10, 0, 0).timestamp() as f64..=f64::MAX
+    )]
+    #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
+    fn context_line_keeps_archived_days_when_span_exceeds_jiff_date_bounds(
+        #[case] x_range: RangeInclusive<f64>,
+    ) {
+        let (_dir, store, mut scheduler) = scheduler_with_archive();
+        let archived = Date::constant(2024, 5, 10);
+        write_to_archive(&store, archived, |archive| {
+            archive.insert_or_replace_day(
+                archived,
+                "host",
+                Timestamp::now(),
+                IonexProduct::Final,
+                &ionex_fixtures::uniform_maps(archived, &[(0, 5.0)]),
+            )
+        });
+        scheduler.archived_days.insert(archived);
+        let timeline = timeline_of(track_over(
+            fixtures::utc_instant(2024, 5, 10, 22, 0),
+            4,
+            1800,
+        ));
+
+        let line = scheduler.context_line(ContextSpan::covering(x_range), &timeline);
+
+        assert_eq!(
+            line.iter().map(|sample| sample.tecu).collect::<Vec<_>>(),
+            [Some(5.0)]
+        );
+    }
+
+    #[rstest]
     #[case::write_succeeded(false)]
     #[case::write_failed_after_replacement(true)]
     fn the_final_tec_day_replaces_the_loaded_tracks_rapid_values(#[case] fail_final: bool) {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2024, 5, 10);
+        let archived = Date::constant(2024, 5, 10);
         let files = loaded_files_of(track_over(
             fixtures::utc_instant(2024, 5, 10, 22, 0),
             4,
             1800,
         ));
+        let archived_chrono = civil_date::to_chrono(archived).expect("a calendar date");
         assert!(scheduler.plot_series(files.view()).is_empty());
-        scheduler.days.await_recording_day(archived);
+        scheduler.days.await_recording_day(archived_chrono);
 
         let error_detail = "write error";
         for (product, tecu) in [(IonexProduct::Rapid, 10.0), (IonexProduct::Final, 30.0)] {
@@ -2448,13 +2600,13 @@ mod tests {
             let maps = ionex_fixtures::uniform_maps(archived, &[(22, tecu), (24, tecu)]);
             let message = writable(&store)
                 .write(
-                    EnvironmentArchive::IonosphericTec.day_insert_registration(archived),
+                    EnvironmentArchive::IonosphericTec.day_insert_registration(archived_chrono),
                     |archive| {
                         let outcome = archive
                             .insert_or_replace_day(
                                 archived,
                                 mirror.as_ref(),
-                                Utc::now(),
+                                Timestamp::now(),
                                 product,
                                 &maps,
                             )
@@ -2486,12 +2638,20 @@ mod tests {
         assert_eq!(scheduler.days.fetch_status().recording_days.archived, 1);
         let failures: Vec<_> = fail_final
             .then(|| DayFailure {
-                day: archived,
+                day: archived_chrono,
                 detail: format!("archive error: {error_detail}"),
             })
             .into_iter()
             .collect();
         assert_eq!(scheduler.days.failures(), failures);
+    }
+
+    #[rstest]
+    #[case::before_epoch_with_subseconds("1969-12-31T23:59:59.5Z".parse().unwrap())]
+    #[case::unix_epoch(Timestamp::UNIX_EPOCH)]
+    #[case::after_epoch_with_subseconds("2024-05-10T18:30:00.25Z".parse().unwrap())]
+    fn timestamps_survive_the_round_trip_through_chrono(#[case] original: Timestamp) {
+        assert_eq!(jiff_timestamp(chrono_timestamp(original)), original);
     }
 
     /// Column the record label starts at.

@@ -15,14 +15,14 @@
 
 use std::fmt::Write as _;
 
-use chrono::{NaiveDate, TimeDelta};
-
 use gt_ionex::node_series::{CapturedNodeDay, NodeSeriesCapture};
 use gt_ionex::quiet_time::{self, IonosphericStormGrade, QuietTimeDeviation, StormGradeRun};
 use gt_ionex::{EQUATORIAL_CREST_NODE, EUROPE_NODE, NODE_SERIES_NODES, NORTH_AMERICA_NODE};
+use jiff::SignedDuration;
+use jiff::civil::Date;
 
-fn day(month: u32, day_of_month: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2024, month, day_of_month).expect("a calendar date")
+fn may(day_of_month: i8) -> Date {
+    Date::new(2024, 5, day_of_month).expect("a calendar date")
 }
 
 fn capture() -> NodeSeriesCapture {
@@ -35,8 +35,8 @@ fn capture() -> NodeSeriesCapture {
 fn deviation_at(
     capture: &NodeSeriesCapture,
     node: &str,
-    day: NaiveDate,
-    offset: TimeDelta,
+    day: Date,
+    offset: SignedDuration,
 ) -> Option<QuietTimeDeviation> {
     let value = capture.value_at_offset(node, day, offset)?;
     let window = capture.background_window(node, day, offset);
@@ -47,8 +47,8 @@ fn deviation_at(
 fn graded_day(
     capture: &NodeSeriesCapture,
     node: &str,
-    day: NaiveDate,
-) -> Vec<(TimeDelta, QuietTimeDeviation)> {
+    day: Date,
+) -> Vec<(SignedDuration, QuietTimeDeviation)> {
     capture
         .day(day)
         .map(CapturedNodeDay::epoch_offsets)
@@ -63,8 +63,8 @@ fn graded_day(
 fn storm_grade_run_at(
     capture: &NodeSeriesCapture,
     node: &str,
-    day: NaiveDate,
-    offset: TimeDelta,
+    day: Date,
+    offset: SignedDuration,
 ) -> Option<StormGradeRun> {
     let captured = capture.day(day)?;
     let offsets = captured.epoch_offsets();
@@ -76,7 +76,7 @@ fn storm_grade_run_at(
     StormGradeRun::containing_epoch(
         &day_epochs,
         epoch_index,
-        TimeDelta::seconds(captured.interval_seconds),
+        SignedDuration::from_secs(captured.interval_seconds),
     )
 }
 
@@ -84,18 +84,18 @@ fn storm_grade_run_at(
 fn peak_of_day(
     capture: &NodeSeriesCapture,
     node: &str,
-    day: NaiveDate,
-) -> (TimeDelta, QuietTimeDeviation) {
+    day: Date,
+) -> (SignedDuration, QuietTimeDeviation) {
     graded_day(capture, node, day)
         .into_iter()
         .max_by(|(_, left), (_, right)| left.log_ratio().abs().total_cmp(&right.log_ratio().abs()))
         .unwrap_or_else(|| panic!("{node} carries no graded epoch on {day}"))
 }
 
-fn describe(offset: TimeDelta, deviation: QuietTimeDeviation) -> String {
+fn describe(offset: SignedDuration, deviation: QuietTimeDeviation) -> String {
     format!(
         "{:02}:00 UTC, DTEC {:+.3}, {:+.0} % of the median, {} (W = {})",
-        offset.num_hours(),
+        offset.as_hours(),
         deviation.log_ratio(),
         deviation.percent_from_median(),
         deviation.grade(),
@@ -113,7 +113,7 @@ fn the_captured_storm_grades_as_published() {
         report.push_str(node.name);
         report.push('\n');
         for day_of_may in 6..=12 {
-            let assessed = day(5, day_of_may);
+            let assessed = may(day_of_may);
             let (offset, deviation) = peak_of_day(&capture, node.name, assessed);
             let run = storm_grade_run_at(&capture, node.name, assessed, offset)
                 .map_or_else(|| "no storm grade".to_owned(), |run| format!("for {run}"));
@@ -137,7 +137,7 @@ fn the_quiet_day_before_the_storm_never_reaches_the_storm_grade() {
     let capture = capture();
 
     for node in NODE_SERIES_NODES {
-        for (offset, deviation) in graded_day(&capture, node.name, day(5, 8)) {
+        for (offset, deviation) in graded_day(&capture, node.name, may(8)) {
             assert!(
                 !deviation.grade().is_a_storm(),
                 "{} on 2024-05-08 reaches {}",
@@ -154,9 +154,9 @@ fn the_quiet_day_before_the_storm_never_reaches_the_storm_grade() {
 #[test]
 fn the_positive_phase_over_north_america_grades_a_storm() {
     let capture = capture();
-    let offset = TimeDelta::hours(20);
+    let offset = SignedDuration::from_hours(20);
 
-    let deviation = deviation_at(&capture, NORTH_AMERICA_NODE, day(5, 10), offset)
+    let deviation = deviation_at(&capture, NORTH_AMERICA_NODE, may(10), offset)
         .expect("the captured window grades the epoch");
 
     assert_eq!(
@@ -180,7 +180,7 @@ fn the_negative_phase_of_11_may_grades_an_intense_storm_everywhere() {
     let capture = capture();
 
     for node in NODE_SERIES_NODES {
-        let (offset, deviation) = peak_of_day(&capture, node.name, day(5, 11));
+        let (offset, deviation) = peak_of_day(&capture, node.name, may(11));
 
         assert_eq!(
             deviation.grade(),
@@ -206,10 +206,10 @@ fn every_node_reaches_the_storm_grade_once_the_main_phase_began() {
     let capture = capture();
 
     for node in NODE_SERIES_NODES {
-        let reached: Vec<String> = graded_day(&capture, node.name, day(5, 10))
+        let reached: Vec<String> = graded_day(&capture, node.name, may(10))
             .into_iter()
             .filter(|(offset, deviation)| {
-                *offset >= TimeDelta::hours(18) && deviation.grade().is_a_storm()
+                *offset >= SignedDuration::from_hours(18) && deviation.grade().is_a_storm()
             })
             .map(|(offset, deviation)| describe(offset, deviation))
             .collect();
@@ -218,7 +218,7 @@ fn every_node_reaches_the_storm_grade_once_the_main_phase_began() {
             !reached.is_empty(),
             "{} reaches no storm grade from 18:00 UTC on 2024-05-10: {:?}",
             node.name,
-            graded_day(&capture, node.name, day(5, 10))
+            graded_day(&capture, node.name, may(10))
                 .into_iter()
                 .map(|(offset, deviation)| describe(offset, deviation))
                 .collect::<Vec<_>>()
@@ -233,8 +233,8 @@ fn every_node_reaches_the_storm_grade_once_the_main_phase_began() {
 #[test]
 fn a_days_closing_map_differs_from_the_next_days_opening_map() {
     let capture = capture();
-    let day_end = TimeDelta::hours(24);
-    let day_start = TimeDelta::zero();
+    let day_end = SignedDuration::from_hours(24);
+    let day_start = SignedDuration::ZERO;
 
     let differing = capture
         .days

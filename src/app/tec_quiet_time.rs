@@ -23,16 +23,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
-
 use gt_ionex::grid::GridPoint;
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_ionex::quiet_time::{self, QuietTimeDeviation, QuietTimeDeviationPeak, StormGradeRun};
 use gt_ionex::tec::TotalElectronContent;
 use gt_store::ReadOnlyIonexStore;
 use gt_types::{FileIdx, LoadedFile, LoadedTrack, TrackIdx, TrackRef};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::civil_date;
 use super::environment_storage::PrunedDays;
 use super::tec;
 
@@ -43,46 +45,49 @@ use super::tec;
 /// window behind one is the same node and offset on the days before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct NodeSample {
-    day: NaiveDate,
+    day: Date,
     node: GridPoint,
-    epoch_since_day_start: TimeDelta,
+    epoch_since_day_start: SignedDuration,
 }
 
 impl NodeSample {
-    fn on_day(self, day: NaiveDate) -> Self {
+    fn on_day(self, day: Date) -> Self {
         Self { day, ..self }
     }
 
     /// [`None`] for an offset that runs off the end of the calendar.
-    fn instant(self) -> Option<DateTime<Utc>> {
-        start_of_day(self.day).checked_add_signed(self.epoch_since_day_start)
+    fn instant(self) -> Option<Timestamp> {
+        start_of_day(self.day)?
+            .checked_add(self.epoch_since_day_start)
+            .ok()
     }
 }
 
 /// The strongest deviation one track reaches, and the archived days it was
 /// read from.
 struct TrackPeak {
-    resolved_from: Vec<NaiveDate>,
+    resolved_from: Vec<Date>,
     peak: Option<QuietTimeDeviationPeak>,
 }
 
 /// The epochs one archived day's file names, as offsets into that day, and how
 /// long one of them covers.
 struct PublishedEpochs {
-    interval: TimeDelta,
-    offsets_since_day_start: Vec<TimeDelta>,
+    interval: SignedDuration,
+    offsets_since_day_start: Vec<SignedDuration>,
 }
 
 impl PublishedEpochs {
-    fn of(maps: &GlobalIonosphereMaps, day: NaiveDate) -> Self {
-        Self {
+    fn of(maps: &GlobalIonosphereMaps, day: Date) -> Option<Self> {
+        let day_start = start_of_day(day)?;
+        Some(Self {
             interval: maps.interval(),
             offsets_since_day_start: maps
                 .maps()
                 .iter()
-                .map(|map| map.epoch().signed_duration_since(start_of_day(day)))
+                .map(|map| map.epoch().duration_since(day_start))
                 .collect(),
-        }
+        })
     }
 
     /// `peak`'s own node at every epoch of its day, which is what the
@@ -104,7 +109,7 @@ impl PublishedEpochs {
 struct PendingTrack<'a> {
     track_ref: TrackRef,
     track: &'a LoadedTrack,
-    resolved_from: Vec<NaiveDate>,
+    resolved_from: Vec<Date>,
 }
 
 /// The peak quiet-time deviation of every loaded track, and the node samples
@@ -122,7 +127,7 @@ pub struct QuietTimeDeviationCache {
 impl QuietTimeDeviationCache {
     /// Drop what was read for `day`, so an archive the fetch worker revised is
     /// read again.
-    pub fn forget(&mut self, day: NaiveDate) {
+    pub fn forget(&mut self, day: Date) {
         self.samples.retain(|sample, _| sample.day != day);
         self.peaks
             .retain(|_, peak| !peak.resolved_from.contains(&day));
@@ -130,9 +135,15 @@ impl QuietTimeDeviationCache {
 
     /// Drop what was read for every day a delete removed from the archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.samples.retain(|sample, _| !pruned.covers(sample.day));
-        self.peaks
-            .retain(|_, peak| !peak.resolved_from.iter().any(|day| pruned.covers(*day)));
+        self.samples.retain(|sample, _| {
+            !pruned.covers(civil_date::to_chrono(sample.day).unwrap_or_default())
+        });
+        self.peaks.retain(|_, peak| {
+            !peak
+                .resolved_from
+                .iter()
+                .any(|day| pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()))
+        });
     }
 
     /// Read every loaded track whose archived days moved, and report the peak
@@ -140,11 +151,11 @@ impl QuietTimeDeviationCache {
     pub fn resolve(
         &mut self,
         store: Option<&ReadOnlyIonexStore>,
-        archived_days: &BTreeSet<NaiveDate>,
+        archived_days: &BTreeSet<Date>,
         files: &[LoadedFile],
     ) -> FxHashMap<TrackRef, QuietTimeDeviationPeak> {
         let mut live: FxHashSet<TrackRef> = FxHashSet::default();
-        let mut assessed_days: FxHashSet<NaiveDate> = FxHashSet::default();
+        let mut assessed_days: FxHashSet<Date> = FxHashSet::default();
         let mut pending: Vec<PendingTrack<'_>> = Vec::new();
 
         for (file_index, file) in files.iter().enumerate() {
@@ -153,7 +164,7 @@ impl QuietTimeDeviationCache {
                 live.insert(track_ref);
                 let days_read = days_read_for_track(track);
                 assessed_days.extend(days_read.iter().copied());
-                let resolved_from: Vec<NaiveDate> = days_read
+                let resolved_from: Vec<Date> = days_read
                     .into_iter()
                     .filter(|day| archived_days.contains(day))
                     .collect();
@@ -195,7 +206,7 @@ impl QuietTimeDeviationCache {
         store: Option<&ReadOnlyIonexStore>,
         pending: Vec<PendingTrack<'_>>,
     ) {
-        let mut own_days: FxHashMap<NaiveDate, Option<GlobalIonosphereMaps>> = FxHashMap::default();
+        let mut own_days: FxHashMap<Date, Option<GlobalIonosphereMaps>> = FxHashMap::default();
         let assessed: Vec<(PendingTrack<'_>, FxHashSet<NodeSample>)> = pending
             .into_iter()
             .map(|pending| {
@@ -203,9 +214,9 @@ impl QuietTimeDeviationCache {
                 (pending, points)
             })
             .collect();
-        let published_epochs: FxHashMap<NaiveDate, PublishedEpochs> = own_days
+        let published_epochs: FxHashMap<Date, PublishedEpochs> = own_days
             .iter()
-            .filter_map(|(day, maps)| Some((*day, PublishedEpochs::of(maps.as_ref()?, *day))))
+            .filter_map(|(day, maps)| Some((*day, PublishedEpochs::of(maps.as_ref()?, *day)?)))
             .collect();
         drop(own_days);
 
@@ -255,7 +266,7 @@ impl QuietTimeDeviationCache {
         store: Option<&ReadOnlyIonexStore>,
         points: &FxHashSet<NodeSample>,
     ) {
-        let mut missing: BTreeMap<NaiveDate, Vec<NodeSample>> = BTreeMap::new();
+        let mut missing: BTreeMap<Date, Vec<NodeSample>> = BTreeMap::new();
         for point in points {
             for day in days_read_for_day(point.day) {
                 let sample = point.on_day(day);
@@ -334,7 +345,7 @@ impl QuietTimeDeviationCache {
     }
 
     fn deviation_at(&self, point: NodeSample) -> Option<QuietTimeDeviation> {
-        let sample_on = |day: NaiveDate| self.samples.get(&point.on_day(day)).copied().flatten();
+        let sample_on = |day: Date| self.samples.get(&point.on_day(day)).copied().flatten();
         let window: Vec<TotalElectronContent> = quiet_time::background_days(point.day)
             .into_iter()
             .filter_map(sample_on)
@@ -345,16 +356,23 @@ impl QuietTimeDeviationCache {
 
 /// Every UTC day a track's deviations are read from: each day its fixes fall
 /// in and the quiet-time window before that day, oldest first.
-fn days_read_for_track(track: &LoadedTrack) -> BTreeSet<NaiveDate> {
+fn days_read_for_track(track: &LoadedTrack) -> BTreeSet<Date> {
     let range = track.metadata.time_range;
-    gt_types::utc_days::days_in_range(range.start.date_naive()..=range.end.date_naive(), |_| true)
-        .into_iter()
-        .flat_map(days_read_for_day)
-        .collect()
+    let end = civil_date::to_jiff(range.end.date_naive());
+    let mut days = BTreeSet::new();
+    let mut day = civil_date::to_jiff(range.start.date_naive());
+    while day <= end {
+        days.extend(days_read_for_day(day));
+        let Ok(next) = day.tomorrow() else {
+            break;
+        };
+        day = next;
+    }
+    days
 }
 
 /// One assessed day and the quiet-time window before it, oldest first.
-fn days_read_for_day(day: NaiveDate) -> Vec<NaiveDate> {
+fn days_read_for_day(day: Date) -> Vec<Date> {
     let mut days = quiet_time::background_days(day);
     days.push(day);
     days
@@ -369,7 +387,7 @@ fn days_read_for_day(day: NaiveDate) -> Vec<NaiveDate> {
 /// midnight, which is 24 h into the fix's own day.
 fn assessment_points(
     store: Option<&ReadOnlyIonexStore>,
-    own_days: &mut FxHashMap<NaiveDate, Option<GlobalIonosphereMaps>>,
+    own_days: &mut FxHashMap<Date, Option<GlobalIonosphereMaps>>,
     track: &LoadedTrack,
 ) -> FxHashSet<NodeSample> {
     track
@@ -377,8 +395,9 @@ fn assessment_points(
         .into_iter()
         .flat_map(|placed| placed.iter())
         .filter_map(|point| {
-            let time = point.fix.tpv.time().utc();
-            let day = time.date_naive();
+            let time = tec::jiff_timestamp(point.fix.tpv.time().utc());
+            let day = Offset::UTC.to_datetime(time).date();
+            let day_start = start_of_day(day)?;
             let maps = own_days
                 .entry(day)
                 .or_insert_with(|| tec::read_archived_maps(store, day))
@@ -388,12 +407,12 @@ fn assessment_points(
             Some(NodeSample {
                 day,
                 node: maps.grid().nearest_node(latitude, longitude)?,
-                epoch_since_day_start: epoch.signed_duration_since(start_of_day(day)),
+                epoch_since_day_start: epoch.duration_since(day_start),
             })
         })
         .collect()
 }
 
-fn start_of_day(day: NaiveDate) -> DateTime<Utc> {
-    day.and_time(NaiveTime::MIN).and_utc()
+fn start_of_day(day: Date) -> Option<Timestamp> {
+    Offset::UTC.to_timestamp(day.at(0, 0, 0, 0)).ok()
 }

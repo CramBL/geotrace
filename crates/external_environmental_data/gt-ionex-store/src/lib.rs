@@ -14,20 +14,22 @@
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, ExtentColumns, InterruptedDelete, PruneProgressSink, RowLevel,
 };
 use gt_hdf5_archive::{
     ArchiveError, ArchiveFile, ArchiveFileBeingOpened, Column, OpenArchive, ReadOnlyDayArchive,
-    StoredPresence, WritableDayArchive, attributes, dates,
+    StoredPresence, WritableDayArchive, attributes,
 };
 use gt_ionex::IonexProduct;
 use gt_ionex::grid::{AxisDeclaration, GridAxis, LatitudeAxis, LongitudeAxis, MapGrid};
 use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
 use hdf5::Group;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use parking_lot::Mutex;
 
 use crate::schema::StoredProduct;
@@ -80,13 +82,13 @@ impl From<hdf5::Error> for IonexStoreError {
 /// One day's entry in the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchivedMapDay {
-    pub day: NaiveDate,
+    pub day: Date,
     /// How many maps are stored for the day.
     pub map_count: u32,
     /// Which product they came from. A day archived from
     /// [`IonexProduct::Rapid`] is fetched again once the final one appears.
     pub product: IonexProduct,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     /// Host that served it.
     pub host: String,
 }
@@ -155,10 +157,10 @@ impl ReadOnlyIonexStore {
                     IonexStoreError::Corrupt(format!("{} has product code {code}", entry.day))
                 })?;
                 Ok(ArchivedMapDay {
-                    day: entry.day,
+                    day: jiff_date(entry.day)?,
                     map_count: entry.rows,
                     product: product.into(),
-                    fetched_at: entry.fetched_at,
+                    fetched_at: jiff_timestamp(entry.fetched_at)?,
                     host: entry.host,
                 })
             })
@@ -166,23 +168,20 @@ impl ReadOnlyIonexStore {
     }
 
     /// Whether `day` is archived.
-    pub fn contains(&self, day: NaiveDate) -> Result<bool, IonexStoreError> {
+    pub fn contains(&self, day: Date) -> Result<bool, IonexStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        Ok(DayIndex::new(&days).row_of(day)?.is_some())
+        Ok(DayIndex::new(&days).row_of(chrono_date(day)?)?.is_some())
     }
 
     /// Which product `day` was archived from, or [`None`] if it is not
     /// archived.
-    pub fn archived_product(
-        &self,
-        day: NaiveDate,
-    ) -> Result<Option<IonexProduct>, IonexStoreError> {
+    pub fn archived_product(&self, day: Date) -> Result<Option<IonexProduct>, IonexStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
-        let Some(row) = DayIndex::new(&days).row_of(day)? else {
+        let Some(row) = DayIndex::new(&days).row_of(chrono_date(day)?)? else {
             return Ok(None);
         };
         let products: Vec<u8> = Column::new(&days, schema::DAY_PRODUCT).read()?;
@@ -195,15 +194,15 @@ impl ReadOnlyIonexStore {
     }
 
     /// The maps archived for `day`, or [`None`] if the day is not archived.
-    pub fn day_maps(
-        &self,
-        day: NaiveDate,
-    ) -> Result<Option<GlobalIonosphereMaps>, IonexStoreError> {
+    pub fn day_maps(&self, day: Date) -> Result<Option<GlobalIonosphereMaps>, IonexStoreError> {
         let mut archive = self.archive.lock();
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
         let index = DayIndex::new(&days);
-        let (Some(map_rows), Some(row)) = (index.extent_of(day)?, index.row_of(day)?) else {
+        let indexed_day = chrono_date(day)?;
+        let (Some(map_rows), Some(row)) =
+            (index.extent_of(indexed_day)?, index.row_of(indexed_day)?)
+        else {
             return Ok(None);
         };
 
@@ -228,14 +227,17 @@ impl ReadOnlyIonexStore {
                 )));
             };
             let rows = StoredValueExtent { offset, count }.rows(day, position)?;
+            let epoch = Timestamp::from_second(epoch).map_err(|err| {
+                IonexStoreError::Corrupt(format!("{epoch} is not a Unix timestamp: {err}"))
+            })?;
             maps.push(TecMap::new(
-                dates::timestamp_from_seconds(epoch)?,
+                epoch,
                 read_latitude_bands(&value_group, rows, grid, day, position)?,
             ));
         }
         Ok(Some(GlobalIonosphereMaps::new(
             grid,
-            TimeDelta::seconds(interval),
+            SignedDuration::from_secs(interval),
             maps,
         )))
     }
@@ -381,9 +383,9 @@ impl IonexStore {
     /// replacing whatever was archived for that day.
     pub fn insert_or_replace_day(
         &self,
-        day: NaiveDate,
+        day: Date,
         host: &str,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Timestamp,
         product: IonexProduct,
         maps: &GlobalIonosphereMaps,
     ) -> Result<(), IonexStoreError> {
@@ -405,7 +407,7 @@ impl IonexStore {
 
         let mut next_value_row = Column::new(&value_group, schema::VALUE_TECU).rows()?;
         for map in maps.maps() {
-            epochs.push(map.epoch().timestamp());
+            epochs.push(map.epoch().as_second());
             value_offsets.push(row_index(next_value_row, "value offset")?);
             value_counts.push(row_index(nodes_per_map, "node count")?);
             for latitude_index in 0..grid.latitudes.node_count() {
@@ -430,7 +432,8 @@ impl IonexStore {
         Column::new(&map_group, schema::MAP_VALUE_COUNT).append(&value_counts)?;
 
         let index = DayIndex::new(&days);
-        let row = match index.row_of(day)? {
+        let indexed_day = chrono_date(day)?;
+        let row = match index.row_of(indexed_day)? {
             Some(row) => row,
             None => Column::new(&days, day_index::DAY).rows()?,
         };
@@ -444,7 +447,7 @@ impl IonexStore {
             &days,
             row,
             schema::DAY_INTERVAL_SECONDS,
-            maps.interval().num_seconds(),
+            maps.interval().as_secs(),
         )?;
         for (name, degrees) in day_grid_columns(grid) {
             write_day_row(&days, row, name, degrees)?;
@@ -458,7 +461,7 @@ impl IonexStore {
         };
         // The day index goes last: rows an interrupted store leaves behind
         // stay unindexed, and the next open cuts them.
-        index.insert_or_replace(day, placement, fetched_at, host)?;
+        index.insert_or_replace(indexed_day, placement, chrono_timestamp(fetched_at)?, host)?;
         Ok(())
     }
 }
@@ -549,7 +552,7 @@ fn read_day_scalar<T: hdf5::H5Type + Clone>(
     group: &Group,
     row: usize,
     name: &str,
-    day: NaiveDate,
+    day: Date,
 ) -> Result<T, IonexStoreError> {
     Column::new(group, name)
         .read_slice::<T>(row..row + 1)?
@@ -558,7 +561,7 @@ fn read_day_scalar<T: hdf5::H5Type + Clone>(
         .ok_or_else(|| IonexStoreError::Corrupt(format!("{day} has no {name}")))
 }
 
-fn read_day_grid(group: &Group, row: usize, day: NaiveDate) -> Result<MapGrid, IonexStoreError> {
+fn read_day_grid(group: &Group, row: usize, day: Date) -> Result<MapGrid, IonexStoreError> {
     let axis = |first: &str, last: &str, step: &str| -> Result<GridAxis, IonexStoreError> {
         let declaration = AxisDeclaration {
             first_degrees: read_day_scalar(group, row, first, day)?,
@@ -588,7 +591,7 @@ fn read_latitude_bands(
     group: &Group,
     rows: Range<usize>,
     grid: MapGrid,
-    day: NaiveDate,
+    day: Date,
     position: usize,
 ) -> Result<Vec<Vec<Option<TotalElectronContent>>>, IonexStoreError> {
     let longitude_nodes = grid.longitudes.node_count();
@@ -650,7 +653,7 @@ struct StoredValueExtent {
 }
 
 impl StoredValueExtent {
-    fn rows(self, day: NaiveDate, position: usize) -> Result<Range<usize>, IonexStoreError> {
+    fn rows(self, day: Date, position: usize) -> Result<Range<usize>, IonexStoreError> {
         let start = usize::try_from(self.offset).map_err(|err| {
             IonexStoreError::Corrupt(format!(
                 "{day} map {position} offset {}: {err}",
@@ -667,6 +670,53 @@ impl StoredValueExtent {
 fn row_index(rows: usize, what: &str) -> Result<u64, IonexStoreError> {
     u64::try_from(rows).map_err(|err| IonexStoreError::Corrupt(format!("{what} {rows}: {err}")))
 }
+
+fn chrono_date(day: Date) -> Result<NaiveDate, IonexStoreError> {
+    NaiveDate::from_ymd_opt(
+        i32::from(day.year()),
+        u32::from(day.month().cast_unsigned()),
+        u32::from(day.day().cast_unsigned()),
+    )
+    .ok_or_else(|| IonexStoreError::Corrupt(format!("{day} is out of date range")))
+}
+
+fn jiff_date(day: NaiveDate) -> Result<Date, IonexStoreError> {
+    let year = i16::try_from(day.year())
+        .map_err(|err| IonexStoreError::Corrupt(format!("{day} year: {err}")))?;
+    let month = i8::try_from(day.month())
+        .map_err(|err| IonexStoreError::Corrupt(format!("{day} month: {err}")))?;
+    let day_of_month = i8::try_from(day.day())
+        .map_err(|err| IonexStoreError::Corrupt(format!("{day} day: {err}")))?;
+    Date::new(year, month, day_of_month)
+        .map_err(|err| IonexStoreError::Corrupt(format!("{day}: {err}")))
+}
+
+fn chrono_timestamp(timestamp: Timestamp) -> Result<DateTime<Utc>, IonexStoreError> {
+    let nanos = timestamp.subsec_nanosecond();
+    let (seconds, subsec_nanos) = if nanos < 0 {
+        (
+            timestamp.as_second() - 1,
+            (nanos + NANOS_PER_SECOND).cast_unsigned(),
+        )
+    } else {
+        (timestamp.as_second(), nanos.cast_unsigned())
+    };
+    DateTime::from_timestamp(seconds, subsec_nanos)
+        .ok_or_else(|| IonexStoreError::Corrupt(format!("{timestamp} is out of timestamp range")))
+}
+
+fn jiff_timestamp(timestamp: DateTime<Utc>) -> Result<Timestamp, IonexStoreError> {
+    Timestamp::new(
+        timestamp.timestamp(),
+        timestamp
+            .timestamp_subsec_nanos()
+            .min((NANOS_PER_SECOND - 1).cast_unsigned())
+            .cast_signed(),
+    )
+    .map_err(|err| IonexStoreError::Corrupt(format!("{timestamp}: {err}")))
+}
+
+const NANOS_PER_SECOND: i32 = 1_000_000_000;
 
 /// Name of the archive file, joined to the data directory by the caller.
 pub const FILE_NAME: &str = "tec.h5";

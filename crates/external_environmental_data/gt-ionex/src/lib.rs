@@ -28,7 +28,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{Datelike as _, NaiveDate};
+use jiff::civil::Date;
 
 use crate::maps::GlobalIonosphereMaps;
 use crate::node_series::NodeSeriesCapture;
@@ -103,11 +103,11 @@ impl IonexProduct {
     /// The compressed file name of `day`, `JPLG1310.24I.gz` for 10 May 2024:
     /// the product prefix, the zero-padded day of the year, the file sequence
     /// digit, the last two digits of the year, and the ionosphere map type.
-    pub fn file_name(self, day: NaiveDate) -> String {
+    pub fn file_name(self, day: Date) -> String {
         format!(
             "{prefix}{day_of_year:03}{FILE_SEQUENCE_DIGIT}.{year:02}{IONOSPHERE_MAPS_TYPE}{COMPRESSED_SUFFIX}",
             prefix = self.file_name_prefix(),
-            day_of_year = day.ordinal(),
+            day_of_year = day.day_of_year(),
             year = day.year().rem_euclid(100),
         )
     }
@@ -115,7 +115,7 @@ impl IonexProduct {
     /// The URL of `day` on `base_url`, which must not end in a slash.
     ///
     /// Final maps are filed under a year directory. Rapid ones are not.
-    pub fn file_url(self, base_url: &str, day: NaiveDate) -> String {
+    pub fn file_url(self, base_url: &str, day: Date) -> String {
         let file_name = self.file_name(day);
         match self {
             Self::Final => format!(
@@ -207,10 +207,7 @@ pub fn declared_capture(name: &str) -> Option<&'static CapturedFile> {
 
 /// The capture [`CAPTURED_FILES`] holds of `product` on `day`, [`None`] for a
 /// day no capture was taken on.
-pub fn declared_capture_for_day(
-    product: IonexProduct,
-    day: NaiveDate,
-) -> Option<&'static CapturedFile> {
+pub fn declared_capture_for_day(product: IonexProduct, day: Date) -> Option<&'static CapturedFile> {
     let published = product.file_name(day);
     let stored = published.strip_suffix(COMPRESSED_SUFFIX)?;
     CAPTURED_FILES
@@ -323,16 +320,8 @@ pub const NODE_SERIES_NODES: [NodeSeriesNode; 3] = [
 /// It opens on the 27 days the quiet-time window of 7 May 2024 is taken over,
 /// the earliest day the grading test assesses, and closes after the storm's
 /// recovery.
-pub const NODE_SERIES_DAYS: (NaiveDate, NaiveDate) = (
-    match NaiveDate::from_ymd_opt(2024, 4, 10) {
-        Some(day) => day,
-        None => panic!("a calendar date"),
-    },
-    match NaiveDate::from_ymd_opt(2024, 5, 13) {
-        Some(day) => day,
-        None => panic!("a calendar date"),
-    },
-);
+pub const NODE_SERIES_DAYS: (Date, Date) =
+    (Date::constant(2024, 4, 10), Date::constant(2024, 5, 13));
 
 /// File name of the node-series capture, written beside the whole-file
 /// captures.
@@ -348,7 +337,6 @@ const CDDIS_CAPTURE_DIR: &str = "cddis";
 mod tests {
     use std::collections::BTreeSet;
 
-    use gt_types::fixtures;
     use rstest::rstest;
     use strum::{EnumCount as _, IntoEnumIterator as _};
 
@@ -359,32 +347,32 @@ mod tests {
     #[rstest]
     #[case::a_final_file(
         IonexProduct::Final,
-        fixtures::date(2024, 5, 10),
+        Date::constant(2024, 5, 10),
         "https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_final/y2024/JPLG1310.24I.gz"
     )]
     #[case::a_rapid_file(
         IonexProduct::Rapid,
-        fixtures::date(2026, 8, 15),
+        Date::constant(2026, 8, 15),
         "https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_rapid/JPLR2270.26I.gz"
     )]
     #[case::the_first_day_of_a_year(
         IonexProduct::Final,
-        fixtures::date(2026, 1, 1),
+        Date::constant(2026, 1, 1),
         "https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_final/y2026/JPLG0010.26I.gz"
     )]
     #[case::the_last_day_of_a_leap_year(
         IonexProduct::Final,
-        fixtures::date(2024, 12, 31),
+        Date::constant(2024, 12, 31),
         "https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_final/y2024/JPLG3660.24I.gz"
     )]
     #[case::a_year_whose_last_two_digits_lead_with_a_zero(
         IonexProduct::Final,
-        fixtures::date(2008, 11, 19),
+        Date::constant(2008, 11, 19),
         "https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_final/y2008/JPLG3240.08I.gz"
     )]
     fn a_file_url_names_the_day_by_its_ordinal_in_the_year(
         #[case] product: IonexProduct,
-        #[case] day: NaiveDate,
+        #[case] day: Date,
         #[case] expected: &str,
     ) {
         assert_eq!(product.file_url(DEFAULT_BASE_URL, day), expected);
@@ -393,7 +381,7 @@ mod tests {
     #[test]
     fn a_file_url_honors_the_configured_host() {
         assert_eq!(
-            IonexProduct::Rapid.file_url("https://mirror.example", fixtures::date(2024, 5, 10)),
+            IonexProduct::Rapid.file_url("https://mirror.example", Date::constant(2024, 5, 10)),
             "https://mirror.example/IONEX_rapid/JPLR1310.24I.gz"
         );
     }
@@ -418,11 +406,11 @@ mod tests {
     /// The captures were downloaded from URLs verified against the live
     /// archive, so addressing their days must reproduce them exactly.
     #[rstest]
-    #[case::the_storm_day("jpl-final-storm", fixtures::date(2024, 5, 10))]
-    #[case::the_quiet_day("jpl-final-quiet", fixtures::date(2024, 4, 1))]
+    #[case::the_storm_day("jpl-final-storm", Date::constant(2024, 5, 10))]
+    #[case::the_quiet_day("jpl-final-quiet", Date::constant(2024, 4, 1))]
     fn addressing_a_captured_day_reproduces_the_url_it_was_captured_from(
         #[case] name: &str,
-        #[case] day: NaiveDate,
+        #[case] day: Date,
     ) {
         let capture = CAPTURED_FILES
             .iter()
@@ -452,23 +440,23 @@ mod tests {
     #[rstest]
     #[case::the_captured_storm_day(
         IonexProduct::Final,
-        fixtures::date(2024, 5, 10),
+        Date::constant(2024, 5, 10),
         Some(STORM_CAPTURE)
     )]
     #[case::the_captured_quiet_day(
         IonexProduct::Final,
-        fixtures::date(2024, 4, 1),
+        Date::constant(2024, 4, 1),
         Some(QUIET_CAPTURE)
     )]
-    #[case::an_uncaptured_day(IonexProduct::Final, fixtures::date(2020, 5, 10), None)]
+    #[case::an_uncaptured_day(IonexProduct::Final, Date::constant(2020, 5, 10), None)]
     #[case::the_uncaptured_product_of_a_captured_day(
         IonexProduct::Rapid,
-        fixtures::date(2024, 5, 10),
+        Date::constant(2024, 5, 10),
         None
     )]
     fn a_day_resolves_to_the_capture_taken_of_it(
         #[case] product: IonexProduct,
-        #[case] day: NaiveDate,
+        #[case] day: Date,
         #[case] expected: Option<&str>,
     ) {
         assert_eq!(

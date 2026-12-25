@@ -5,7 +5,14 @@ use chrono::{Datelike as _, NaiveDate};
 use jiff::civil::Date;
 
 pub fn to_jiff(date: NaiveDate) -> Date {
-    i16::try_from(date.year())
+    let year = date.year();
+    if year < i32::from(Date::MIN.year()) {
+        return Date::MIN;
+    }
+    if year > i32::from(Date::MAX.year()) {
+        return Date::MAX;
+    }
+    i16::try_from(year)
         .ok()
         .zip(i8::try_from(date.month()).ok())
         .zip(i8::try_from(date.day()).ok())

@@ -8,13 +8,12 @@
 
 use std::sync::OnceLock;
 
-use chrono::TimeDelta;
-use proptest::test_runner::TestCaseError;
-
 use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
 use gt_ionex::{parse, test_util};
 use gt_types::{Latitude, Longitude};
+use jiff::SignedDuration;
+use proptest::test_runner::TestCaseError;
 
 /// The values a capture holds, which no interpolated value may leave.
 #[derive(Debug, Clone, Copy)]
@@ -140,7 +139,9 @@ proptest::proptest! {
         let value = maps.total_electron_content_at(
             Latitude::new(latitude),
             Longitude::new(longitude),
-            first_epoch + TimeDelta::seconds(seconds_from_the_first_epoch),
+            first_epoch
+                .checked_add(SignedDuration::from_secs(seconds_from_the_first_epoch))
+                .map_err(|err| TestCaseError::fail(err.to_string()))?,
         );
         if let Some(value) = value {
             proptest::prop_assert!(
@@ -164,8 +165,14 @@ proptest::proptest! {
         let last_epoch = maps
             .epoch_of_last_map()
             .ok_or_else(|| TestCaseError::fail("the capture holds no maps".to_owned()))?;
-        let outside = TimeDelta::seconds(seconds_past_the_edge);
-        for time in [first_epoch - outside, last_epoch + outside] {
+        let outside = SignedDuration::from_secs(seconds_past_the_edge);
+        let before = first_epoch
+            .checked_sub(outside)
+            .map_err(|err| TestCaseError::fail(err.to_string()))?;
+        let after = last_epoch
+            .checked_add(outside)
+            .map_err(|err| TestCaseError::fail(err.to_string()))?;
+        for time in [before, after] {
             proptest::prop_assert_eq!(
                 maps.total_electron_content_at(
                     Latitude::new(latitude),

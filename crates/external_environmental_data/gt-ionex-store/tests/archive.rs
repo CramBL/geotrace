@@ -2,9 +2,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
-use rstest::rstest;
-
+use chrono::{Datelike as _, NaiveDate};
 use gt_hdf5_archive::day_index;
 use gt_hdf5_archive::prune::{
     DeclinedRecovery, DeleteState, InterruptedDelete, InterruptedDeleteRecovery,
@@ -19,17 +17,42 @@ use gt_ionex_store::{FILE_NAME, IonexStore, IonexStoreError, ReadOnlyIonexStore,
 use gt_test_utils::day_archive::conformance::{self, StoredDayOperations};
 use gt_test_utils::day_archive::{self, ColumnName, GroupPath};
 use gt_types::{Latitude, Longitude};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Span, Timestamp};
+use rstest::rstest;
 
-fn day(offset: i64) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2024, 5, 10).unwrap_or_default() + TimeDelta::days(offset)
+fn day(offset: i64) -> Date {
+    Date::constant(2024, 5, 10)
+        .checked_add(Span::new().days(offset))
+        .unwrap_or(Date::constant(2024, 5, 10))
 }
 
-fn fetched_at() -> DateTime<Utc> {
-    day_archive::fetched_at()
+fn chrono_date(day: Date) -> NaiveDate {
+    NaiveDate::from_ymd_opt(
+        i32::from(day.year()),
+        u32::from(day.month().cast_unsigned()),
+        u32::from(day.day().cast_unsigned()),
+    )
+    .unwrap_or_default()
 }
 
-fn epoch(day: NaiveDate, hour: i64) -> DateTime<Utc> {
-    day.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc() + TimeDelta::hours(hour)
+fn jiff_date(day: NaiveDate) -> Result<Date, String> {
+    let year = i16::try_from(day.year()).map_err(|err| format!("{day} year: {err}"))?;
+    let month = i8::try_from(day.month()).map_err(|err| format!("{day} month: {err}"))?;
+    let day_of_month = i8::try_from(day.day()).map_err(|err| format!("{day} day: {err}"))?;
+    Date::new(year, month, day_of_month).map_err(|err| format!("{day}: {err}"))
+}
+
+fn fetched_at() -> Timestamp {
+    Timestamp::from_second(day_archive::fetched_at().timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+fn epoch(day: Date, hour: i64) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(day.at(0, 0, 0, 0))
+        .and_then(|midnight| midnight.checked_add(SignedDuration::from_hours(hour)))
+        .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn axis(first: f64, last: f64, step: f64) -> Result<GridAxis, String> {
@@ -65,7 +88,7 @@ fn tecu(value: f64) -> Option<TotalElectronContent> {
 }
 
 /// Every node valued from its position, so a transposed read shows up.
-fn map_over(grid: MapGrid, at: DateTime<Utc>, offset: f64) -> TecMap {
+fn map_over(grid: MapGrid, at: Timestamp, offset: f64) -> TecMap {
     let bands = (0..grid.latitudes.node_count())
         .map(|latitude_index| {
             (0..grid.longitudes.node_count())
@@ -80,17 +103,21 @@ fn map_over(grid: MapGrid, at: DateTime<Utc>, offset: f64) -> TecMap {
 
 /// A day of maps two hours apart on the published grid, as a fetched file
 /// holds one.
-fn published_day(day: NaiveDate) -> Result<GlobalIonosphereMaps, String> {
+fn published_day(day: Date) -> Result<GlobalIonosphereMaps, String> {
     let grid = published_grid()?;
     let maps = (0..13)
         .map(|index| map_over(grid, epoch(day, index * 2), f64::from(index as i32)))
         .collect();
-    Ok(GlobalIonosphereMaps::new(grid, TimeDelta::hours(2), maps))
+    Ok(GlobalIonosphereMaps::new(
+        grid,
+        SignedDuration::from_hours(2),
+        maps,
+    ))
 }
 
 /// Two maps on the small grid, the second with a gap where the producer
 /// published no value.
-fn day_with_a_gap(day: NaiveDate) -> Result<GlobalIonosphereMaps, String> {
+fn day_with_a_gap(day: Date) -> Result<GlobalIonosphereMaps, String> {
     let grid = small_grid()?;
     // The middle node of the northern band is a gap.
     let second = vec![
@@ -99,7 +126,7 @@ fn day_with_a_gap(day: NaiveDate) -> Result<GlobalIonosphereMaps, String> {
     ];
     Ok(GlobalIonosphereMaps::new(
         grid,
-        TimeDelta::hours(2),
+        SignedDuration::from_hours(2),
         vec![
             map_over(grid, epoch(day, 0), 0.0),
             TecMap::new(epoch(day, 2), second),
@@ -108,6 +135,7 @@ fn day_with_a_gap(day: NaiveDate) -> Result<GlobalIonosphereMaps, String> {
 }
 
 fn insert_a_day(store: &IonexStore, day: NaiveDate) -> Result<GlobalIonosphereMaps, String> {
+    let day = jiff_date(day)?;
     let maps = published_day(day)?;
     store
         .insert_or_replace_day(day, HOST, fetched_at(), IonexProduct::Final, &maps)
@@ -116,6 +144,7 @@ fn insert_a_day(store: &IonexStore, day: NaiveDate) -> Result<GlobalIonosphereMa
 }
 
 fn read_a_day(store: &IonexStore, day: NaiveDate) -> Result<Option<GlobalIonosphereMaps>, String> {
+    let day = jiff_date(day)?;
     store
         .day_maps(day)
         .map_err(|err| format!("read {day}: {err}"))
@@ -126,7 +155,7 @@ fn indexed_days(store: &IonexStore) -> Result<Vec<NaiveDate>, String> {
         .archived_days()
         .map_err(|err| format!("archived days: {err}"))?
         .into_iter()
-        .map(|archived| archived.day)
+        .map(|archived| chrono_date(archived.day))
         .collect())
 }
 
@@ -192,11 +221,13 @@ fn the_grid_and_interval_survive_the_round_trip() {
         .expect("the day is archived");
 
     assert_eq!(read.grid(), published_grid().expect("the grid"));
-    assert_eq!(read.interval(), TimeDelta::hours(2));
+    assert_eq!(read.interval(), SignedDuration::from_hours(2));
     assert_eq!(read.epoch_of_first_map(), stored.epoch_of_first_map());
     assert_eq!(read.epoch_of_last_map(), stored.epoch_of_last_map());
 
-    let at = epoch(day(0), 1) + TimeDelta::minutes(30);
+    let at = epoch(day(0), 1)
+        .checked_add(SignedDuration::from_mins(30))
+        .expect("timestamp in range");
     assert_eq!(
         read.total_electron_content_at(Latitude::new(12.5), Longitude::new(7.5), at),
         stored.total_electron_content_at(Latitude::new(12.5), Longitude::new(7.5), at)
@@ -329,15 +360,15 @@ fn two_days_in_one_archive_keep_their_own_maps() {
 
 #[test]
 fn an_archive_reopens_with_its_days() {
-    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, day(0));
+    conformance::an_archive_reopens_with_its_days(&DAY_OPERATIONS, chrono_date(day(0)));
 }
 
 #[rstest]
-#[case::before_epoch(NaiveDate::from_ymd_opt(1969, 12, 31))]
-#[case::the_map_coverage_start(Some(COVERAGE_START))]
-#[case::far_future(NaiveDate::from_ymd_opt(2999, 1, 1))]
-fn any_date_round_trips_through_the_day_index(#[case] date: Option<NaiveDate>) {
-    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, date.expect("date"));
+#[case::before_epoch(Date::constant(1969, 12, 31))]
+#[case::the_map_coverage_start(COVERAGE_START)]
+#[case::far_future(Date::constant(2999, 1, 1))]
+fn any_date_round_trips_through_the_day_index(#[case] date: Date) {
+    conformance::any_date_round_trips_through_the_day_index(&DAY_OPERATIONS, chrono_date(date));
 }
 
 #[test]
@@ -352,7 +383,7 @@ fn a_day_without_maps_still_records_its_grid() {
     let (_dir, store) = day_archive::store_in_a_temp_dir::<IonexStore>().expect("archive");
     let stored = GlobalIonosphereMaps::new(
         published_grid().expect("the grid"),
-        TimeDelta::hours(2),
+        SignedDuration::from_hours(2),
         Vec::new(),
     );
 
@@ -492,7 +523,9 @@ fn deleting_days_before_a_cutoff_keeps_the_maps_of_the_rest() {
             .expect("insert");
     }
 
-    let removed = store.delete_days_before(day(1), None).expect("delete days");
+    let removed = store
+        .delete_days_before(chrono_date(day(1)), None)
+        .expect("delete days");
 
     assert_eq!(removed, 1);
     assert_eq!(store.day_maps(day(0)).expect("archive read"), None);
@@ -504,14 +537,17 @@ fn deleting_days_before_a_cutoff_keeps_the_maps_of_the_rest() {
             .expect("days")
             .into_iter()
             .map(|archived| archived.day)
-            .collect::<Vec<NaiveDate>>(),
+            .collect::<Vec<Date>>(),
         [day(1), day(2)]
     );
 }
 
 #[test]
 fn deleting_every_day_empties_the_archive() {
-    conformance::deleting_every_day_empties_the_archive(&DAY_OPERATIONS, &[day(0), day(1)]);
+    conformance::deleting_every_day_empties_the_archive(
+        &DAY_OPERATIONS,
+        &[chrono_date(day(0)), chrono_date(day(1))],
+    );
 }
 
 /// The product and grid a day was archived from sit in columns beside the day
@@ -533,7 +569,9 @@ fn the_columns_beside_the_day_index_move_with_the_days_that_stay() {
         .insert_or_replace_day(day(1), HOST, fetched_at(), IonexProduct::Rapid, &kept)
         .expect("insert");
 
-    store.delete_days_before(day(1), None).expect("delete days");
+    store
+        .delete_days_before(chrono_date(day(1)), None)
+        .expect("delete days");
 
     assert_eq!(
         store.archived_product(day(1)).expect("product"),
@@ -603,7 +641,10 @@ fn a_declined_recovery_keeps_the_interrupted_days_and_an_accepted_one_discards_t
 
 #[test]
 fn a_settled_archive_reports_no_interrupted_delete() {
-    conformance::a_settled_archive_reports_no_interrupted_delete(&DAY_OPERATIONS, day(0));
+    conformance::a_settled_archive_reports_no_interrupted_delete(
+        &DAY_OPERATIONS,
+        chrono_date(day(0)),
+    );
 }
 
 const HOST: &str = "https://sideshow.jpl.nasa.gov/pub/iono_daily";

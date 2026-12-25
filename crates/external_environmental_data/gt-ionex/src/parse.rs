@@ -9,7 +9,10 @@
 //!
 //! RMS and height map blocks are read past without being kept.
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use gt_fmt::UTC_SECOND_FORMAT;
+use jiff::civil::{Date, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::IONOSPHERE_MAPS_TYPE;
 use crate::grid::{
@@ -40,11 +43,15 @@ pub enum ParseError {
     #[error("line {line_number}: the band's longitudes are not the ones the header declares")]
     BandLongitudesDiffer { line_number: usize },
 
-    #[error("the header declares {label} at {declared} and the file holds {found}")]
+    #[error(
+        "the header declares {label} at {} UTC and the file holds {} UTC",
+        declared.strftime(UTC_SECOND_FORMAT),
+        found.strftime(UTC_SECOND_FORMAT)
+    )]
     DeclaredEpochMismatch {
         label: &'static str,
-        declared: DateTime<Utc>,
-        found: DateTime<Utc>,
+        declared: Timestamp,
+        found: Timestamp,
     },
 
     #[error("line {line_number}: {label} record {text:?} is not a calendar date and time")]
@@ -63,10 +70,14 @@ pub enum ParseError {
     #[error("the header declares {declared} maps and the file holds {found}")]
     MapCountMismatch { declared: usize, found: usize },
 
-    #[error("the map at {epoch} does not follow the one at {previous}")]
+    #[error(
+        "the map at {} UTC does not follow the one at {} UTC",
+        epoch.strftime(UTC_SECOND_FORMAT),
+        previous.strftime(UTC_SECOND_FORMAT)
+    )]
     MapEpochsOutOfOrder {
-        previous: DateTime<Utc>,
-        epoch: DateTime<Utc>,
+        previous: Timestamp,
+        epoch: Timestamp,
     },
 
     #[error("the file has no {END_OF_HEADER_LABEL} record")]
@@ -257,19 +268,19 @@ impl<'a> Records<'a> {
 #[derive(Debug, Clone, Copy)]
 struct Header {
     grid: MapGrid,
-    interval: TimeDelta,
+    interval: SignedDuration,
     exponent: ScalingExponent,
     declared_map_count: usize,
-    first_epoch: DateTime<Utc>,
-    last_epoch: DateTime<Utc>,
+    first_epoch: Timestamp,
+    last_epoch: Timestamp,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct HeaderFields {
     version: Option<f64>,
-    first_epoch: Option<DateTime<Utc>>,
-    last_epoch: Option<DateTime<Utc>>,
-    interval: Option<TimeDelta>,
+    first_epoch: Option<Timestamp>,
+    last_epoch: Option<Timestamp>,
+    interval: Option<SignedDuration>,
     declared_map_count: Option<usize>,
     exponent: Option<ScalingExponent>,
     latitudes: Option<GridAxis>,
@@ -379,14 +390,15 @@ fn read_integer(record: Record<'_>, label: &'static str) -> Result<i64, ParseErr
 }
 
 /// A producer that spaces its maps unevenly declares an interval of zero.
-fn read_interval(record: Record<'_>) -> Result<TimeDelta, ParseError> {
+fn read_interval(record: Record<'_>) -> Result<SignedDuration, ParseError> {
     let seconds = read_integer(record, INTERVAL_LABEL)?;
-    TimeDelta::try_seconds(seconds)
-        .filter(|interval| *interval >= TimeDelta::zero())
-        .ok_or(ParseError::Interval {
+    if seconds < 0 {
+        return Err(ParseError::Interval {
             line_number: record.line_number,
             seconds,
-        })
+        });
+    }
+    Ok(SignedDuration::from_secs(seconds))
 }
 
 fn read_map_count(record: Record<'_>) -> Result<usize, ParseError> {
@@ -409,7 +421,7 @@ fn read_exponent(record: Record<'_>) -> Result<ScalingExponent, ParseError> {
         })
 }
 
-fn read_epoch(record: Record<'_>, label: &'static str) -> Result<DateTime<Utc>, ParseError> {
+fn read_epoch(record: Record<'_>, label: &'static str) -> Result<Timestamp, ParseError> {
     let malformed = || ParseError::Epoch {
         line_number: record.line_number,
         label,
@@ -425,17 +437,22 @@ fn read_epoch(record: Record<'_>, label: &'static str) -> Result<DateTime<Utc>, 
     epoch_from_fields(fields).ok_or_else(malformed)
 }
 
-fn epoch_from_fields(fields: [i32; EPOCH_FIELD_COUNT]) -> Option<DateTime<Utc>> {
+fn epoch_from_fields(fields: [i32; EPOCH_FIELD_COUNT]) -> Option<Timestamp> {
     let [year, month, day, hour, minute, second] = fields;
-    Some(
-        NaiveDate::from_ymd_opt(year, u32::try_from(month).ok()?, u32::try_from(day).ok()?)?
-            .and_hms_opt(
-                u32::try_from(hour).ok()?,
-                u32::try_from(minute).ok()?,
-                u32::try_from(second).ok()?,
-            )?
-            .and_utc(),
+    let date = Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
     )
+    .ok()?;
+    let time = Time::new(
+        i8::try_from(hour).ok()?,
+        i8::try_from(minute).ok()?,
+        i8::try_from(second).ok()?,
+        0,
+    )
+    .ok()?;
+    Offset::UTC.to_timestamp(date.to_datetime(time)).ok()
 }
 
 fn read_grid_field(
@@ -859,11 +876,10 @@ mod tests {
         file_text(&lines)
     }
 
-    fn epoch(hour: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(2024, 5, 10)
-            .and_then(|date| date.and_hms_opt(hour, 0, 0))
+    fn epoch(hour: i8) -> Timestamp {
+        Offset::UTC
+            .to_timestamp(Date::constant(2024, 5, 10).at(hour, 0, 0, 0))
             .unwrap()
-            .and_utc()
     }
 
     fn node(maps: &GlobalIonosphereMaps, map_index: usize, point: GridPoint) -> Option<f64> {
@@ -898,7 +914,7 @@ mod tests {
             "{} km",
             grid.shell_height_km
         );
-        assert_eq!(maps.interval(), TimeDelta::hours(2));
+        assert_eq!(maps.interval(), SignedDuration::from_hours(2));
         assert_eq!(maps.maps().len(), 2);
         assert_eq!(maps.epoch_of_first_map(), Some(epoch(0)));
         assert_eq!(maps.epoch_of_last_map(), Some(epoch(2)));

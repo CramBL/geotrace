@@ -14,7 +14,7 @@
 //! The archive redirects a request without an Earthdata bearer token to the
 //! login service, so every request here is authenticated.
 
-use chrono::{Datelike as _, NaiveDate};
+use jiff::civil::Date;
 
 use crate::mirrors::FileCandidate;
 use crate::{COMPRESSED_SUFFIX, FILE_SEQUENCE_DIGIT, IONOSPHERE_MAPS_TYPE, IonexProduct};
@@ -25,15 +25,11 @@ use crate::{COMPRESSED_SUFFIX, FILE_SEQUENCE_DIGIT, IONOSPHERE_MAPS_TYPE, IonexP
 /// A long name states the map spacing, which JPL publishes its rapid solution
 /// at one hour today and published at two hours before, so both are requested
 /// before the legacy name is.
-pub fn file_candidates(
-    base_url: &str,
-    product: IonexProduct,
-    day: NaiveDate,
-) -> Vec<FileCandidate> {
+pub fn file_candidates(base_url: &str, product: IonexProduct, day: Date) -> Vec<FileCandidate> {
     let directory = format!(
         "{base_url}/{year}/{day_of_year:03}",
         year = day.year(),
-        day_of_year = day.ordinal(),
+        day_of_year = day.day_of_year(),
     );
     let mut candidates: Vec<FileCandidate> = map_spacings(product)
         .iter()
@@ -76,23 +72,23 @@ const fn legacy_prefix(product: IonexProduct) -> &'static str {
 /// `JPL0OPSFIN_20241310000_01D_02H_GIM.INX.gz` for the final maps of 10 May
 /// 2024: the producer and solution, the day it starts on, its length, the map
 /// spacing, and the format.
-fn long_name(product: IonexProduct, day: NaiveDate, map_spacing: &str) -> String {
+fn long_name(product: IonexProduct, day: Date, map_spacing: &str) -> String {
     format!(
         "{LONG_NAME_PRODUCER}{solution}_{year}{day_of_year:03}0000_{LONG_NAME_CONTENT}_\
          {map_spacing}_{LONG_NAME_FORMAT}{COMPRESSED_SUFFIX}",
         solution = solution(product),
         year = day.year(),
-        day_of_year = day.ordinal(),
+        day_of_year = day.day_of_year(),
     )
 }
 
 /// `jplg1310.20i.Z` for the final maps of 10 May 2020, the name the archive
 /// filed a day under before the long names replaced it.
-fn legacy_name(product: IonexProduct, day: NaiveDate) -> String {
+fn legacy_name(product: IonexProduct, day: Date) -> String {
     format!(
         "{prefix}{day_of_year:03}{FILE_SEQUENCE_DIGIT}.{year:02}{maps_type}{LEGACY_SUFFIX}",
         prefix = legacy_prefix(product),
-        day_of_year = day.ordinal(),
+        day_of_year = day.day_of_year(),
         year = day.year().rem_euclid(100),
         maps_type = IONOSPHERE_MAPS_TYPE.to_ascii_lowercase(),
     )
@@ -115,7 +111,6 @@ const LEGACY_SUFFIX: &str = ".Z";
 
 #[cfg(test)]
 mod tests {
-    use gt_types::fixtures;
     use rstest::rstest;
 
     use super::*;
@@ -125,7 +120,7 @@ mod tests {
     #[rstest]
     #[case::the_final_solution(
         IonexProduct::Final,
-        fixtures::date(2024, 5, 10),
+        Date::constant(2024, 5, 10),
         &[
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2024/131/JPL0OPSFIN_20241310000_01D_02H_GIM.INX.gz",
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2024/131/jplg1310.24i.Z",
@@ -133,7 +128,7 @@ mod tests {
     )]
     #[case::the_rapid_solution(
         IonexProduct::Rapid,
-        fixtures::date(2026, 8, 15),
+        Date::constant(2026, 8, 15),
         &[
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2026/227/JPL0OPSRAP_20262270000_01D_01H_GIM.INX.gz",
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2026/227/JPL0OPSRAP_20262270000_01D_02H_GIM.INX.gz",
@@ -142,7 +137,7 @@ mod tests {
     )]
     #[case::the_first_day_of_a_year(
         IonexProduct::Final,
-        fixtures::date(2026, 1, 1),
+        Date::constant(2026, 1, 1),
         &[
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2026/001/JPL0OPSFIN_20260010000_01D_02H_GIM.INX.gz",
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2026/001/jplg0010.26i.Z",
@@ -150,7 +145,7 @@ mod tests {
     )]
     #[case::a_year_whose_last_two_digits_lead_with_a_zero(
         IonexProduct::Final,
-        fixtures::date(2008, 11, 19),
+        Date::constant(2008, 11, 19),
         &[
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2008/324/JPL0OPSFIN_20083240000_01D_02H_GIM.INX.gz",
             "https://cddis.nasa.gov/archive/gnss/products/ionex/2008/324/jplg3240.08i.Z",
@@ -158,7 +153,7 @@ mod tests {
     )]
     fn a_day_is_requested_under_its_long_name_before_its_legacy_one(
         #[case] product: IonexProduct,
-        #[case] day: NaiveDate,
+        #[case] day: Date,
         #[case] expected: &[&str],
     ) {
         assert_eq!(
@@ -178,7 +173,7 @@ mod tests {
             file_candidates(
                 DEFAULT_BASE_URL,
                 IonexProduct::Final,
-                fixtures::date(2024, 5, 10)
+                Date::constant(2024, 5, 10)
             )
             .iter()
             .map(|candidate| candidate.compression)
@@ -193,7 +188,7 @@ mod tests {
             file_candidates(
                 "https://mirror.example/ionex",
                 IonexProduct::Final,
-                fixtures::date(2024, 5, 10)
+                Date::constant(2024, 5, 10)
             )
             .first()
             .map(|candidate| candidate.url.clone()),

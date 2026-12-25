@@ -13,7 +13,9 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::quiet_time;
@@ -23,7 +25,7 @@ use crate::tec::TotalElectronContent;
 /// value at every epoch of that day's file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapturedNodeDay {
-    pub day: NaiveDate,
+    pub day: Date,
     pub file_name: String,
     pub url: String,
     pub http_status: u16,
@@ -40,8 +42,8 @@ pub struct CapturedNodeDay {
 }
 
 impl CapturedNodeDay {
-    fn interval(&self) -> TimeDelta {
-        TimeDelta::seconds(self.interval_seconds)
+    fn interval(&self) -> SignedDuration {
+        SignedDuration::from_secs(self.interval_seconds)
     }
 
     /// The value of `node` at `offset` into the day, [`None`] where the file
@@ -49,13 +51,12 @@ impl CapturedNodeDay {
     ///
     /// Only offsets the day's own epochs name are read: the capture holds
     /// published values, not interpolations between them.
-    fn value_at_offset(&self, node: &str, offset: TimeDelta) -> Option<TotalElectronContent> {
+    fn value_at_offset(&self, node: &str, offset: SignedDuration) -> Option<TotalElectronContent> {
         let interval = self.interval();
-        if interval.is_zero() || offset.num_milliseconds() % interval.num_milliseconds() != 0 {
+        if interval.is_zero() || offset.as_millis() % interval.as_millis() != 0 {
             return None;
         }
-        let index =
-            usize::try_from(offset.num_milliseconds() / interval.num_milliseconds()).ok()?;
+        let index = usize::try_from(offset.as_millis() / interval.as_millis()).ok()?;
         self.values_tecu
             .get(node)?
             .get(index)
@@ -66,7 +67,7 @@ impl CapturedNodeDay {
 
     /// Every offset into the day its file holds an epoch at, oldest first.
     /// Each node carries one value per map, so the count is the day's own.
-    pub fn epoch_offsets(&self) -> Vec<TimeDelta> {
+    pub fn epoch_offsets(&self) -> Vec<SignedDuration> {
         let epochs = self.values_tecu.values().map(Vec::len).max().unwrap_or(0);
         (0..epochs)
             .filter_map(|index| self.interval().checked_mul(i32::try_from(index).ok()?))
@@ -76,7 +77,9 @@ impl CapturedNodeDay {
     /// Every epoch of the day and the value `node` carries there, oldest
     /// first.
     fn samples(&self, node: &str) -> Vec<NodeSample> {
-        let midnight = self.day.and_time(NaiveTime::MIN).and_utc();
+        let Ok(midnight) = Offset::UTC.to_timestamp(self.day.at(0, 0, 0, 0)) else {
+            return Vec::new();
+        };
         self.values_tecu
             .get(node)
             .into_iter()
@@ -85,7 +88,7 @@ impl CapturedNodeDay {
             .filter_map(|(index, tecu)| {
                 let offset = self.interval().checked_mul(i32::try_from(index).ok()?)?;
                 Some(NodeSample {
-                    epoch: midnight.checked_add_signed(offset)?,
+                    epoch: midnight.checked_add(offset).ok()?,
                     tecu: *tecu,
                 })
             })
@@ -96,7 +99,7 @@ impl CapturedNodeDay {
 /// One node's value at one published epoch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NodeSample {
-    pub epoch: DateTime<Utc>,
+    pub epoch: Timestamp,
     pub tecu: Option<f64>,
 }
 
@@ -109,7 +112,7 @@ pub struct NodeSeriesCapture {
 }
 
 impl NodeSeriesCapture {
-    pub fn day(&self, day: NaiveDate) -> Option<&CapturedNodeDay> {
+    pub fn day(&self, day: Date) -> Option<&CapturedNodeDay> {
         self.days.iter().find(|captured| captured.day == day)
     }
 
@@ -118,8 +121,8 @@ impl NodeSeriesCapture {
     pub fn value_at_offset(
         &self,
         node: &str,
-        day: NaiveDate,
-        offset: TimeDelta,
+        day: Date,
+        offset: SignedDuration,
     ) -> Option<TotalElectronContent> {
         self.day(day)?.value_at_offset(node, offset)
     }
@@ -129,8 +132,8 @@ impl NodeSeriesCapture {
     pub fn background_window(
         &self,
         node: &str,
-        day: NaiveDate,
-        offset: TimeDelta,
+        day: Date,
+        offset: SignedDuration,
     ) -> Vec<TotalElectronContent> {
         quiet_time::background_days(day)
             .into_iter()
@@ -150,7 +153,7 @@ impl NodeSeriesCapture {
             let followed_by_the_next_day = self
                 .days
                 .get(position + 1)
-                .is_some_and(|next| next.day == captured.day.succ_opt().unwrap_or(next.day));
+                .is_some_and(|next| next.day == captured.day.tomorrow().unwrap_or(next.day));
             let kept = day_samples
                 .len()
                 .saturating_sub(usize::from(followed_by_the_next_day));

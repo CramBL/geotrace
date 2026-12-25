@@ -7,7 +7,6 @@
 //! bracketing the shown instant. Nothing is interpolated across the grid: a
 //! smooth field would draw structure the product does not carry.
 
-use chrono::{DateTime, Utc};
 use egui::{Color32, Mesh, Pos2, Rect, Shape, Ui};
 use gt_ionex::grid::{GridPoint, MapGrid};
 use gt_ionex::instant_selection::{TecEmptyReason, TecInstantSelection};
@@ -15,6 +14,7 @@ use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_ionex::tec::TotalElectronContent;
 use gt_types::mercator::MercPoint;
 use gt_types::{Latitude, Longitude, mercator};
+use jiff::Timestamp;
 use walkers::{MapMemory, Plugin, Projector};
 
 use crate::hover_labels::{HoverLabelEntry, HoverLabelStack};
@@ -24,7 +24,7 @@ use crate::transform::MercTransform;
 #[derive(Debug, Clone, Copy)]
 pub struct TecHeatmapSnapshot<'a> {
     pub maps: &'a GlobalIonosphereMaps,
-    pub instant: DateTime<Utc>,
+    pub instant: Timestamp,
 }
 
 impl TecHeatmapSnapshot<'_> {
@@ -177,13 +177,13 @@ impl<'a> TecHeatmapRenderer<'a> {
 /// The value the node under the pointer holds, as its label states it.
 pub(crate) struct TecNodeLabel {
     content: TotalElectronContent,
-    instant: DateTime<Utc>,
+    instant: Timestamp,
     latitude: Latitude,
     longitude: Longitude,
 }
 
 impl TecNodeLabel {
-    fn of(cell: &NodeCell, instant: DateTime<Utc>) -> Self {
+    fn of(cell: &NodeCell, instant: Timestamp) -> Self {
         Self {
             content: cell.content,
             instant,
@@ -256,18 +256,19 @@ const POLE_LATITUDE_DEGREES: f64 = 90.0;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{NaiveDate, TimeDelta};
     use gt_ionex::grid::{AxisDeclaration, GridAxis, LatitudeAxis, LongitudeAxis};
     use gt_ionex::maps::TecMap;
+    use jiff::SignedDuration;
+    use jiff::civil::Date;
+    use jiff::tz::Offset;
     use rstest::rstest;
 
     use super::*;
 
-    fn epoch(hour: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(2024, 5, 10)
-            .and_then(|date| date.and_hms_opt(hour, 0, 0))
+    fn epoch(hour: i8) -> Timestamp {
+        Offset::UTC
+            .to_timestamp(Date::constant(2024, 5, 10).at(hour, 0, 0, 0))
             .unwrap()
-            .and_utc()
     }
 
     fn axis(first: f64, last: f64, step: f64) -> GridAxis {
@@ -292,7 +293,7 @@ mod tests {
     /// node indices, except the northwestern node of the first map, which the
     /// producer left unpublished.
     fn maps_on(grid: MapGrid, tecu: impl Fn(usize, usize) -> f64) -> GlobalIonosphereMaps {
-        let map_at = |hour: u32, gap: bool| {
+        let map_at = |hour: i8, gap: bool| {
             let bands = (0..grid.latitudes.node_count())
                 .map(|latitude_index| {
                     (0..grid.longitudes.node_count())
@@ -311,7 +312,7 @@ mod tests {
         };
         GlobalIonosphereMaps::new(
             grid,
-            TimeDelta::hours(2),
+            SignedDuration::from_hours(2),
             vec![map_at(0, true), map_at(2, false)],
         )
     }
@@ -336,7 +337,7 @@ mod tests {
         (left - right).abs() < 1e-9
     }
 
-    fn snapshot_of(maps: &GlobalIonosphereMaps, hour: u32) -> TecHeatmapSnapshot<'_> {
+    fn snapshot_of(maps: &GlobalIonosphereMaps, hour: i8) -> TecHeatmapSnapshot<'_> {
         TecHeatmapSnapshot {
             maps,
             instant: epoch(hour),
@@ -370,7 +371,7 @@ mod tests {
         let (transform, rect) = world_view();
         let snapshot = TecHeatmapSnapshot {
             maps: &maps,
-            instant: epoch(0) - TimeDelta::hours(1),
+            instant: epoch(0).checked_sub(SignedDuration::from_hours(1)).unwrap(),
         };
 
         assert!(visible_cells(&snapshot, &transform, rect, true, 100.0).is_empty());

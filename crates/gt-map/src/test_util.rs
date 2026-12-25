@@ -45,6 +45,8 @@ use gt_ui_types::{
     SnappedEdgeInfo, SnappedEdgeSpan, SnappedSegment, SnappedTrackGeometry, SnappedTracks,
     TrackDataVisibility, TrackRanges, TrackSpaceWeatherWarning, WarningLevelExplanation,
 };
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
 
@@ -534,7 +536,7 @@ pub struct DrawState {
 
     /// The archived maps and the instant the heatmap draws them at, `None`
     /// while the map draws no heatmap.
-    pub tec_snapshot: Option<(GlobalIonosphereMaps, DateTime<Utc>)>,
+    pub tec_snapshot: Option<(GlobalIonosphereMaps, Timestamp)>,
 
     pub log_matches: LogMatches,
     pub log_hover: LogMatchHover,
@@ -562,7 +564,15 @@ impl Default for DrawState {
             point_window_folds: PointWindowFolds::default(),
             highlight: MapHighlight::default(),
             day_selection: DaySelection::new(None, gt_jam::calendar::today_utc()),
-            tec_instant: TecInstantSelection::new(None, epoch().date_naive()),
+            tec_instant: TecInstantSelection::new(
+                None,
+                Offset::UTC
+                    .to_datetime(
+                        Timestamp::from_second(epoch().timestamp())
+                            .unwrap_or(Timestamp::UNIX_EPOCH),
+                    )
+                    .date(),
+            ),
             tec_snapshot: None,
             log_matches: LogMatches::default(),
             log_hover: LogMatchHover::default(),

@@ -63,9 +63,9 @@ fn map_facts(maps: &GlobalIonosphereMaps) -> Value {
     let grid = maps.grid();
     json!({
         "maps": maps.maps().len(),
-        "interval_seconds": maps.interval().num_seconds(),
-        "first_epoch": maps.epoch_of_first_map().map(|epoch| epoch.to_rfc3339()),
-        "last_epoch": maps.epoch_of_last_map().map(|epoch| epoch.to_rfc3339()),
+        "interval_seconds": maps.interval().as_secs(),
+        "first_epoch": maps.epoch_of_first_map().map(|epoch| epoch.to_string()),
+        "last_epoch": maps.epoch_of_last_map().map(|epoch| epoch.to_string()),
         "latitude_nodes": grid.latitudes.node_count(),
         "longitude_nodes": grid.longitudes.node_count(),
         "latitude_step_degrees": grid.latitudes.axis().step_degrees(),

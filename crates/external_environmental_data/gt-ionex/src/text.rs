@@ -9,10 +9,10 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
 use gt_fmt::{ALMOST_EQUAL_TO, UTC_MINUTE_FORMAT, UTC_SECOND_FORMAT};
 use gt_types::{Latitude, Longitude};
 use gt_ui_types::MetricChipHover;
+use jiff::Timestamp;
 
 use crate::quiet_time::{self, QuietTimeDeviation};
 use crate::reference::IONOSPHERIC_TEC;
@@ -20,11 +20,11 @@ use crate::tec::{L1_DELAY_METERS_PER_TECU, TotalElectronContent};
 
 /// The lines describing one value, leading with the value itself. `instant`
 /// is the UTC time it was interpolated at.
-pub fn value_summary(content: TotalElectronContent, instant: DateTime<Utc>) -> Vec<String> {
+pub fn value_summary(content: TotalElectronContent, instant: Timestamp) -> Vec<String> {
     let mut lines = value_lines(content);
     lines.push(format!(
         "Interpolated at {} UTC",
-        instant.format(UTC_SECOND_FORMAT)
+        instant.strftime(UTC_SECOND_FORMAT)
     ));
     lines
 }
@@ -34,7 +34,7 @@ pub fn value_summary(content: TotalElectronContent, instant: DateTime<Utc>) -> V
 /// to, which the archives publish to the minute.
 pub fn node_summary(
     content: TotalElectronContent,
-    instant: DateTime<Utc>,
+    instant: Timestamp,
     latitude: Latitude,
     longitude: Longitude,
 ) -> Vec<String> {
@@ -42,7 +42,7 @@ pub fn node_summary(
     lines.push(format!(
         "Node {}, {} UTC",
         node_position(latitude, longitude),
-        instant.format(UTC_MINUTE_FORMAT)
+        instant.strftime(UTC_MINUTE_FORMAT)
     ));
     lines
 }
@@ -202,23 +202,16 @@ pub static DEVIATION_REFERENCE_CAVEAT: LazyLock<String> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
-
     use super::*;
-
-    /// A map epoch, as the archived files declare them.
-    fn epoch(hour: u32, minute: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(2024, 5, 10)
-            .and_then(|day| day.and_hms_opt(hour, minute, 0))
-            .map(|naive| naive.and_utc())
-            .unwrap_or_default()
-    }
 
     /// One value's hover lines: the value, the range it delays L1 by, then
     /// the instant it was interpolated at.
     #[test]
     fn value_summary_leads_with_the_value() {
-        let lines = value_summary(TotalElectronContent::from_tecu(42.3), epoch(18, 30));
+        let lines = value_summary(
+            TotalElectronContent::from_tecu(42.3),
+            "2024-05-10T18:30:00Z".parse().unwrap(),
+        );
         assert_eq!(
             lines,
             [
@@ -235,7 +228,7 @@ mod tests {
     fn node_summary_names_the_node_it_read() {
         let lines = node_summary(
             TotalElectronContent::from_tecu(175.4),
-            epoch(18, 0),
+            "2024-05-10T18:00:00Z".parse().unwrap(),
             Latitude::new(-12.5),
             Longitude::new(-75.0),
         );

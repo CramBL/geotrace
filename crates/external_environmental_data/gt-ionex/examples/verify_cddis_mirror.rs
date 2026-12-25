@@ -29,19 +29,19 @@
 use std::error::Error;
 use std::{env, fs};
 
-use chrono::{NaiveDate, Utc};
 use gt_fetch::{HttpRequest, HttpTransport, SecretToken, Transport};
-use serde_json::{Value, json};
-
 use gt_ionex::mirrors::FileCandidate;
 use gt_ionex::tec::TotalElectronContent;
 use gt_ionex::{CAPTURE_MANIFEST, IonexProduct, Mirror, MirrorLayout, parse, transport};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use serde_json::{Value, json};
 
 #[path = "shared/capture_manifest.rs"]
 mod capture_manifest;
 
 struct Arguments {
-    day: NaiveDate,
+    day: Date,
     capture: bool,
 }
 
@@ -61,7 +61,7 @@ impl Arguments {
             }
         }
         Ok(Self {
-            day: NaiveDate::parse_from_str(&day, DAY_FORMAT)?,
+            day: day.parse()?,
             capture,
         })
     }
@@ -127,7 +127,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             maps.maps().len(),
             maps.grid().latitudes.node_count(),
             maps.grid().longitudes.node_count(),
-            maps.interval().num_seconds(),
+            maps.interval().as_secs(),
             maps.peak_total_electron_content()
                 .map(TotalElectronContent::tecu),
         );
@@ -155,7 +155,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         "url": url,
                         "day": day.to_string(),
                         "product": REQUESTED_PRODUCT.to_string(),
-                        "captured_at": Utc::now().to_rfc3339(),
+                        "captured_at": Timestamp::now().to_string(),
                         "http_status": response.status,
                     }),
                     &maps,
@@ -201,8 +201,6 @@ const TOKEN_ENV: &str = "EARTHDATA_TOKEN";
 /// capture holds it, which gives the served files something to be read
 /// against.
 const DEFAULT_DAY: &str = "2024-05-10";
-
-const DAY_FORMAT: &str = "%Y-%m-%d";
 
 /// The product this addresses: the settled one, which every archived day has.
 const REQUESTED_PRODUCT: IonexProduct = IonexProduct::Final;

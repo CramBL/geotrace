@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::{DEFAULT_BASE_URL, IonexProduct, cddis, text};
@@ -100,7 +100,7 @@ impl Mirror {
 
     /// The files `product` may sit under on this mirror for `day`, in the
     /// order they are requested.
-    pub fn file_candidates(&self, product: IonexProduct, day: NaiveDate) -> Vec<FileCandidate> {
+    pub fn file_candidates(&self, product: IonexProduct, day: Date) -> Vec<FileCandidate> {
         match self.layout {
             MirrorLayout::Jpl => vec![FileCandidate::gzipped(
                 product.file_url(self.base_url.as_ref(), day),
@@ -428,7 +428,7 @@ mod tests {
         #[case] expected: &[&str],
     ) {
         let mirror = Mirror::new(MirrorBaseUrl::new(base_url), layout);
-        let day = NaiveDate::from_ymd_opt(2024, 5, 10).unwrap_or_default();
+        let day = Date::constant(2024, 5, 10);
 
         assert_eq!(
             mirror
