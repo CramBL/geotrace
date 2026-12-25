@@ -1,6 +1,6 @@
 //! Days written into an archive.
 
-use chrono::{NaiveDate, NaiveTime, TimeDelta, Utc};
+use chrono::NaiveDate;
 use gt_store::{
     EnvironmentArchive, GeomagneticIndexArchive, InterferenceArchive, SolarFlareArchive,
     TecMapArchive,
@@ -23,10 +23,15 @@ pub fn archive_an_empty_interference_day(store: &InterferenceArchive, day: Naive
 /// A Kp day archived as the fetch worker leaves one: eight three-hour periods,
 /// each at `first_period_index` plus the period number modulo five.
 pub fn archive_kp_day(store: &GeomagneticIndexArchive, day: NaiveDate, first_period_index: f64) {
-    let midnight = day.and_time(NaiveTime::MIN).and_utc();
+    let kp_day = civil_date::to_jiff(day);
+    let midnight = Offset::UTC
+        .to_timestamp(kp_day.at(0, 0, 0, 0))
+        .expect("a calendar date");
     let samples = (0..8_u32)
         .map(|period| gt_solar::series::KpSample {
-            period_start: midnight + TimeDelta::hours(i64::from(period) * 3),
+            period_start: midnight
+                .checked_add(SignedDuration::from_hours(i64::from(period) * 3))
+                .expect("an epoch in range"),
             activity: gt_solar::activity::GeomagneticActivity::from_published_value(
                 gt_solar::GeomagneticIndex::Kp,
                 first_period_index + f64::from(period % 5),
@@ -39,15 +44,15 @@ pub fn archive_kp_day(store: &GeomagneticIndexArchive, day: NaiveDate, first_per
         EnvironmentArchive::GeomagneticIndices.day_insert_registration(day),
         |archive| {
             archive.insert_or_replace_kp_day(
-                day,
+                kp_day,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &gt_solar::series::KpSeries { samples },
             )?;
             archive.insert_or_replace_hp30_day(
-                day,
+                kp_day,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &gt_solar::series::Hp30Series { samples: vec![] },
             )
         },

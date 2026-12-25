@@ -23,7 +23,9 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 
 pub mod activity;
 pub mod calendar;
@@ -65,10 +67,10 @@ impl GeomagneticIndex {
     }
 
     /// How long one published value covers.
-    pub const fn period_length(self) -> TimeDelta {
+    pub const fn period_length(self) -> SignedDuration {
         match self {
-            Self::Kp => TimeDelta::hours(3),
-            Self::Hp30 => TimeDelta::minutes(30),
+            Self::Kp => SignedDuration::from_hours(3),
+            Self::Hp30 => SignedDuration::from_mins(30),
         }
     }
 
@@ -85,10 +87,11 @@ impl GeomagneticIndex {
     /// Periods run from UTC midnight and both lengths divide the day evenly,
     /// so a period start is a whole multiple of the period length in Unix
     /// seconds. [`None`] for a time outside the representable range.
-    pub fn period_start_covering(self, time: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let seconds_per_period = self.period_length().num_seconds();
-        let periods = time.timestamp().div_euclid(seconds_per_period);
-        DateTime::from_timestamp(periods.checked_mul(seconds_per_period)?, 0)
+    pub fn period_start_covering(self, time: Timestamp) -> Option<Timestamp> {
+        let seconds_per_period = self.period_length().as_secs();
+        let whole_seconds = time.as_second() - i64::from(time.subsec_nanosecond() < 0);
+        let periods = whole_seconds.div_euclid(seconds_per_period);
+        Timestamp::from_second(periods.checked_mul(seconds_per_period)?).ok()
     }
 
     /// Whether the service publishes a status alongside each value.
@@ -101,7 +104,7 @@ impl GeomagneticIndex {
 
     /// First UTC day the index has values for. Kp reaches back to the
     /// International Polar Year of 1932, Hp30 to 1985.
-    pub const fn coverage_start(self) -> NaiveDate {
+    pub const fn coverage_start(self) -> Date {
         match self {
             Self::Kp => KP_COVERAGE_START,
             Self::Hp30 => HP30_COVERAGE_START,
@@ -109,30 +112,30 @@ impl GeomagneticIndex {
     }
 }
 
-const fn coverage_start((year, month, day): (i32, u32, u32)) -> NaiveDate {
-    match NaiveDate::from_ymd_opt(year, month, day) {
-        Some(date) => date,
-        // Dead arm: `const` evaluation cannot unwrap without panicking, and the
-        // assertions below fail the build if it ever stops being dead.
-        None => NaiveDate::MIN,
-    }
-}
-
 /// The UTC window one request covers, inclusive of both ends: a request from
 /// midnight to midnight also returns the following day's first period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeWindow {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
 }
 
 impl TimeWindow {
     /// Midnight to the last second of `day`, so the response holds every
     /// period starting within the day and none of the next day's.
-    pub fn covering_utc_day(day: NaiveDate) -> Self {
+    pub fn covering_utc_day(day: Date) -> Self {
+        let fallback = if day.year() < 0 {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        };
         Self {
-            start: day.and_time(NaiveTime::MIN).and_utc(),
-            end: day.and_time(LAST_SECOND_OF_DAY).and_utc(),
+            start: Offset::UTC
+                .to_timestamp(day.at(0, 0, 0, 0))
+                .unwrap_or(fallback),
+            end: Offset::UTC
+                .to_timestamp(day.at(23, 59, 59, 0))
+                .unwrap_or(fallback),
         }
     }
 }
@@ -142,15 +145,15 @@ impl TimeWindow {
 pub fn index_url(base_url: &str, index: GeomagneticIndex, window: TimeWindow) -> String {
     format!(
         "{base_url}{INDEX_PATH}?start={start}&end={end}&index={index}",
-        start = window.start.format(TIMESTAMP_FORMAT),
-        end = window.end.format(TIMESTAMP_FORMAT),
+        start = window.start.strftime(TIMESTAMP_FORMAT),
+        end = window.end.strftime(TIMESTAMP_FORMAT),
     )
 }
 
 /// Read a timestamp as the endpoint writes them, `2024-05-10T00:00:00Z`, or
 /// any other RFC 3339 time, converted to UTC.
-pub fn parse_timestamp(timestamp: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
-    Ok(DateTime::parse_from_rfc3339(timestamp)?.with_timezone(&Utc))
+pub fn parse_timestamp(timestamp: &str) -> Result<Timestamp, jiff::Error> {
+    timestamp.parse()
 }
 
 /// One response captured under [`captures_dir`] by `just solar-captures`.
@@ -173,7 +176,7 @@ pub struct CapturedWindow {
 impl CapturedWindow {
     /// The window that was requested, or the error in one of its declared
     /// timestamps.
-    pub fn window(&self) -> Result<TimeWindow, chrono::ParseError> {
+    pub fn window(&self) -> Result<TimeWindow, jiff::Error> {
         Ok(TimeWindow {
             start: parse_timestamp(self.start)?,
             end: parse_timestamp(self.end)?,
@@ -208,37 +211,8 @@ const INDEX_PATH: &str = "/app/json/";
 /// format the response's period start times arrive in.
 const TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
-/// First day of each index's coverage, as (year, month, day).
-const KP_COVERAGE_START_YMD: (i32, u32, u32) = (1932, 1, 1);
-const HP30_COVERAGE_START_YMD: (i32, u32, u32) = (1985, 1, 1);
-
-const KP_COVERAGE_START: NaiveDate = coverage_start(KP_COVERAGE_START_YMD);
-const HP30_COVERAGE_START: NaiveDate = coverage_start(HP30_COVERAGE_START_YMD);
-
-const _: () = {
-    let (year, month, day) = KP_COVERAGE_START_YMD;
-    assert!(
-        NaiveDate::from_ymd_opt(year, month, day).is_some(),
-        "KP_COVERAGE_START_YMD must name a real calendar date"
-    );
-    let (year, month, day) = HP30_COVERAGE_START_YMD;
-    assert!(
-        NaiveDate::from_ymd_opt(year, month, day).is_some(),
-        "HP30_COVERAGE_START_YMD must name a real calendar date"
-    );
-};
-
-const LAST_SECOND_OF_DAY: NaiveTime = match NaiveTime::from_hms_opt(23, 59, 59) {
-    Some(time) => time,
-    // Dead arm: `const` evaluation cannot unwrap without panicking, and the
-    // assertion below fails the build if it ever stops being dead.
-    None => NaiveTime::MIN,
-};
-
-const _: () = assert!(
-    NaiveTime::from_hms_opt(23, 59, 59).is_some(),
-    "LAST_SECOND_OF_DAY must name a real time of day"
-);
+const KP_COVERAGE_START: Date = Date::constant(1932, 1, 1);
+const HP30_COVERAGE_START: Date = Date::constant(1985, 1, 1);
 
 /// The captured windows, in the order the manifest lists them.
 pub const CAPTURED_WINDOWS: [CapturedWindow; 4] = [
@@ -283,7 +257,7 @@ mod tests {
 
     use super::*;
 
-    fn timestamp(text: &str) -> DateTime<Utc> {
+    fn timestamp(text: &str) -> Timestamp {
         parse_timestamp(text).unwrap()
     }
 
@@ -337,11 +311,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case(GeomagneticIndex::Kp, TimeDelta::hours(3), "3h")]
-    #[case(GeomagneticIndex::Hp30, TimeDelta::minutes(30), "30min")]
+    #[case(GeomagneticIndex::Kp, SignedDuration::from_hours(3), "3h")]
+    #[case(GeomagneticIndex::Hp30, SignedDuration::from_mins(30), "30min")]
     fn the_period_length_with_its_unit_symbol_states_the_period_length(
         #[case] index: GeomagneticIndex,
-        #[case] length: TimeDelta,
+        #[case] length: SignedDuration,
         #[case] written: &str,
     ) {
         assert_eq!(index.period_length(), length);
@@ -370,6 +344,11 @@ mod tests {
         "1932-01-01T01:30:00Z",
         "1932-01-01T00:00:00Z"
     )]
+    #[case::kp_fractional_second_before_epoch(
+        GeomagneticIndex::Kp,
+        "1969-12-31T23:59:59.500Z",
+        "1969-12-31T21:00:00Z"
+    )]
     fn a_period_start_floors_to_the_published_grid(
         #[case] index: GeomagneticIndex,
         #[case] time: &str,
@@ -379,6 +358,22 @@ mod tests {
             index.period_start_covering(timestamp(time)),
             Some(timestamp(expected))
         );
+    }
+
+    #[rstest]
+    #[case::a_calendar_day(
+        Date::constant(2024, 5, 10),
+        timestamp("2024-05-10T00:00:00Z"),
+        timestamp("2024-05-10T23:59:59Z")
+    )]
+    #[case::minimum_calendar_date(Date::MIN, Timestamp::MIN, Timestamp::MIN)]
+    #[case::maximum_calendar_date(Date::MAX, Timestamp::MAX, Timestamp::MAX)]
+    fn covering_utc_day_spans_midnight_to_the_last_second(
+        #[case] day: Date,
+        #[case] start: Timestamp,
+        #[case] end: Timestamp,
+    ) {
+        assert_eq!(TimeWindow::covering_utc_day(day), TimeWindow { start, end });
     }
 
     #[test]
@@ -414,7 +409,7 @@ mod tests {
     fn no_captured_window_reaches_into_the_future() {
         for capture in CAPTURED_WINDOWS {
             assert!(
-                capture.window().unwrap().end < Utc::now(),
+                capture.window().unwrap().end < Timestamp::now(),
                 "{}: {}",
                 capture.name,
                 capture.purpose

@@ -17,6 +17,7 @@ chrono.workspace = true
 gt-hdf5-archive = { path = "../../gt-hdf5-archive" }
 gt-solar = { path = "../gt-solar" }
 hdf5.workspace = true
+jiff.workspace = true
 parking_lot.workspace = true
 strum.workspace = true
 thiserror.workspace = true

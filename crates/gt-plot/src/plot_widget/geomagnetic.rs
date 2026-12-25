@@ -4,11 +4,11 @@
 //! whole span. The chips are gated on the loaded recordings: one enables
 //! when a visible track's own day is archived for that index.
 
-use chrono::DateTime;
 use gt_solar::GeomagneticIndex;
 use gt_solar::activity::GeomagneticActivity;
 use gt_types::TrackRef;
 use gt_ui_types::{GeomagneticSeries, IndexContextSample};
+use jiff::Timestamp;
 
 /// Which index lines have values for the visible tracks, gating their chips.
 #[derive(Debug, Clone, Copy)]
@@ -49,7 +49,7 @@ pub(super) struct GeomagneticHover {
 impl GeomagneticHover {
     pub(super) fn of_archived_period(index: GeomagneticIndex, sample: IndexContextSample) -> Self {
         let period_start =
-            DateTime::from_timestamp(sample.start_secs as i64, 0).unwrap_or_default();
+            Timestamp::from_second(sample.start_secs as i64).unwrap_or(Timestamp::UNIX_EPOCH);
         let activity = sample
             .value
             .and_then(|value| GeomagneticActivity::from_published_value(index, value));

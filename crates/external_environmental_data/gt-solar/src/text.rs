@@ -8,9 +8,9 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_ui_types::MetricChipHover;
+use jiff::Timestamp;
 
 use crate::GeomagneticIndex;
 use crate::activity::GeomagneticActivity;
@@ -22,7 +22,7 @@ use crate::reference::GEOMAGNETIC_ACTIVITY;
 pub fn period_summary(
     index: GeomagneticIndex,
     activity: Option<GeomagneticActivity>,
-    period_start: DateTime<Utc>,
+    period_start: Timestamp,
 ) -> Vec<String> {
     let mut lines = match activity {
         Some(activity) => vec![
@@ -34,7 +34,7 @@ pub fn period_summary(
     lines.push(format!(
         "{} from {} UTC",
         index.period_length_with_unit_symbol(),
-        period_start.format(UTC_MINUTE_FORMAT)
+        period_start.strftime(UTC_MINUTE_FORMAT)
     ));
     lines
 }
@@ -151,8 +151,6 @@ pub const LICENSE_URL: &str = "https://creativecommons.org/licenses/by/4.0/";
 
 #[cfg(test)]
 mod tests {
-    use gt_types::fixtures;
-
     use crate::activity::GeomagneticStormClass;
 
     use super::*;
@@ -167,7 +165,7 @@ mod tests {
         let lines = period_summary(
             GeomagneticIndex::Kp,
             kp(8.667),
-            fixtures::utc_instant(2024, 5, 10, 18, 0),
+            crate::parse_timestamp("2024-05-10T18:00:00Z").unwrap(),
         );
         insta::assert_debug_snapshot!("period_summary", lines);
     }
@@ -177,7 +175,7 @@ mod tests {
         let lines = period_summary(
             GeomagneticIndex::Hp30,
             None,
-            fixtures::utc_instant(1980, 1, 1, 0, 0),
+            crate::parse_timestamp("1980-01-01T00:00:00Z").unwrap(),
         );
         insta::assert_debug_snapshot!("period_summary_without_a_value", lines);
     }
@@ -187,7 +185,7 @@ mod tests {
         let lines = period_summary(
             GeomagneticIndex::Kp,
             kp(1.667),
-            fixtures::utc_instant(2024, 4, 1, 0, 0),
+            crate::parse_timestamp("2024-04-01T00:00:00Z").unwrap(),
         );
         assert_eq!(lines.get(1).map(String::as_str), Some("Quiet"));
     }
@@ -198,7 +196,7 @@ mod tests {
         let lines = period_summary(
             GeomagneticIndex::Kp,
             kp(9.0),
-            fixtures::utc_instant(2024, 5, 11, 0, 0),
+            crate::parse_timestamp("2024-05-11T00:00:00Z").unwrap(),
         );
         assert_eq!(
             lines.get(1).map(String::as_str),

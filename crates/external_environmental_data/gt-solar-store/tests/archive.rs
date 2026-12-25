@@ -2,9 +2,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
-use rstest::rstest;
-
+use chrono::{Datelike as _, NaiveDate};
 use gt_hdf5_archive::day_index;
 use gt_hdf5_archive::prune::{
     DeclinedRecovery, DeleteState, InterruptedDelete, InterruptedDeleteRecovery, PruneProgress,
@@ -18,17 +16,43 @@ use gt_solar_store::schema::IndexArchiveLayout as _;
 use gt_solar_store::{FILE_NAME, ReadOnlySolarStore, SolarStore, SolarStoreError, schema};
 use gt_test_utils::day_archive::conformance::{self, StoredDayOperations};
 use gt_test_utils::day_archive::{self, ColumnName, GroupPath};
+use jiff::civil::Date;
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Span, Timestamp};
+use rstest::rstest;
 
-fn day(offset: i64) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2024, 5, 10).unwrap_or_default() + TimeDelta::days(offset)
+fn day(offset: i64) -> Date {
+    Date::constant(2024, 5, 10)
+        .checked_add(Span::new().days(offset))
+        .unwrap_or(Date::constant(2024, 5, 10))
 }
 
-fn fetched_at() -> DateTime<Utc> {
-    day_archive::fetched_at()
+fn chrono_date(day: Date) -> NaiveDate {
+    NaiveDate::from_ymd_opt(
+        i32::from(day.year()),
+        u32::from(day.month().cast_unsigned()),
+        u32::from(day.day().cast_unsigned()),
+    )
+    .unwrap_or_default()
 }
 
-fn period_start(day: NaiveDate, period: i32, index: GeomagneticIndex) -> DateTime<Utc> {
-    day.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc() + index.period_length() * period
+fn jiff_date(day: NaiveDate) -> Result<Date, String> {
+    let year = i16::try_from(day.year()).map_err(|err| format!("{day} year: {err}"))?;
+    let month = i8::try_from(day.month()).map_err(|err| format!("{day} month: {err}"))?;
+    let day_of_month = i8::try_from(day.day()).map_err(|err| format!("{day} day: {err}"))?;
+    Date::new(year, month, day_of_month).map_err(|err| format!("{day}: {err}"))
+}
+
+fn fetched_at() -> Timestamp {
+    Timestamp::from_second(day_archive::fetched_at().timestamp()).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+fn period_start(day: Date, period: i32, index: GeomagneticIndex) -> Timestamp {
+    Offset::UTC
+        .to_timestamp(day.at(0, 0, 0, 0))
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .checked_add(index.period_length() * period)
+        .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn activity(index: GeomagneticIndex, value: f64) -> Option<GeomagneticActivity> {
@@ -37,7 +61,7 @@ fn activity(index: GeomagneticIndex, value: f64) -> Option<GeomagneticActivity> 
 
 /// A day of Kp: eight three-hourly periods, the last two still nowcast and one
 /// of them a period the service published no value for.
-fn kp_day(day: NaiveDate) -> KpSeries {
+fn kp_day(day: Date) -> KpSeries {
     let samples = (0..8)
         .map(|period| KpSample {
             period_start: period_start(day, period, GeomagneticIndex::Kp),
@@ -58,7 +82,7 @@ fn kp_day(day: NaiveDate) -> KpSeries {
 
 /// A day of Hp30: 48 half-hourly periods, one of them without a value and one
 /// above the ceiling Kp is capped at.
-fn hp30_day(day: NaiveDate) -> Hp30Series {
+fn hp30_day(day: Date) -> Hp30Series {
     let samples = (0..48)
         .map(|period| Hp30Sample {
             period_start: period_start(day, period, GeomagneticIndex::Hp30),
@@ -73,6 +97,7 @@ fn hp30_day(day: NaiveDate) -> Hp30Series {
 }
 
 fn insert_a_kp_day(store: &SolarStore, day: NaiveDate) -> Result<KpSeries, String> {
+    let day = jiff_date(day)?;
     let series = kp_day(day);
     store
         .insert_or_replace_kp_day(day, HOST, fetched_at(), &series)
@@ -82,7 +107,7 @@ fn insert_a_kp_day(store: &SolarStore, day: NaiveDate) -> Result<KpSeries, Strin
 
 fn read_a_kp_day(store: &SolarStore, day: NaiveDate) -> Result<Option<KpSeries>, String> {
     store
-        .kp_series(day)
+        .kp_series(jiff_date(day)?)
         .map_err(|err| format!("read Kp {day}: {err}"))
 }
 
@@ -91,6 +116,7 @@ fn indexed_kp_days(store: &SolarStore) -> Result<Vec<NaiveDate>, String> {
 }
 
 fn insert_an_hp30_day(store: &SolarStore, day: NaiveDate) -> Result<Hp30Series, String> {
+    let day = jiff_date(day)?;
     let series = hp30_day(day);
     store
         .insert_or_replace_hp30_day(day, HOST, fetched_at(), &series)
@@ -100,7 +126,7 @@ fn insert_an_hp30_day(store: &SolarStore, day: NaiveDate) -> Result<Hp30Series, 
 
 fn read_an_hp30_day(store: &SolarStore, day: NaiveDate) -> Result<Option<Hp30Series>, String> {
     store
-        .hp30_series(day)
+        .hp30_series(jiff_date(day)?)
         .map_err(|err| format!("read Hp30 {day}: {err}"))
 }
 
@@ -113,7 +139,7 @@ fn indexed_days(store: &SolarStore, index: GeomagneticIndex) -> Result<Vec<Naive
         .archived_days(index)
         .map_err(|err| format!("{index} days: {err}"))?
         .into_iter()
-        .map(|entry| entry.day)
+        .map(|entry| chrono_date(entry.day))
         .collect())
 }
 
@@ -214,7 +240,9 @@ fn storing_a_day_again_replaces_what_was_archived() {
             })
             .collect(),
     };
-    let revised_at = fetched_at() + TimeDelta::days(1);
+    let revised_at = fetched_at()
+        .checked_add(SignedDuration::from_hours(24))
+        .expect("revised timestamp");
     store
         .insert_or_replace_kp_day(day(0), HOST, revised_at, &revised)
         .expect("store revision");
@@ -266,7 +294,7 @@ fn archived_days_come_back_oldest_first_with_their_provenance() {
         archived
             .iter()
             .map(|entry| entry.day)
-            .collect::<Vec<NaiveDate>>(),
+            .collect::<Vec<Date>>(),
         [day(0), day(1), day(2)]
     );
     let first = archived.first().expect("one day");
@@ -309,7 +337,7 @@ fn days_stored_from_two_threads_both_reach_the_archive() {
         }
     });
 
-    let days: Vec<NaiveDate> = store
+    let days: Vec<Date> = store
         .archived_days(GeomagneticIndex::Kp)
         .expect("archived days")
         .into_iter()
@@ -324,7 +352,7 @@ fn days_stored_from_two_threads_both_reach_the_archive() {
 
 #[test]
 fn an_archive_reopens_with_its_days() {
-    conformance::an_archive_reopens_with_its_days(&KP_DAY_OPERATIONS, day(0));
+    conformance::an_archive_reopens_with_its_days(&KP_DAY_OPERATIONS, chrono_date(day(0)));
 }
 
 #[rstest]
@@ -488,7 +516,9 @@ fn deleting_days_before_a_cutoff_covers_both_series() {
             .expect("store hp30");
     }
 
-    let removed = store.delete_days_before(day(2), None).expect("delete days");
+    let removed = store
+        .delete_days_before(chrono_date(day(2)), None)
+        .expect("delete days");
 
     assert_eq!(removed, 2);
     assert_eq!(store.kp_series(day(0)).expect("kp"), None);
@@ -522,7 +552,7 @@ fn a_delete_counts_the_columns_of_both_indices_as_one_run() {
 
     let report = |progress: PruneProgress| reported.borrow_mut().push(progress);
     store
-        .delete_days_before(day(2), Some(&report))
+        .delete_days_before(chrono_date(day(2)), Some(&report))
         .expect("delete days");
 
     let reported = reported.into_inner();
@@ -545,7 +575,11 @@ fn a_delete_counts_the_columns_of_both_indices_as_one_run() {
 fn deleting_every_day_empties_the_archive() {
     conformance::deleting_every_day_empties_the_archive(
         &KP_DAY_OPERATIONS,
-        &[day(0), day(1), day(2)],
+        &[
+            chrono_date(day(0)),
+            chrono_date(day(1)),
+            chrono_date(day(2)),
+        ],
     );
 }
 
@@ -615,7 +649,7 @@ fn an_interrupted_index_reports_its_own_days_alone() {
             .expect("Hp30 days")
             .into_iter()
             .map(|archived| archived.day)
-            .collect::<Vec<NaiveDate>>(),
+            .collect::<Vec<Date>>(),
         [day(1), day(2)]
     );
 }
@@ -686,7 +720,10 @@ fn declining_recovery_leaves_the_interrupted_archive_as_it_was() {
 
 #[test]
 fn a_settled_archive_reports_no_interrupted_delete() {
-    conformance::a_settled_archive_reports_no_interrupted_delete(&KP_DAY_OPERATIONS, day(0));
+    conformance::a_settled_archive_reports_no_interrupted_delete(
+        &KP_DAY_OPERATIONS,
+        chrono_date(day(0)),
+    );
 }
 
 const HOST: &str = "https://kp.gfz.de";

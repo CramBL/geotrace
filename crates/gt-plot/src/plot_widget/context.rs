@@ -246,13 +246,13 @@ impl ContextPlotCaches {
         self.hp30.sync(
             &lines.geomagnetic.hp30,
             LineShape::Step {
-                period_secs: GeomagneticIndex::Hp30.period_length().num_seconds() as f64,
+                period_secs: GeomagneticIndex::Hp30.period_length().as_secs() as f64,
             },
         );
         self.kp.sync(
             &lines.geomagnetic.kp,
             LineShape::Step {
-                period_secs: GeomagneticIndex::Kp.period_length().num_seconds() as f64,
+                period_secs: GeomagneticIndex::Kp.period_length().as_secs() as f64,
             },
         );
         self.tec.sync(&lines.tec, LineShape::Interpolated);

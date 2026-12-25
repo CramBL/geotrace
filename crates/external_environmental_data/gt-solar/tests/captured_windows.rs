@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 
 use gt_solar::activity::{GeomagneticActivity, GeomagneticActivityClass, GeomagneticStormClass};
@@ -19,7 +19,7 @@ use gt_solar::{CAPTURED_WINDOWS, CapturedWindow, GeomagneticIndex};
 
 /// A capture, reduced to what these tests check.
 struct CapturedSeries {
-    period_starts: Vec<DateTime<Utc>>,
+    period_starts: Vec<Timestamp>,
     peak: Option<GeomagneticActivity>,
     kp_statuses: Vec<KpStatus>,
 }
@@ -126,7 +126,7 @@ fn every_capture_parses_into_the_recorded_number_of_samples() {
 fn every_capture_runs_at_its_index_cadence_inside_the_requested_window() {
     for capture in CAPTURED_WINDOWS {
         let window = capture.window().unwrap();
-        let mut previous: Option<DateTime<Utc>> = None;
+        let mut previous: Option<Timestamp> = None;
         for period_start in parse_capture(&capture).unwrap().period_starts {
             assert!(
                 (window.start..=window.end).contains(&period_start),
@@ -135,7 +135,7 @@ fn every_capture_runs_at_its_index_cadence_inside_the_requested_window() {
             );
             if let Some(previous) = previous {
                 assert_eq!(
-                    period_start - previous,
+                    period_start.duration_since(previous),
                     capture.index.period_length(),
                     "{}: {previous} and {period_start} are not one period apart",
                     capture.name

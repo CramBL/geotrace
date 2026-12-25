@@ -1,21 +1,25 @@
 //! The archive against the captured GFZ responses.
 
-use chrono::{DateTime, NaiveDate, Utc};
-
 use gt_solar::series::{Hp30Series, IndexSample as _, KpSeries};
 use gt_solar::{test_util, wire};
 use gt_solar_store::SolarStore;
 use gt_test_utils::day_archive;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 
 /// The captured response for `name`, and the first UTC day of the window it
 /// was requested over, which is the day the samples are archived under.
-fn captured_response(name: &str) -> Result<(NaiveDate, String), String> {
+fn captured_response(name: &str) -> Result<(Date, String), String> {
     let capture = test_util::declared_window(name)?;
-    let day = capture
-        .window()
-        .map_err(|err| format!("{name} window: {err}"))?
-        .start
-        .date_naive();
+    let day = Offset::UTC
+        .to_datetime(
+            capture
+                .window()
+                .map_err(|err| format!("{name} window: {err}"))?
+                .start,
+        )
+        .date();
     Ok((day, test_util::captured_response(capture)?))
 }
 
@@ -27,7 +31,7 @@ fn a_captured_kp_day_round_trips() {
             .expect("the capture parses")
             .samples
             .into_iter()
-            .filter(|sample| sample.period_start().date_naive() == day)
+            .filter(|sample| Offset::UTC.to_datetime(sample.period_start()).date() == day)
             .collect(),
     };
     assert_eq!(published.samples.len(), 8, "a full day of Kp");
@@ -37,7 +41,7 @@ fn a_captured_kp_day_round_trips() {
         .insert_or_replace_kp_day(
             day,
             gt_solar::DEFAULT_BASE_URL,
-            DateTime::<Utc>::default(),
+            Timestamp::UNIX_EPOCH,
             &published,
         )
         .expect("store");
@@ -52,7 +56,7 @@ fn a_captured_hp30_day_round_trips() {
             .expect("the capture parses")
             .samples
             .into_iter()
-            .filter(|sample| sample.period_start().date_naive() == day)
+            .filter(|sample| Offset::UTC.to_datetime(sample.period_start()).date() == day)
             .collect(),
     };
     assert_eq!(published.samples.len(), 48, "a full day of Hp30");
@@ -62,7 +66,7 @@ fn a_captured_hp30_day_round_trips() {
         .insert_or_replace_hp30_day(
             day,
             gt_solar::DEFAULT_BASE_URL,
-            DateTime::<Utc>::default(),
+            Timestamp::UNIX_EPOCH,
             &published,
         )
         .expect("store");

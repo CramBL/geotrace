@@ -10,12 +10,12 @@
 //! [`transport::REQUEST_INTERVAL`] apart.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::NaiveDate;
 use egui::Context;
-
 use gt_fetch::{Transport, TransportSource};
 use gt_loaded_files::LoadedFilesView;
 use gt_pending_writes::PendingWrites;
@@ -30,9 +30,13 @@ use gt_types::{Generation, LoadedTrack, TimeRange, TrackRef};
 use gt_ui_types::{
     GeomagneticContextLines, GeomagneticPoint, GeomagneticSeries, IndexContextSample,
 };
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::Offset;
 use rustc_hash::{FxHashMap, FxHashSet};
 use strum::IntoEnumIterator as _;
 
+use super::civil_date;
 use super::context_line::{self, ContextSampleCache, ContextSource, ContextSpan};
 use super::day_fetch_dispatch::{self, DayFetch};
 use super::day_fetch_queue::DayFetchQueue;
@@ -40,6 +44,7 @@ use super::day_fetch_transport::DayFetchTransport;
 use super::day_index_read_retry::DayIndexReadRetry;
 use super::environment_storage::PrunedDays;
 use super::space_weather_warning::{self, ArchivedIndexPeriod, GeomagneticActivityBeforePeak};
+use super::tec;
 use super::track_day_values::{ArchivedTrackValues, TrackValuesByArchivedDays};
 use super::unarchived_day::UnarchivedDay;
 
@@ -51,13 +56,13 @@ enum IndexDayMessage {
     /// Every index the service could have values for was archived. Both
     /// counts are zero for a day it published nothing in.
     Stored {
-        day: NaiveDate,
+        day: Date,
         kp_samples: usize,
         hp30_samples: usize,
     },
     Unarchived(UnarchivedDay),
     WriteFailed {
-        day: NaiveDate,
+        day: Date,
         committed_kp_samples: Option<usize>,
         index: GeomagneticIndex,
         error: SolarStoreError,
@@ -65,10 +70,10 @@ enum IndexDayMessage {
 }
 
 impl IndexDayMessage {
-    fn day(&self) -> NaiveDate {
+    fn day(&self) -> Date {
         match self {
             Self::Stored { day, .. } | Self::WriteFailed { day, .. } => *day,
-            Self::Unarchived(unarchived) => unarchived.day(),
+            Self::Unarchived(unarchived) => civil_date::to_jiff(unarchived.day()),
         }
     }
 }
@@ -94,7 +99,7 @@ pub struct GeomagneticIndexScheduler {
     /// extended on ingest, so resolving a fix's value never reads the day
     /// index per frame. Ordered so the days a plot span holds are a range
     /// query. Assumes this process is the archive's only writer.
-    archived_days: BTreeSet<NaiveDate>,
+    archived_days: BTreeSet<Date>,
     day_index_read: DayIndexReadRetry,
     plot_points: TrackValuesByArchivedDays<Option<Arc<Vec<GeomagneticPoint>>>>,
     /// The Hp30 line drawn across the plot's whole span, one sample per
@@ -187,13 +192,17 @@ impl GeomagneticIndexScheduler {
             );
             return;
         };
-        let today = Utc::now().date_naive();
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         for day in days {
-            if calendar::fetchable_indices(day, today).next().is_none() {
+            let index_day = civil_date::to_jiff(day);
+            if calendar::fetchable_indices(index_day, today)
+                .next()
+                .is_none()
+            {
                 continue;
             }
             self.days
-                .request_recording_day(day, day_needs_fetch(store.read(), day, today));
+                .request_recording_day(day, day_needs_fetch(store.read(), index_day, today));
         }
         self.start_next();
     }
@@ -205,12 +214,13 @@ impl GeomagneticIndexScheduler {
     /// to write them to.
     pub fn backfill(&mut self, from: NaiveDate, to: NaiveDate) -> Option<usize> {
         let store = self.store.clone()?;
-        let today = Utc::now().date_naive();
-        let total = self
-            .days
-            .start_backfill(calendar::fetchable_days(from, to, today), |day| {
-                day_needs_fetch(store.read(), day, today)
-            });
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+        let total = self.days.start_backfill(
+            calendar::fetchable_days(civil_date::to_jiff(from), civil_date::to_jiff(to), today)
+                .into_iter()
+                .filter_map(civil_date::to_chrono),
+            |day| day_needs_fetch(store.read(), civil_date::to_jiff(day), today),
+        );
         log::info!("Backfilling geomagnetic indices for {total} days between {from} and {to}");
         self.start_next();
         Some(total)
@@ -234,19 +244,28 @@ impl GeomagneticIndexScheduler {
         let store = self.store.as_ref()?;
         Some(ArchiveUsage::measure(
             store.read().path(),
-            self.archived_days.iter().copied(),
+            self.archived_days
+                .iter()
+                .copied()
+                .filter_map(civil_date::to_chrono),
         ))
     }
 
     /// How many archived days a delete of `pruned` would remove.
     pub fn archived_days_covered(&self, pruned: PrunedDays) -> usize {
-        pruned.count_covered(self.archived_days.iter().copied())
+        pruned.count_covered(
+            self.archived_days
+                .iter()
+                .copied()
+                .filter_map(civil_date::to_chrono),
+        )
     }
 
     /// Drop what this scheduler holds for the days a delete removed from the
     /// archive.
     pub fn forget_pruned_days(&mut self, pruned: PrunedDays) {
-        self.archived_days.retain(|day| !pruned.covers(*day));
+        self.archived_days
+            .retain(|day| !pruned.covers(civil_date::to_chrono(*day).unwrap_or_default()));
         self.plot_points.forget_pruned_days(pruned);
         self.hp30_context.forget_pruned_days(pruned);
         self.kp_context.forget_pruned_days(pruned);
@@ -274,7 +293,7 @@ impl GeomagneticIndexScheduler {
             move || {
                 super::test_util::day_archive::archive_kp_day(&store, day, 2.0);
                 IndexDayMessage::Stored {
-                    day,
+                    day: civil_date::to_jiff(day),
                     kp_samples: 8,
                     hp30_samples: 0,
                 }
@@ -286,7 +305,8 @@ impl GeomagneticIndexScheduler {
     pub fn poll(&mut self) {
         self.reread_the_day_index_when_due(Instant::now());
         while let Ok(message) = self.rx.try_recv() {
-            self.days.finish_day(message.day());
+            let chrono_day = civil_date::to_chrono(message.day()).unwrap_or_default();
+            self.days.finish_day(chrono_day);
             match message {
                 IndexDayMessage::Stored {
                     day,
@@ -295,7 +315,7 @@ impl GeomagneticIndexScheduler {
                 } => {
                     self.invalidate_day_values(day);
                     self.archived_days.insert(day);
-                    self.days.mark_archived(day);
+                    self.days.mark_archived(chrono_day);
                     if kp_samples + hp30_samples == 0 {
                         log::info!("The service published no geomagnetic indices for {day}");
                     } else {
@@ -316,7 +336,8 @@ impl GeomagneticIndexScheduler {
                         log::info!("Archived {kp_samples} Kp samples for {day}");
                     }
                     log::error!("Archiving {index} for {day}: {error}");
-                    self.days.report_failure(day, format!("{index}: {error}"));
+                    self.days
+                        .report_failure(chrono_day, format!("{index}: {error}"));
                 }
                 IndexDayMessage::Unarchived(unarchived) => {
                     unarchived.log_and_record_failure("geomagnetic indices", &mut self.days);
@@ -326,12 +347,13 @@ impl GeomagneticIndexScheduler {
         self.start_next();
     }
 
-    fn invalidate_day_values(&mut self, day: NaiveDate) {
+    fn invalidate_day_values(&mut self, day: Date) {
+        let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
         if self.archived_days.contains(&day) {
-            self.plot_points.forget_day(day);
+            self.plot_points.forget_day(chrono_day);
         }
-        self.hp30_context.forget(day);
-        self.kp_context.forget(day);
+        self.hp30_context.forget(chrono_day);
+        self.kp_context.forget(chrono_day);
         self.forget_windows_reading(day);
     }
 
@@ -362,7 +384,7 @@ impl GeomagneticIndexScheduler {
         let mut live: FxHashSet<TrackRef> = FxHashSet::default();
         // Shared across tracks: a batch of recordings from one drive all read
         // the same day.
-        let mut archived: FxHashMap<NaiveDate, ArchivedDay> = FxHashMap::default();
+        let mut archived: FxHashMap<Date, ArchivedDay> = FxHashMap::default();
 
         for (fi, file) in files.files().iter().enumerate() {
             for (ti, track) in file.tracks.iter().enumerate() {
@@ -402,13 +424,16 @@ impl GeomagneticIndexScheduler {
     pub fn activity_before_peak(
         &mut self,
         track: TrackRef,
-        peak: DateTime<Utc>,
+        peak: Timestamp,
     ) -> Option<GeomagneticActivityBeforePeak> {
         let window = space_weather_warning::geomagnetic_lookback_window(peak);
-        let archived_days = gt_types::utc_days::days_in_range(
-            window.start.date_naive()..=window.end.date_naive(),
-            |day| self.archived_days.contains(&day),
-        );
+        let start_day = Offset::UTC.to_datetime(window.start).date();
+        let end_day = Offset::UTC.to_datetime(window.end).date();
+        let archived_days: Vec<Date> = self
+            .archived_days
+            .range(start_day..=end_day)
+            .copied()
+            .collect();
         if let Some(resolved) = self
             .activity_before_peaks
             .get(&track)
@@ -419,7 +444,7 @@ impl GeomagneticIndexScheduler {
         let activity = (!archived_days.is_empty()).then(|| {
             GeomagneticActivityBeforePeak::of(
                 peak,
-                &self.archived_periods_in(&archived_days, window),
+                &self.archived_periods_in(&archived_days, &window),
             )
         });
         self.activity_before_peaks.insert(
@@ -436,7 +461,7 @@ impl GeomagneticIndexScheduler {
     /// Drop what was read over every window `day` falls in, so a day the
     /// service revised under the same date is read again. The set of archived
     /// days a window covers is unchanged by such a revision.
-    fn forget_windows_reading(&mut self, day: NaiveDate) {
+    fn forget_windows_reading(&mut self, day: Date) {
         self.activity_before_peaks
             .retain(|_, resolved| !resolved.archived_days.contains(&day));
     }
@@ -445,8 +470,8 @@ impl GeomagneticIndexScheduler {
     /// overlaps `window`, in the order the days are read.
     fn archived_periods_in(
         &self,
-        archived_days: &[NaiveDate],
-        window: TimeRange,
+        archived_days: &[Date],
+        window: &Range<Timestamp>,
     ) -> Vec<ArchivedIndexPeriod> {
         let store = self.store.as_ref().map(GeomagneticIndexArchive::read);
         archived_days
@@ -467,9 +492,17 @@ impl GeomagneticIndexScheduler {
     /// Both indices are planetary, so neither depends on where the receiver
     /// was. Days the archive holds nothing for break the lines.
     pub fn context_lines(&mut self, span: ContextSpan) -> GeomagneticContextLines {
+        let span_days = span.days();
         let source = ContextSource {
             span,
-            archived_days: self.archived_days.range(span.days()).copied().collect(),
+            archived_days: self
+                .archived_days
+                .range(
+                    civil_date::to_jiff(*span_days.start())..=civil_date::to_jiff(*span_days.end()),
+                )
+                .copied()
+                .filter_map(civil_date::to_chrono)
+                .collect(),
             positions: None,
         };
         let store = self.store.clone();
@@ -483,11 +516,12 @@ impl GeomagneticIndexScheduler {
             hp30: self.hp30_context.resolve(
                 source.clone(),
                 |day| {
+                    let jiff_day = civil_date::to_jiff(day);
                     context_periods(store.as_ref().and_then(|store| {
                         read_archived_series(
-                            store.read().hp30_series(day),
+                            store.read().hp30_series(jiff_day),
                             GeomagneticIndex::Hp30,
-                            day,
+                            jiff_day,
                         )
                     }))
                 },
@@ -496,8 +530,13 @@ impl GeomagneticIndexScheduler {
             kp: self.kp_context.resolve(
                 source,
                 |day| {
+                    let jiff_day = civil_date::to_jiff(day);
                     context_periods(store.as_ref().and_then(|store| {
-                        read_archived_series(store.read().kp_series(day), GeomagneticIndex::Kp, day)
+                        read_archived_series(
+                            store.read().kp_series(jiff_day),
+                            GeomagneticIndex::Kp,
+                            jiff_day,
+                        )
                     }))
                 },
                 gap_at,
@@ -509,7 +548,7 @@ impl GeomagneticIndexScheduler {
         let range = track.metadata.time_range;
         gt_types::utc_days::days_in_range(
             range.start.date_naive()..=range.end.date_naive(),
-            |day| self.archived_days.contains(&day),
+            |day| self.archived_days.contains(&civil_date::to_jiff(day)),
         )
     }
 
@@ -518,20 +557,20 @@ impl GeomagneticIndexScheduler {
     /// half hour, so no period a fix falls in begins on the day before.
     fn resolve_points(
         store: Option<&ReadOnlySolarStore>,
-        archived: &mut FxHashMap<NaiveDate, ArchivedDay>,
+        archived: &mut FxHashMap<Date, ArchivedDay>,
         track: &LoadedTrack,
     ) -> Vec<GeomagneticPoint> {
         track
             .points
             .iter()
             .map(|point| {
-                let time = point.tpv.time().utc();
-                let day = time.date_naive();
+                let time = tec::jiff_timestamp(point.tpv.time().utc());
+                let day = Offset::UTC.to_datetime(time).date();
                 let day_series = archived
                     .entry(day)
                     .or_insert_with(|| ArchivedDay::read(store, day));
                 GeomagneticPoint {
-                    x_secs: time.timestamp() as f64,
+                    x_secs: time.as_second() as f64,
                     hp30: day_series
                         .hp30
                         .as_ref()
@@ -567,7 +606,7 @@ impl GeomagneticIndexScheduler {
                     fetch.transport.as_ref(),
                     &fetch.archive,
                     &base_url,
-                    fetch.day,
+                    civil_date::to_jiff(fetch.day),
                 )
             },
         );
@@ -584,8 +623,8 @@ impl GeomagneticIndexScheduler {
 /// published nothing for it and will not start.
 fn day_needs_fetch(
     store: &ReadOnlySolarStore,
-    day: NaiveDate,
-    today_utc: NaiveDate,
+    day: Date,
+    today_utc: Date,
 ) -> Result<bool, SolarStoreError> {
     for index in calendar::fetchable_indices(day, today_utc) {
         if !store.contains(index, day)? {
@@ -603,8 +642,8 @@ fn day_needs_fetch(
 /// One looked-up window before a track's TEC deviation peak, kept with what it
 /// was read from.
 struct ResolvedActivityBeforePeak {
-    window: TimeRange,
-    archived_days: Vec<NaiveDate>,
+    window: Range<Timestamp>,
+    archived_days: Vec<Date>,
     activity: Option<GeomagneticActivityBeforePeak>,
 }
 
@@ -614,7 +653,7 @@ struct ResolvedActivityBeforePeak {
 fn periods_overlapping<S: IndexSample>(
     series: Option<IndexSeries<S>>,
     index: GeomagneticIndex,
-    window: TimeRange,
+    window: &Range<Timestamp>,
 ) -> Vec<ArchivedIndexPeriod> {
     series
         .into_iter()
@@ -622,7 +661,8 @@ fn periods_overlapping<S: IndexSample>(
         .filter_map(|sample| {
             let end = sample
                 .period_start()
-                .checked_add_signed(index.period_length())?;
+                .checked_add(index.period_length())
+                .ok()?;
             let overlaps = sample.period_start() < window.end && end > window.start;
             let activity = sample.activity()?;
             overlaps.then_some(ArchivedIndexPeriod { end, activity })
@@ -639,7 +679,7 @@ struct ArchivedDay {
 }
 
 impl ArchivedDay {
-    fn read(store: Option<&ReadOnlySolarStore>, day: NaiveDate) -> Self {
+    fn read(store: Option<&ReadOnlySolarStore>, day: Date) -> Self {
         let Some(store) = store else {
             return Self::default();
         };
@@ -656,7 +696,7 @@ fn context_periods<S: IndexSample>(series: Option<IndexSeries<S>>) -> Vec<IndexC
         .into_iter()
         .flat_map(|series| series.samples)
         .map(|sample| IndexContextSample {
-            start_secs: sample.period_start().timestamp() as f64,
+            start_secs: sample.period_start().as_second() as f64,
             value: sample.activity().map(GeomagneticActivity::value),
         })
         .collect()
@@ -667,7 +707,7 @@ fn context_periods<S: IndexSample>(series: Option<IndexSeries<S>>) -> Vec<IndexC
 fn read_archived_series<S>(
     read: Result<Option<S>, SolarStoreError>,
     index: GeomagneticIndex,
-    day: NaiveDate,
+    day: Date,
 ) -> Option<S> {
     read.inspect_err(|err| log::error!("Reading archived {index} for {day}: {err}"))
         .ok()
@@ -680,7 +720,7 @@ fn read_archived_series<S>(
 /// read failed: that failure is reported and its index left out. A failure
 /// reporting that another process has the file open is handed to
 /// [`DayIndexReadRetry`] instead, which reads every index again.
-fn archived_days_of(store: &ReadOnlySolarStore) -> Result<BTreeSet<NaiveDate>, SolarStoreError> {
+fn archived_days_of(store: &ReadOnlySolarStore) -> Result<BTreeSet<Date>, SolarStoreError> {
     let mut days = BTreeSet::new();
     for index in GeomagneticIndex::iter() {
         match store.archived_days(index) {
@@ -702,7 +742,7 @@ struct FetchedDay {
 impl FetchedDay {
     fn write(
         &self,
-        day: NaiveDate,
+        day: Date,
         write_kp: impl FnOnce(&KpSeries) -> Result<(), SolarStoreError>,
         write_hp30: impl FnOnce(&Hp30Series) -> Result<(), SolarStoreError>,
     ) -> IndexDayMessage {
@@ -745,29 +785,31 @@ fn ingest(
     transport: &impl Transport,
     archive: &WritableArchive<SolarStore>,
     base_url: &str,
-    day: NaiveDate,
+    day: Date,
 ) -> IndexDayMessage {
+    let chrono_day = civil_date::to_chrono(day).unwrap_or_default();
     let window = TimeWindow::covering_utc_day(day);
     let mut fetched = FetchedDay::default();
 
-    for index in calendar::fetchable_indices(day, Utc::now().date_naive()) {
+    for index in calendar::fetchable_indices(day, Offset::UTC.to_datetime(Timestamp::now()).date())
+    {
         let body = match transport::fetch_index_window(transport, base_url, index, window) {
             Ok(body) => body,
             Err(failure) => {
-                return UnarchivedDay::failed(day, format!("{index}: {failure}")).into();
+                return UnarchivedDay::failed(chrono_day, format!("{index}: {failure}")).into();
             }
         };
         match index {
             GeomagneticIndex::Kp => match wire::parse_kp_series(&body) {
                 Ok(series) => fetched.kp = Some(series),
                 Err(err) => {
-                    return UnarchivedDay::failed(day, format!("{index}: {err}")).into();
+                    return UnarchivedDay::failed(chrono_day, format!("{index}: {err}")).into();
                 }
             },
             GeomagneticIndex::Hp30 => match wire::parse_hp30_series(&body) {
                 Ok(series) => fetched.hp30 = Some(series),
                 Err(err) => {
-                    return UnarchivedDay::failed(day, format!("{index}: {err}")).into();
+                    return UnarchivedDay::failed(chrono_day, format!("{index}: {err}")).into();
                 }
             },
         }
@@ -775,9 +817,9 @@ fn ingest(
 
     archive
         .write(
-            EnvironmentArchive::GeomagneticIndices.day_insert_registration(day),
+            EnvironmentArchive::GeomagneticIndices.day_insert_registration(chrono_day),
             |store| {
-                let fetched_at = Utc::now();
+                let fetched_at = Timestamp::now();
                 fetched.write(
                     day,
                     |series| store.insert_or_replace_kp_day(day, base_url, fetched_at, series),
@@ -785,18 +827,16 @@ fn ingest(
                 )
             },
         )
-        .unwrap_or_else(|rejection| UnarchivedDay::rejected(day, rejection).into())
+        .unwrap_or_else(|rejection| UnarchivedDay::rejected(chrono_day, rejection).into())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
     use std::sync::Arc;
     use std::time::Duration;
 
-    use chrono::{DateTime, TimeDelta};
-    use rstest::rstest;
-    use tempfile::TempDir;
-
+    use chrono::{DateTime, TimeDelta, Utc};
     use gt_fetch::HttpResponse;
     use gt_fetch::test_util::ScriptedTransport;
     use gt_loaded_files::{FileHistory, LoadedFiles};
@@ -807,6 +847,9 @@ mod tests {
     use gt_store::Store;
     use gt_test_utils::pending_writes;
     use gt_types::{LoadedFile, fixtures};
+    use jiff::SignedDuration;
+    use rstest::rstest;
+    use tempfile::TempDir;
 
     use crate::app::backfill::BackfillProgress;
     use crate::app::day_failures::DayFailure;
@@ -833,12 +876,13 @@ mod tests {
     /// Archive `day` as the fetch worker does, with the write registered.
     fn archive_day(
         store: &GeomagneticIndexArchive,
-        day: NaiveDate,
+        day: Date,
         write: impl FnOnce(&SolarStore) -> Result<(), SolarStoreError>,
     ) {
+        let chrono_day = civil_date::to_chrono(day).expect("calendar date");
         writable(store)
             .write(
-                EnvironmentArchive::GeomagneticIndices.day_insert_registration(day),
+                EnvironmentArchive::GeomagneticIndices.day_insert_registration(chrono_day),
                 write,
             )
             .expect("the registry takes the write")
@@ -886,7 +930,7 @@ mod tests {
             .collect()
     }
 
-    fn kp_sample(period_start: DateTime<Utc>, value: f64) -> KpSample {
+    fn kp_sample(period_start: Timestamp, value: f64) -> KpSample {
         KpSample {
             period_start,
             activity: GeomagneticActivity::from_published_value(GeomagneticIndex::Kp, value),
@@ -898,7 +942,12 @@ mod tests {
         KpSeries {
             samples: vec![KpSample {
                 status,
-                ..kp_sample(fixtures::utc_instant(2026, 7, 20, 0, 0), 2.667)
+                ..kp_sample(
+                    Offset::UTC
+                        .to_timestamp(Date::constant(2026, 7, 20).at(0, 0, 0, 0))
+                        .expect("UTC midnight"),
+                    2.667,
+                )
             }],
         }
     }
@@ -910,18 +959,13 @@ mod tests {
 
     /// Archive `day` as a whole, one definitive Kp period starting at each
     /// named hour and no Hp30 published, replacing whatever it held.
-    fn archive_kp_periods(
-        store: &GeomagneticIndexArchive,
-        archived: NaiveDate,
-        periods: &[(u32, f64)],
-    ) {
+    fn archive_kp_periods(store: &GeomagneticIndexArchive, archived: Date, periods: &[(i8, f64)]) {
         let samples = periods
             .iter()
             .map(|&(hour, value)| {
-                let start = archived
-                    .and_hms_opt(hour, 0, 0)
-                    .map(|naive| naive.and_utc())
-                    .unwrap_or_default();
+                let start = Offset::UTC
+                    .to_timestamp(archived.at(hour, 0, 0, 0))
+                    .expect("UTC timestamp");
                 kp_sample(start, value)
             })
             .collect();
@@ -929,13 +973,13 @@ mod tests {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &KpSeries { samples },
             )?;
             archive.insert_or_replace_hp30_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &Hp30Series {
                     samples: Vec::new(),
                 },
@@ -945,18 +989,18 @@ mod tests {
 
     /// Archive `day` as a whole definitive day, the way a finished ingest
     /// leaves it.
-    fn archive_definitive_day(store: &GeomagneticIndexArchive, archived: NaiveDate) {
+    fn archive_definitive_day(store: &GeomagneticIndexArchive, archived: Date) {
         archive_day(store, archived, |archive| {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &kp_day(KpStatus::Definitive),
             )?;
             archive.insert_or_replace_hp30_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &Hp30Series { samples: vec![] },
             )
         });
@@ -980,14 +1024,18 @@ mod tests {
         #[case] expected: Option<GeomagneticActivityBeforePeak>,
     ) {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived_day = fixtures::date(2026, 7, 20);
+        let archived_day = Date::constant(2026, 7, 20);
         if archived {
             archive_kp_periods(&store, archived_day, &[(0, 4.667), (12, 6.0)]);
             scheduler.archived_days.insert(archived_day);
         }
 
-        let activity =
-            scheduler.activity_before_peak(one_track(), fixtures::utc_instant(2026, 7, 21, 0, 0));
+        let activity = scheduler.activity_before_peak(
+            one_track(),
+            Offset::UTC
+                .to_timestamp(Date::constant(2026, 7, 21).at(0, 0, 0, 0))
+                .expect("peak timestamp"),
+        );
 
         assert_eq!(activity, expected);
     }
@@ -998,8 +1046,10 @@ mod tests {
     #[test]
     fn a_day_archived_again_is_read_into_the_window_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived_day = fixtures::date(2026, 7, 20);
-        let peak = fixtures::utc_instant(2026, 7, 21, 0, 0);
+        let archived_day = Date::constant(2026, 7, 20);
+        let peak = Offset::UTC
+            .to_timestamp(Date::constant(2026, 7, 21).at(0, 0, 0, 0))
+            .expect("peak timestamp");
         archive_kp_periods(&store, archived_day, &[(0, 4.667), (12, 4.0)]);
         scheduler.archived_days.insert(archived_day);
         assert_eq!(
@@ -1035,10 +1085,10 @@ mod tests {
     #[test]
     fn a_day_index_read_that_failed_on_another_process_is_run_again_and_finds_the_days() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_definitive_day(&store, fixtures::date(2026, 7, 20));
+        archive_definitive_day(&store, Date::constant(2026, 7, 20));
         let failed = scheduler.day_index_read.record_read(
             &scheduler.ctx,
-            Err::<BTreeSet<NaiveDate>, _>(SolarStoreError::HeldByAnotherProcess),
+            Err::<BTreeSet<Date>, _>(SolarStoreError::HeldByAnotherProcess),
         );
         assert_eq!(failed, None);
         assert_eq!(scheduler.archived_days_covered(PrunedDays::All), 0);
@@ -1085,7 +1135,7 @@ mod tests {
     #[test]
     fn a_definitive_archived_day_is_not_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_definitive_day(&store, fixtures::date(2026, 7, 20));
+        archive_definitive_day(&store, Date::constant(2026, 7, 20));
 
         scheduler.request_days_for(TimeRange::new(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
@@ -1100,18 +1150,18 @@ mod tests {
     #[test]
     fn an_archived_day_without_values_is_not_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_day(&store, archived, |archive| {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &KpSeries { samples: vec![] },
             )?;
             archive.insert_or_replace_hp30_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &Hp30Series { samples: vec![] },
             )
         });
@@ -1128,18 +1178,18 @@ mod tests {
     #[test]
     fn a_day_archived_from_nowcast_values_is_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_day(&store, archived, |archive| {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &kp_day(KpStatus::Nowcast),
             )?;
             archive.insert_or_replace_hp30_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &Hp30Series { samples: vec![] },
             )
         });
@@ -1159,7 +1209,7 @@ mod tests {
     #[test]
     fn the_current_day_is_requested_even_when_archived() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let today = Utc::now().date_naive();
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         archive_definitive_day(&store, today);
 
         scheduler.request_days_for(TimeRange::new(Utc::now(), Utc::now()));
@@ -1171,11 +1221,12 @@ mod tests {
     #[test]
     fn a_day_missing_one_index_is_requested_again() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_day(&store, fixtures::date(2026, 7, 20), |archive| {
+        let archived = Date::constant(2026, 7, 20);
+        archive_day(&store, archived, |archive| {
             archive.insert_or_replace_kp_day(
-                fixtures::date(2026, 7, 20),
+                archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &kp_day(KpStatus::Definitive),
             )
         });
@@ -1289,7 +1340,7 @@ mod tests {
     #[test]
     fn a_backfill_queues_only_the_days_the_archive_lacks() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        for archived in [fixtures::date(2026, 7, 21), fixtures::date(2026, 7, 22)] {
+        for archived in [Date::constant(2026, 7, 21), Date::constant(2026, 7, 22)] {
             archive_definitive_day(&store, archived);
         }
 
@@ -1302,7 +1353,7 @@ mod tests {
     fn a_fully_archived_range_queues_nothing() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
         for offset in 20..=26 {
-            archive_definitive_day(&store, fixtures::date(2026, 7, offset));
+            archive_definitive_day(&store, Date::new(2026, 7, offset).expect("July 2026"));
         }
 
         assert_eq!(
@@ -1340,7 +1391,7 @@ mod tests {
     /// its day.
     #[rstest]
     #[case::stored(IndexDayMessage::Stored {
-        day: fixtures::date(2026, 7, 20),
+        day: Date::constant(2026, 7, 20),
         kp_samples: 8,
         hp30_samples: 48,
     })]
@@ -1444,7 +1495,7 @@ mod tests {
     #[test]
     fn the_status_reports_the_queue_and_the_archived_recording_days() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        archive_definitive_day(&store, fixtures::date(2026, 7, 20));
+        archive_definitive_day(&store, Date::constant(2026, 7, 20));
 
         scheduler.request_days_for(TimeRange::new(
             fixtures::utc_instant(2026, 7, 20, 8, 0),
@@ -1475,7 +1526,7 @@ mod tests {
         scheduler
             .tx
             .send(IndexDayMessage::Stored {
-                day: fixtures::date(2026, 7, 20),
+                day: Date::constant(2026, 7, 20),
                 kp_samples: 8,
                 hp30_samples: 48,
             })
@@ -1490,7 +1541,7 @@ mod tests {
     #[test]
     fn an_ingested_day_archives_every_index_and_the_host() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2026, 7, 20);
+        let ingested = Date::constant(2026, 7, 20);
         let transport = serving(ONE_PERIOD_OF_BOTH_INDICES);
 
         let message = ingest(&transport, &writable(&store), DEFAULT_BASE_URL, ingested);
@@ -1546,7 +1597,7 @@ mod tests {
         #[case] expected: WriteRejection,
     ) {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2026, 7, 20);
+        let ingested = Date::constant(2026, 7, 20);
         let transport = serving(ONE_PERIOD_OF_BOTH_INDICES);
 
         let message = ingest(
@@ -1575,7 +1626,7 @@ mod tests {
     #[test]
     fn a_day_before_hp30_begins_archives_kp_alone() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(1970, 1, 1);
+        let ingested = Date::constant(1970, 1, 1);
         let transport =
             serving(r#"{"Kp":[2.667],"datetime":["1970-01-01T00:00:00Z"],"status":["def"]}"#);
 
@@ -1604,7 +1655,7 @@ mod tests {
     #[test]
     fn a_day_without_published_values_is_archived_empty() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2026, 7, 20);
+        let ingested = Date::constant(2026, 7, 20);
         let transport = serving(NO_VALUES);
 
         let message = ingest(&transport, &writable(&store), DEFAULT_BASE_URL, ingested);
@@ -1631,7 +1682,7 @@ mod tests {
     #[test]
     fn ingesting_a_day_twice_replaces_what_was_archived() {
         let (_dir, store) = archive();
-        let ingested = fixtures::date(2026, 7, 20);
+        let ingested = Date::constant(2026, 7, 20);
         let transport = serving(ONE_PERIOD_OF_BOTH_INDICES);
 
         ingest(&transport, &writable(&store), DEFAULT_BASE_URL, ingested);
@@ -1662,7 +1713,7 @@ mod tests {
             &transport,
             &writable(&store),
             DEFAULT_BASE_URL,
-            fixtures::date(2026, 7, 20),
+            Date::constant(2026, 7, 20),
         );
 
         assert!(matches!(
@@ -1706,7 +1757,7 @@ mod tests {
         files
     }
 
-    fn hp30_sample(period_start: DateTime<Utc>, value: f64) -> Hp30Sample {
+    fn hp30_sample(period_start: Timestamp, value: f64) -> Hp30Sample {
         Hp30Sample {
             period_start,
             activity: GeomagneticActivity::from_published_value(GeomagneticIndex::Hp30, value),
@@ -1715,24 +1766,31 @@ mod tests {
 
     /// The first two Hp30 periods and the first Kp period of `day`, archived
     /// as the scheduler's own ingest leaves them.
-    fn archive_first_periods_of(store: &GeomagneticIndexArchive, day: NaiveDate) {
-        let midnight = day.and_time(chrono::NaiveTime::MIN).and_utc();
+    fn archive_first_periods_of(store: &GeomagneticIndexArchive, day: Date) {
+        let midnight = Offset::UTC
+            .to_timestamp(day.at(0, 0, 0, 0))
+            .expect("UTC midnight");
         archive_day(store, day, |archive| {
             archive.insert_or_replace_hp30_day(
                 day,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &Hp30Series {
                     samples: vec![
                         hp30_sample(midnight, 4.667),
-                        hp30_sample(midnight + chrono::TimeDelta::minutes(30), 6.333),
+                        hp30_sample(
+                            midnight
+                                .checked_add(SignedDuration::from_mins(30))
+                                .expect("second period"),
+                            6.333,
+                        ),
                     ],
                 },
             )?;
             archive.insert_or_replace_kp_day(
                 day,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &KpSeries {
                     samples: vec![kp_sample(midnight, 5.0)],
                 },
@@ -1746,7 +1804,7 @@ mod tests {
     #[test]
     fn a_fix_takes_the_value_of_the_period_it_falls_in() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_first_periods_of(&store, archived);
         scheduler.archived_days.insert(archived);
         let files = loaded_files_of(track_over(
@@ -1777,7 +1835,7 @@ mod tests {
     #[test]
     fn a_track_past_every_archived_period_has_no_plot_series() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_first_periods_of(&store, archived);
         scheduler.archived_days.insert(archived);
         let files = loaded_files_of(track_over(fixtures::utc_instant(2026, 7, 20, 12, 0), 4, 30));
@@ -1789,20 +1847,22 @@ mod tests {
     #[test]
     fn a_day_archived_for_one_index_values_only_that_line() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(1970, 1, 1);
-        let midnight = archived.and_time(chrono::NaiveTime::MIN).and_utc();
+        let archived = Date::constant(1970, 1, 1);
+        let midnight = Offset::UTC
+            .to_timestamp(archived.at(0, 0, 0, 0))
+            .expect("UTC midnight");
         archive_day(&store, archived, |archive| {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &KpSeries {
                     samples: vec![kp_sample(midnight, 2.667)],
                 },
             )
         });
         scheduler.archived_days.insert(archived);
-        let files = loaded_files_of(track_over(midnight, 2, 30));
+        let files = loaded_files_of(track_over(fixtures::utc_instant(1970, 1, 1, 0, 0), 2, 30));
 
         let series = scheduler.plot_series(files.view());
         let points = series
@@ -1831,9 +1891,12 @@ mod tests {
         #[case] failed_index: Option<GeomagneticIndex>,
     ) {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
-        let midnight = fixtures::utc_instant(2026, 7, 20, 0, 0);
-        let files = loaded_files_of(track_over(midnight, 4, 30));
+        let archived = Date::constant(2026, 7, 20);
+        let chrono_archived = fixtures::date(2026, 7, 20);
+        let midnight = Offset::UTC
+            .to_timestamp(archived.at(0, 0, 0, 0))
+            .expect("UTC midnight");
+        let files = loaded_files_of(track_over(fixtures::utc_instant(2026, 7, 20, 0, 0), 4, 30));
         let kp_values = |scheduler: &mut GeomagneticIndexScheduler| {
             let series = scheduler.plot_series(files.view());
             let points = series.points_by_track.values().next().unwrap();
@@ -1847,14 +1910,14 @@ mod tests {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &KpSeries {
                     samples: vec![nowcast],
                 },
             )
         });
         scheduler.archived_days.insert(archived);
-        scheduler.days.await_recording_day(archived);
+        scheduler.days.await_recording_day(chrono_archived);
         assert_eq!(kp_values(&mut scheduler), [Some(2.667); 4]);
         let generation = scheduler.track_values_generation();
 
@@ -1869,9 +1932,9 @@ mod tests {
         let error_detail = "write error";
         let message = writable(&store)
             .write(
-                EnvironmentArchive::GeomagneticIndices.day_insert_registration(archived),
+                EnvironmentArchive::GeomagneticIndices.day_insert_registration(chrono_archived),
                 |archive| {
-                    let fetched_at = Utc::now();
+                    let fetched_at = Timestamp::now();
                     fetched.write(
                         archived,
                         |series| {
@@ -1900,7 +1963,7 @@ mod tests {
         assert_ne!(scheduler.track_values_generation(), generation);
         let failures: Vec<_> = failed_index
             .map(|index| DayFailure {
-                day: archived,
+                day: chrono_archived,
                 detail: format!("{index}: archive error: {error_detail}"),
             })
             .into_iter()
@@ -1911,7 +1974,7 @@ mod tests {
             usize::from(failed_index.is_none()),
         );
         assert_eq!(
-            day_needs_fetch(store.read(), archived, fixtures::date(2026, 7, 21)).unwrap(),
+            day_needs_fetch(store.read(), archived, Date::constant(2026, 7, 21)).unwrap(),
             failed_index.is_some(),
         );
     }
@@ -1919,10 +1982,14 @@ mod tests {
     /// The lines a context span holds, resolved from the archive.
     fn context_lines_over(
         scheduler: &mut GeomagneticIndexScheduler,
-        days: std::ops::RangeInclusive<NaiveDate>,
+        days: RangeInclusive<Date>,
     ) -> GeomagneticContextLines {
-        let midnight =
-            |day: NaiveDate| day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp() as f64;
+        let midnight = |day: Date| {
+            Offset::UTC
+                .to_timestamp(day.at(0, 0, 0, 0))
+                .expect("UTC midnight")
+                .as_second() as f64
+        };
         scheduler.context_lines(ContextSpan::covering(
             midnight(*days.start())..=midnight(*days.end()),
         ))
@@ -1933,13 +2000,16 @@ mod tests {
     #[test]
     fn the_context_lines_carry_every_archived_period() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_first_periods_of(&store, archived);
         scheduler.archived_days.insert(archived);
 
         let lines = context_lines_over(&mut scheduler, archived..=archived);
 
-        let midnight = fixtures::utc_instant(2026, 7, 20, 0, 0).timestamp() as f64;
+        let midnight = Offset::UTC
+            .to_timestamp(archived.at(0, 0, 0, 0))
+            .expect("UTC midnight")
+            .as_second() as f64;
         assert_eq!(
             lines
                 .hp30
@@ -1963,14 +2033,14 @@ mod tests {
     #[test]
     fn an_unarchived_day_between_two_archived_ones_breaks_the_lines() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        for archived in [fixtures::date(2026, 7, 20), fixtures::date(2026, 7, 22)] {
+        for archived in [Date::constant(2026, 7, 20), Date::constant(2026, 7, 22)] {
             archive_first_periods_of(&store, archived);
             scheduler.archived_days.insert(archived);
         }
 
         let lines = context_lines_over(
             &mut scheduler,
-            fixtures::date(2026, 7, 20)..=fixtures::date(2026, 7, 22),
+            Date::constant(2026, 7, 20)..=Date::constant(2026, 7, 22),
         );
 
         assert_eq!(
@@ -1983,12 +2053,45 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case::past_jiff_max(
+        fixtures::utc_instant(2026, 7, 20, 0, 0).timestamp() as f64..=f64::MAX
+    )]
+    #[case::beyond_both_calendar_ends(f64::MIN..=f64::MAX)]
+    fn context_lines_keep_archived_days_when_span_exceeds_jiff_date_bounds(
+        #[case] x_range: RangeInclusive<f64>,
+    ) {
+        let (_dir, store, mut scheduler) = scheduler_with_archive();
+        let archived = Date::constant(2026, 7, 20);
+        archive_first_periods_of(&store, archived);
+        scheduler.archived_days.insert(archived);
+
+        let lines = scheduler.context_lines(ContextSpan::covering(x_range));
+
+        assert_eq!(
+            lines
+                .kp
+                .iter()
+                .map(|sample| sample.value)
+                .collect::<Vec<_>>(),
+            [Some(5.0)]
+        );
+        assert_eq!(
+            lines
+                .hp30
+                .iter()
+                .map(|sample| sample.value)
+                .collect::<Vec<_>>(),
+            [Some(4.667), Some(6.333)]
+        );
+    }
+
     /// A day the fetch worker revised reaches the line, so a definitive value
     /// replaces the nowcast one it was drawn from.
     #[test]
     fn revising_an_archived_day_redraws_the_context_lines() {
         let (_dir, store, mut scheduler) = scheduler_with_archive();
-        let archived = fixtures::date(2026, 7, 20);
+        let archived = Date::constant(2026, 7, 20);
         archive_first_periods_of(&store, archived);
         scheduler.archived_days.insert(archived);
         assert_eq!(
@@ -2003,9 +2106,14 @@ mod tests {
             archive.insert_or_replace_kp_day(
                 archived,
                 "host",
-                Utc::now(),
+                Timestamp::now(),
                 &KpSeries {
-                    samples: vec![kp_sample(fixtures::utc_instant(2026, 7, 20, 0, 0), 7.667)],
+                    samples: vec![kp_sample(
+                        Offset::UTC
+                            .to_timestamp(archived.at(0, 0, 0, 0))
+                            .expect("UTC midnight"),
+                        7.667,
+                    )],
                 },
             )
         });
@@ -2040,7 +2148,7 @@ mod tests {
             &transport,
             &writable(&store),
             DEFAULT_BASE_URL,
-            fixtures::date(2026, 7, 20),
+            Date::constant(2026, 7, 20),
         );
 
         assert!(

@@ -148,11 +148,18 @@ impl BackfillDataset for GeomagneticIndexBackfill {
     ];
 
     fn coverage_start() -> NaiveDate {
-        gt_solar::calendar::COVERAGE_START
+        civil_date::to_chrono(gt_solar::calendar::COVERAGE_START).unwrap_or_default()
     }
 
     fn fetchable_days(from: NaiveDate, to: NaiveDate, today_utc: NaiveDate) -> Vec<NaiveDate> {
-        gt_solar::calendar::fetchable_days(from, to, today_utc)
+        gt_solar::calendar::fetchable_days(
+            civil_date::to_jiff(from),
+            civil_date::to_jiff(to),
+            civil_date::to_jiff(today_utc),
+        )
+        .into_iter()
+        .filter_map(civil_date::to_chrono)
+        .collect()
     }
 }
 
@@ -567,7 +574,7 @@ mod tests {
         for ((widest, start), coverage_start) in [
             (
                 widest_preset::<GeomagneticIndexBackfill>(),
-                gt_solar::calendar::COVERAGE_START,
+                civil_date::to_chrono(gt_solar::calendar::COVERAGE_START).expect("coverage start"),
             ),
             (
                 widest_preset::<TecMapBackfill>(),

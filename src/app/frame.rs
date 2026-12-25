@@ -705,10 +705,7 @@ impl App {
                     .deviation
                     .grade()
                     .is_a_storm()
-                    .then(|| {
-                        geomagnetic_indices
-                            .activity_before_peak(track, tec::chrono_timestamp(peak.epoch))
-                    })
+                    .then(|| geomagnetic_indices.activity_before_peak(track, peak.epoch))
                     .flatten();
                 (
                     track,
