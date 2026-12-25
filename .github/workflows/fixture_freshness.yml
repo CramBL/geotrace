@@ -60,12 +60,16 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install --profile minimal
 
+      - name: Install and select mold
+        id: mold
+        uses: $/.github/actions/setup-mold
+
       # Restore-only, so this workflow never writes a cache. zizmor does not
       # read save-if, hence the ignore.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
         with:
-          shared-key: app
+          shared-key: ${{ format('app-test-{0}', steps.mold.outputs.identity) }}
           cache-bin: false
           save-if: false
 
@@ -127,8 +131,8 @@ jobs:
       - name: Test against the fresh captures
         if: ${{ !cancelled() }}
         run: |
-          cargo nextest run -p gt-ionex --test captured_maps --profile ci
-          cargo nextest run -p gt-jam --test captured_days --profile ci
-          cargo nextest run -p gt-jam-store --test captured_day --profile ci
-          cargo nextest run -p gt-solar --test captured_windows --profile ci
-          cargo nextest run -p gt-solar-store --test captured_days --profile ci
+          cargo nextest run -p gt-ionex --test captured_maps --profile ci --cargo-profile ci-test-optimized
+          cargo nextest run -p gt-jam --test captured_days --profile ci --cargo-profile ci-test-optimized
+          cargo nextest run -p gt-jam-store --test captured_day --profile ci --cargo-profile ci-test-optimized
+          cargo nextest run -p gt-solar --test captured_windows --profile ci --cargo-profile ci-test-optimized
+          cargo nextest run -p gt-solar-store --test captured_days --profile ci --cargo-profile ci-test-optimized

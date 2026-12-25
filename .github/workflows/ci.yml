@@ -81,6 +81,8 @@ jobs:
               - '**/*.yaml'
               - '**/Cargo.toml'
               - '.github/actions/install-tools/**'
+              - '.github/actions/setup-mold/**'
+              - 'scripts/ci/install-mold.sh'
 
   # `cargo check`, clippy and the examples run as three steps of one job: each
   # needs the workspace built, and one job builds it once.
@@ -110,13 +112,20 @@ jobs:
         name: Install Rust
         run: rustup toolchain install --profile minimal
 
-      - &cache-cargo-ro
-        name: Cache Cargo
+      - &setup-mold
+        name: Install and select mold
+        id: mold
+        if: runner.os == 'Linux'
+        uses: $/.github/actions/setup-mold
+
+      # Writer for the `app-dev` group.
+      - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: app
+          shared-key: app-dev${{ runner.os == 'Linux' && format('-{0}', steps.mold.outputs.identity) || '' }}
           cache-bin: false
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          cache-on-failure: true
 
       - name: check
         run: cargo check --workspace --features geotrace/self-update
@@ -185,7 +194,11 @@ jobs:
     timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    env: *rust-env
+    env:
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup
+      # Windows uses `ci-test`: compiling workspace crates at `opt-level = 1`
+      # nearly doubles cold MSVC build times.
+      TEST_PROFILE: ${{ matrix.os == 'windows-latest' && 'ci-test' || 'ci-test-optimized' }}
 
     strategy:
       fail-fast: false
@@ -195,12 +208,13 @@ jobs:
     steps:
       - *checkout
       - *install-rust
+      - *setup-mold
 
-      # Writer for the `app` group: the widest dependency set here.
+      # Writer for the `app-test` group.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: app
+          shared-key: app-test${{ runner.os == 'Linux' && format('-{0}', steps.mold.outputs.identity) || '' }}
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
           cache-on-failure: true
@@ -221,25 +235,23 @@ jobs:
           echo "WGPU_BACKEND=gl" >> "$GITHUB_ENV"
 
       - name: Tests
-        run: cargo nextest run --workspace --features geotrace/self-update --profile ci
+        shell: bash
+        run: cargo nextest run --workspace --features geotrace/self-update --profile ci --cargo-profile "$TEST_PROFILE"
 
       - name: Doc tests
         if: ${{ !cancelled() }}
-        run: cargo test --doc -p geotrace-sdk -p geotrace-sdk-units
+        shell: bash
+        run: cargo test --doc -p geotrace-sdk -p geotrace-sdk-units --profile "$TEST_PROFILE"
 
       - name: Tests (pure backend)
         if: ${{ !cancelled() }}
         shell: bash
-        run: |
-          cargo nextest run -p gt-history --test integration --no-default-features --features backend-pure --profile ci
-          cargo nextest run -p gt-store --test log_attachments --no-default-features --features backend-pure --profile ci
+        run: cargo nextest run -p gt-history -p gt-store --test integration --test log_attachments --no-default-features --features backend-pure --profile ci --cargo-profile "$TEST_PROFILE"
 
       - name: Tests (sys backend)
         if: ${{ !cancelled() }}
         shell: bash
-        run: |
-          cargo nextest run -p gt-history --test integration --no-default-features --features backend-sys --profile ci
-          cargo nextest run -p gt-store --test log_attachments --no-default-features --features backend-sys --profile ci
+        run: cargo nextest run -p gt-history -p gt-store --test integration --test log_attachments --no-default-features --features backend-sys --profile ci --cargo-profile "$TEST_PROFILE"
 
       # Linux and macOS both compare snapshots (Windows CI skips comparison,
       # see gt-test-utils::snapshot_harness), so upload diffs from both.
@@ -261,7 +273,14 @@ jobs:
     steps:
       - *checkout
       - *install-rust
-      - *cache-cargo-ro
+      - *setup-mold
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ format('app-dev-{0}', steps.mold.outputs.identity) }}
+          cache-bin: false
+          save-if: false
 
       # `cbindgen` generates sdk/c/geotrace.h. Its version is pinned: another
       # release lays the header out differently, which reads as drift.
