@@ -1,0 +1,22 @@
+{
+  "include": [
+    {
+      "os": "ubuntu-latest"
+    },
+    {
+      "os": "macos-latest"
+    },
+    {
+      "os": "windows-latest",
+      "generator": "",
+      "gen_label": "MSBuild",
+      "cmake_extra_args": "-A x64"
+    },
+    {
+      "os": "windows-latest",
+      "generator": "Ninja",
+      "gen_label": "Ninja",
+      "cmake_extra_args": "-DCMAKE_BUILD_TYPE=Release"
+    }
+  ]
+}
