@@ -41,6 +41,7 @@ gt-loader = { path = "../gt-loader" }
 gt-query-run = { path = ".", features = ["test-util"] }
 gt-test-utils = { path = "../gt-test-utils" }
 gt-track-builder = { path = "../gt-track-builder" }
+jiff.workspace = true
 rstest.workspace = true
 
 [lints]

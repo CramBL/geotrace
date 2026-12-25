@@ -8,8 +8,8 @@ use gt_types::{FileIdx, FixRef, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
     CalloutBadge, CalloutLifetime, CalloutTarget, MapElementRef, MapEligibility, SeriesValue,
 };
-use jiff::Span;
 use jiff::tz::Offset;
+use jiff::{SignedDuration, Span};
 use strum::IntoEnumIterator as _;
 
 use crate::app::App;
@@ -1160,7 +1160,7 @@ fn snapshot_recording_details_dialog() {
                 notes: Some("Rooftop antenna, clear sky.".to_owned()),
                 travel_mode: Some(gt_types::TravelMode::Bicycle),
                 time_range: Some(gt_types::TimeRange::new(morning, noon)),
-                total_duration: chrono::TimeDelta::minutes(88),
+                total_duration: SignedDuration::from_mins(88),
                 ..gt_test_utils::empty_file_metadata()
             },
             // A long, auto-derived, path-like identity to show the dialog gives

@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use association_batches::{AssociationBatches, LogArrival, RecordingOperationOrigin};
-use chrono::Duration;
 use egui_tiles::{Container, Linear, LinearDir, Tile, TileId, Tiles, Tree};
 use gt_fetch::TransportSource;
 use gt_filter::GlobalFilter;
@@ -26,6 +25,7 @@ use gt_snap::wire::Costing;
 use gt_track_builder::SegmentationConfig;
 use gt_types::{AssociationConfig, LoadWarning, TimeRange, TrackRef, Versioned};
 use gt_ui_types::{DisplayMask, LoadedLogId, MapHighlight, SkyGlyphVariant};
+use jiff::SignedDuration;
 use load_failures::LoadFailures;
 use loader::{
     AttachedLogRequester, AttachedLogRestore, CompletedLoad, FinishedJob, LoadCompletion, LoadJobs,
@@ -917,17 +917,20 @@ impl App {
             theme,
             recording_name_template: s.recording_name_template.clone(),
             visible_section_fraction: s.tree.visible_section_fraction().into(),
-            track_split_gap_seconds: self
-                .processing_config
-                .track_layout
-                .track_split_gap
-                .to_std()
-                .map_or(300, |d| d.as_secs()),
+            track_split_gap_seconds: u64::try_from(
+                self.processing_config
+                    .track_layout
+                    .track_split_gap
+                    .as_secs(),
+            )
+            .unwrap_or(300),
             debug_time_repair_backward_jump_threshold_seconds: self
                 .debug_time_repair_threshold_seconds,
-            log_association_window_s: Duration::from(self.assoc_config.log_association_window)
-                .num_seconds()
-                .unsigned_abs(),
+            log_association_window_s: SignedDuration::from(
+                self.assoc_config.log_association_window,
+            )
+            .as_secs()
+            .unsigned_abs(),
             initial_position_source_policy: self.initial_position_source_policy,
             detect_gnss_fix_lost: self
                 .processing_config

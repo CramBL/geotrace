@@ -3,7 +3,7 @@ use std::path::Path;
 use std::slice;
 use std::{env, fs};
 
-use chrono::{DateTime, Duration};
+use chrono::DateTime;
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, Constellation, NavFile, NavFileBuilder, NavFix, NavFixTime,
@@ -6232,12 +6232,12 @@ fn progressive_navigation_facts_and_estimates_survive_history_reopening(
         direct.tracks[0].metadata.fix_stats
     );
     let stats = track.metadata.fix_stats.unwrap();
-    assert_eq!(stats.time_with_fix, Duration::seconds(20));
-    assert_eq!(stats.time_without_fix, Duration::seconds(20));
-    assert_eq!(stats.time_estimated_only, Duration::seconds(10));
-    assert_eq!(stats.time_unknown, Duration::seconds(10));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(20));
+    assert_eq!(stats.time_estimated_only, SignedDuration::from_secs(10));
+    assert_eq!(stats.time_unknown, SignedDuration::from_secs(10));
     assert_eq!(stats.fix_loss_count, 1);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(20));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(20));
     let navigation_events: Vec<_> = track
         .generated_markers
         .iter()

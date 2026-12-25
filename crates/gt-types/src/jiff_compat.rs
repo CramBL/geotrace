@@ -35,25 +35,8 @@ pub fn jiff_timestamp(timestamp: DateTime<Utc>) -> Timestamp {
     })
 }
 
-pub fn chrono_duration(duration: SignedDuration) -> Duration {
-    let nanos = duration.subsec_nanos();
-    let converted = if nanos < 0 {
-        duration
-            .as_secs()
-            .checked_sub(1)
-            .and_then(|secs| Duration::new(secs, (nanos + NANOS_PER_SECOND).cast_unsigned()))
-    } else {
-        Duration::new(duration.as_secs(), nanos.cast_unsigned())
-    };
-    converted.unwrap_or(if duration.is_negative() {
-        Duration::MIN
-    } else {
-        Duration::MAX
-    })
-}
-
-pub fn jiff_duration(duration: Duration) -> SignedDuration {
-    SignedDuration::new(duration.num_seconds(), duration.subsec_nanos())
+pub(crate) fn from_chrono_duration(delta: Duration) -> SignedDuration {
+    SignedDuration::new(delta.num_seconds(), delta.subsec_nanos())
 }
 
 pub fn floored_unix_second(timestamp: Timestamp) -> i64 {
@@ -88,25 +71,6 @@ mod tests {
     ) {
         assert_eq!(try_jiff_timestamp(input), None);
         assert_eq!(jiff_timestamp(input), expected);
-    }
-
-    #[rstest]
-    #[case::negative_subsecond(SignedDuration::new(-1, -500_000_000))]
-    #[case::negative_fractional_only(SignedDuration::from_millis(-500))]
-    #[case::zero(SignedDuration::ZERO)]
-    #[case::positive_subsecond(SignedDuration::new(1, 500_000_000))]
-    fn durations_survive_the_round_trip_through_chrono(#[case] original: SignedDuration) {
-        assert_eq!(jiff_duration(chrono_duration(original)), original);
-    }
-
-    #[rstest]
-    #[case::minimum(SignedDuration::MIN, Duration::MIN)]
-    #[case::maximum(SignedDuration::MAX, Duration::MAX)]
-    fn out_of_range_jiff_durations_clamp_to_chrono_bounds(
-        #[case] input: SignedDuration,
-        #[case] expected: Duration,
-    ) {
-        assert_eq!(chrono_duration(input), expected);
     }
 
     #[rstest]

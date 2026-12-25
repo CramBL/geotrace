@@ -95,7 +95,7 @@ fn a_view_update_applies_without_painting_and_saves_map_settings() {
 fn clearing_the_time_filter_preserves_the_other_filters_and_map() {
     let mut harness = ui_tests::app_with_a_recording();
     let start = ui_tests::sdk_base_time();
-    let min_duration = Some(gt_types::chrono_duration(SignedDuration::from_secs(8)));
+    let min_duration = Some(SignedDuration::from_secs(8));
     {
         let mut shared = harness.state_mut().shared.borrow_mut();
         shared

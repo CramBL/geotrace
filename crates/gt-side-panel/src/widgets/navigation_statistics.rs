@@ -1,8 +1,8 @@
-use chrono::Duration;
 use egui::{Align, Grid, Label, Layout, RichText, Sense, Stroke, StrokeKind};
 use gt_fmt::NavigationSummary;
 use gt_types::{FixStats, SolutionState};
 use gt_ui_theme::NavigationStatus;
+use jiff::SignedDuration;
 
 pub(super) struct NavigationStatistics(pub FixStats);
 
@@ -67,7 +67,7 @@ impl NavigationStatistics {
                 });
             ui.add_space(SECTION_GAP_PX);
             self.composition_ui(ui);
-            if self.0.total_duration() <= Duration::zero() {
+            if self.0.total_duration() <= SignedDuration::ZERO {
                 ui.weak("No positive navigation intervals");
                 return;
             }
@@ -77,7 +77,7 @@ impl NavigationStatistics {
                     for (state, duration) in summary
                         .duration_buckets()
                         .into_iter()
-                        .filter(|(_, duration)| *duration > Duration::zero())
+                        .filter(|(_, duration)| *duration > SignedDuration::ZERO)
                     {
                         ui.horizontal(|ui| {
                             NavigationStatus {
@@ -128,7 +128,7 @@ impl NavigationStatistics {
                 "Navigation duration composition by state. Segments group intervals by state.",
             )
         });
-        let total = self.0.total_duration().as_seconds_f64();
+        let total = self.0.total_duration().as_secs_f64();
         if total <= 0.0 {
             ui.painter().rect_stroke(
                 rect,
@@ -140,11 +140,11 @@ impl NavigationStatistics {
         }
         let mut fraction = 0.0;
         for (state, duration) in NavigationSummary(self.0).duration_buckets() {
-            if duration <= Duration::zero() {
+            if duration <= SignedDuration::ZERO {
                 continue;
             }
             let start = fraction;
-            fraction += duration.as_seconds_f64() / total;
+            fraction += duration.as_secs_f64() / total;
             let segment = egui::Rect::from_x_y_ranges(
                 rect.left() + rect.width() * start as f32
                     ..=rect.left() + rect.width() * fraction as f32,
@@ -188,7 +188,7 @@ impl NavigationStatistics {
                             "{} duration {} ({})",
                             state,
                             gt_fmt::format_human_terse_duration(duration),
-                            gt_fmt::format_fraction_percent(duration.as_seconds_f64() / total),
+                            gt_fmt::format_fraction_percent(duration.as_secs_f64() / total),
                         ),
                     )
                 });

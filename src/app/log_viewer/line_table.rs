@@ -1754,7 +1754,9 @@ impl EntryRow<'_> {
             (Some(step), _) => Some(format!(
                 "Timestamp steps back {} here with no recorded clock change {EM_DASH} the log \
                  may have been edited or spliced",
-                gt_fmt::format_human_terse_duration(gt_types::chrono_duration(step).abs())
+                gt_fmt::format_human_terse_duration(
+                    SignedDuration::try_from(step.unsigned_abs()).unwrap_or(SignedDuration::MAX)
+                )
             )),
             (None, Some(_)) => self
                 .hover_dwell
@@ -1806,10 +1808,7 @@ fn time_run(time: Option<Time>, format: &str, width: usize) -> String {
 }
 
 fn boot_divider_title(session: &BootSession, uptime: Option<SignedDuration>) -> String {
-    let uptime = uptime.map_or_else(
-        || EM_DASH.to_owned(),
-        |uptime| gt_fmt::format_human_terse_duration(gt_types::chrono_duration(uptime)),
-    );
+    let uptime = uptime.map_or_else(|| EM_DASH.to_owned(), gt_fmt::format_human_terse_duration);
     let entries = session.entry_count();
     format!(
         "Boot {} {MIDDLE_DOT} up {uptime} {MIDDLE_DOT} {} {}",

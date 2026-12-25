@@ -144,7 +144,7 @@ fn offset_samples_and_baseline(points: &[NavPoint]) -> Option<(Vec1<ExcursionSam
                 Some(ExcursionSample {
                     index,
                     t: p.tpv.time().as_secs_f64_with_subseconds(),
-                    offset_ms: p.tpv.gps_system_clock_offset()?.num_milliseconds(),
+                    offset_ms: i64::try_from(p.tpv.gps_system_clock_offset()?.as_millis()).ok()?,
                 })
             })
             .collect(),

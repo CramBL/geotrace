@@ -1,4 +1,7 @@
-use chrono::{DateTime, Duration, Utc};
+use std::fmt;
+use std::ops::Range;
+
+use chrono::{DateTime, Utc};
 use gt_analysis::clock_offset::{self, ClockOffsetExcursion};
 use gt_analysis::robust;
 use gt_analysis::{SlipAnalysisConfig, SlipThresholds};
@@ -19,9 +22,8 @@ use gt_types::track::{
     SegmentLengthRange, TimeRange, TrackAggregates, TrackGeometry, TrackMetadata, TravelMode,
 };
 use gt_types::{PositionProvenance, SkyGeometry, SolutionState};
+use jiff::SignedDuration;
 use rustc_hash::FxHashMap;
-use std::fmt;
-use std::ops::Range;
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
 
@@ -47,24 +49,27 @@ pub enum TrackSplitRule {
 pub struct TrackLayoutConfig {
     /// Size of the timestamp step between consecutive points that starts a new
     /// track, in the directions `track_split_rule` covers.
-    pub track_split_gap: Duration,
+    pub track_split_gap: SignedDuration,
     pub track_split_rule: TrackSplitRule,
 }
 
 impl Default for TrackLayoutConfig {
     fn default() -> Self {
         Self {
-            track_split_gap: Duration::seconds(300),
+            track_split_gap: SignedDuration::from_secs(300),
             track_split_rule: TrackSplitRule::default(),
         }
     }
 }
 
 impl TrackLayoutConfig {
-    fn starts_a_new_track(self, step: Duration) -> bool {
+    fn starts_a_new_track(self, step: SignedDuration) -> bool {
         match self.track_split_rule {
             TrackSplitRule::ForwardGapOnly => step >= self.track_split_gap,
-            TrackSplitRule::StepInEitherDirection => step.abs() >= self.track_split_gap,
+            TrackSplitRule::StepInEitherDirection => {
+                self.track_split_gap.is_negative()
+                    || step.unsigned_abs() >= self.track_split_gap.unsigned_abs()
+            }
         }
     }
 }
@@ -412,7 +417,12 @@ fn detect_clock_discontinuities(
         .iter()
         .enumerate()
         .filter(|(i, _)| excursion_indices.binary_search(i).is_err())
-        .filter_map(|(i, p)| Some((i, p.tpv.gps_system_clock_offset()?.num_milliseconds())))
+        .filter_map(|(i, p)| {
+            Some((
+                i,
+                i64::try_from(p.tpv.gps_system_clock_offset()?.as_millis()).ok()?,
+            ))
+        })
         .collect();
     if samples.len() < MIN_CLOCK_SAMPLES {
         return Vec::new();
@@ -460,7 +470,7 @@ fn detect_clock_discontinuities(
             markers.push(GeneratedMarker::new(
                 point.fix.tpv.time().utc(),
                 GeneratedMarkerKind::ClockDiscontinuity {
-                    step: Duration::milliseconds(step),
+                    step: SignedDuration::from_millis(step),
                 },
                 lat,
                 lon,
@@ -487,8 +497,8 @@ fn excursion_markers(
             Some(GeneratedMarker::new(
                 point.fix.tpv.time().utc(),
                 GeneratedMarkerKind::ClockOffsetExcursion {
-                    deviation: Duration::milliseconds(excursion.deviation_ms()),
-                    offset: Duration::milliseconds(peak.offset_ms),
+                    deviation: SignedDuration::from_millis(excursion.deviation_ms()),
+                    offset: SignedDuration::from_millis(peak.offset_ms),
                     samples: u32::try_from(excursion.samples.len()).unwrap_or(u32::MAX),
                 },
                 lat,
@@ -504,7 +514,7 @@ pub fn compute_fix_stats(points: &[NavPoint]) -> Option<FixStats> {
     for run in navigation_timeline::runs(points) {
         stats += run.statistics();
     }
-    (stats.total_duration() > Duration::zero()).then_some(stats)
+    (stats.total_duration() > SignedDuration::ZERO).then_some(stats)
 }
 
 /// The span from the earliest to the latest fix time. A fix stamped before its
@@ -635,7 +645,7 @@ pub struct FileMeta {
     pub device: Option<String>,
     pub notes: Option<String>,
     pub travel_mode: Option<TravelMode>,
-    pub debug_time_repair_threshold: Option<Duration>,
+    pub debug_time_repair_threshold: Option<SignedDuration>,
 }
 
 impl From<&FileMetadata> for FileMeta {

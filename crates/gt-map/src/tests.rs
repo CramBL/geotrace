@@ -12,6 +12,7 @@ use gt_types::{
 use gt_ui_types::{
     DisplayCategory, DrawLayer, FileVisibility, MatchHighlight, TrackRanges, TrackVisibility,
 };
+use jiff::SignedDuration;
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
 use uom::si::length::{kilometer, meter};
@@ -1114,7 +1115,7 @@ fn candidate_label_generated_marker_matches_header() {
     };
 
     let now = chrono::Utc::now();
-    let dur = chrono::Duration::milliseconds(12_300);
+    let dur = SignedDuration::from_millis(12_300);
     let lat = Latitude::new(55.686_7);
     let lon = Longitude::new(12.563_8);
     let bb = GeoBounds::from_positions([
@@ -1125,7 +1126,7 @@ fn candidate_label_generated_marker_matches_header() {
     let track = LoadedTrack {
         metadata: TrackMetadata {
             index: 0,
-            duration: chrono::Duration::seconds(1),
+            duration: SignedDuration::from_secs(1),
             time_range: TimeRange::new(now, now + chrono::Duration::seconds(1)),
             has_custom_markers: false,
             tpv_count: 0,
@@ -1164,7 +1165,7 @@ fn candidate_label_generated_marker_matches_header() {
         metadata: FileMetadata {
             filename: "test.gtd".to_string(),
             total_distance: TotalDistance::Measured(Length::new::<kilometer>(1.0)),
-            total_duration: chrono::Duration::seconds(1),
+            total_duration: SignedDuration::from_secs(1),
             time_range: Some(TimeRange::new(now, now + chrono::Duration::seconds(1))),
             ..gt_test_utils::empty_file_metadata()
         },

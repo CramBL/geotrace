@@ -962,6 +962,7 @@ mod tests {
         GeneratedMarkerIdx, GeneratedMarkerKindTag, GeneratedMarkerRef, GpsTime, Latitude,
         Longitude, SolutionState, TimePositionVelocity,
     };
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::test_util::{self, ScopeFixture};
@@ -993,7 +994,8 @@ mod tests {
     #[test]
     fn failing_the_track_filter_is_out_of_scope() {
         let files = test_util::one_track_file();
-        let filter = GlobalFilter::default().with_minimum_duration(Some(TimeDelta::hours(1)));
+        let filter =
+            GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(1)));
         assert!(track_in_scope(&files, &vis_all(), &filter, test_util::track0()).is_none());
     }
 

@@ -18,6 +18,7 @@ use gt_types::{
     SolutionDimension, SolutionMethod,
 };
 use gt_ui_types::{DRAWN_AT_CAPTION, DisplayCategory, PointWindowFolds};
+use jiff::SignedDuration;
 use rstest::rstest;
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Length};
@@ -248,7 +249,7 @@ fn sky_for(point: &NavPoint) -> SkySection<'_> {
             SkySection::Report(NearbySkyEvidence {
                 evidence,
                 point_index: PointIdx::new(0),
-                age: chrono::Duration::zero(),
+                age: SignedDuration::ZERO,
             })
         },
     )
@@ -772,7 +773,7 @@ fn hover_badge_recording_row(
 #[case::later(-2100, "Sky +2.1s")]
 fn report_age_label_names_the_side(#[case] ms: i64, #[case] expected: &str) {
     assert_eq!(
-        sky_context::report_age_label(chrono::Duration::milliseconds(ms)),
+        sky_context::report_age_label(SignedDuration::from_millis(ms)),
         expected
     );
 }

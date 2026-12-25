@@ -16,7 +16,6 @@ ignored-paths = ["tests/compile_fail/*/*.rs"]
 # `trybuild` builds the dependencies again for each crate that calls it, so the
 # fixtures of the app crates share this one.
 [dev-dependencies]
-chrono.workspace = true
 gt-filter = { path = "../gt-filter" }
 gt-history-types = { path = "../gt-history-types" }
 gt-log-view = { path = "../gt-log-view" }

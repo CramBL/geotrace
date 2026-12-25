@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Duration;
 use gt_history_types::{
     LogAttachmentId, StoredLogFilter, StoredLogFilterCondition, StoredLogFilterEffects,
     StoredLogFilterStack, StoredLogSettings,
@@ -202,7 +201,7 @@ fn saved_windows_survive_filter_settings_writes(#[case] restore: bool) {
     let mut log = test_util::log_of(10);
     let persisted = StoredLogSettings {
         association_window: Some(
-            AssociationWindow::try_from(Duration::nanoseconds(123_456_789)).unwrap(),
+            AssociationWindow::try_from(SignedDuration::from_nanos(123_456_789)).unwrap(),
         ),
         ..fixtures::settings()
     };

@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use geotrace_sdk::jiff::Timestamp as SdkTimestamp;
 use geotrace_sdk::{
     AnnotationIcon as SdkAnnotationIcon, Constellation as SdkConstellation,
@@ -12,8 +12,7 @@ use geotrace_sdk::{
     EventMarkerColor as SdkEventMarkerColor, EventMarkerIconChoice as SdkEventMarkerIconChoice,
     EventMarkerPoint, EventMarkerStyle as SdkEventMarkerStyle, Marker as SdkMarker,
     MarkerIcon as SdkMarkerIcon, NavFile, NavFileBuilder, NavFileOpenMode, NavFixTime,
-    Satellite as SdkSatellite, SatelliteReport, SignedDuration as SdkSignedDuration,
-    TravelMode as SdkTravelMode,
+    Satellite as SdkSatellite, SatelliteReport, TravelMode as SdkTravelMode,
 };
 use gt_track_builder::{SegmentationConfig, TrackPartition};
 use gt_types::coordinates::{CoordinateAxis, OutOfRange, RawDegrees};
@@ -26,6 +25,7 @@ use gt_types::{
     RecordedLatitude, RecordedLongitude, SystemBootComparison, SystemBootTimePair,
     TimePositionVelocity, TravelMode,
 };
+use jiff::SignedDuration;
 
 pub use error::LoadError;
 pub use geotrace_sdk::{BundledLog, Error as SdkError};
@@ -71,16 +71,12 @@ pub struct LoadedGtd {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DebugTimeRepairConfig {
-    pub backward_jump_threshold: Duration,
+    pub backward_jump_threshold: SignedDuration,
 }
 
 impl DebugTimeRepairConfig {
     fn sdk_config(self) -> Result<SdkDebugTimeRepair, LoadError> {
-        let threshold = SdkSignedDuration::new(
-            self.backward_jump_threshold.num_seconds(),
-            self.backward_jump_threshold.subsec_nanos(),
-        );
-        SdkDebugTimeRepair::new(threshold).map_err(LoadError::from)
+        SdkDebugTimeRepair::new(self.backward_jump_threshold).map_err(LoadError::from)
     }
 }
 
@@ -95,11 +91,6 @@ pub(crate) fn chrono_from_sdk_timestamp(ts: SdkTimestamp) -> DateTime<Utc> {
         (ts.as_second(), nanos.cast_unsigned())
     };
     DateTime::from_timestamp(secs, subsec_nanos).unwrap_or(DateTime::UNIX_EPOCH)
-}
-
-fn chrono_duration_from_sdk(duration: SdkSignedDuration) -> Duration {
-    Duration::seconds(duration.as_secs())
-        + Duration::nanoseconds(i64::from(duration.subsec_nanos()))
 }
 
 fn to_uom_velocity(v: geotrace_sdk::Velocity) -> uom::si::f64::Velocity {
@@ -194,7 +185,7 @@ fn build_loaded_gtd(
         .or_else(|| {
             nav_file
                 .debug_time_repair_tag()
-                .map(|tag| chrono_duration_from_sdk(tag.backward_jump_threshold()))
+                .map(|tag| tag.backward_jump_threshold())
         });
     progress(0.65, STAGE_CONVERTING);
     let contents = from_nav_file(nav_file, debug_time_repair_threshold)?;
@@ -233,7 +224,7 @@ fn build_loaded_gtd(
 /// [`derive_identity`].
 fn file_meta_from_nav(
     nav_file: &NavFile,
-    debug_time_repair_threshold: Option<Duration>,
+    debug_time_repair_threshold: Option<SignedDuration>,
 ) -> gt_track_builder::FileMeta {
     let meta = nav_file.meta();
     gt_track_builder::FileMeta {
@@ -638,7 +629,7 @@ fn coordinates_out_of_range_warning(
 struct ChannelWithBackwardTimeSteps {
     name: String,
     steps: usize,
-    worst_step_back: Duration,
+    worst_step_back: SignedDuration,
 }
 
 impl ChannelWithBackwardTimeSteps {
@@ -706,7 +697,7 @@ struct NavFileContents {
 
 fn from_nav_file(
     nav_file: &NavFile,
-    debug_time_repair_threshold: Option<Duration>,
+    debug_time_repair_threshold: Option<SignedDuration>,
 ) -> Result<NavFileContents, LoadError> {
     let reference = nav_file.nav_points().iter().find_map(|point| {
         Some(SystemBootTimePair {
@@ -1144,6 +1135,7 @@ mod tests {
     use std::fs;
     use std::slice;
 
+    use chrono::Duration;
     use geotrace_sdk::{
         Angle, Annotation, Constellation as SdkConst, MarkerIcon as SdkIcon, NavFile,
         NavFileBuilder, NavFix, NavFixTime, Satellite as SdkSat, SatelliteCoverage,
@@ -1420,7 +1412,7 @@ mod tests {
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(
-                    sdk_base() + SdkSignedDuration::from_secs(2),
+                    sdk_base() + SignedDuration::from_secs(2),
                 ))
                 .lat(Angle::degrees(55.0))
                 .lon(Angle::degrees(12.0))
@@ -1428,9 +1420,7 @@ mod tests {
         );
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Host(
-                    sdk_base() + SdkSignedDuration::from_secs(1),
-                ))
+                .time(NavFixTime::Host(sdk_base() + SignedDuration::from_secs(1)))
                 .lat(Angle::degrees(55.0))
                 .lon(Angle::degrees(12.0))
                 .build(),
@@ -1461,10 +1451,7 @@ mod tests {
                 .unit(Unit::DEG)
                 .period(Angle::degrees(360.0))
                 .components(["x", "y", "z"].map(String::from).to_vec())
-                .times(vec![
-                    sdk_base(),
-                    sdk_base() + SdkSignedDuration::from_secs(2),
-                ])
+                .times(vec![sdk_base(), sdk_base() + SignedDuration::from_secs(2)])
                 .values(vec![0.1, 0.2, 0.98, -0.1, 0.3, 1.02])
                 .build()
                 .expect("valid channel"),
@@ -1505,7 +1492,7 @@ mod tests {
         let bytes = debug_repeated_span_gtd_bytes(t0);
         let config = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: Duration::seconds(5),
+                track_split_gap: SignedDuration::from_secs(5),
                 track_split_rule: TrackSplitRule::StepInEitherDirection,
             },
             ..SegmentationConfig::default()
@@ -1517,7 +1504,7 @@ mod tests {
             |_, _| {},
             &config,
             DebugTimeRepairConfig {
-                backward_jump_threshold: Duration::seconds(5),
+                backward_jump_threshold: SignedDuration::from_secs(5),
             },
         )
         .expect("debug load succeeds")
@@ -1782,7 +1769,7 @@ mod tests {
         recorder.add_nav_fix(minimal_fix(t0 + Duration::seconds(1)));
         recorder.add_annotation(
             Annotation::builder()
-                .time(sdk_base() + SdkSignedDuration::from_millis(500))
+                .time(sdk_base() + SignedDuration::from_millis(500))
                 .maybe_label(label)
                 .build()
                 .unwrap(),
@@ -1830,10 +1817,7 @@ mod tests {
                 .name("accel")
                 .unit(Unit::G)
                 .components(["x", "y", "z"].map(String::from).to_vec())
-                .times(vec![
-                    sdk_base(),
-                    sdk_base() + SdkSignedDuration::from_secs(4),
-                ])
+                .times(vec![sdk_base(), sdk_base() + SignedDuration::from_secs(4)])
                 .values(vec![0.1, 0.2, 0.98, -0.1, 0.3, 1.02])
                 .build()
                 .expect("valid channel"),
@@ -1863,7 +1847,7 @@ mod tests {
             vec![
                 SatelliteUsageReport::builder()
                     .time(NavFixTime::Host(
-                        sdk_base() + SdkSignedDuration::from_millis(400),
+                        sdk_base() + SignedDuration::from_millis(400),
                     ))
                     .scope(SatelliteScope::Global)
                     .coverage(SatelliteCoverage::Partial)
@@ -1874,7 +1858,7 @@ mod tests {
             vec![
                 SatelliteObservationReport::builder()
                     .time(NavFixTime::Receiver(
-                        sdk_base() + SdkSignedDuration::from_millis(600),
+                        sdk_base() + SignedDuration::from_millis(600),
                     ))
                     .scope(SatelliteScope::Global)
                     .coverage(SatelliteCoverage::Complete)
@@ -1897,7 +1881,7 @@ mod tests {
 
     #[test]
     fn reencoding_a_tagged_recording_preserves_surviving_times() {
-        let time = |seconds| sdk_base() + SdkSignedDuration::from_secs(seconds);
+        let time = |seconds| sdk_base() + SignedDuration::from_secs(seconds);
         let mut recorder = NavFileBuilder::new().open();
         for seconds in [0, 4, 100, 104, 200, 204] {
             recorder.add_nav_fix(minimal_fix(base() + Duration::seconds(seconds)));
@@ -1935,7 +1919,7 @@ mod tests {
             ],
             Vec::new(),
         ));
-        let repair = SdkDebugTimeRepair::new(SdkSignedDuration::from_secs(150)).unwrap();
+        let repair = SdkDebugTimeRepair::new(SignedDuration::from_secs(150)).unwrap();
         file.set_debug_time_repair_tag(repair);
         let bytes = test_util::to_bytes(&file).unwrap();
         let retained =
@@ -1956,7 +1940,7 @@ mod tests {
             .unwrap(),
             decoded,
         );
-        let other_threshold = SdkDebugTimeRepair::new(SdkSignedDuration::from_secs(100)).unwrap();
+        let other_threshold = SdkDebugTimeRepair::new(SignedDuration::from_secs(100)).unwrap();
         let reopened = NavFile::read_with_mode(
             retained.as_slice(),
             NavFileOpenMode::DebugTimeRepair(other_threshold),
@@ -2007,7 +1991,7 @@ mod tests {
                 recorder.add_nav_fix(
                     NavFix::builder()
                         .time(NavFixTime::Receiver(
-                            sdk_base() + SdkSignedDuration::from_secs(i as i64),
+                            sdk_base() + SignedDuration::from_secs(i as i64),
                         ))
                         .lat(Angle::degrees(55.0))
                         .lon(Angle::degrees(i as f64))
@@ -2089,7 +2073,7 @@ mod tests {
                 .lon(Angle::degrees(lon))
                 .build()
         };
-        let (first, second) = (sdk_base(), sdk_base() + SdkSignedDuration::from_secs(1));
+        let (first, second) = (sdk_base(), sdk_base() + SignedDuration::from_secs(1));
         let mut recorder = NavFileBuilder::new().open();
         recorder.add_nav_fix(fix_at(first, 91.0, 12.0));
         recorder.add_nav_fix(fix_at(second, 55.0, -181.0));
@@ -2128,7 +2112,7 @@ mod tests {
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(
-                        sdk_base() + SdkSignedDuration::from_secs(record),
+                        sdk_base() + SignedDuration::from_secs(record),
                     ))
                     .lat(Angle::degrees(lat_degrees))
                     .lon(Angle::degrees(lon_degrees))
@@ -2230,7 +2214,7 @@ mod tests {
             recorder.add_nav_fix(
                 NavFix::builder()
                     .time(NavFixTime::Receiver(
-                        sdk_base() + SdkSignedDuration::from_secs(record),
+                        sdk_base() + SignedDuration::from_secs(record),
                     ))
                     .lat(Angle::degrees(f64::NAN))
                     .lon(Angle::degrees(12.0))

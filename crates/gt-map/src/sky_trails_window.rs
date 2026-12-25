@@ -2,14 +2,15 @@
 //! from the map context menu and the side panel, showing every satellite's
 //! path across the sky with a time scrubber that walks the map alongside it.
 
+use chrono::Duration;
 use egui::{Align, Layout, RichText, Window};
 use egui_phosphor::regular::PAUSE as ICON_PAUSE;
 use egui_phosphor::regular::PLAY as ICON_PLAY;
-
 use gt_sky::{SkyTrails, SkyTrailsPlot, TrailDisplayCount, TrailEpoch, TrailMembershipFilter};
 use gt_types::satellites::{Constellation, ConstellationSet};
 use gt_types::{FixRef, GpsTime, LoadedFile, TrackRef};
 use gt_ui_types::{MapHighlight, SkyTrailsRequest};
+use jiff::SignedDuration;
 
 use crate::tpv_renderer;
 
@@ -655,17 +656,17 @@ fn track_total_secs(trails: &SkyTrails) -> Option<f64> {
 
 /// Seconds from `first` to `later` (may be zero).
 fn secs_between(first: GpsTime, later: GpsTime) -> f64 {
-    later.signed_duration_since(first).num_milliseconds() as f64 / 1000.0
+    later.signed_duration_since(first).as_millis() as f64 / 1000.0
 }
 
-/// `secs` track-seconds as a [`chrono::Duration`], rounded to the millisecond.
-fn duration_from_secs(secs: f64) -> chrono::Duration {
-    chrono::Duration::milliseconds((secs * 1000.0).round() as i64)
+/// `secs` track-seconds as a [`SignedDuration`], rounded to the millisecond.
+fn duration_from_secs(secs: f64) -> SignedDuration {
+    SignedDuration::from_millis((secs * 1000.0).round() as i64)
 }
 
 /// The time `secs` track-seconds after `first`.
 fn offset_time(first: GpsTime, secs: f64) -> GpsTime {
-    GpsTime::from_utc(first.utc() + duration_from_secs(secs))
+    GpsTime::from_utc(first.utc() + Duration::milliseconds((secs * 1000.0).round() as i64))
 }
 
 /// The last report epoch at or before `time` - the report in effect at the

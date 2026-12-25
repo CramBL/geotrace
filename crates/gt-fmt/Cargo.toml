@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 chrono.workspace = true
 gt-types = { path = "../gt-types" }
+jiff.workspace = true
 strum.workspace = true
 uom.workspace = true
 

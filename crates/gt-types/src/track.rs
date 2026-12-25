@@ -2,7 +2,8 @@ use std::ops::{AddAssign, Range, RangeInclusive};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike as _, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
+use jiff::SignedDuration;
 use jiff::civil::Date;
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
@@ -12,6 +13,7 @@ use crate::coordinates::{Latitude, Longitude};
 use crate::extent::Extent;
 use crate::geo_bounds::GeoBounds;
 use crate::highlight::{DataCategory, FileIdx, PointIdx, TrackIdx, TrackRef};
+use crate::jiff_compat;
 use crate::load_warning::LoadWarning;
 use crate::markers::{CustomMarker, EventMarker, EventMarkerStyle, GeneratedMarker};
 use crate::mercator::{self, MercPoint};
@@ -189,8 +191,8 @@ impl TimeRange {
         })
     }
 
-    pub fn duration(&self) -> Duration {
-        self.end - self.start
+    pub fn duration(&self) -> SignedDuration {
+        jiff_compat::from_chrono_duration(self.end - self.start)
     }
 
     /// Whether `instant` falls in the range, both ends included.
@@ -292,36 +294,36 @@ pub enum MarkerRequirement {
 /// Leading and trailing intervals without state observations are unknown.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FixStats {
-    pub time_with_fix: Duration,
-    pub time_without_fix: Duration,
-    pub time_estimated_only: Duration,
-    pub time_unknown: Duration,
+    pub time_with_fix: SignedDuration,
+    pub time_without_fix: SignedDuration,
+    pub time_estimated_only: SignedDuration,
+    pub time_unknown: SignedDuration,
     pub fix_loss_count: u32,
     /// Longest continuous interval with [`crate::SolutionState::NoFix`] or
     /// [`crate::SolutionState::EstimatedOnly`] observations.
-    pub max_continuous_no_fix: Duration,
+    pub max_continuous_no_fix: SignedDuration,
 }
 
 impl FixStats {
-    pub fn known_duration(self) -> Duration {
+    pub fn known_duration(self) -> SignedDuration {
         self.time_with_fix + self.time_without_fix + self.time_estimated_only
     }
 
-    pub fn total_duration(self) -> Duration {
+    pub fn total_duration(self) -> SignedDuration {
         self.known_duration() + self.time_unknown
     }
 
     /// Fraction of known-state time with a GNSS fix.
     pub fn availability(self) -> Option<f64> {
-        let known = self.known_duration().as_seconds_f64();
-        (known > 0.0).then(|| self.time_with_fix.as_seconds_f64() / known)
+        let known = self.known_duration().as_secs_f64();
+        (known > 0.0).then(|| self.time_with_fix.as_secs_f64() / known)
     }
 
     /// Fraction of estimated time with a known navigation state. Zero for zero duration.
     pub fn known_state_coverage(self) -> f64 {
-        let total = self.total_duration().as_seconds_f64();
+        let total = self.total_duration().as_secs_f64();
         if total > 0.0 {
-            self.known_duration().as_seconds_f64() / total
+            self.known_duration().as_secs_f64() / total
         } else {
             0.0
         }
@@ -537,7 +539,7 @@ pub struct TrackMetadata {
     /// permanently deleted track leaves a tombstone in its row, and the tracks
     /// after it keep their numbers.
     pub index: usize,
-    pub duration: Duration,
+    pub duration: SignedDuration,
     pub time_range: TimeRange,
     pub has_custom_markers: bool,
     pub tpv_count: usize,
@@ -623,7 +625,7 @@ pub struct NearestSatelliteReport<'a> {
     /// Signed offset from the point's time to the report's time: positive
     /// when the report is earlier, negative when it is later, zero for the
     /// point's own report.
-    pub age: Duration,
+    pub age: SignedDuration,
 }
 
 impl LoadedTrack {
@@ -657,7 +659,7 @@ impl LoadedTrack {
             return Some(own);
         }
 
-        let max_age = Duration::seconds(SKY_REPORT_MAX_AGE_SECS);
+        let max_age = SignedDuration::from_secs(SKY_REPORT_MAX_AGE_SECS);
         let index = point_index.as_usize();
         let earlier = self
             .points
@@ -673,7 +675,11 @@ impl LoadedTrack {
             .take_while(|p| p.tpv.time() - time <= max_age)
             .find_map(|p| report_with_age(p, time));
         match (earlier, later) {
-            (Some(earlier), Some(later)) if later.age.abs() < earlier.age.abs() => Some(later),
+            (Some(earlier), Some(later))
+                if later.age.unsigned_abs() < earlier.age.unsigned_abs() =>
+            {
+                Some(later)
+            }
             (earlier, later) => earlier.or(later),
         }
     }
@@ -845,7 +851,7 @@ impl TotalDistance {
 pub struct FileMetadata {
     pub filename: String,
     pub total_distance: TotalDistance,
-    pub total_duration: Duration,
+    pub total_duration: SignedDuration,
     /// The span from the earliest start to the latest end over every track of
     /// the recording, whatever order the tracks are stored in. `None` when the
     /// recording has no track.
@@ -860,7 +866,7 @@ pub struct FileMetadata {
     pub notes: Option<String>,
     /// Optional declared travel mode from the recording's SDK metadata.
     pub travel_mode: Option<TravelMode>,
-    pub debug_time_repair_threshold: Option<Duration>,
+    pub debug_time_repair_threshold: Option<SignedDuration>,
 }
 
 impl FileMetadata {
@@ -886,7 +892,7 @@ impl FileMetadata {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackAggregates {
     pub total_distance: TotalDistance,
-    pub total_duration: Duration,
+    pub total_duration: SignedDuration,
     pub time_range: Option<TimeRange>,
     pub fix_stats: Option<FixStats>,
 }
@@ -898,7 +904,7 @@ impl TrackAggregates {
             .filter_map(|track| Some(track.geometry.measured()?.distance_km))
             .reduce(|total, distance| total + distance)
             .map_or(TotalDistance::NoMeasuredTrack, TotalDistance::Measured);
-        let total_duration = tracks.iter().fold(Duration::zero(), |total, track| {
+        let total_duration = tracks.iter().fold(SignedDuration::ZERO, |total, track| {
             total + track.metadata.duration
         });
         let time_range = tracks
@@ -1193,7 +1199,7 @@ mod tests {
     fn empty_metadata() -> TrackMetadata {
         TrackMetadata {
             index: 0,
-            duration: Duration::zero(),
+            duration: SignedDuration::ZERO,
             time_range: TimeRange::new(DateTime::<Utc>::UNIX_EPOCH, DateTime::<Utc>::UNIX_EPOCH),
             has_custom_markers: false,
             tpv_count: 0,
@@ -1273,7 +1279,7 @@ mod tests {
     ) {
         let track = track(spec);
         let report = track.nearest_satellite_report(PointIdx::new(point_index));
-        let actual = report.map(|r| (r.satellites.satellite_count(), r.age.num_seconds()));
+        let actual = report.map(|r| (r.satellites.satellite_count(), r.age.as_secs()));
         assert_eq!(actual, expected);
     }
 

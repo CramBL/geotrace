@@ -327,7 +327,7 @@ impl TrackDetails {
         Self {
             track_number: metadata.index,
             time_range: metadata.time_range.into(),
-            duration_seconds: metadata.duration.as_seconds_f64(),
+            duration_seconds: metadata.duration.as_secs_f64(),
             distance_m: geometry.map(|geometry| geometry.distance_km.get::<meter>()),
             map_bounds: geometry.map(|geometry| geometry.bounding_box.into()),
             point_count: track.points.len(),

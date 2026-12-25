@@ -22,6 +22,7 @@ use gt_ui_types::{
     ArcIdentity, ContextLines, GeomagneticSeries, HighlightScope, JammingSeries, MapElementRef,
     MapEligibility, MapHighlight, TecSeries,
 };
+use jiff::SignedDuration;
 use rustc_hash::FxHashMap;
 
 use super::context_line::ContextSpan;
@@ -340,7 +341,7 @@ impl App {
                     }
                     if ui.button("Open debug…").clicked() {
                         self.loader.open_file_dialog(GtdLoadMode::DebugTimeRepair {
-                            backward_jump_threshold: chrono::Duration::seconds(i64::from(
+                            backward_jump_threshold: SignedDuration::from_secs(i64::from(
                                 self.debug_time_repair_threshold_seconds,
                             )),
                         });

@@ -1,6 +1,7 @@
-use chrono::{Duration, TimeZone as _, Utc};
+use chrono::{TimeZone as _, Utc};
 use gt_types::markers::{GeneratedMarker, GeneratedMarkerKind};
 use gt_types::nav_point::NavPoint;
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::segment::{
@@ -33,11 +34,11 @@ fn clock_discontinuity_flags_suspend_boundary_once() {
     // ~2 h ahead (the device resumed from suspend) - the mortmobil.gtd case.
     let two_hours_ms = 2 * 3600 * 1000;
     let points = vec![
-        test_util::fix_with_host_clock_ahead(1000, Duration::milliseconds(300)),
-        test_util::fix_with_host_clock_ahead(1001, Duration::milliseconds(300)),
-        test_util::fix_with_host_clock_ahead(1002, Duration::milliseconds(300)),
-        test_util::fix_with_host_clock_ahead(1003, Duration::milliseconds(300)),
-        test_util::fix_with_host_clock_ahead(1004, Duration::milliseconds(300 + two_hours_ms)),
+        test_util::fix_with_host_clock_ahead(1000, SignedDuration::from_millis(300)),
+        test_util::fix_with_host_clock_ahead(1001, SignedDuration::from_millis(300)),
+        test_util::fix_with_host_clock_ahead(1002, SignedDuration::from_millis(300)),
+        test_util::fix_with_host_clock_ahead(1003, SignedDuration::from_millis(300)),
+        test_util::fix_with_host_clock_ahead(1004, SignedDuration::from_millis(300 + two_hours_ms)),
     ];
     let markers = clock_discontinuities_of(&points, DEFAULT_CLOCK_OUTLIER_SIGMAS);
     assert_eq!(
@@ -52,7 +53,7 @@ fn clock_discontinuity_flags_suspend_boundary_once() {
     ));
     if let GeneratedMarkerKind::ClockDiscontinuity { step } = marker.kind {
         // System clock jumped 2 h ahead, so GPS−system dropped by 2 h.
-        assert_eq!(step.num_milliseconds(), -two_hours_ms);
+        assert_eq!(step.as_millis(), i128::from(-two_hours_ms));
     }
     assert_eq!(
         marker.time,
@@ -65,14 +66,14 @@ fn clock_discontinuity_flags_suspend_boundary_once() {
 /// for the first fix after resuming.
 fn resume_from_gap_points() -> Vec<NavPoint> {
     vec![
-        test_util::fix_with_host_clock_ahead(1000, Duration::milliseconds(210)),
-        test_util::fix_with_host_clock_ahead(1001, Duration::milliseconds(227)),
-        test_util::fix_with_host_clock_ahead(1002, Duration::milliseconds(240)),
-        test_util::fix_with_host_clock_ahead(1003, Duration::milliseconds(234)),
-        test_util::fix_with_host_clock_ahead(1004, Duration::milliseconds(4_127_054)),
-        test_util::fix_with_host_clock_ahead(1005, Duration::milliseconds(240)),
-        test_util::fix_with_host_clock_ahead(1006, Duration::milliseconds(215)),
-        test_util::fix_with_host_clock_ahead(1007, Duration::milliseconds(235)),
+        test_util::fix_with_host_clock_ahead(1000, SignedDuration::from_millis(210)),
+        test_util::fix_with_host_clock_ahead(1001, SignedDuration::from_millis(227)),
+        test_util::fix_with_host_clock_ahead(1002, SignedDuration::from_millis(240)),
+        test_util::fix_with_host_clock_ahead(1003, SignedDuration::from_millis(234)),
+        test_util::fix_with_host_clock_ahead(1004, SignedDuration::from_millis(4_127_054)),
+        test_util::fix_with_host_clock_ahead(1005, SignedDuration::from_millis(240)),
+        test_util::fix_with_host_clock_ahead(1006, SignedDuration::from_millis(215)),
+        test_util::fix_with_host_clock_ahead(1007, SignedDuration::from_millis(235)),
     ]
 }
 
@@ -91,8 +92,8 @@ fn an_excursion_is_one_marker_not_a_pair_of_discontinuities() {
     else {
         panic!("expected a clock offset excursion, got {:?}", marker.kind);
     };
-    assert_eq!(offset.num_milliseconds(), -4_127_054);
-    assert_eq!(deviation.num_milliseconds(), -4_126_820);
+    assert_eq!(offset.as_millis(), -4_127_054);
+    assert_eq!(deviation.as_millis(), -4_126_820);
     assert_eq!(samples, 1);
     assert_eq!(
         marker.time,
@@ -106,7 +107,7 @@ fn an_excursion_is_one_marker_not_a_pair_of_discontinuities() {
 /// furthest, which here is the middle one.
 #[test]
 fn an_excursion_over_several_samples_is_one_marker_counting_them_all() {
-    let baseline = Duration::milliseconds(234);
+    let baseline = SignedDuration::from_millis(234);
     let mut points: Vec<NavPoint> = (0..5)
         .map(|i| test_util::fix_with_host_clock_ahead(1000 + i, baseline))
         .collect();
@@ -114,7 +115,7 @@ fn an_excursion_over_several_samples_is_one_marker_counting_them_all() {
         |(index, &ahead_ms)| {
             test_util::fix_with_host_clock_ahead(
                 1005 + index as i64,
-                Duration::milliseconds(ahead_ms),
+                SignedDuration::from_millis(ahead_ms),
             )
         },
     ));
@@ -134,8 +135,8 @@ fn an_excursion_over_several_samples_is_one_marker_counting_them_all() {
         panic!("expected a clock offset excursion, got {:?}", marker.kind);
     };
     assert_eq!(samples, 3);
-    assert_eq!(offset.num_milliseconds(), -5_400_000);
-    assert_eq!(deviation.num_milliseconds(), -5_399_766);
+    assert_eq!(offset.as_millis(), -5_400_000);
+    assert_eq!(deviation.as_millis(), -5_399_766);
     assert_eq!(
         marker.time,
         Utc.timestamp_opt(1006, 0).single().expect("valid"),
@@ -160,10 +161,10 @@ fn excursion_detection_off_leaves_the_discontinuity_markers() {
 #[test]
 fn a_permanent_offset_step_stays_a_discontinuity() {
     let mut points: Vec<NavPoint> = (0..6)
-        .map(|i| test_util::fix_with_host_clock_ahead(1000 + i, Duration::milliseconds(200)))
+        .map(|i| test_util::fix_with_host_clock_ahead(1000 + i, SignedDuration::from_millis(200)))
         .collect();
     points.extend((6..12).map(|i| {
-        test_util::fix_with_host_clock_ahead(1000 + i, Duration::milliseconds(3_600_000))
+        test_util::fix_with_host_clock_ahead(1000 + i, SignedDuration::from_millis(3_600_000))
     }));
     let markers = generated_markers_of(&points, &GeneratedMarkerConfig::default());
     let [marker] = markers.as_slice() else {
@@ -192,7 +193,10 @@ fn clock_discontinuity_ignores_an_offset_series_without_an_outlier(#[case] sys_a
         .iter()
         .enumerate()
         .map(|(index, &ahead)| {
-            test_util::fix_with_host_clock_ahead(1000 + index as i64, Duration::milliseconds(ahead))
+            test_util::fix_with_host_clock_ahead(
+                1000 + index as i64,
+                SignedDuration::from_millis(ahead),
+            )
         })
         .collect();
 
@@ -212,7 +216,10 @@ fn clock_discontinuity_needs_enough_samples() {
                 } else {
                     300
                 };
-                test_util::fix_with_host_clock_ahead(1000 + i as i64, Duration::milliseconds(ahead))
+                test_util::fix_with_host_clock_ahead(
+                    1000 + i as i64,
+                    SignedDuration::from_millis(ahead),
+                )
             })
             .collect();
         assert!(

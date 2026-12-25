@@ -236,7 +236,7 @@ fn a_recording_with_a_fix_loss_and_a_gap_loads_as_two_tracks_with_their_markers(
         2,
         "track 0: GnssFixLost + GnssFixRegained"
     );
-    assert_eq!(t0.metadata.duration.num_seconds(), 330, "track 0: 5m30s");
+    assert_eq!(t0.metadata.duration.as_secs(), 330, "track 0: 5m30s");
     let t0_distance_km = t0
         .geometry
         .measured()
@@ -282,7 +282,7 @@ fn a_recording_with_a_fix_loss_and_a_gap_loads_as_two_tracks_with_their_markers(
         0,
         "track 1: no generated markers"
     );
-    assert_eq!(t1.metadata.duration.num_seconds(), 210, "track 1: 3m30s");
+    assert_eq!(t1.metadata.duration.as_secs(), 210, "track 1: 3m30s");
     let t1_distance_km = t1
         .geometry
         .measured()
@@ -311,7 +311,7 @@ fn a_recording_with_a_fix_loss_and_a_gap_loads_as_two_tracks_with_their_markers(
         "total distance sane"
     );
     assert_eq!(
-        loaded.metadata.total_duration.num_seconds(),
+        loaded.metadata.total_duration.as_secs(),
         330 + 210,
         "total duration is sum of both tracks"
     );

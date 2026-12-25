@@ -19,6 +19,7 @@ use gt_ui_types::{
     DisplayCategory, DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, MapElementRef,
     MapEligibility, QueryMatches, TrackDataVisibility,
 };
+use jiff::SignedDuration;
 use strum::IntoEnumIterator as _;
 
 /// A recording of one track, `count` fixes at 1 Hz from `start_offset`
@@ -166,7 +167,7 @@ fn the_cross_highlight_lands_on_a_fix_inside_the_time_window() {
 fn a_track_below_the_minimum_duration_holds_no_cross_highlight() {
     let files = [recording(0, 60, Constellation::Gps)];
     let visibility = TrackDataVisibility::from_loaded(&files);
-    let filter = GlobalFilter::default().with_minimum_duration(Some(TimeDelta::hours(1)));
+    let filter = GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_hours(1)));
 
     assert_eq!(
         gt_plot::find_closest_tpv(&files, &visibility, &filter, test_util::at_second(30)),

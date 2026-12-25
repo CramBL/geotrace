@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, NavFileBuilder, NavFix, NavFixTime, SatelliteCoverage,
@@ -30,6 +30,7 @@ use gt_types::{
     Channel, FileIdx, FileMetadata, FileSource, LoadedFile, LoadedTrack, NavPoint, TrackIdx,
     TrackRef,
 };
+use jiff::SignedDuration;
 use rstest::rstest;
 use rustc_hash::FxHashMap;
 use uom::si::f64::Velocity;
@@ -82,12 +83,12 @@ fn fixes_at_speeds(fixes: &[(i64, f64)]) -> Vec<NavPoint> {
 /// host clock of every fix runs [`BASELINE_HOST_AHEAD_MS`] past the receiver's
 /// own, and [`EXCURSION_HOURS`] past it over `excursion`.
 fn fixes_whose_host_clock_departs_over(excursion: Range<usize>) -> Vec<NavPoint> {
-    let host_ahead: Vec<Duration> = (0..EXCURSION_FIX_COUNT)
+    let host_ahead: Vec<SignedDuration> = (0..EXCURSION_FIX_COUNT)
         .map(|index| {
             if excursion.contains(&index) {
-                Duration::hours(EXCURSION_HOURS)
+                SignedDuration::from_hours(EXCURSION_HOURS)
             } else {
-                Duration::milliseconds(BASELINE_HOST_AHEAD_MS)
+                SignedDuration::from_millis(BASELINE_HOST_AHEAD_MS)
             }
         })
         .collect();

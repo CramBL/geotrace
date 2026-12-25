@@ -18,6 +18,7 @@ use gt_ui_components::{
 use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::{self, FramelessIconButton, SortHeaderButton};
 use gt_ui_theme::labels;
+use jiff::SignedDuration;
 use strum::IntoEnumIterator as _;
 
 use super::{HistorySort, OpenShelf, RenameEdit, ShelfTracks, SortColumn};
@@ -825,7 +826,7 @@ pub(super) fn started_at_text(time_range: Option<NavPointTimeRange>) -> String {
 pub(super) fn duration_text(time_range: Option<NavPointTimeRange>) -> String {
     time_range.map_or_else(
         || EM_DASH.to_owned(),
-        |range| super::format_duration(chrono::Duration::microseconds(range.duration_us())),
+        |range| super::format_duration(SignedDuration::from_micros(range.duration_us())),
     )
 }
 

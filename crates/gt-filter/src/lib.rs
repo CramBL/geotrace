@@ -1,7 +1,8 @@
 use std::ops::Range;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use gt_types::{LoadedTrack, MarkerRequirement, NavPoint, TimeRange};
+use jiff::SignedDuration;
 use uom::si::f64::Length;
 use uom::si::length::meter;
 
@@ -208,14 +209,14 @@ impl MinimumDistance {
 
 /// A positive minimum track duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MinimumDuration(Duration);
+pub struct MinimumDuration(SignedDuration);
 
 impl MinimumDuration {
-    pub fn try_new(value: Duration) -> Option<Self> {
-        (value > Duration::zero()).then_some(Self(value))
+    pub fn try_new(value: SignedDuration) -> Option<Self> {
+        (value > SignedDuration::ZERO).then_some(Self(value))
     }
 
-    pub fn get(self) -> Duration {
+    pub fn get(self) -> SignedDuration {
         self.0
     }
 }
@@ -332,16 +333,16 @@ impl GlobalFilter {
         self
     }
 
-    pub fn minimum_duration(&self) -> Option<Duration> {
+    pub fn minimum_duration(&self) -> Option<SignedDuration> {
         self.minimum_duration.map(MinimumDuration::get)
     }
 
-    pub fn set_minimum_duration(&mut self, minimum_duration: Option<Duration>) {
+    pub fn set_minimum_duration(&mut self, minimum_duration: Option<SignedDuration>) {
         self.minimum_duration = minimum_duration.and_then(MinimumDuration::try_new);
     }
 
     #[must_use]
-    pub fn with_minimum_duration(mut self, minimum_duration: Option<Duration>) -> Self {
+    pub fn with_minimum_duration(mut self, minimum_duration: Option<SignedDuration>) -> Self {
         self.set_minimum_duration(minimum_duration);
         self
     }
@@ -500,7 +501,7 @@ mod tests {
             LoadedTrack {
                 metadata: TrackMetadata {
                     index: 1,
-                    duration: Duration::seconds(self.duration_secs),
+                    duration: SignedDuration::from_secs(self.duration_secs),
                     time_range: TimeRange::new(
                         epoch + Duration::seconds(self.time_range_secs.start),
                         epoch + Duration::seconds(self.time_range_secs.end),
@@ -578,12 +579,12 @@ mod tests {
     )]
     #[case::the_track_lasts_longer_than_the_minimum_duration(
         TrackFilterInputs { duration_secs: 600, ..TrackFilterInputs::default() },
-        GlobalFilter::default().with_minimum_duration(Some(Duration::seconds(300))),
+        GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_secs(300))),
         true
     )]
     #[case::the_track_lasts_shorter_than_the_minimum_duration(
         TrackFilterInputs::default(),
-        GlobalFilter::default().with_minimum_duration(Some(Duration::seconds(300))),
+        GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_secs(300))),
         false
     )]
     #[case::the_track_spreads_wider_than_the_minimum(
@@ -631,7 +632,7 @@ mod tests {
         TrackFilterReason::BelowMinimumDistance,
     )]
     #[case::duration(
-        GlobalFilter::default().with_minimum_duration(Some(Duration::seconds(300))),
+        GlobalFilter::default().with_minimum_duration(Some(SignedDuration::from_secs(300))),
         TrackFilterReason::BelowMinimumDuration,
     )]
     #[case::spread(
@@ -670,12 +671,15 @@ mod tests {
             assert_eq!(MinimumDistance::try_new(Length::new::<meter>(value)), None);
             assert_eq!(MinimumSpread::try_new(Length::new::<meter>(value)), None);
         }
-        assert_eq!(MinimumDuration::try_new(Duration::zero()), None);
-        assert_eq!(MinimumDuration::try_new(Duration::seconds(-1)), None);
+        assert_eq!(MinimumDuration::try_new(SignedDuration::ZERO), None);
+        assert_eq!(
+            MinimumDuration::try_new(SignedDuration::from_secs(-1)),
+            None
+        );
 
         let filter = GlobalFilter::default()
             .with_minimum_distance(Some(Length::new::<meter>(f64::NAN)))
-            .with_minimum_duration(Some(Duration::zero()))
+            .with_minimum_duration(Some(SignedDuration::ZERO))
             .with_minimum_spread(Some(Length::new::<meter>(f64::INFINITY)));
         assert_eq!(filter.minimum_distance(), None);
         assert_eq!(filter.minimum_duration(), None);

@@ -88,9 +88,7 @@ impl YearConflict {
             Self::FollowLogsEndAt { .. } => format!("After the summary block's \"{LOGS_END_AT}\""),
             Self::FollowYearReference { .. } => format!(
                 "More than {} after the {}",
-                gt_fmt::format_human_terse_duration(gt_types::chrono_duration(
-                    format::YEAR_REFERENCE_FUTURE_TOLERANCE
-                )),
+                gt_fmt::format_human_terse_duration(format::YEAR_REFERENCE_FUTURE_TOLERANCE),
                 with_lowercase_first_char(REFERENCE_DATE)
             ),
             Self::LackDate { year } => format!("The date does not exist in {year}"),

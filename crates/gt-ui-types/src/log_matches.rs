@@ -254,6 +254,7 @@ impl LogMatches {
 mod tests {
     use chrono::TimeDelta;
     use gt_types::{DataCategory, FileIdx, PointIdx, TrackIdx, TrackRef};
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::test_util;
@@ -314,7 +315,11 @@ mod tests {
     #[case::file_unchecked(|gates: &mut Gates| gates.visibility.files[0].enabled = false, 0)]
     #[case::track_unchecked(|gates: &mut Gates| gates.visibility.files[0].tracks[0].enabled = false, 0)]
     #[case::filter_rejects_the_track(
-        |gates: &mut Gates| gates.filter.set_minimum_duration(Some(TimeDelta::hours(1))),
+        |gates: &mut Gates| {
+            gates
+                .filter
+                .set_minimum_duration(Some(SignedDuration::from_hours(1)))
+        },
         0
     )]
     #[case::line_outside_the_time_window(window_from_the_third_line, test_util::POINT_COUNT - 2)]

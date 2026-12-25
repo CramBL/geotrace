@@ -198,7 +198,7 @@ fn a_history_status_reply_returns_the_pending_desktop_decision_immediately() {
         .state_mut()
         .processing_config
         .track_layout
-        .track_split_gap = gt_types::chrono_duration(SignedDuration::from_hours(2));
+        .track_split_gap = SignedDuration::from_hours(2);
     let page = self::await_page(&mut harness, UNFILTERED);
     let initial = self::open_status(&session::execute(
         &mut harness,
@@ -493,9 +493,9 @@ fn a_disk_copy_with_different_track_ranges_keeps_its_visibility_local() {
         end: 20,
         state: TrackState::Live,
     }];
-    let longer_gap = gt_types::chrono_duration(SignedDuration::from_hours(2));
+    let longer_gap = SignedDuration::from_hours(2);
     let stored = StoredSegmentation {
-        track_split_gap_us: longer_gap.num_microseconds().unwrap(),
+        track_split_gap_us: i64::try_from(longer_gap.as_micros()).unwrap(),
         ..recordings::segmentation()
     };
     let recording = recordings::store_recording_with_segmentation(
@@ -605,7 +605,7 @@ fn desktop_history_recalculation_clears_visibility_before_reopening() {
         session::completed_single_track_query(1)
     );
 
-    let merge_gap = gt_types::chrono_duration(SignedDuration::from_hours(2));
+    let merge_gap = SignedDuration::from_hours(2);
     harness
         .state_mut()
         .processing_config
@@ -696,7 +696,7 @@ fn reopening_after_a_middle_track_purge_uses_the_selected_layout(#[case] recalcu
             .state_mut()
             .processing_config
             .track_layout
-            .track_split_gap = gt_types::chrono_duration(SignedDuration::from_secs(30));
+            .track_split_gap = SignedDuration::from_secs(30);
     }
     self::await_page(&mut harness, UNFILTERED);
     harness.state().history.open(recording);
@@ -1075,7 +1075,7 @@ fn history_open_status_checks_the_layout_after_apply_processing(
         .state_mut()
         .processing_config
         .track_layout
-        .track_split_gap = gt_types::chrono_duration(split_gap);
+        .track_split_gap = split_gap;
     assert_eq!(
         session::execute(&mut harness, Request::ApplyProcessing(ApplyProcessing {})),
         Reply::ProcessingApplied,

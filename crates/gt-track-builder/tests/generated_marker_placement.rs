@@ -11,13 +11,14 @@ use gt_types::markers::{GeneratedMarker, GeneratedMarkerKind};
 use gt_types::nav_point::NavPoint;
 use gt_types::track::FileSource;
 use gt_types::{GpsTime, PositionProvenance};
+use jiff::SignedDuration;
 
 fn utc_time(secs: i64) -> DateTime<Utc> {
     DateTime::<Utc>::UNIX_EPOCH + Duration::seconds(secs)
 }
 
 /// A measured fix: heading present and a full solution behind it.
-fn measured_fix(secs: i64, lon_degrees: f64, system_clock_ahead: Duration) -> NavPoint {
+fn measured_fix(secs: i64, lon_degrees: f64, system_clock_ahead: SignedDuration) -> NavPoint {
     fixtures::nav_point_with_host_clock(
         utc_time(secs),
         system_clock_ahead,
@@ -27,7 +28,7 @@ fn measured_fix(secs: i64, lon_degrees: f64, system_clock_ahead: Duration) -> Na
     )
 }
 
-fn dead_reckoned_fix_at_the_null_island(secs: i64, system_clock_ahead: Duration) -> NavPoint {
+fn dead_reckoned_fix_at_the_null_island(secs: i64, system_clock_ahead: SignedDuration) -> NavPoint {
     let mut point = fixtures::nav_point_with_host_clock(
         utc_time(secs),
         system_clock_ahead,
@@ -66,8 +67,8 @@ fn generated_markers(points: &[NavPoint]) -> Vec<GeneratedMarker> {
 /// island while the track it annotates is in Denmark.
 #[test]
 fn a_clock_excursion_marker_sits_where_its_fix_is_drawn() {
-    let steady = Duration::milliseconds(234);
-    let departed = Duration::hours(1) + Duration::minutes(9);
+    let steady = SignedDuration::from_millis(234);
+    let departed = SignedDuration::from_hours(1) + SignedDuration::from_mins(9);
     let points = vec![
         measured_fix(1000, 12.0, steady),
         measured_fix(1001, 12.001, steady),
@@ -113,8 +114,8 @@ const DEGREES_TOLERANCE: f64 = 1e-7;
 #[test]
 fn slip_marker_uses_report_time_and_associated_resolved_position() {
     let mut points = vec![
-        measured_fix(1000, 12.0, Duration::zero()),
-        measured_fix(1001, 12.001, Duration::zero()),
+        measured_fix(1000, 12.0, SignedDuration::ZERO),
+        measured_fix(1001, 12.001, SignedDuration::ZERO),
     ];
     for observation in &mut points
         .first_mut()

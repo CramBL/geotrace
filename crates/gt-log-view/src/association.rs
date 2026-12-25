@@ -124,13 +124,13 @@ impl AssociationCandidate {
             if range.start <= covered_range.end {
                 covered_range = covered_range.union(range);
             } else {
-                overlap += gt_types::jiff_duration(covered_range.duration());
+                overlap += covered_range.duration();
                 covered_range = range;
             }
         }
-        overlap += gt_types::jiff_duration(covered_range.duration());
+        overlap += covered_range.duration();
 
-        let log_micros = log_range.duration().num_microseconds().unwrap_or(0);
+        let log_micros = log_range.duration().as_micros();
         let fraction_of_log = if log_micros > 0 {
             overlap.as_micros() as f64 / log_micros as f64
         } else {

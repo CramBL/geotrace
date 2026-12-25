@@ -100,8 +100,8 @@ pub struct SatelliteReportMetadata {
 impl SatelliteReportMetadata {
     pub fn compare_for_fix(&self, other: &Self, fix_time: GpsTime) -> Ordering {
         (self.normalized_time - fix_time)
-            .abs()
-            .cmp(&(other.normalized_time - fix_time).abs())
+            .unsigned_abs()
+            .cmp(&(other.normalized_time - fix_time).unsigned_abs())
             .then_with(|| self.scope.specificity().cmp(&other.scope.specificity()))
             .then_with(|| self.normalized_time.cmp(&other.normalized_time))
             .then_with(|| self.input_order.cmp(&other.input_order))
@@ -282,7 +282,7 @@ impl SatelliteEvidence {
             (None, Some(host), Some(fix_host)) => GpsTime::from_utc(
                 fix.time()
                     .utc()
-                    .checked_add_signed(host - fix_host)
+                    .checked_add_signed(host.utc().signed_duration_since(fix_host.utc()))
                     .unwrap_or(host.utc()),
             ),
             (None, Some(host), None) => GpsTime::from_utc(host.utc()),

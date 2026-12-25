@@ -4,35 +4,38 @@
 
 use std::ops::Range;
 
-use chrono::Duration;
 use egui_plot::PlotPoint;
 use gt_plot::test_util::{self, DrawnPlot, PlotPosition, PlotSources};
 use gt_plot::{EDGE_MARKER_INSET, PlotState};
 use gt_types::{LoadedFile, MetricKind};
+use jiff::SignedDuration;
 use strum::IntoEnumIterator as _;
 
 /// The host clock of a tracker that came up with its real-time clock unset
 /// runs 56 years behind the receiver. Its stamps fall on 1968-01-15, while the
 /// receiver reports the recording's own day.
-fn host_clock_before_the_unix_epoch() -> Duration {
-    Duration::days(-20_454)
+fn host_clock_before_the_unix_epoch() -> SignedDuration {
+    SignedDuration::from_hours(-20_454 * 24)
 }
 
 /// A host clock a day past the receiver's own. That offset is
 /// [`gt_analysis::clock_offset::MAX_PLOTTED_OFFSET_S`], which is the widest
 /// offset on the shared y-axis.
-fn host_clock_at_the_edge_of_the_band() -> Duration {
-    Duration::days(1)
+fn host_clock_at_the_edge_of_the_band() -> SignedDuration {
+    SignedDuration::from_hours(24)
 }
 
 /// A recording of one track at 1 Hz whose host clock runs `host_ahead` past
 /// the receiver's own on every fix.
-fn recording_with_a_host_clock(host_ahead: Duration) -> LoadedFile {
+fn recording_with_a_host_clock(host_ahead: SignedDuration) -> LoadedFile {
     recording_of_fixes_with_a_host_clock(FIX_COUNT, host_ahead)
 }
 
 /// [`recording_with_a_host_clock`] over `fix_count` fixes.
-fn recording_of_fixes_with_a_host_clock(fix_count: usize, host_ahead: Duration) -> LoadedFile {
+fn recording_of_fixes_with_a_host_clock(
+    fix_count: usize,
+    host_ahead: SignedDuration,
+) -> LoadedFile {
     test_util::recording(
         gt_test_utils::fixtures::nav_points_with_a_host_clock_from(
             test_util::at_second(0),
@@ -48,13 +51,13 @@ fn recording_of_fixes_with_a_host_clock(fix_count: usize, host_ahead: Duration) 
 /// [`BASELINE_HOST_AHEAD_MS`] past the receiver's own. Over
 /// [`EXCURSION_FIXES`] it runs `host_ahead_in_the_excursion` past it, and it
 /// returns to the baseline after.
-fn recording_with_an_excursion(host_ahead_in_the_excursion: Duration) -> LoadedFile {
-    let host_ahead: Vec<Duration> = (0..FIX_COUNT)
+fn recording_with_an_excursion(host_ahead_in_the_excursion: SignedDuration) -> LoadedFile {
+    let host_ahead: Vec<SignedDuration> = (0..FIX_COUNT)
         .map(|index| {
             if EXCURSION_FIXES.contains(&index) {
                 host_ahead_in_the_excursion
             } else {
-                Duration::milliseconds(BASELINE_HOST_AHEAD_MS)
+                SignedDuration::from_millis(BASELINE_HOST_AHEAD_MS)
             }
         })
         .collect();
@@ -65,12 +68,12 @@ fn recording_with_an_excursion(host_ahead_in_the_excursion: Duration) -> LoadedF
 /// [`BASELINE_HOST_AHEAD_MS`] over [`EXCURSION_FIXES`] and again over
 /// [`SECOND_EXCURSION_FIXES`], with one fix at the baseline between them.
 fn recording_with_an_excursion_on_either_side_of_one_fix() -> LoadedFile {
-    let host_ahead: Vec<Duration> = (0..FIX_COUNT)
+    let host_ahead: Vec<SignedDuration> = (0..FIX_COUNT)
         .map(|index| {
             if EXCURSION_FIXES.contains(&index) || SECOND_EXCURSION_FIXES.contains(&index) {
-                Duration::hours(-EXCURSION_HOURS)
+                SignedDuration::from_hours(-EXCURSION_HOURS)
             } else {
-                Duration::milliseconds(BASELINE_HOST_AHEAD_MS)
+                SignedDuration::from_millis(BASELINE_HOST_AHEAD_MS)
             }
         })
         .collect();
@@ -82,12 +85,12 @@ fn recording_with_an_excursion_on_either_side_of_one_fix() -> LoadedFile {
 /// last. The host stamped the last fix [`SUSPEND_HOURS`] past the receiver's
 /// time.
 fn recording_with_a_departure_on_the_last_fix() -> LoadedFile {
-    let host_ahead: Vec<Duration> = (0..FIX_COUNT)
+    let host_ahead: Vec<SignedDuration> = (0..FIX_COUNT)
         .map(|index| {
             if index == FIX_COUNT - 1 {
-                Duration::hours(SUSPEND_HOURS)
+                SignedDuration::from_hours(SUSPEND_HOURS)
             } else {
-                Duration::milliseconds(BASELINE_HOST_AHEAD_MS)
+                SignedDuration::from_millis(BASELINE_HOST_AHEAD_MS)
             }
         })
         .collect();
@@ -97,7 +100,7 @@ fn recording_with_a_departure_on_the_last_fix() -> LoadedFile {
 /// A recording of one track whose fixes are `step_secs` apart. The fix at
 /// index `i` has a host timestamp `host_ahead[i]` past the receiver's own
 /// time.
-fn recording_with_host_clock_offsets(step_secs: i64, host_ahead: &[Duration]) -> LoadedFile {
+fn recording_with_host_clock_offsets(step_secs: i64, host_ahead: &[SignedDuration]) -> LoadedFile {
     test_util::recording(
         gt_test_utils::fixtures::nav_points_with_host_clock_offsets_from(
             test_util::at_second(0),
@@ -111,7 +114,7 @@ fn recording_with_host_clock_offsets(step_secs: i64, host_ahead: &[Duration]) ->
 /// A recording of one track per entry of `host_ahead`, each of [`FIX_COUNT`]
 /// fixes at 1 Hz. Track `i` runs its own length after track `i - 1` ends, and
 /// its host clock runs `host_ahead[i]` past the receiver's own.
-fn recording_of_a_track_per_host_clock(host_ahead: &[Duration]) -> LoadedFile {
+fn recording_of_a_track_per_host_clock(host_ahead: &[SignedDuration]) -> LoadedFile {
     let tracks = host_ahead
         .iter()
         .enumerate()
@@ -130,7 +133,7 @@ fn recording_of_a_track_per_host_clock(host_ahead: &[Duration]) -> LoadedFile {
     gt_test_utils::loaded_file_with_tracks(tracks)
 }
 
-fn drawn_with_a_host_clock(host_ahead: Duration) -> DrawnPlot {
+fn drawn_with_a_host_clock(host_ahead: SignedDuration) -> DrawnPlot {
     drawn_over(recording_with_a_host_clock(host_ahead))
 }
 
@@ -230,7 +233,7 @@ fn a_baseline_at_the_edge_of_the_band_stays_on_the_line() {
 
     let (y_min, _) = visible_y_range(&drawn);
 
-    let offset_ms = -(host_ahead.num_milliseconds() as f64);
+    let offset_ms = -(host_ahead.as_millis() as f64);
     assert!(
         y_min <= offset_ms,
         "the axis follows the clock offset line down to {offset_ms} ms, got {y_min}"
@@ -239,8 +242,8 @@ fn a_baseline_at_the_edge_of_the_band_stays_on_the_line() {
 
 #[test]
 fn snapshot_a_host_clock_drifting_by_seconds_draws_on_the_line() {
-    let host_ahead: Vec<Duration> = (0..FIX_COUNT as i64)
-        .map(|index| Duration::milliseconds(index * DRIFT_PER_FIX_MS))
+    let host_ahead: Vec<SignedDuration> = (0..FIX_COUNT as i64)
+        .map(|index| SignedDuration::from_millis(index * DRIFT_PER_FIX_MS))
         .collect();
 
     let mut drawn = drawn_over(recording_with_host_clock_offsets(
@@ -260,8 +263,9 @@ fn snapshot_a_baseline_at_the_edge_of_the_band_draws_on_the_line() {
 
 #[test]
 fn snapshot_a_baseline_past_the_edge_of_the_band_marks_every_fix_at_the_bottom_edge() {
-    let mut drawn =
-        drawn_with_a_host_clock(host_clock_at_the_edge_of_the_band() + Duration::milliseconds(1));
+    let mut drawn = drawn_with_a_host_clock(
+        host_clock_at_the_edge_of_the_band() + SignedDuration::from_millis(1),
+    );
 
     drawn.snapshot("clock_offset_baseline_past_the_edge_of_the_band");
 }
@@ -295,7 +299,7 @@ fn snapshot_a_baseline_before_the_unix_epoch_marks_every_fix_at_the_top_edge(
 #[test]
 fn the_clock_offset_line_stops_at_the_samples_held_off_it() {
     let drawn = drawn_with_the_clock_offset_line_alone(
-        recording_with_an_excursion(Duration::hours(-EXCURSION_HOURS)),
+        recording_with_an_excursion(SignedDuration::from_hours(-EXCURSION_HOURS)),
         PlotSources::default(),
     );
 
@@ -351,7 +355,7 @@ fn a_view_opening_inside_an_excursion_cuts_the_line_at_the_next_one() {
 
 #[test]
 fn snapshot_an_excursion_of_a_host_clock_behind_the_receiver_marks_the_top_edge() {
-    let mut drawn = drawn_over(recording_with_an_excursion(Duration::hours(
+    let mut drawn = drawn_over(recording_with_an_excursion(SignedDuration::from_hours(
         -EXCURSION_HOURS,
     )));
 
@@ -360,7 +364,7 @@ fn snapshot_an_excursion_of_a_host_clock_behind_the_receiver_marks_the_top_edge(
 
 #[test]
 fn snapshot_an_excursion_of_a_host_clock_ahead_of_the_receiver_marks_the_bottom_edge() {
-    let mut drawn = drawn_over(recording_with_an_excursion(Duration::hours(
+    let mut drawn = drawn_over(recording_with_an_excursion(SignedDuration::from_hours(
         EXCURSION_HOURS,
     )));
 
@@ -381,7 +385,7 @@ fn snapshot_markers_closer_than_a_glyph_width_draw_one_glyph_apart() {
 fn snapshot_the_track_on_the_line_sets_the_axis_the_off_scale_track_is_marked_against() {
     let mut drawn = drawn_over(recording_of_a_track_per_host_clock(&[
         host_clock_before_the_unix_epoch(),
-        Duration::milliseconds(BASELINE_HOST_AHEAD_MS),
+        SignedDuration::from_millis(BASELINE_HOST_AHEAD_MS),
     ]));
 
     drawn.snapshot("clock_offset_off_scale_track_beside_an_on_scale_track");
@@ -419,7 +423,7 @@ fn snapshot_connectors_join_the_markers_to_the_line_they_left() {
         ..=(EXCURSION_FIXES.end as i64 + FIXES_EITHER_SIDE);
 
     let mut drawn = test_util::drawn_plot(
-        vec![recording_with_an_excursion(Duration::hours(
+        vec![recording_with_an_excursion(SignedDuration::from_hours(
             -EXCURSION_HOURS,
         ))],
         PlotSources::default().pinned_to_map_view(around_the_excursion),

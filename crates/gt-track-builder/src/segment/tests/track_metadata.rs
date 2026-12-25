@@ -19,7 +19,7 @@ fn compute_track_metadata_basic() {
     let meta = segment::compute_track_metadata(1, &pts, &[], &[]);
     assert_eq!(meta.index, 1);
     assert_eq!(meta.tpv_count, 2);
-    assert_eq!(meta.duration.num_seconds(), 3600);
+    assert_eq!(meta.duration.as_secs(), 3600);
     assert!(!meta.has_custom_markers);
     assert_eq!(meta.satellite_report_count, 0);
 
@@ -41,7 +41,7 @@ fn compute_track_metadata_single_point_has_zero_duration() {
         Longitude::new(12.0)
     )];
     let meta = segment::compute_track_metadata(1, &pts, &[], &[]);
-    assert_eq!(meta.duration.num_seconds(), 0);
+    assert_eq!(meta.duration.as_secs(), 0);
 
     let distance_km = segment::measure_track_geometry(&pts, FixPlacementRule::default())
         .measured()

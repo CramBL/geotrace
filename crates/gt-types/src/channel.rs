@@ -8,11 +8,12 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use geotrace_sdk_units::ChannelUnit;
+use jiff::SignedDuration;
 use uom::si::f64::Angle;
 
-use crate::BootTime;
+use crate::{BootTime, jiff_compat};
 
 /// A named scalar or vector sensor channel.
 ///
@@ -77,7 +78,7 @@ pub struct BackwardTimeStep {
     /// Position of the earlier-stamped sample among the channel's samples.
     pub position: usize,
     /// How far this sample's timestamp lies before the previous sample's.
-    pub step_back: Duration,
+    pub step_back: SignedDuration,
 }
 
 impl Channel {
@@ -90,7 +91,7 @@ impl Channel {
             .filter_map(|(index, pair)| match pair {
                 [previous, time] if time < previous => Some(BackwardTimeStep {
                     position: index + 1,
-                    step_back: *previous - *time,
+                    step_back: jiff_compat::from_chrono_duration(*previous - *time),
                 }),
                 _ => None,
             })
@@ -311,11 +312,11 @@ mod tests {
             [
                 BackwardTimeStep {
                     position: 3,
-                    step_back: Duration::seconds(2),
+                    step_back: SignedDuration::from_secs(2),
                 },
                 BackwardTimeStep {
                     position: 5,
-                    step_back: Duration::seconds(1),
+                    step_back: SignedDuration::from_secs(1),
                 },
             ]
         );

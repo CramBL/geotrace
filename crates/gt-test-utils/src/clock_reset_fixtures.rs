@@ -17,16 +17,14 @@
 //!
 //! The route, the names and the timestamps are invented.
 
-use chrono::Duration;
 use geotrace_sdk as sdk;
 use geotrace_sdk::SignedDuration;
 use geotrace_sdk::jiff::Timestamp;
 
 /// How far the true epoch lies past the RTC default: the offset a fix carries
 /// while the receiver has not yet corrected the clock.
-pub fn gap_between_the_clock_epochs() -> Duration {
-    let gap = parse_time(CORRECTED_CLOCK_START) - parse_time(RTC_DEFAULT);
-    Duration::seconds(gap.as_secs()) + Duration::nanoseconds(i64::from(gap.subsec_nanos()))
+pub fn gap_between_the_clock_epochs() -> SignedDuration {
+    parse_time(CORRECTED_CLOCK_START) - parse_time(RTC_DEFAULT)
 }
 
 /// Bytes of a `.gtd` recording holding both clock epochs, a channel whose

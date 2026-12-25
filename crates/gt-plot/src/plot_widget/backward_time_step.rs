@@ -4,10 +4,10 @@
 //! The samples stay in the order the file stored them. The plot draws one line
 //! per chronological run, and a mark sits where two runs meet.
 
-use chrono::TimeDelta;
 use egui::epaint::{Shape, Stroke};
 use egui::{Color32, Pos2};
 use egui_plot::{PlotPoint, PlotTransform};
+use jiff::SignedDuration;
 
 use super::chips::ChannelVisibility;
 use super::hover::{self, ANOMALY_HOVER_RADIUS_PX, NearestHoverLabel, PlotHoverLabel};
@@ -284,7 +284,7 @@ fn channel_line(channel: &str, steps: &[PlacedBackwardTimeStep]) -> String {
     );
     match steps {
         [only] => {
-            let time_format = if only.step_back() < TimeDelta::milliseconds(1) {
+            let time_format = if only.step_back() < SignedDuration::from_millis(1) {
                 SUB_MILLISECOND_STEP_TIME_FORMAT
             } else {
                 STEP_TIME_FORMAT
@@ -351,7 +351,7 @@ const MIN_MARK_HEIGHT_ABOVE_EDGE: f32 = DROP_BELOW_ANCHOR + MARK_STROKE_WIDTH;
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, Utc};
+    use chrono::{DateTime, TimeDelta, Utc};
     use egui_plot::{Line, PlotBounds, PlotPoints};
     use gt_test_utils::TestHarness;
     use rstest::rstest;

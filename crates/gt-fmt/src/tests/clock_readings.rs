@@ -1,4 +1,4 @@
-use chrono::TimeDelta;
+use jiff::SignedDuration;
 use rstest::rstest;
 
 use crate::{DurationClockFormat, MINUS_SIGN};
@@ -53,7 +53,7 @@ fn the_longest_duration_decides_the_clock_format(
 #[case::negative_clamps_to_zero(-5, "0:00")]
 fn a_timeline_offset_reads_like_a_scrubber(#[case] secs: i64, #[case] expected: &str) {
     assert_eq!(
-        crate::format_timeline_offset(TimeDelta::seconds(secs)),
+        crate::format_timeline_offset(SignedDuration::from_secs(secs)),
         expected
     );
 }

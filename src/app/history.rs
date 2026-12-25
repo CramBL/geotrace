@@ -13,6 +13,7 @@ use gt_types::TravelMode;
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
 use gt_ui_theme::buttons::SortCaret;
 use gt_ui_theme::labels::LabelWithHover;
+use jiff::SignedDuration;
 use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
@@ -910,8 +911,8 @@ fn travel_mode_display(wire: &str) -> String {
     TravelMode::from_wire(wire).display_name().to_owned()
 }
 
-fn format_duration(dur: chrono::Duration) -> String {
-    let total_secs = dur.num_seconds().max(0);
+fn format_duration(dur: SignedDuration) -> String {
+    let total_secs = dur.as_secs().max(0);
     let d = total_secs / 86400;
     let h = (total_secs % 86400) / 3600;
     let m = (total_secs % 3600) / 60;

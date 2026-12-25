@@ -1,10 +1,10 @@
 //! Interpolation requires adjacent fixes from the same track. At a track boundary,
 //! association uses the nearest fix position within the time window.
 
-use chrono::Duration;
 use gt_geo_math::GreatCircleArc;
 use gt_loaded_files::LoadedFileEntry;
-use gt_types::{AddressedFix, AssociationWindow, FixRef, Latitude, Longitude};
+use gt_types::{AddressedFix, AssociationWindow, FixRef, GpsTime, Latitude, Longitude};
+use jiff::SignedDuration;
 use rayon::prelude::*;
 
 use crate::{EligibleLogTime, ResolvedChronology, pool};
@@ -35,18 +35,19 @@ impl<'a> RecordingAssociationIndex<'a> {
         time: EligibleLogTime,
         window: AssociationWindow,
     ) -> Option<EntryPlacement> {
-        let time = gt_types::chrono_timestamp(time.timestamp());
+        let time = GpsTime::from_utc(gt_types::chrono_timestamp(time.timestamp()));
+        let window_limit = SignedDuration::from(window).unsigned_abs();
         let fixes = &self.fixes;
-        let fix_time = |fix: &AddressedFix<'_>| fix.placed.fix.tpv.time().utc();
+        let fix_time = |fix: &AddressedFix<'_>| fix.placed.fix.tpv.time();
         let index = fixes.partition_point(|fix| fix_time(fix) <= time);
         let before = index.checked_sub(1).and_then(|i| fixes.get(i));
         let after = fixes.get(index);
 
         match (before, after) {
             (Some(before), Some(after)) => {
-                let gap_before = (time - fix_time(before)).abs();
-                let gap_after = (fix_time(after) - time).abs();
-                if gap_before.min(gap_after) > Duration::from(window) {
+                let gap_before = (time - fix_time(before)).unsigned_abs();
+                let gap_after = (fix_time(after) - time).unsigned_abs();
+                if gap_before.min(gap_after) > window_limit {
                     return None;
                 }
                 let nearer = if gap_before <= gap_after {
@@ -60,10 +61,8 @@ impl<'a> RecordingAssociationIndex<'a> {
                         fix: nearer.fix,
                     });
                 }
-                let span = (fix_time(after) - fix_time(before))
-                    .num_microseconds()
-                    .unwrap_or(1);
-                let elapsed = (time - fix_time(before)).num_microseconds().unwrap_or(0);
+                let span = (fix_time(after) - fix_time(before)).as_micros();
+                let elapsed = (time - fix_time(before)).as_micros();
                 let fraction = if span == 0 {
                     0.0f64
                 } else {
@@ -79,7 +78,7 @@ impl<'a> RecordingAssociationIndex<'a> {
                 })
             }
             (Some(nearest), None) | (None, Some(nearest)) => {
-                if (time - fix_time(nearest)).abs() > Duration::from(window) {
+                if (time - fix_time(nearest)).unsigned_abs() > window_limit {
                     return None;
                 }
                 Some(EntryPlacement {
@@ -117,7 +116,6 @@ const PARALLEL_ASSOCIATION_MIN_ENTRIES: usize = 16 * 1024;
 
 #[cfg(test)]
 mod tests {
-    use chrono::Duration;
     use gt_loaded_files::FileHistory;
     use gt_test_utils::fixtures;
     use gt_types::{FileIdx, LoadedTrack, PointIdx, TrackIdx, TrackRef};
@@ -161,16 +159,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::nearer_before(50, Duration::seconds(60), Some(1))]
-    #[case::nearer_after(70, Duration::seconds(60), Some(2))]
-    #[case::tie_uses_before(60, Duration::seconds(60), Some(1))]
-    #[case::before_at_window_limit(50, Duration::seconds(40), Some(1))]
-    #[case::after_at_window_limit(70, Duration::seconds(40), Some(2))]
-    #[case::outside_window(60, Duration::seconds(49), None)]
-    #[case::exact_boundary_fix_with_zero_window(10, Duration::zero(), Some(1))]
+    #[case::nearer_before(50, SignedDuration::from_secs(60), Some(1))]
+    #[case::nearer_after(70, SignedDuration::from_secs(60), Some(2))]
+    #[case::tie_uses_before(60, SignedDuration::from_secs(60), Some(1))]
+    #[case::before_at_window_limit(50, SignedDuration::from_secs(40), Some(1))]
+    #[case::after_at_window_limit(70, SignedDuration::from_secs(40), Some(2))]
+    #[case::outside_window(60, SignedDuration::from_secs(49), None)]
+    #[case::exact_boundary_fix_with_zero_window(10, SignedDuration::ZERO, Some(1))]
     fn an_entry_between_tracks_uses_the_nearest_fix_position_within_the_window(
         #[case] offset_secs: i64,
-        #[case] window: Duration,
+        #[case] window: SignedDuration,
         #[case] expected_fix_index: Option<usize>,
     ) {
         let tracks = vec![
@@ -435,7 +433,7 @@ mod tests {
             let recording = files.view().get(0).expect("loaded fixture");
             let fixes: Vec<_> = recording.addressed_fixes().collect();
             let index = RecordingAssociationIndex::from_recording(recording);
-            let window = Duration::seconds(window_secs);
+            let window = SignedDuration::from_secs(window_secs);
             let timestamps: Vec<Timestamp> = entry_offsets_secs
                 .iter()
                 .map(|offset| start() + SignedDuration::from_secs(*offset))
@@ -448,16 +446,16 @@ mod tests {
 
             prop_assert_eq!(placements.len(), timestamps.len());
             for (&logged_at, placement) in timestamps.iter().zip(&placements) {
-                let logged_at_chrono = gt_types::chrono_timestamp(logged_at);
+                let logged_at_gps = GpsTime::from_utc(gt_types::chrono_timestamp(logged_at));
                 let nearest = fixes.iter().enumerate().min_by_key(|(_, fix)| {
-                    (fix.placed.fix.tpv.time().utc() - logged_at_chrono).abs()
+                    (fix.placed.fix.tpv.time() - logged_at_gps).unsigned_abs()
                 });
                 let Some((point_index, nearest)) = nearest else {
                     return Err(TestCaseError::fail("the generated track has no fixes"));
                 };
-                let gap = (nearest.placed.fix.tpv.time().utc() - logged_at_chrono).abs();
+                let gap = (nearest.placed.fix.tpv.time() - logged_at_gps).unsigned_abs();
 
-                prop_assert_eq!(placement.is_some(), gap <= window);
+                prop_assert_eq!(placement.is_some(), gap <= window.unsigned_abs());
                 if let Some(placement) = placement {
                     prop_assert_eq!(placement.fix.point, PointIdx::new(point_index));
                 }

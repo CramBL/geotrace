@@ -370,6 +370,8 @@ const BASE_LON_DEG: f64 = 12.0;
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
@@ -381,7 +383,7 @@ mod tests {
         assert_eq!(loaded.metadata.tpv_count, 3, "metadata counts the points");
         assert_eq!(
             loaded.metadata.duration,
-            Duration::seconds(2),
+            SignedDuration::from_secs(2),
             "one second per point"
         );
         let geometry = loaded

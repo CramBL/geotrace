@@ -950,7 +950,7 @@ fn session_query_pages_channel_rows_on_the_filtered_timeline() {
     let (mut harness, job) = self::channel_match_harness(
         test_util::recordings::accel_channel_gtd_bytes_with_sample_offset(
             28.0,
-            gt_types::chrono_duration(ACCEL_SAMPLE_OFFSET),
+            ACCEL_SAMPLE_OFFSET,
         ),
     );
     let time = ui_tests::sdk_base_time() + SignedDuration::from_secs(100) + ACCEL_SAMPLE_OFFSET;

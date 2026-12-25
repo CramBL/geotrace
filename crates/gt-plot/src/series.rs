@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use gt_analysis::clock_offset::ClockOffsetPlacement;
 use gt_analysis::satellite_utilization::UtilAnomaly;
 use gt_analysis::{SlipAnalysisConfig, SlipThresholds};
@@ -10,6 +10,7 @@ use gt_types::{
     LoadedFile, MetricKind, NavPoint, NavigationEvidenceSource, PositionProvenance,
     SatelliteQueryScope, SatelliteScope,
 };
+use jiff::SignedDuration;
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator as _;
 use uom::si::angle::degree;
@@ -118,8 +119,9 @@ pub(crate) struct PlacedBackwardTimeStep {
 
 impl PlacedBackwardTimeStep {
     /// How far the clock stepped back, a positive duration.
-    pub fn step_back(self) -> TimeDelta {
-        self.previous_time - self.time
+    pub fn step_back(self) -> SignedDuration {
+        let delta = self.previous_time - self.time;
+        SignedDuration::new(delta.num_seconds(), delta.subsec_nanos())
     }
 }
 
@@ -175,9 +177,10 @@ fn build_channel_series(channel: &gt_types::Channel) -> ChannelSeries {
         .backward_time_steps()
         .into_iter()
         .filter_map(|step| {
+            let previous_time = *channel.times.get(step.position.checked_sub(1)?)?;
             let time = *channel.times.get(step.position)?;
             Some(PlacedBackwardTimeStep {
-                previous_time: time + step.step_back,
+                previous_time,
                 time,
                 x_secs: *times.get(step.position)?,
             })
@@ -240,7 +243,7 @@ fn clock_delta_series(
         if excluded.binary_search(&fix_index).is_ok() {
             return None;
         }
-        let delta_ms = point.tpv.gps_system_clock_offset()?.num_milliseconds();
+        let delta_ms = point.tpv.gps_system_clock_offset()?.as_millis();
         let time = point.tpv.time();
         Some(KeyedSample::new(
             [time.as_secs_f64(), delta_ms as f64],
@@ -1187,8 +1190,10 @@ mod tests {
             .map(|excursion| excursion.peak().offset_ms)
             .collect();
         assert_eq!(peaks.len(), 4, "one excursion per boot");
-        let epoch_gap_ms =
-            gt_test_utils::clock_reset_fixtures::gap_between_the_clock_epochs().num_milliseconds();
+        let epoch_gap_ms = i64::try_from(
+            gt_test_utils::clock_reset_fixtures::gap_between_the_clock_epochs().as_millis(),
+        )
+        .expect("epoch gap fits in i64 milliseconds");
         assert!(
             peaks.iter().all(|&offset_ms| offset_ms >= epoch_gap_ms),
             "each excursion holds a boot's whole clock offset of at least \

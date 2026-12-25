@@ -2,7 +2,6 @@
 
 use std::ops::RangeInclusive;
 
-use chrono::Duration;
 use egui::emath::Numeric as _;
 use egui::{DragValue, Grid};
 use egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE as ICON_ARROW_COUNTER_CLOCKWISE;
@@ -22,6 +21,7 @@ use gt_session_bridge::{
 };
 use gt_track_builder::{GeneratedMarkerConfig, SegmentationConfig};
 use gt_types::{AssociationConfig, AssociationWindow};
+use jiff::SignedDuration;
 
 use crate::app::App;
 use crate::app::loader;
@@ -81,12 +81,16 @@ impl App {
                      60s, a log line at 10:00:30 can associate with a fix from \
                      10:00:00 - but not one from 09:59:00.",
                 );
-                let mut window_s = Duration::from(self.assoc_config.log_association_window).num_seconds().unsigned_abs();
+                let mut window_s = SignedDuration::from(self.assoc_config.log_association_window)
+                    .as_secs()
+                    .unsigned_abs();
                 ui.horizontal(|ui| {
                     self::compound_duration_input(
                         ui,
                         &mut window_s,
-                        0..=Duration::from(AssociationWindow::MAX).num_seconds().unsigned_abs(),
+                        0..=SignedDuration::from(AssociationWindow::MAX)
+                            .as_secs()
+                            .unsigned_abs(),
                         DurationDisplay::Minutes,
                     );
                 });
@@ -125,7 +129,7 @@ impl App {
             if ui.button(reset_label).clicked() {
                 let defaults = ProcessingSettings::default();
                 self.processing_config.track_layout.track_split_gap =
-                    Duration::seconds(defaults.track_split_gap_seconds as i64);
+                    SignedDuration::from_secs(defaults.track_split_gap_seconds as i64);
                 self.debug_time_repair_threshold_seconds =
                     defaults.debug_time_repair_backward_jump_threshold_seconds;
                 self.assoc_config.log_association_window =
@@ -203,7 +207,7 @@ impl ProcessingControl {
     }
 
     fn write_track_split_gap(config: &mut SegmentationConfig, seconds: u64) -> bool {
-        let gap = Duration::seconds(seconds as i64);
+        let gap = SignedDuration::from_secs(seconds as i64);
         std::mem::replace(&mut config.track_layout.track_split_gap, gap) != gap
     }
 
@@ -335,7 +339,7 @@ impl ProcessingControl {
             ProcessingInput::TrackSplitGap => {
                 let range = Self::track_split_gap_range();
                 SettingValue::Number {
-                    value: Some(config.track_layout.track_split_gap.as_seconds_f64()),
+                    value: Some(config.track_layout.track_split_gap.as_secs_f64()),
                     minimum: *range.start(),
                     maximum: *range.end(),
                     unit: SettingUnit::Seconds,
@@ -425,10 +429,8 @@ impl ProcessingControl {
             ProcessingInput::TrackSplitGap => {
                 let gap = config.track_layout.track_split_gap;
                 ui.horizontal(|ui| {
-                    let mut gap_secs = gap.to_std().map_or_else(
-                        |_| ProcessingSettings::default().track_split_gap_seconds,
-                        |duration| duration.as_secs(),
-                    );
+                    let mut gap_secs = u64::try_from(gap.as_secs())
+                        .unwrap_or_else(|_| ProcessingSettings::default().track_split_gap_seconds);
                     let initial_secs = gap_secs;
                     self::compound_duration_input(
                         ui,

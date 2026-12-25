@@ -1,5 +1,4 @@
-use chrono::Duration;
-use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::jiff::{SignedDuration, Timestamp};
 use geotrace_sdk::{
     Angle, Annotation, Constellation as SdkConst, MarkerIcon as SdkIcon, NavFile, NavFileBuilder,
     NavFix, NavFixTime, RecordedFixTimestamps, Satellite as SdkSat, SatelliteReport, Velocity,
@@ -254,9 +253,9 @@ fn navigation_only_records_preserve_state_intervals() {
         ]
     );
     let stats = track.metadata.fix_stats.unwrap();
-    assert_eq!(stats.time_with_fix, Duration::seconds(7));
-    assert_eq!(stats.time_without_fix, Duration::seconds(3));
-    assert_eq!(stats.time_unknown, Duration::seconds(1));
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(7));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(3));
+    assert_eq!(stats.time_unknown, SignedDuration::from_secs(1));
     assert_eq!(stats.fix_loss_count, 2);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(3));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(3));
 }

@@ -1,5 +1,5 @@
-use chrono::Duration;
 use geo_types::{Coord, Point};
+use jiff::SignedDuration;
 use uom::si::f64::{Angle, Velocity};
 use uom::si::velocity::{kilometer_per_hour, meter_per_second};
 
@@ -43,7 +43,7 @@ pub struct TimePositionVelocity {
     pub(crate) boot_time: Option<BootTime>,
     pub(crate) system_boot_comparison: Option<SystemBootComparison>,
     pub(crate) boot_clock_backward_step: Option<BootClockBackwardStep>,
-    pub(crate) debug_time_repair_threshold: Option<Duration>,
+    pub(crate) debug_time_repair_threshold: Option<SignedDuration>,
     pub(crate) eph_m: Option<f32>,
 }
 
@@ -69,7 +69,7 @@ impl TimePositionVelocity {
     /// ahead of the host clock.
     ///
     /// `None` unless both clocks stamped the fix.
-    pub fn gps_system_clock_offset(&self) -> Option<Duration> {
+    pub fn gps_system_clock_offset(&self) -> Option<SignedDuration> {
         Some(self.gps_time()?.offset_from_sys(self.sys_time?))
     }
     pub fn lat(&self) -> RecordedLatitude {
@@ -136,7 +136,7 @@ impl TimePositionVelocity {
         self.boot_clock_backward_step
     }
 
-    pub fn debug_time_repair_threshold(&self) -> Option<Duration> {
+    pub fn debug_time_repair_threshold(&self) -> Option<SignedDuration> {
         self.debug_time_repair_threshold
     }
 
@@ -173,7 +173,7 @@ impl From<&TimePositionVelocity> for Point<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::DateTime;
+    use chrono::{DateTime, Duration};
     use rstest::rstest;
 
     #[rstest]
@@ -270,8 +270,8 @@ mod tests {
         assert_eq!(
             fix(gps.into(), Some(host))
                 .gps_system_clock_offset()
-                .map(|offset| offset.num_milliseconds()),
-            Some(GPS_AHEAD_MS)
+                .map(|offset| offset.as_millis()),
+            Some(i128::from(GPS_AHEAD_MS))
         );
         assert_eq!(
             fix(FixTimestamp::FromHostClock(host), Some(host)).gps_system_clock_offset(),

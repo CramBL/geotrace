@@ -1,11 +1,11 @@
 //! Loading the persisted settings into the app and writing them back out.
 
-use chrono::Duration;
 use gt_pending_writes::{WriteKind, WriteRejection};
 use gt_track_builder::{
     FixPlacementRule, GeneratedMarkerConfig, SegmentationConfig, TrackLayoutConfig, TrackSplitRule,
 };
 use gt_types::{AssociationConfig, AssociationWindow};
+use jiff::SignedDuration;
 use strum::IntoEnumIterator;
 
 use crate::app::{App, loader};
@@ -29,7 +29,7 @@ impl App {
         );
         self.processing_config = SegmentationConfig {
             track_layout: TrackLayoutConfig {
-                track_split_gap: chrono::Duration::seconds(
+                track_split_gap: SignedDuration::from_secs(
                     s.processing.track_split_gap_seconds as i64,
                 ),
                 track_split_rule: TrackSplitRule::default(),
@@ -213,17 +213,20 @@ impl App {
                 visible_section_fraction: s.tree.visible_section_fraction(),
             },
             processing: crate::settings::ProcessingSettings {
-                track_split_gap_seconds: self
-                    .processing_config
-                    .track_layout
-                    .track_split_gap
-                    .to_std()
-                    .map_or(300, |d| d.as_secs()),
+                track_split_gap_seconds: u64::try_from(
+                    self.processing_config
+                        .track_layout
+                        .track_split_gap
+                        .as_secs(),
+                )
+                .unwrap_or(300),
                 debug_time_repair_backward_jump_threshold_seconds: self
                     .debug_time_repair_threshold_seconds,
-                log_association_window_s: Duration::from(self.assoc_config.log_association_window)
-                    .num_seconds()
-                    .unsigned_abs(),
+                log_association_window_s: SignedDuration::from(
+                    self.assoc_config.log_association_window,
+                )
+                .as_secs()
+                .unsigned_abs(),
                 initial_position_source_policy: self.initial_position_source_policy,
                 detect_gnss_fix_lost: self
                     .processing_config

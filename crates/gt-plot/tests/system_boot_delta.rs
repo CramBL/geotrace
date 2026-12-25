@@ -1,10 +1,10 @@
-use chrono::TimeDelta;
 use gt_plot::PlotState;
 use gt_plot::test_util::{self, PlotPosition, PlotSources};
 use gt_types::{
     BootClockBackwardStep, BootTime, FixRef, GpsTime, Latitude, Longitude, MetricKind, NavPoint,
     PointIdx, SysTime, SystemBootComparison, SystemBootTimePair, TimePositionVelocity,
 };
+use jiff::SignedDuration;
 use strum::IntoEnumIterator as _;
 
 #[test]
@@ -38,7 +38,7 @@ fn system_boot_hover_preserves_microseconds_source_and_repair_details() {
                         delta: pair.system_boot_delta_since(reference),
                     })
                     .maybe_boot_clock_backward_step(step)
-                    .debug_time_repair_threshold(TimeDelta::seconds(5))
+                    .debug_time_repair_threshold(SignedDuration::from_secs(5))
                     .build(),
                 None,
             )

@@ -81,12 +81,12 @@ fn status_only_loss_preserves_clocks_geometry_and_navigation_intervals(#[case] h
         ));
     }
     let stats = track.metadata.fix_stats.unwrap();
-    assert_eq!(stats.time_with_fix, Duration::seconds(4));
-    assert_eq!(stats.time_without_fix, Duration::seconds(3));
-    assert_eq!(stats.time_estimated_only, Duration::zero());
-    assert_eq!(stats.time_unknown, Duration::zero());
+    assert_eq!(stats.time_with_fix, SignedDuration::from_secs(4));
+    assert_eq!(stats.time_without_fix, SignedDuration::from_secs(3));
+    assert_eq!(stats.time_estimated_only, SignedDuration::ZERO);
+    assert_eq!(stats.time_unknown, SignedDuration::ZERO);
     assert_eq!(stats.fix_loss_count, 1);
-    assert_eq!(stats.max_continuous_no_fix, Duration::seconds(3));
+    assert_eq!(stats.max_continuous_no_fix, SignedDuration::from_secs(3));
     let markers = &track.generated_markers;
     assert_eq!(markers.len(), 2);
     let loss = markers.first().unwrap();
@@ -108,7 +108,7 @@ fn status_only_loss_preserves_clocks_geometry_and_navigation_intervals(#[case] h
     assert_eq!(
         recovery.kind,
         GeneratedMarkerKind::GnssFixRegained {
-            fix_lost_duration: Duration::seconds(5)
+            fix_lost_duration: SignedDuration::from_secs(5)
         }
     );
 }
@@ -144,12 +144,12 @@ fn a_status_only_recording_retains_state_statistics_without_map_geometry(
         assert_eq!(point.tpv.position(), None);
     }
     let stats = track.metadata.fix_stats.unwrap();
-    assert_eq!(stats.total_duration(), Duration::seconds(2));
+    assert_eq!(stats.total_duration(), SignedDuration::from_secs(2));
     let expected_duration = |bucket| {
         if bucket == expected {
-            Duration::seconds(2)
+            SignedDuration::from_secs(2)
         } else {
-            Duration::zero()
+            SignedDuration::ZERO
         }
     };
     assert_eq!(stats.time_with_fix, expected_duration(SolutionState::Fix));

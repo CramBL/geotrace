@@ -1077,6 +1077,7 @@ mod tests {
         SolutionState, SysTime, TimePositionVelocity,
     };
     use gt_ui_types::{DrawLayer, MapEligibilityResult, MapHighlight, TrackRanges};
+    use jiff::SignedDuration;
     use proptest::prelude::*;
     use rstest::rstest;
 
@@ -1301,7 +1302,7 @@ mod tests {
                 visibility.files[0].tracks[0].set_category_visible(DataCategory::Tpv, false)
             }
             CrossHighlightChange::TrackFiltered => {
-                filter.set_minimum_duration(Some(Duration::hours(1)))
+                filter.set_minimum_duration(Some(SignedDuration::from_hours(1)))
             }
             CrossHighlightChange::TimeFiltered => {
                 filter.set_time_bounds(Some(test_util::epoch() + Duration::minutes(1)), None)
@@ -1612,7 +1613,7 @@ mod tests {
                 GlobalFilter::default()
             };
             if track_filter_rejects {
-                filter = filter.with_minimum_duration(Some(Duration::days(3_650)));
+                filter = filter.with_minimum_duration(Some(SignedDuration::from_hours(3_650 * 24)));
             }
             let presence = MapEligibility::new(
                 &files,

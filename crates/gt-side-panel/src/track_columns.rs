@@ -22,7 +22,7 @@ impl TrackColumnCells {
                 .measured()
                 .map(|geometry| gt_fmt::format_kilometers(geometry.distance_km)),
             duration: gt_fmt::DurationClockFormat::HoursMinutesSeconds
-                .format_seconds(track.metadata.duration.num_seconds()),
+                .format_seconds(track.metadata.duration.as_secs()),
         }
     }
 

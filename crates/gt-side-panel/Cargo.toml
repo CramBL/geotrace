@@ -32,6 +32,7 @@ gt-types = { path = "../gt-types" }
 gt-ui-components = { path = "../gt-ui-components" }
 gt-ui-theme = { path = "../gt-ui-theme" }
 gt-ui-types = { path = "../gt-ui-types" }
+jiff.workspace = true
 rustc-hash.workspace = true
 uom.workspace = true
 

@@ -19,10 +19,13 @@
 //! [`GpsTime::offset_from_sys`] - a reader sees from the explicit name that the
 //! measurement crosses the two clock domains.
 
-use crate::BootTime;
-use chrono::{DateTime, Duration, Utc};
 use std::fmt;
 use std::ops::Sub;
+
+use chrono::{DateTime, Utc};
+use jiff::SignedDuration;
+
+use crate::{BootTime, jiff_compat};
 
 /// Unix seconds with the sub-second fraction, the conversion both clock types
 /// read their timestamps through.
@@ -53,8 +56,8 @@ impl GpsTime {
 
     /// Signed duration `self − other` within the GPS clock domain.
     #[inline]
-    pub fn signed_duration_since(self, other: GpsTime) -> Duration {
-        self.0.signed_duration_since(other.0)
+    pub fn signed_duration_since(self, other: GpsTime) -> SignedDuration {
+        jiff_compat::from_chrono_duration(self.0.signed_duration_since(other.0))
     }
 
     /// GPS/sys-clock offset: `GPS − sys`.
@@ -62,8 +65,8 @@ impl GpsTime {
     /// A positive value means the GPS clock is ahead of the system clock.
     /// This is the only sanctioned way to compare across clock domains.
     #[inline]
-    pub fn offset_from_sys(self, sys: SysTime) -> Duration {
-        self.0 - sys.0
+    pub fn offset_from_sys(self, sys: SysTime) -> SignedDuration {
+        jiff_compat::from_chrono_duration(self.0 - sys.0)
     }
 
     /// Unix timestamp as `f64` seconds, floored to a whole second, for use in
@@ -102,11 +105,11 @@ impl GpsTimeRange {
 }
 
 impl Sub<GpsTime> for GpsTime {
-    type Output = Duration;
+    type Output = SignedDuration;
 
     #[inline]
-    fn sub(self, rhs: GpsTime) -> Duration {
-        self.0 - rhs.0
+    fn sub(self, rhs: GpsTime) -> SignedDuration {
+        self.signed_duration_since(rhs)
     }
 }
 
@@ -137,8 +140,8 @@ impl SysTime {
 
     /// Signed duration `self − other` within the system clock domain.
     #[inline]
-    pub fn signed_duration_since(self, other: SysTime) -> Duration {
-        self.0.signed_duration_since(other.0)
+    pub fn signed_duration_since(self, other: SysTime) -> SignedDuration {
+        jiff_compat::from_chrono_duration(self.0.signed_duration_since(other.0))
     }
 
     /// Unix timestamp as `f64` seconds, keeping the sub-second fraction.
@@ -152,11 +155,11 @@ impl SysTime {
 }
 
 impl Sub<SysTime> for SysTime {
-    type Output = Duration;
+    type Output = SignedDuration;
 
     #[inline]
-    fn sub(self, rhs: SysTime) -> Duration {
-        self.0 - rhs.0
+    fn sub(self, rhs: SysTime) -> SignedDuration {
+        self.signed_duration_since(rhs)
     }
 }
 
@@ -224,29 +227,28 @@ mod tests {
     fn gps_sub_gps_gives_duration() {
         let a = gps(2000);
         let b = gps(1000);
-        assert_eq!((a - b).num_milliseconds(), 1000);
-        assert_eq!((b - a).num_milliseconds(), -1000);
+        assert_eq!((a - b).as_millis(), 1000);
+        assert_eq!((b - a).as_millis(), -1000);
     }
 
     #[test]
     fn sys_sub_sys_gives_duration() {
         let a = sys(3000);
         let b = sys(1000);
-        assert_eq!((a - b).num_milliseconds(), 2000);
+        assert_eq!((a - b).as_millis(), 2000);
     }
 
     #[rstest::rstest]
     #[case::gps_ahead(1000, 400, 600)]
     #[case::sys_ahead(400, 1000, -600)]
+    #[case::sys_ahead_over_a_second(500, 2000, -1500)]
     fn offset_from_sys_is_the_gps_time_less_the_system_time(
         #[case] gps_millis: i64,
         #[case] sys_millis: i64,
-        #[case] expected_offset_millis: i64,
+        #[case] expected_offset_millis: i128,
     ) {
         assert_eq!(
-            gps(gps_millis)
-                .offset_from_sys(sys(sys_millis))
-                .num_milliseconds(),
+            gps(gps_millis).offset_from_sys(sys(sys_millis)).as_millis(),
             expected_offset_millis
         );
     }
@@ -255,10 +257,7 @@ mod tests {
     fn signed_duration_since() {
         let later = gps(2000);
         let earlier = gps(500);
-        assert_eq!(
-            later.signed_duration_since(earlier).num_milliseconds(),
-            1500
-        );
+        assert_eq!(later.signed_duration_since(earlier).as_millis(), 1500);
     }
 
     #[rstest::rstest]

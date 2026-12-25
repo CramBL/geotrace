@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::Duration;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -1734,10 +1733,12 @@ fn the_lines_of_a_clicked_hexagon_stay_marked_in_the_table() {
 }
 
 #[rstest]
-#[case::zero(Duration::zero())]
-#[case::subsecond(Duration::milliseconds(1_500))]
-#[case::maximum_minus_one_nanosecond(Duration::days(365) - Duration::nanoseconds(1))]
-fn changing_display_units_preserves_the_exact_saved_window(#[case] duration: Duration) {
+#[case::zero(SignedDuration::ZERO)]
+#[case::subsecond(SignedDuration::from_millis(1_500))]
+#[case::maximum_minus_one_nanosecond(
+    SignedDuration::from_hours(365 * 24) - SignedDuration::from_nanos(1)
+)]
+fn changing_display_units_preserves_the_exact_saved_window(#[case] duration: SignedDuration) {
     let window = AssociationWindow::try_from(duration).unwrap();
     let attachment = stored_attachment();
     let mut state = viewer_state_over_a_stored_recording(attachment.clone());
@@ -1874,7 +1875,7 @@ fn dragging_the_association_window_commits_one_pass_with_the_final_placements() 
             .as_ref()
             .unwrap()
             .window;
-        assert!(Duration::from(draft) > Duration::from(previous));
+        assert!(SignedDuration::from(draft) > SignedDuration::from(previous));
         previous = draft;
         assert_eq!(state.viewer.association_window_commits, 0);
         let log = state.shown_log().unwrap();
@@ -1935,7 +1936,7 @@ fn keyboard_association_window_edits_commit_on_completion(
     harness.run_steps(3);
     assert_eq!(
         harness.state().shown_log().unwrap().association_window(),
-        AssociationWindow::try_from(Duration::seconds(expected_seconds)).unwrap()
+        AssociationWindow::try_from(SignedDuration::from_secs(expected_seconds)).unwrap()
     );
     assert_eq!(
         harness.state().viewer.association_window_commits,

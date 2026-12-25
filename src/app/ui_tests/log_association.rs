@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Duration};
+use chrono::DateTime;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -1446,7 +1446,7 @@ fn settings_save_failure_remains_visible_until_retry_acknowledgement(#[case] rea
         .get_mut_by_id(id)
         .unwrap()
         .set_association_window(
-            AssociationWindow::try_from(Duration::nanoseconds(1_500_000_001)).unwrap(),
+            AssociationWindow::try_from(SignedDuration::from_nanos(1_500_000_001)).unwrap(),
             &files.view(),
         );
     let stack = harness
@@ -1526,8 +1526,8 @@ fn settings_save_failure_remains_visible_until_retry_acknowledgement(#[case] rea
         .unwrap()
         .settings_snapshot();
     assert_eq!(
-        desired.association_window.map(Duration::from),
-        Some(Duration::nanoseconds(1_500_000_001))
+        desired.association_window.map(SignedDuration::from),
+        Some(SignedDuration::from_nanos(1_500_000_001))
     );
     if read_only {
         assert_eq!(
@@ -1579,10 +1579,10 @@ fn settings_save_failure_remains_visible_until_retry_acknowledgement(#[case] rea
 }
 
 #[rstest::rstest]
-#[case::zero(Duration::zero(), false)]
-#[case::subsecond(Duration::milliseconds(250), true)]
+#[case::zero(SignedDuration::ZERO, false)]
+#[case::subsecond(SignedDuration::from_millis(250), true)]
 fn saved_window_edits_survive_reopening_with_a_different_global_default(
-    #[case] duration: Duration,
+    #[case] duration: SignedDuration,
     #[case] initially_associated: bool,
 ) {
     let directory = tempfile::tempdir().unwrap();
@@ -1618,7 +1618,7 @@ fn saved_window_edits_survive_reopening_with_a_different_global_default(
     assert_eq!(log.association_window(), window);
     assert_eq!(log.entry_placement(0).is_some(), initially_associated);
     assert!(!log.association_window_is_defaulted());
-    let edited = AssociationWindow::try_from(Duration::nanoseconds(500_000_001)).unwrap();
+    let edited = AssociationWindow::try_from(SignedDuration::from_nanos(500_000_001)).unwrap();
     let id = harness.state().logs.first_id().unwrap();
     let shared = harness.state().shared.clone();
     harness

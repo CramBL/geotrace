@@ -536,11 +536,9 @@ fn session_map_validates_query_match_indices_and_geometry() {
 
 #[test]
 fn a_channel_match_frames_the_fixes_the_channel_samples_lie_among() {
-    let (mut harness, job) =
-        super::channel_match_harness(recordings::accel_channel_gtd_bytes_with_sample_offset(
-            28.0,
-            gt_types::chrono_duration(super::ACCEL_SAMPLE_OFFSET),
-        ));
+    let (mut harness, job) = super::channel_match_harness(
+        recordings::accel_channel_gtd_bytes_with_sample_offset(28.0, super::ACCEL_SAMPLE_OFFSET),
+    );
     let (track, target) = super::first_channel_match(&mut harness, job);
 
     assert_eq!(
@@ -570,15 +568,12 @@ fn a_channel_match_without_visible_geometry_is_rejected(#[case] rejection: Chann
         ChannelMatchRejection::HiddenTrack => (
             recordings::accel_channel_gtd_bytes_with_sample_offset(
                 28.0,
-                gt_types::chrono_duration(super::ACCEL_SAMPLE_OFFSET),
+                super::ACCEL_SAMPLE_OFFSET,
             ),
             true,
         ),
         ChannelMatchRejection::TrackWithoutPositions => (
-            recordings::accel_channel_gtd_bytes_without_positions(
-                28.0,
-                gt_types::chrono_duration(super::ACCEL_SAMPLE_OFFSET),
-            ),
+            recordings::accel_channel_gtd_bytes_without_positions(28.0, super::ACCEL_SAMPLE_OFFSET),
             false,
         ),
     };
