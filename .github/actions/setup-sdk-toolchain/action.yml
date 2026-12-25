@@ -31,7 +31,7 @@ runs:
 
     - name: Install llvm-20 (macOS) or msvc
       if: inputs.compiler == 'msvc' || (inputs.compiler == 'llvm-20' && runner.os != 'Linux')
-      uses: aminya/setup-cpp@1f17f92d6a52bfcb1a25348e2c526c2e5cbb1134 # v1.8.0
+      uses: aminya/setup-cpp@3006fc52cbd7f8c3cfe211a20e77b9c096d0a010 # v1.11.0
       with:
         compiler: ${{ inputs.compiler }}
         cmake: ${{ inputs.cmake }}
@@ -50,7 +50,7 @@ runs:
 
     - name: Install cmake and ninja
       if: ${{ !(inputs.compiler == 'msvc' || (inputs.compiler == 'llvm-20' && runner.os != 'Linux')) && (inputs.cmake == 'true' || inputs.ninja == 'true') }}
-      uses: aminya/setup-cpp@1f17f92d6a52bfcb1a25348e2c526c2e5cbb1134 # v1.8.0
+      uses: aminya/setup-cpp@3006fc52cbd7f8c3cfe211a20e77b9c096d0a010 # v1.11.0
       with:
         cmake: ${{ inputs.cmake }}
         ninja: ${{ inputs.ninja }}
