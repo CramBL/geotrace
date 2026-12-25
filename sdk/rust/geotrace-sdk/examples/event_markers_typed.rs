@@ -33,9 +33,10 @@
 
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, DateTime, EventKind, EventMarkerIconChoice, EventMarkerStyle, MarkerIcon,
-    NavFileBuilder, NavFix, NavFixTime, Utc,
+    Angle, EventKind, EventMarkerIconChoice, EventMarkerStyle, MarkerIcon, NavFileBuilder, NavFix,
+    NavFixTime,
 };
 
 #[derive(Debug, EventKind)]
@@ -87,7 +88,7 @@ enum AgpsEvent {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let t = |s: &str| s.parse::<DateTime<Utc>>().expect("valid timestamp");
+    let t = |s: &str| s.parse::<Timestamp>().expect("valid timestamp");
 
     let mut recorder = NavFileBuilder::new().open();
 

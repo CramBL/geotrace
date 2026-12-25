@@ -23,10 +23,11 @@
 use std::path::PathBuf;
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Annotation, Channel, Constellation, DateTime, Duration, EventMarker, EventMarkerColor,
+    Angle, Annotation, Channel, Constellation, EventMarker, EventMarkerColor,
     EventMarkerIconChoice, EventMarkerStyle, MarkerIcon, NavFile, NavFileBuilder, NavFix,
-    NavFixTime, Satellite, SatelliteReport, Unit, Utc, Velocity,
+    NavFixTime, Satellite, SatelliteReport, SignedDuration, Unit, Velocity,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -163,7 +164,7 @@ fn print_channels(file: &NavFile) {
 /// Write a sample file holding one of every section this example prints, and
 /// return its path.
 fn write_sample_file() -> Result<PathBuf, Box<dyn Error>> {
-    let t = |s: &str| s.parse::<DateTime<Utc>>().expect("valid timestamp");
+    let t = |s: &str| s.parse::<Timestamp>().expect("valid timestamp");
     let start = t("2024-06-01T08:00:00Z");
 
     let mut recorder = NavFileBuilder::new()
@@ -178,7 +179,9 @@ fn write_sample_file() -> Result<PathBuf, Box<dyn Error>> {
     ] {
         recorder.add(
             NavFix::builder()
-                .time(NavFixTime::Receiver(start + Duration::seconds(offset_secs)))
+                .time(NavFixTime::Receiver(
+                    start + SignedDuration::from_secs(offset_secs),
+                ))
                 .lat(Angle::degrees(lat))
                 .lon(Angle::degrees(lon))
                 .heading(Angle::degrees(90.0))
@@ -210,7 +213,7 @@ fn write_sample_file() -> Result<PathBuf, Box<dyn Error>> {
 
     recorder.add(
         Annotation::builder()
-            .time(start + Duration::seconds(10))
+            .time(start + SignedDuration::from_secs(10))
             .label("Start point")
             .icon(MarkerIcon::Pin)
             .build()?,
@@ -219,7 +222,7 @@ fn write_sample_file() -> Result<PathBuf, Box<dyn Error>> {
     recorder.add(
         EventMarker::builder()
             .variant_path("power/boot")
-            .time(start + Duration::seconds(2))
+            .time(start + SignedDuration::from_secs(2))
             .annotation("cold start")
             .build()?,
     );
@@ -238,8 +241,8 @@ fn write_sample_file() -> Result<PathBuf, Box<dyn Error>> {
             .unit(Unit::DEG)
             .times(vec![
                 start,
-                start + Duration::seconds(30),
-                start + Duration::seconds(60),
+                start + SignedDuration::from_secs(30),
+                start + SignedDuration::from_secs(60),
             ])
             .values(vec![1.0, 1.5, 2.0])
             .build()?,

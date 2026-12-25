@@ -1,13 +1,12 @@
 use std::fmt;
 
-use chrono::Duration;
 use geotrace_sdk::{
     NavFix, NavPoint as SdkNavPoint, PositionProvenance as SdkPositionProvenance,
     SatelliteCoverage as SdkSatelliteCoverage, SatelliteMembership as SdkSatelliteMembership,
     SatelliteObservationReport as SdkObservationReport, SatelliteReportPlacement,
     SatelliteScope as SdkSatelliteScope, SatelliteUsageReport as SdkUsageReport,
-    SolutionDimension as SdkSolutionDimension, SolutionMethod as SdkSolutionMethod,
-    SolutionState as SdkSolutionState,
+    SignedDuration as SdkSignedDuration, SolutionDimension as SdkSolutionDimension,
+    SolutionMethod as SdkSolutionMethod, SolutionState as SdkSolutionState,
 };
 use gt_types::satellites::{ConstellationSet, SatSample};
 use gt_types::{
@@ -111,11 +110,12 @@ impl ReportConversion<'_> {
                 .time
                 .gps_time()
                 .zip(self.point.fix.time.sys_time())
-                .map_or(Duration::zero(), |(gps, host)| gps - host);
+                .map_or(SdkSignedDuration::ZERO, |(gps, host)| gps - host);
             metadata
                 .time
                 .effective()
-                .checked_add_signed(clock_delta)
+                .checked_add(clock_delta)
+                .ok()
                 .ok_or(LoadError::ReportTimeOutOfRange {
                     record: self.record,
                     kind: metadata.sample_kind,
@@ -123,9 +123,17 @@ impl ReportConversion<'_> {
                 })?
         };
         Ok(SatelliteReportMetadata {
-            gps_time: metadata.time.gps_time().map(GpsTime::from_utc),
-            sys_time: metadata.time.sys_time().map(gt_types::SysTime::from_utc),
-            normalized_time: GpsTime::from_utc(normalized_time),
+            gps_time: metadata
+                .time
+                .gps_time()
+                .map(super::chrono_from_sdk_timestamp)
+                .map(GpsTime::from_utc),
+            sys_time: metadata
+                .time
+                .sys_time()
+                .map(super::chrono_from_sdk_timestamp)
+                .map(gt_types::SysTime::from_utc),
+            normalized_time: GpsTime::from_utc(super::chrono_from_sdk_timestamp(normalized_time)),
             input_order: metadata
                 .placement
                 .map_or(metadata.sample as u64, |placement| placement.input_order),

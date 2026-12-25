@@ -9,10 +9,11 @@ fn parse_provenance_file(contents: &str) -> Result<(&str, String), String> {
     if commit.len() != COMMIT_HASH_LEN || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("line 1 is not a commit hash: {commit:?}"));
     }
-    let commit_time = chrono::DateTime::parse_from_rfc3339(commit_time)
+    let commit_time = commit_time
+        .parse::<jiff::Timestamp>()
         .map_err(|err| format!("line 2 is not an RFC 3339 timestamp: {err}"))?
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
 
     Ok((commit, commit_time))
 }

@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta};
 use egui_kittest::Harness;
-use geotrace_sdk::{Angle, Channel, NavFileBuilder, NavFix, NavFixTime, Unit};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, Channel, NavFileBuilder, NavFix, NavFixTime, SignedDuration, Unit};
 use gt_loaded_files::FileHistory;
 use gt_pending_writes::PendingWrites;
 use gt_plot::AnalysisConfig;
@@ -164,7 +165,14 @@ fn accel_channel(spec: &SyntheticGtdSpec, sample_offset: TimeDelta) -> Channel {
     let mut times = Vec::with_capacity(spec.point_count);
     let mut values = Vec::with_capacity(spec.point_count * 3);
     for i in 0..spec.point_count {
-        times.push(spec.start + TimeDelta::seconds(i as i64) + sample_offset);
+        let dt = spec.start + TimeDelta::seconds(i as i64) + sample_offset;
+        times.push(
+            Timestamp::from_duration(SignedDuration::new(
+                dt.timestamp(),
+                dt.timestamp_subsec_nanos().cast_signed(),
+            ))
+            .expect("fixture timestamp in jiff range"),
+        );
         let x = if ACCEL_HIGH_RANGES.iter().any(|r| r.contains(&i)) {
             1.5
         } else {
@@ -262,13 +270,15 @@ pub fn store_recording_with_shelved_middle_track(
     path: &Path,
     debug_time_repair_threshold: Option<TimeDelta>,
 ) -> DatabaseRef {
-    let start = DateTime::from_timestamp(1_748_000_000, 0).unwrap();
+    let start = Timestamp::from_second(1_748_000_000).unwrap();
     let mut recorder = NavFileBuilder::new().open();
     for offset in [0, 10, 3600] {
         for second in offset..offset + 5 {
             recorder.add_nav_fix(
                 NavFix::builder()
-                    .time(NavFixTime::Receiver(start + TimeDelta::seconds(second)))
+                    .time(NavFixTime::Receiver(
+                        start + SignedDuration::from_secs(second),
+                    ))
                     .lat(Angle::degrees(51.5))
                     .lon(Angle::degrees(-0.1))
                     .build(),

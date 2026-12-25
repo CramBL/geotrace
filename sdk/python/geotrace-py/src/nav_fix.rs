@@ -1,4 +1,3 @@
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{Angle, BootTime, NavFix, Velocity};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -6,7 +5,7 @@ use pyo3::prelude::*;
 use crate::navigation::{
     PyPositionProvenance, PySolutionDimension, PySolutionMethod, PySolutionState,
 };
-use crate::timestamps::{self, TimestampArguments};
+use crate::timestamps::{self, PyTimestamp, TimestampArguments};
 
 /// A single GPS/GNSS fix: position, optional heading, and optional speed.
 ///
@@ -44,8 +43,8 @@ impl PyNavFix {
     fn new(
         lat: Option<f64>,
         lon: Option<f64>,
-        gps_time: Option<DateTime<FixedOffset>>,
-        sys_time: Option<DateTime<FixedOffset>>,
+        gps_time: Option<PyTimestamp>,
+        sys_time: Option<PyTimestamp>,
         boot_time_us: Option<u64>,
         heading: Option<f64>,
         speed_mps: Option<f64>,
@@ -108,15 +107,15 @@ impl PyNavFix {
 
     /// GPS-receiver timestamp (timezone-aware UTC), or `None` when unreported.
     #[getter]
-    fn gps_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.gps_time().map(|time| time.fixed_offset())
+    fn gps_time(&self) -> Option<PyTimestamp> {
+        self.inner.gps_time().map(PyTimestamp)
     }
 
     /// System-clock timestamp (timezone-aware UTC), or `None` when the recorder
     /// did not supply one.
     #[getter]
-    fn sys_time(&self) -> Option<DateTime<FixedOffset>> {
-        self.inner.sys_time().map(|time| time.fixed_offset())
+    fn sys_time(&self) -> Option<PyTimestamp> {
+        self.inner.sys_time().map(PyTimestamp)
     }
 
     /// Exact microseconds from the producer's boot-clock origin, or `None` when absent.

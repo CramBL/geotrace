@@ -9,7 +9,8 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::{ARTICLE as ICON_ARTICLE, WARNING as ICON_WARNING};
-use geotrace_sdk::{Angle, BundledLog, NavFileBuilder, NavFix, NavFixTime};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, BundledLog, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 use gt_loaded_files::{FileHistory, LoadedFiles};
 use gt_log_view::{
     AttachmentSettingsStatus, FilterEffect, FilterGroupOperator, FilterPattern, LoadedLog,
@@ -2948,12 +2949,16 @@ fn date_resolution_preserves_applied_dates_when_position_selection_is_deferred(
 }
 
 fn recording_bytes_with_bundled_logs(bundled_logs: &[(&str, &str)]) -> Vec<u8> {
-    let start = gt_test_utils::synthetic_log_start();
+    let start =
+        Timestamp::from_microsecond(gt_test_utils::synthetic_log_start().timestamp_micros())
+            .expect("synthetic log start in jiff range");
     let mut recorder = NavFileBuilder::new().open();
     for second in 0..600_i64 {
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(start + Duration::seconds(second)))
+                .time(NavFixTime::Receiver(
+                    start + SignedDuration::from_secs(second),
+                ))
                 .lat(Angle::degrees(55.0 + 0.00005 * second as f64))
                 .lon(Angle::degrees(12.0 + 0.00008 * second as f64))
                 .heading(Angle::degrees(20.0))

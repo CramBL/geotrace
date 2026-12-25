@@ -10,7 +10,8 @@
 
 use std::path::Path;
 
-use geotrace_sdk::{Angle, DateTime, NavFile, NavFileBuilder, NavFix, NavFixTime, Utc};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime};
 use geotrace_sdk_test_util as test_util;
 
 #[test]
@@ -31,7 +32,7 @@ fn out_of_range_coordinates_read_verbatim() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn out_of_range_latitude_writes_and_reads_back() -> Result<(), Box<dyn std::error::Error>> {
-    let time = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+    let time = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
     let mut recorder = NavFileBuilder::new().open();
     recorder.add(
         NavFix::builder()

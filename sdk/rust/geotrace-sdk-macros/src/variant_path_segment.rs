@@ -113,7 +113,8 @@ const VARIANT_PATH_CAPACITY_BYTES: usize = 255;
 
 #[cfg(test)]
 mod tests {
-    use geotrace_sdk::{DateTime, EventMarker, Utc};
+    use geotrace_sdk::EventMarker;
+    use geotrace_sdk::jiff::Timestamp;
     use rstest::rstest;
 
     use super::{VARIANT_PATH_CAPACITY_BYTES, VariantPathSegment};
@@ -133,7 +134,7 @@ mod tests {
     ) {
         let accepted_by_event_marker_builder = EventMarker::builder()
             .variant_path(segment.clone())
-            .time(DateTime::<Utc>::UNIX_EPOCH)
+            .time(Timestamp::UNIX_EPOCH)
             .build()
             .is_ok();
         let expected_valid = accepted_by_event_marker_builder && !segment.contains('/');

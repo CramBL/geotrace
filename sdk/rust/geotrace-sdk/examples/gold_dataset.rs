@@ -9,19 +9,21 @@
     reason = "SDK example: demonstration code"
 )]
 
-use chrono::Datelike as _;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::jiff::tz::Offset;
 use geotrace_sdk::{
     Angle, Annotation, AnnotationIcon, Channel, ChannelUnit, Constellation, ConstellationSet,
     EventMarker, EventMarkerStyle, MarkerIcon, Meta, NavFile, NavFileBuilder, NavFix, NavFixTime,
     NavRecorder, PositionProvenance, RecordedFixTimestamps, Satellite, SatelliteCoverage,
     SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
-    SatelliteReport, SatelliteScope, SatelliteUsage, SatelliteUsageReport, SolutionDimension,
-    SolutionMethod, SolutionState, TravelMode, Velocity,
+    SatelliteReport, SatelliteScope, SatelliteUsage, SatelliteUsageReport, SignedDuration,
+    SolutionDimension, SolutionMethod, SolutionState, TravelMode, Velocity,
 };
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_dir = Path::new("tests/fixtures/gold_dataset");
@@ -298,7 +300,7 @@ fn verify_gold_file(path: impl AsRef<Path>) -> Result<(), Box<dyn std::error::Er
     let reports = &track_8_points[5].satellite_evidence().observations;
     assert_eq!(reports.len(), 2);
     assert_eq!(
-        (reports[1].time.effective() - reports[0].time.effective()).num_milliseconds(),
+        (reports[1].time.effective() - reports[0].time.effective()).as_millis(),
         500
     );
 
@@ -317,8 +319,10 @@ fn verify_gold_file(path: impl AsRef<Path>) -> Result<(), Box<dyn std::error::Er
     let unset_host_clock: Vec<i64> = points
         .iter()
         .filter_map(|p| Some((p.fix.time.gps_time()?, p.fix.time.sys_time()?)))
-        .filter(|(gps, sys)| gps.year() != sys.year())
-        .map(|(_, sys)| sys.timestamp_micros())
+        .filter(|(gps, sys)| {
+            Offset::UTC.to_datetime(*gps).year() != Offset::UTC.to_datetime(*sys).year()
+        })
+        .map(|(_, sys)| sys.as_microsecond())
         .collect();
     assert_eq!(
         unset_host_clock,
@@ -328,7 +332,12 @@ fn verify_gold_file(path: impl AsRef<Path>) -> Result<(), Box<dyn std::error::Er
     // Track 14, the track of 14 February: speeds in knots.
     let track_14_speeds: Vec<Option<Velocity>> = points
         .iter()
-        .filter(|p| p.fix.time.gps_time().is_some_and(|gps| gps.day() == 14))
+        .filter(|p| {
+            p.fix
+                .time
+                .gps_time()
+                .is_some_and(|gps| Offset::UTC.to_datetime(gps).day() == 14)
+        })
         .map(|p| p.fix.speed)
         .collect();
     assert_eq!(
@@ -408,7 +417,7 @@ fn load_channels(
         period_deg: Option<f64>,
         description: Option<String>,
         components: Option<Vec<String>>,
-        times: Vec<chrono::DateTime<chrono::Utc>>,
+        times: Vec<Timestamp>,
         values: Vec<f64>,
     }
 
@@ -475,7 +484,7 @@ fn required_nav_fix_time(
     NavFixTime::from_recorded(recorded).ok_or_else(|| format!("{source} has no timestamp").into())
 }
 
-fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+fn parse_time(s: &str) -> Option<Timestamp> {
     geotrace_sdk::Timestamp::try_from_iso8601(s)
         .ok()
         .map(Into::into)
@@ -490,12 +499,12 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
         (2, 55.1, Some(SolutionState::Unknown), Some(0)),
         (3, 55.2, Some(SolutionState::NoFix), Some(12)),
     ] {
-        let gps = base + chrono::Duration::seconds(second);
+        let gps = base + SignedDuration::from_secs(second);
         recorder.add(
             NavFix::builder()
                 .time(NavFixTime::Both {
                     gps,
-                    sys: gps + chrono::Duration::seconds(10),
+                    sys: gps + SignedDuration::from_secs(10),
                 })
                 .lat(Angle::degrees(latitude))
                 .lon(Angle::degrees(12.0 + second as f64 * 0.1))
@@ -517,7 +526,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
     recorder.add(
         SatelliteUsageReport::builder()
             .time(NavFixTime::Receiver(
-                base + chrono::Duration::milliseconds(400),
+                base + SignedDuration::from_millis(400),
             ))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
@@ -540,9 +549,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
     );
     recorder.add(
         SatelliteObservationReport::builder()
-            .time(NavFixTime::Host(
-                base + chrono::Duration::milliseconds(10_400),
-            ))
+            .time(NavFixTime::Host(base + SignedDuration::from_millis(10_400)))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
             .satellites(vec![
@@ -557,7 +564,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
     recorder.add(
         SatelliteObservationReport::builder()
             .time(NavFixTime::Receiver(
-                base + chrono::Duration::milliseconds(2400),
+                base + SignedDuration::from_millis(2_400),
             ))
             .scope(SatelliteScope::Constellations(ConstellationSet::new(
                 Constellation::Gps,
@@ -571,7 +578,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
     recorder.add(
         SatelliteUsageReport::builder()
             .time(NavFixTime::Receiver(
-                base + chrono::Duration::milliseconds(4500),
+                base + SignedDuration::from_millis(4_500),
             ))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Complete)
@@ -581,9 +588,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
     );
     recorder.add(
         SatelliteObservationReport::builder()
-            .time(NavFixTime::Host(
-                base + chrono::Duration::milliseconds(14_500),
-            ))
+            .time(NavFixTime::Host(base + SignedDuration::from_millis(14_500)))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
             .satellites(Vec::new())
@@ -591,7 +596,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
     );
     recorder.add(
         SatelliteUsageReport::builder()
-            .time(NavFixTime::Receiver(base + chrono::Duration::seconds(3)))
+            .time(NavFixTime::Receiver(base + SignedDuration::from_secs(3)))
             .scope(SatelliteScope::Constellations(ConstellationSet::new(
                 Constellation::Gps,
                 [
@@ -620,7 +625,7 @@ fn navigation_evidence_fixture() -> Result<NavFile, Box<dyn std::error::Error>> 
             .placement
             .expect("placement")
             .normalized_time,
-        base + chrono::Duration::milliseconds(400)
+        base + SignedDuration::from_millis(400)
     );
     let carrier = &file.nav_points()[4];
     assert_eq!(
@@ -639,7 +644,7 @@ fn host_clock_fixture() -> Result<NavFile, Box<dyn std::error::Error>> {
     for second in [0, 10] {
         recorder.add(
             NavFix::builder()
-                .time(NavFixTime::Host(base + chrono::Duration::seconds(second)))
+                .time(NavFixTime::Host(base + SignedDuration::from_secs(second)))
                 .lat(Angle::degrees(0.0))
                 .lon(Angle::degrees(second as f64))
                 .state(SolutionState::Fix)
@@ -648,7 +653,7 @@ fn host_clock_fixture() -> Result<NavFile, Box<dyn std::error::Error>> {
                 .build(),
         );
     }
-    let time = NavFixTime::Host(base + chrono::Duration::seconds(2));
+    let time = NavFixTime::Host(base + SignedDuration::from_secs(2));
     recorder.add(
         SatelliteUsageReport::builder()
             .time(time)

@@ -2301,7 +2301,6 @@ dependencies = [
 name = "geotrace-c"
 version = "0.7.0"
 dependencies = [
- "chrono",
  "geotrace-sdk",
  "geotrace-sdk-test-util",
  "geotrace-sdk-units",
@@ -2318,12 +2317,12 @@ name = "geotrace-sdk"
 version = "0.7.0"
 dependencies = [
  "bon",
- "chrono",
  "geotrace-sdk-macros",
  "geotrace-sdk-test-util",
  "geotrace-sdk-units",
  "hdf5-pure",
  "insta",
+ "jiff",
  "log",
  "proptest",
  "rstest",
@@ -2707,6 +2706,7 @@ dependencies = [
 name = "gt-history"
 version = "0.20.0"
 dependencies = [
+ "chrono",
  "geotrace-sdk",
  "gt-history-backend-pure",
  "gt-history-backend-sys",

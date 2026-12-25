@@ -17,13 +17,16 @@
 //!
 //! The route, the names and the timestamps are invented.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::Duration;
 use geotrace_sdk as sdk;
+use geotrace_sdk::SignedDuration;
+use geotrace_sdk::jiff::Timestamp;
 
 /// How far the true epoch lies past the RTC default: the offset a fix carries
 /// while the receiver has not yet corrected the clock.
 pub fn gap_between_the_clock_epochs() -> Duration {
-    parse_time(CORRECTED_CLOCK_START) - parse_time(RTC_DEFAULT)
+    let gap = parse_time(CORRECTED_CLOCK_START) - parse_time(RTC_DEFAULT);
+    Duration::seconds(gap.as_secs()) + Duration::nanoseconds(i64::from(gap.subsec_nanos()))
 }
 
 /// Bytes of a `.gtd` recording holding both clock epochs, a channel whose
@@ -53,19 +56,20 @@ pub fn recording_whose_clock_restarts_at_every_boot() -> Vec<u8> {
     let mut fix_index = 0_i64;
     for i in 0..COLD_BOOT_FIX_COUNT {
         recorder.add_nav_fix(fix(
-            sdk::NavFixTime::Receiver(rtc_default + Duration::seconds(i)),
+            sdk::NavFixTime::Receiver(rtc_default + SignedDuration::from_secs(i)),
             fix_index,
         ));
         fix_index += 1;
     }
     for boot in 0..BOOT_COUNT {
-        let boot_start = corrected_clock_start + Duration::seconds(boot * SECONDS_BETWEEN_BOOTS);
+        let boot_start =
+            corrected_clock_start + SignedDuration::from_secs(boot * SECONDS_BETWEEN_BOOTS);
         for i in 0..FIXES_PER_BOOT {
-            let receiver_time = boot_start + Duration::seconds(i);
+            let receiver_time = boot_start + SignedDuration::from_secs(i);
             let host_time = if i < FIXES_BEFORE_THE_CLOCK_IS_CORRECTED {
-                rtc_default + Duration::seconds(i)
+                rtc_default + SignedDuration::from_secs(i)
             } else {
-                receiver_time + Duration::milliseconds(HOST_AHEAD_MS)
+                receiver_time + SignedDuration::from_millis(HOST_AHEAD_MS)
             };
             recorder.add_nav_fix(fix(
                 sdk::NavFixTime::Both {
@@ -81,15 +85,18 @@ pub fn recording_whose_clock_restarts_at_every_boot() -> Vec<u8> {
     recorder.add_channel(accel_channel(rtc_default));
 
     for (variant_path, time) in [
-        ("power/boot", rtc_default + Duration::seconds(2)),
-        ("sensor/calibrated", rtc_default + Duration::seconds(12)),
+        ("power/boot", rtc_default + SignedDuration::from_secs(2)),
+        (
+            "sensor/calibrated",
+            rtc_default + SignedDuration::from_secs(12),
+        ),
         (
             "clock/corrected",
-            corrected_clock_start + Duration::seconds(FIXES_BEFORE_THE_CLOCK_IS_CORRECTED),
+            corrected_clock_start + SignedDuration::from_secs(FIXES_BEFORE_THE_CLOCK_IS_CORRECTED),
         ),
         (
             "power/boot",
-            corrected_clock_start + Duration::seconds(SECONDS_BETWEEN_BOOTS + 1),
+            corrected_clock_start + SignedDuration::from_secs(SECONDS_BETWEEN_BOOTS + 1),
         ),
     ] {
         recorder.add_event_marker(
@@ -130,13 +137,13 @@ fn fix(time: sdk::NavFixTime, index: i64) -> sdk::NavFix {
     clippy::expect_used,
     reason = "fixture generation should fail loudly when its own input is invalid"
 )]
-fn accel_channel(rtc_default: DateTime<Utc>) -> sdk::Channel {
-    let run_start = rtc_default + Duration::seconds(CHANNEL_RUN_START_SECS);
+fn accel_channel(rtc_default: Timestamp) -> sdk::Channel {
+    let run_start = rtc_default + SignedDuration::from_secs(CHANNEL_RUN_START_SECS);
     let mut times = Vec::new();
     let mut values = Vec::new();
     for run_length in CHANNEL_RUN_LENGTHS {
         for i in 0..run_length {
-            times.push(run_start + Duration::milliseconds(i * 1_000 / CHANNEL_RATE_HZ));
+            times.push(run_start + SignedDuration::from_millis(i * 1_000 / CHANNEL_RATE_HZ));
             let position = times.len() as f64;
             values.push((position % 40.0 - 20.0) * 5.0);
             values.push((position % 25.0 - 12.0) * 8.0);
@@ -158,7 +165,7 @@ fn accel_channel(rtc_default: DateTime<Utc>) -> sdk::Channel {
     clippy::expect_used,
     reason = "fixture generation should fail loudly when its own input is invalid"
 )]
-fn parse_time(iso8601: &str) -> DateTime<Utc> {
+fn parse_time(iso8601: &str) -> Timestamp {
     iso8601
         .parse()
         .expect("the fixture's timestamps are well formed")
@@ -224,7 +231,7 @@ mod tests {
             file.nav_points().len() as i64,
             COLD_BOOT_FIX_COUNT + BOOT_COUNT * FIXES_PER_BOOT
         );
-        let host_times: Vec<DateTime<Utc>> = file
+        let host_times: Vec<Timestamp> = file
             .nav_points()
             .iter()
             .filter_map(|point| point.fix.sys_time())

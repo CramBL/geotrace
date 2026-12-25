@@ -4,7 +4,8 @@
 )]
 
 use geotrace_sdk::{
-    Angle, BootTime, BootTimeError, Duration, Error, NavFile, NavFileBuilder, NavFix, NavFixTime,
+    Angle, BootTime, BootTimeError, Error, NavFile, NavFileBuilder, NavFix, NavFixTime,
+    SignedDuration,
 };
 use geotrace_sdk_test_util as test_util;
 use hdf5_pure::{AttrValue, DatatypeByteOrder, File, FileBuilder};
@@ -33,18 +34,21 @@ fn boot_values_follow_fixes_through_sorting_and_round_trip()
     let base = test_util::base();
     let inputs = [
         (
-            NavFixTime::Receiver(base + Duration::seconds(2)),
+            NavFixTime::Receiver(base + SignedDuration::from_secs(2)),
             Some(u64::MAX - 1),
         ),
         (NavFixTime::Host(base), Some(0)),
         (
             NavFixTime::Both {
-                gps: base + Duration::seconds(1),
+                gps: base + SignedDuration::from_secs(1),
                 sys: base,
             },
             None,
         ),
-        (NavFixTime::Receiver(base + Duration::seconds(2)), Some(0)),
+        (
+            NavFixTime::Receiver(base + SignedDuration::from_secs(2)),
+            Some(0),
+        ),
     ];
     let mut recorder = NavFileBuilder::new().open();
     for (time, boot) in inputs {
@@ -130,7 +134,7 @@ fn file_with_a_boot_column(
     let mut group = file.create_group("nav_points");
     group
         .create_dataset("time")
-        .with_data::<i64>(&[test_util::base().timestamp_micros()]);
+        .with_data::<i64>(&[test_util::base().as_microsecond()]);
     for name in ["lat", "lon", "heading", "speed_mps"] {
         group.create_dataset(name).with_data::<f64>(&[0.0]);
     }
@@ -195,7 +199,9 @@ proptest! {
         let mut recorder = NavFileBuilder::new().open();
         for (index, value) in values.iter().enumerate() {
             recorder.add(NavFix::builder()
-                .time(NavFixTime::Host(test_util::base() + Duration::microseconds(index as i64)))
+                .time(NavFixTime::Host(
+                    test_util::base() + SignedDuration::from_micros(index as i64),
+                ))
                 .lat(Angle::degrees(0.0))
                 .lon(Angle::degrees(0.0))
                 .maybe_boot_time(BootTime::from_micros(*value).ok())

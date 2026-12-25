@@ -21,9 +21,10 @@
 
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Constellation, DateTime, Duration, NavFile, NavFileBuilder, NavFix, NavFixTime,
-    Satellite, SatelliteReport, Utc, Velocity,
+    Angle, Constellation, NavFile, NavFileBuilder, NavFix, NavFixTime, Satellite, SatelliteReport,
+    SignedDuration, Velocity,
 };
 
 struct TrackPoint {
@@ -45,7 +46,7 @@ struct SkySatellite {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let start = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+    let start = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
 
     let mut recorder = NavFileBuilder::new()
         .with_title("Satellite quality tour")?
@@ -53,7 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .open();
 
     for (i, point) in TRACK.iter().enumerate() {
-        let time = start + Duration::seconds(point.offset_secs);
+        let time = start + SignedDuration::from_secs(point.offset_secs);
         recorder.add(
             NavFix::builder()
                 .time(NavFixTime::Receiver(time))

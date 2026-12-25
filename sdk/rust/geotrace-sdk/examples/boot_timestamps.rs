@@ -8,12 +8,11 @@
 use std::env;
 use std::error::Error;
 
-use geotrace_sdk::{
-    Angle, BootTime, DateTime, Duration, NavFile, NavFileBuilder, NavFix, NavFixTime,
-};
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{Angle, BootTime, NavFile, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let system_start = DateTime::from_timestamp(1_792_670_400, 0).ok_or("timestamp")?;
+    let system_start = Timestamp::from_second(1_792_670_400)?;
     let recorded_pairs = [(0, 60_000_000), (1_000_001, 61_000_000)];
     let mut recorder = NavFileBuilder::new()
         .with_notes("Simulated CLOCK_BOOTTIME readings, including time in suspend")?
@@ -22,7 +21,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         recorder.add(
             NavFix::builder()
                 .time(NavFixTime::Host(
-                    system_start + Duration::microseconds(system_elapsed_us),
+                    system_start + SignedDuration::from_micros(system_elapsed_us),
                 ))
                 .boot_time(BootTime::from_micros(boot_time_us)?)
                 .lat(Angle::degrees(55.67))

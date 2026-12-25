@@ -23,15 +23,17 @@
     reason = "SDK example: demonstration code"
 )]
 
-use geotrace_sdk::{
-    Angle, Annotation, Channel, Constellation, EventMarker, EventMarkerStyle, MarkerIcon, Meta,
-    NavFileBuilder, NavFix, NavFixTime, NavPoint, NavRecorder, PositionProvenance,
-    RecordedFixTimestamps, Satellite, SatelliteReport, Unit, Velocity,
-};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+
+use geotrace_sdk::jiff::Timestamp;
+use geotrace_sdk::{
+    Angle, Annotation, Channel, Constellation, EventMarker, EventMarkerStyle, MarkerIcon, Meta,
+    NavFileBuilder, NavFix, NavFixTime, NavPoint, NavRecorder, PositionProvenance,
+    RecordedFixTimestamps, Satellite, SatelliteReport, SignedDuration, Unit, Velocity,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_dir = Path::new("tests/fixtures/demo_trip");
@@ -125,7 +127,7 @@ fn load_event_styles(
 
 /// One fix's dynamics, kept for the accel synthesis.
 struct FixDynamics {
-    time: chrono::DateTime<chrono::Utc>,
+    time: Timestamp,
     speed: Velocity,
     heading: Angle,
 }
@@ -248,14 +250,14 @@ fn synthesize_accel(fixes: &[FixDynamics]) -> Result<Channel, Box<dyn std::error
     };
     let step_ms = 1_000 / ACCEL_RATE_HZ;
     // Fixes arrive in trip order, so the span is non-negative.
-    let count = usize::try_from((last.time - first.time).num_milliseconds() / step_ms + 1)?;
+    let count = usize::try_from((last.time - first.time).as_millis() / i128::from(step_ms) + 1)?;
 
     let mut noise = NoiseGen::new();
     let mut times = Vec::with_capacity(count);
     let mut values = Vec::with_capacity(count * 3);
     let mut seg = 0;
     for k in 0..count {
-        let time = first.time + geotrace_sdk::Duration::milliseconds(k as i64 * step_ms);
+        let time = first.time + SignedDuration::from_millis(k as i64 * step_ms);
         while seg + 2 < fixes.len() && fixes[seg + 1].time <= time {
             seg += 1;
         }
@@ -264,8 +266,8 @@ fn synthesize_accel(fixes: &[FixDynamics]) -> Result<Channel, Box<dyn std::error
             a.speed.as_meters_per_second(),
             b.speed.as_meters_per_second(),
         );
-        let dt = (b.time - a.time).num_milliseconds() as f64 / 1_000.0;
-        let into = (time - a.time).num_milliseconds() as f64 / 1_000.0;
+        let dt = (b.time - a.time).as_millis() as f64 / 1_000.0;
+        let into = (time - a.time).as_millis() as f64 / 1_000.0;
         let frac = (into / dt).clamp(0.0, 1.0);
         let speed = v_a + (v_b - v_a) * frac;
         let longitudinal = (v_b - v_a) / dt;
@@ -303,7 +305,7 @@ fn smooth_dynamics(fixes: &[FixDynamics]) -> Vec<FixDynamics> {
         .iter()
         .map(|fix| {
             let near =
-                |j: &usize| (fixes[*j].time - fix.time).num_seconds().abs() <= SMOOTH_HALF_WINDOW_S;
+                |j: &usize| (fixes[*j].time - fix.time).as_secs().abs() <= SMOOTH_HALF_WINDOW_S;
             let window: Vec<usize> = (0..fixes.len()).filter(near).collect();
             let n = window.len() as f64;
             let speed_mps = window
@@ -467,7 +469,7 @@ fn verify_demo_file(path: impl AsRef<Path>) -> Result<(), Box<dyn std::error::Er
     assert!(
         times
             .windows(2)
-            .all(|w| (w[1] - w[0]).num_milliseconds() == 1_000 / ACCEL_RATE_HZ)
+            .all(|w| (w[1] - w[0]).as_millis() == i128::from(1_000 / ACCEL_RATE_HZ))
     );
     let z_mean = accel.values().chunks(3).map(|row| row[2]).sum::<f64>() / times.len() as f64;
     assert!((z_mean - 1.0).abs() < 0.05, "z mean {z_mean} sits near 1 g");
@@ -489,7 +491,7 @@ fn required_nav_fix_time(
     NavFixTime::from_recorded(recorded).ok_or_else(|| format!("{source} has no timestamp").into())
 }
 
-fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+fn parse_time(s: &str) -> Option<Timestamp> {
     geotrace_sdk::Timestamp::try_from_iso8601(s)
         .ok()
         .map(Into::into)

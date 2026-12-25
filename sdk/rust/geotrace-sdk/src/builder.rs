@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use geotrace_sdk_units::snr;
+use jiff::Timestamp;
 
 use crate::bundled_log::BundledLog;
 use crate::error::{
@@ -38,9 +38,7 @@ impl NavFix {
 
     fn gps_sys_clock_delta_us(&self) -> Option<i64> {
         match self.time {
-            NavFixTime::Both { gps, sys } => {
-                gps.timestamp_micros().checked_sub(sys.timestamp_micros())
-            }
+            NavFixTime::Both { gps, sys } => gps.as_microsecond().checked_sub(sys.as_microsecond()),
             NavFixTime::Receiver(_) | NavFixTime::Host(_) => None,
         }
     }
@@ -54,7 +52,7 @@ impl NavFix {
     }
 
     /// Annotation and event timestamps use the host clock for placement.
-    fn timeline_time(&self) -> DateTime<Utc> {
+    fn timeline_time(&self) -> Timestamp {
         self.time
             .sys_time()
             .unwrap_or_else(|| self.time.effective())
@@ -623,7 +621,7 @@ impl NavRecorder {
 /// A fix reduced to what placing an external event on the nav timeline needs.
 #[derive(Clone, Copy)]
 struct TimelineFix {
-    time: DateTime<Utc>,
+    time: Timestamp,
     position: TimelinePosition,
 }
 
@@ -748,19 +746,19 @@ impl FixTimeline {
     /// A time equal to a fix's time is placed at that fix, and at the first of
     /// them in [`NavFix::effective_time`] order where several fixes share
     /// that time.
-    fn place(&self, time: DateTime<Utc>) -> TimelinePlacement {
+    fn place(&self, time: Timestamp) -> TimelinePlacement {
         let pos = self.0.partition_point(|fix| fix.time < time);
         let before = pos.checked_sub(1).and_then(|index| self.0.get(index));
 
         match (before, self.0.get(pos)) {
             (_, Some(at)) if at.time == time => TimelinePlacement::WithinFixTimeSpan(at.position),
             (Some(before), Some(after)) => {
-                let before_us = before.time.timestamp_micros();
-                let span_us = after.time.timestamp_micros() - before_us;
+                let before_us = before.time.as_microsecond();
+                let span_us = after.time.as_microsecond() - before_us;
                 let fraction = if span_us == 0 {
                     0.0_f64
                 } else {
-                    (time.timestamp_micros() - before_us) as f64 / span_us as f64
+                    (time.as_microsecond() - before_us) as f64 / span_us as f64
                 };
                 TimelinePlacement::WithinFixTimeSpan(
                     before.position.interpolated_to(after.position, fraction),
@@ -1174,19 +1172,19 @@ fn validate_satellite_data(reports: &[InternalSatReport]) {
     }
 }
 
-pub(crate) fn datetime_to_micros(dt: DateTime<Utc>) -> i64 {
-    dt.timestamp_micros()
+pub(crate) fn datetime_to_micros(ts: Timestamp) -> i64 {
+    ts.as_microsecond()
 }
 
 /// The writer stores a timestamp as the two's complement bits of its microsecond
 /// count. The one count whose bits equal [`ABSENT_TIMESTAMP_MICROS`] is rejected,
 /// since the reader takes that value for an absent timestamp.
 pub(crate) fn datetime_to_u64(
-    dt: DateTime<Utc>,
+    ts: Timestamp,
     location: FieldLocation,
     record: usize,
 ) -> Result<u64, Error> {
-    let micros = dt.timestamp_micros().cast_unsigned();
+    let micros = ts.as_microsecond().cast_unsigned();
     if micros == ABSENT_TIMESTAMP_MICROS {
         return Err(Error::TimestampIsTheAbsentValue {
             group: location.group,
@@ -1198,12 +1196,12 @@ pub(crate) fn datetime_to_u64(
 }
 
 pub(crate) fn opt_datetime_to_u64(
-    dt: Option<DateTime<Utc>>,
+    ts: Option<Timestamp>,
     location: FieldLocation,
     record: usize,
 ) -> Result<u64, Error> {
-    dt.map_or(Ok(ABSENT_TIMESTAMP_MICROS), |dt| {
-        datetime_to_u64(dt, location, record)
+    ts.map_or(Ok(ABSENT_TIMESTAMP_MICROS), |ts| {
+        datetime_to_u64(ts, location, record)
     })
 }
 
@@ -1250,7 +1248,7 @@ mod tests {
 
     fn report(tracked: Vec<Satellite>) -> InternalSatReport {
         InternalSatReport::from_sat_report(&SatelliteReport {
-            time: NavFixTime::Receiver(DateTime::from_timestamp(1_748_000_000, 0).expect("valid")),
+            time: NavFixTime::Receiver(Timestamp::from_second(1_748_000_000).expect("valid")),
             tracked,
         })
     }

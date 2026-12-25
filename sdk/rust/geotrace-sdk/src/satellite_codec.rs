@@ -4,6 +4,7 @@ use hdf5_pure::{
     AttrValue, Dataset, Datatype, DatatypeByteOrder, DeflateLevel, FileBuilder, FixedPointType,
     FloatingPointType, GroupBuilder,
 };
+use jiff::Timestamp;
 use strum::IntoEnumIterator as _;
 
 use crate::builder;
@@ -742,7 +743,10 @@ pub(crate) fn inspect(
                     writeln!(
                         output,
                         "    Normalized time: {}, input order: {}",
-                        placement.normalized_time, placement.input_order
+                        placement
+                            .normalized_time
+                            .strftime(inspection_timestamp_format(placement.normalized_time)),
+                        placement.input_order
                     )
                     .ok();
                 }
@@ -779,7 +783,10 @@ pub(crate) fn inspect(
                     writeln!(
                         output,
                         "    Normalized time: {}, input order: {}",
-                        placement.normalized_time, placement.input_order
+                        placement
+                            .normalized_time
+                            .strftime(inspection_timestamp_format(placement.normalized_time)),
+                        placement.input_order
                     )
                     .ok();
                 }
@@ -802,7 +809,7 @@ impl NavFixTime {
                 writeln!(
                     output,
                     "    {label}: {}",
-                    time.format(INSPECTION_TIMESTAMP_FORMAT)
+                    time.strftime(inspection_timestamp_format(time))
                 )
                 .ok();
             } else {
@@ -812,6 +819,18 @@ impl NavFixTime {
     }
 }
 
+fn inspection_timestamp_format(time: Timestamp) -> &'static str {
+    let subsec_ns = time.subsec_nanosecond();
+    if subsec_ns == 0 {
+        "%Y-%m-%d %H:%M:%S UTC"
+    } else if subsec_ns % NANOS_PER_MILLI == 0 {
+        "%Y-%m-%d %H:%M:%S.%3f UTC"
+    } else {
+        "%Y-%m-%d %H:%M:%S.%6f UTC"
+    }
+}
+
+const NANOS_PER_MILLI: i32 = 1_000_000;
 const CHUNK_SIZE: u64 = 8_192;
 
 const USAGE_REPORTS: &str = "satellite_usage_reports";
@@ -820,4 +839,3 @@ const USAGE_ROWS: &str = "satellite_usage";
 const OBSERVATION_ROWS: &str = "satellite_observations";
 
 const DEFLATE_LEVEL: DeflateLevel = DeflateLevel::Six;
-const INSPECTION_TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S%.f UTC";

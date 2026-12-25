@@ -3,9 +3,9 @@
     reason = "test functions mix ? propagation with assert! - both are correct in test code"
 )]
 
-use geotrace_sdk::{Angle, DateTime, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Annotation, AnnotationIcon, ChannelUnit, Constellation, Error, EventMarker, MarkerIcon,
+    Angle, Annotation, AnnotationIcon, ChannelUnit, Constellation, Error, EventMarker, MarkerIcon,
     NavFile, NavFileBuilder, NavFix, NavFixTime, PositionProvenance, Satellite, SatelliteReport,
     SolutionDimension, SolutionMethod, SolutionState,
 };
@@ -410,11 +410,11 @@ fn a_fix_without_a_lock_writes_the_gps_time_sentinel_and_a_host_clock_time_axis(
     let grp = hdf5_pure::File::from_bytes(bytes)?.group("nav_points")?;
     assert_eq!(
         grp.dataset("gps_time_us")?.read::<u64>()?,
-        vec![locked.timestamp_micros().cast_unsigned(), u64::MAX]
+        vec![locked.as_microsecond().cast_unsigned(), u64::MAX]
     );
     assert_eq!(
         grp.dataset("time")?.read::<i64>()?,
-        vec![locked.timestamp_micros(), host_only.timestamp_micros()]
+        vec![locked.as_microsecond(), host_only.as_microsecond()]
     );
     Ok(())
 }
@@ -425,8 +425,8 @@ fn a_file_without_gps_time_us_reads_its_time_axis_as_the_receiver_timestamp()
     let fix_time = test_util::t_ms(0);
     let host_time = test_util::t_ms(500);
     let bytes = make_nav_points_file(
-        fix_time.timestamp_micros(),
-        host_time.timestamp_micros().cast_unsigned(),
+        fix_time.as_microsecond(),
+        host_time.as_microsecond().cast_unsigned(),
         None,
     );
 
@@ -441,7 +441,7 @@ fn a_file_without_gps_time_us_reads_its_time_axis_as_the_receiver_timestamp()
 #[test]
 fn a_gps_time_us_shorter_than_the_time_axis_is_rejected() -> Result<(), Box<dyn std::error::Error>>
 {
-    let bytes = make_nav_points_file(test_util::t_ms(0).timestamp_micros(), u64::MAX, Some(&[]));
+    let bytes = make_nav_points_file(test_util::t_ms(0).as_microsecond(), u64::MAX, Some(&[]));
 
     let err = NavFile::read(bytes.as_slice()).expect_err("should detect shape mismatch");
 
@@ -493,13 +493,13 @@ fn make_nav_points_file(time_us: i64, sys_time_us: u64, gps_time_us: Option<&[u6
     clippy::expect_used,
     reason = "test helper only called with valid input"
 )]
-fn instant(text: &str) -> DateTime<Utc> {
+fn instant(text: &str) -> Timestamp {
     text.parse().expect("valid RFC 3339 timestamp")
 }
 
 /// The instant whose microsecond count is -1. Its two's complement bits are the
 /// value that marks an absent timestamp.
-fn absent_count_instant() -> DateTime<Utc> {
+fn absent_count_instant() -> Timestamp {
     instant("1969-12-31T23:59:59.999999Z")
 }
 
@@ -539,7 +539,7 @@ fn file_with_a_satellite_report_at(time: NavFixTime) -> NavFile {
 }
 
 #[expect(clippy::expect_used, reason = "test setup must succeed")]
-fn file_with_an_event_marker_at(sys_time: DateTime<Utc>) -> NavFile {
+fn file_with_an_event_marker_at(sys_time: Timestamp) -> NavFile {
     // The marker is before the single fix. Lenient mode clamps it to that fix.
     let mut recorder = NavFileBuilder::new().with_lenient_errors().open();
     recorder.add_nav_fix(fix_stamped(NavFixTime::Receiver(instant(
@@ -609,7 +609,7 @@ fn a_timestamp_at_the_absent_count_fails_to_write(
 #[case::ten_years_before_the_epoch(instant("1960-01-01T00:00:00Z"))]
 #[case::the_epoch(instant("1970-01-01T00:00:00Z"))]
 fn a_fix_reads_back_the_time_it_was_written_with(
-    #[case] time: DateTime<Utc>,
+    #[case] time: Timestamp,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let nav_file = file_with_a_fix_at(NavFixTime::Both {
         gps: time,
@@ -746,7 +746,7 @@ impl NavigationColumnFixture<'_> {
         let mut group = file.create_group("nav_points");
         group
             .create_dataset("time")
-            .with_data::<i64>(&[test_util::base().timestamp_micros()]);
+            .with_data::<i64>(&[test_util::base().as_microsecond()]);
         for name in ["lat", "lon", "heading", "speed_mps"] {
             group.create_dataset(name).with_data::<f64>(&[0.0]);
         }

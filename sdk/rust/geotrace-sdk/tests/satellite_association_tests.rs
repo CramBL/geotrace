@@ -12,16 +12,17 @@
     reason = "test code may use expect() for infallible test invariants"
 )]
 
-use geotrace_sdk::{Angle, DateTime, Duration, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    BuildError, Constellation, NavFileBuilder, NavFix, NavFixTime, Satellite, SatelliteReport,
+    Angle, BuildError, Constellation, NavFileBuilder, NavFix, NavFixTime, Satellite,
+    SatelliteReport, SignedDuration,
 };
 use geotrace_sdk_test_util as test_util;
 use geotrace_sdk_test_util::{Lat, Lon};
 use rstest::rstest;
 
-fn t_us(offset_us: i64) -> DateTime<Utc> {
-    test_util::base() + Duration::microseconds(offset_us)
+fn t_us(offset_us: i64) -> Timestamp {
+    test_util::base() + SignedDuration::from_micros(offset_us)
 }
 
 /// Extract the constellation of the first tracked satellite in `p`'s report.
@@ -657,7 +658,7 @@ fn report_with_sys_time_only(offset_ms: i64) -> SatelliteReport {
 #[case::after_the_last_fix(12_000, test_util::t_ms(10_000))]
 fn a_ghost_from_a_sys_time_only_report_takes_the_anchor_fixs_clock_delta(
     #[case] report_sys_time_offset_ms: i64,
-    #[case] expected_gps_time: DateTime<Utc>,
+    #[case] expected_gps_time: Timestamp,
 ) -> Result<(), BuildError> {
     // The fix's clock delta is `gps_time - sys_time` = -2 s.
     let mut recorder = NavFileBuilder::new().open();
@@ -687,9 +688,9 @@ fn a_ghost_from_a_sys_time_only_report_takes_the_anchor_fixs_clock_delta(
     Ok(())
 }
 
-/// The one fix has a receiver time of `DateTime::<Utc>::MAX_UTC` and a host
+/// The one fix has a receiver time of `Timestamp::MAX` and a host
 /// time three hours earlier, a clock offset of three hours. The orphan report
-/// has a host time one hour before `MAX_UTC`, which that offset places two
+/// has a host time one hour before `Timestamp::MAX`, which that offset places two
 /// hours past it.
 #[test]
 fn a_ghost_fix_past_the_utc_range_fails_the_build() {
@@ -697,8 +698,8 @@ fn a_ghost_fix_past_the_utc_range_fails_the_build() {
     recorder.add_nav_fix(
         NavFix::builder()
             .time(NavFixTime::Both {
-                gps: DateTime::<Utc>::MAX_UTC,
-                sys: DateTime::<Utc>::MAX_UTC - Duration::hours(3),
+                gps: Timestamp::MAX,
+                sys: Timestamp::MAX - SignedDuration::from_hours(3),
             })
             .lat(Angle::degrees(55.0))
             .lon(Angle::degrees(12.0))
@@ -708,7 +709,7 @@ fn a_ghost_fix_past_the_utc_range_fails_the_build() {
     recorder.add_satellite_report(
         SatelliteReport::builder()
             .time(NavFixTime::Host(
-                DateTime::<Utc>::MAX_UTC - Duration::hours(1),
+                Timestamp::MAX - SignedDuration::from_hours(1),
             ))
             .tracked(vec![
                 Satellite::builder()
@@ -726,7 +727,7 @@ fn a_ghost_fix_past_the_utc_range_fails_the_build() {
     };
     assert_eq!(
         error.to_string(),
-        "a ghost nav fix at 8210266883999999999 microseconds is past the range a UTC timestamp covers"
+        "a ghost nav fix at 253402214400999999 microseconds is past the range a UTC timestamp covers"
     );
 }
 

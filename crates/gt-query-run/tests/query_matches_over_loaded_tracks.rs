@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, NavFileBuilder, NavFix, NavFixTime, SatelliteCoverage,
     SatelliteObservationReport, SatelliteScope, SatelliteUsageReport, SolutionState,
@@ -41,6 +42,14 @@ fn track_zero() -> TrackRef {
 
 fn utc(millis: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(EPOCH * 1_000 + millis).expect("a valid timestamp")
+}
+
+fn sdk_millis(millis: i64) -> Timestamp {
+    Timestamp::from_millisecond(EPOCH * 1_000 + millis).expect("a valid timestamp")
+}
+
+fn sdk_micros(micros: i64) -> Timestamp {
+    Timestamp::from_microsecond(EPOCH * 1_000_000 + micros).expect("a valid timestamp")
 }
 
 /// One fix per millisecond offset past [`EPOCH`], each at 36 km/h.
@@ -99,8 +108,8 @@ fn gtd_file_with_the_host_clock_ahead(micros_ahead: i64) -> LoadedFile {
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Both {
-                    gps: utc_micros(receiver_micros),
-                    sys: utc_micros(receiver_micros + micros_ahead),
+                    gps: sdk_micros(receiver_micros),
+                    sys: sdk_micros(receiver_micros + micros_ahead),
                 })
                 .lat(Angle::degrees(55.0 + second as f64 / 1_000.0))
                 .lon(Angle::degrees(12.0))
@@ -835,10 +844,10 @@ fn clock_delta_reads_below_zero_for_a_fix_whose_host_clock_is_500_microseconds_a
 fn system_boot_query_keeps_the_recording_reference_outside_the_time_filter() {
     let mut recorder = NavFileBuilder::new().open();
     let readings = [
-        (NavFixTime::Host(utc_micros(0)), 0),
-        (NavFixTime::Receiver(utc_micros(1_000_000)), 1_000_000),
-        (NavFixTime::Host(utc_micros(2_000_001)), 2_000_000),
-        (NavFixTime::Host(utc_micros(3_000_000)), 3_000_001),
+        (NavFixTime::Host(sdk_micros(0)), 0),
+        (NavFixTime::Receiver(sdk_micros(1_000_000)), 1_000_000),
+        (NavFixTime::Host(sdk_micros(2_000_001)), 2_000_000),
+        (NavFixTime::Host(sdk_micros(3_000_000)), 3_000_001),
     ];
     for (time, boot_micros) in readings {
         recorder.add_nav_fix(
@@ -900,7 +909,7 @@ fn timed_satellite_evidence_uses_point_resolution_through_filtered_queries(
     let mut recorder = NavFileBuilder::new().open();
     for second in 0..3 {
         let mut fix = NavFix::builder()
-            .time(NavFixTime::Receiver(utc(second * 1_000)))
+            .time(NavFixTime::Receiver(sdk_millis(second * 1_000)))
             .lat(Angle::degrees(55.0 + second as f64 / 1_000.0))
             .lon(Angle::degrees(12.0))
             .state(SolutionState::Fix)
@@ -912,7 +921,7 @@ fn timed_satellite_evidence_uses_point_resolution_through_filtered_queries(
     }
     recorder.add_satellite_usage_report(
         SatelliteUsageReport::builder()
-            .time(NavFixTime::Receiver(utc(1_400)))
+            .time(NavFixTime::Receiver(sdk_millis(1_400)))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
             .reported_count(9)
@@ -921,7 +930,7 @@ fn timed_satellite_evidence_uses_point_resolution_through_filtered_queries(
     );
     recorder.add_satellite_observation_report(
         SatelliteObservationReport::builder()
-            .time(NavFixTime::Receiver(utc(1_200)))
+            .time(NavFixTime::Receiver(sdk_millis(1_200)))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
             .reported_count(12)

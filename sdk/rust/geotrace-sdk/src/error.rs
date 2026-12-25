@@ -4,6 +4,8 @@ use std::io;
 use std::path::PathBuf;
 use std::str::Utf8Error;
 
+use jiff::Timestamp;
+
 use crate::fixed_width_string::{self, FixedWidthStringError, VariantPathField};
 
 /// Validate that `path` is a well-formed event marker variant path.
@@ -492,10 +494,7 @@ pub enum Error {
     #[error(
         "debug time repair shifts {timestamp} by {shift_us} microseconds, past the range a UTC timestamp covers"
     )]
-    DebugTimeRepairTimestampOutOfRange {
-        timestamp: chrono::DateTime<chrono::Utc>,
-        shift_us: i64,
-    },
+    DebugTimeRepairTimestampOutOfRange { timestamp: Timestamp, shift_us: i64 },
 
     #[error("{group}/{dataset}: record {record} is empty")]
     EmptyField {

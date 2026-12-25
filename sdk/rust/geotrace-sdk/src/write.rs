@@ -1,4 +1,3 @@
-use chrono::SecondsFormat;
 use hdf5_pure::{AttrValue, DeflateLevel, FileBuilder, GroupBuilder};
 
 use crate::BootTime;
@@ -81,7 +80,7 @@ fn set_provenance_attrs(fb: &mut FileBuilder, meta: &Meta) {
     if let Some(commit_time) = meta.sdk_commit_time {
         fb.set_attr(
             SDK_COMMIT_TIME_ATTR,
-            AttrValue::String(commit_time.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            AttrValue::String(commit_time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
         );
     }
 }
@@ -734,8 +733,8 @@ pub(crate) const APPLIED_DEBUG_TIME_REPAIR_BACKWARD_JUMP_THRESHOLD_US_ATTR: &str
 mod tests {
     use std::collections::BTreeMap;
 
-    use chrono::{DateTime, Utc};
     use hdf5_pure::File;
+    use jiff::Timestamp;
 
     use super::*;
 
@@ -775,7 +774,7 @@ mod tests {
             sdk_git_commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
             sdk_commit_time: Some(
                 "2026-02-01T15:00:00Z"
-                    .parse::<DateTime<Utc>>()
+                    .parse::<Timestamp>()
                     .expect("a valid RFC 3339 timestamp"),
             ),
             ..Meta::default()

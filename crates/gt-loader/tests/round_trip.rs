@@ -1,4 +1,5 @@
 use chrono::Duration;
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, Annotation, Constellation as SdkConst, MarkerIcon as SdkIcon, NavFile, NavFileBuilder,
     NavFix, NavFixTime, RecordedFixTimestamps, Satellite as SdkSat, SatelliteReport, Velocity,
@@ -47,7 +48,10 @@ fn round_trip_from_gt_types_test_data() {
     for np in &nav_data {
         let tpv = np.tpv;
         let fix_b = NavFix::builder()
-            .time(NavFixTime::Receiver(tpv.time().utc()))
+            .time(NavFixTime::Receiver(
+                Timestamp::from_microsecond(tpv.time().utc().timestamp_micros())
+                    .expect("test timestamp in jiff range"),
+            ))
             .lat(Angle::degrees(tpv.lat().as_written()))
             .lon(Angle::degrees(tpv.lon().as_written()))
             .maybe_heading(tpv.heading().map(Angle::from));
@@ -74,8 +78,14 @@ fn round_trip_from_gt_types_test_data() {
                 .collect();
 
             let recorded = RecordedFixTimestamps {
-                gps: sats.gps_time().map(|t| t.utc()),
-                sys: sats.sys_time().map(|t| t.utc()),
+                gps: sats.gps_time().map(|t| {
+                    Timestamp::from_microsecond(t.utc().timestamp_micros())
+                        .expect("test timestamp in jiff range")
+                }),
+                sys: sats.sys_time().map(|t| {
+                    Timestamp::from_microsecond(t.utc().timestamp_micros())
+                        .expect("test timestamp in jiff range")
+                }),
             };
             let time = NavFixTime::from_recorded(recorded)
                 .expect("the test data stamps every report with a receiver time");
@@ -95,7 +105,10 @@ fn round_trip_from_gt_types_test_data() {
             Some(marker.label.clone())
         };
         let ann = Annotation::builder()
-            .time(marker.time)
+            .time(
+                Timestamp::from_microsecond(marker.time.timestamp_micros())
+                    .expect("test timestamp in jiff range"),
+            )
             .icon(sdk_icon(marker.icon))
             .maybe_label(label_opt)
             .build()
@@ -164,7 +177,7 @@ fn navigation_only_records_preserve_source_facts() {
         .iter()
         .map(|point| {
             (
-                point.fix.time.effective(),
+                point.fix.time.effective().as_microsecond(),
                 point.fix.lat.as_degrees().to_bits(),
                 point.fix.lon.as_degrees().to_bits(),
                 point.fix.state.is_some(),
@@ -178,7 +191,7 @@ fn navigation_only_records_preserve_source_facts() {
         .iter()
         .map(|point| {
             (
-                point.tpv.time().utc(),
+                point.tpv.time().utc().timestamp_micros(),
                 point.tpv.lat().as_written().to_bits(),
                 point.tpv.lon().as_written().to_bits(),
                 point.navigation.state.is_some(),

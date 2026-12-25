@@ -19,13 +19,14 @@
 
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, DateTime, Duration, EventMarker, EventMarkerIconChoice, EventMarkerStyle, MarkerIcon,
-    NavFile, NavFileBuilder, NavFix, NavFixTime, Utc,
+    Angle, EventMarker, EventMarkerIconChoice, EventMarkerStyle, MarkerIcon, NavFile,
+    NavFileBuilder, NavFix, NavFixTime, SignedDuration,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let start = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+    let start = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
 
     let mut recorder = NavFileBuilder::new()
         .with_title("Event marker tour")?
@@ -35,7 +36,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     for &(offset_secs, lat, lon) in TRACK {
         recorder.add(
             NavFix::builder()
-                .time(NavFixTime::Receiver(start + Duration::seconds(offset_secs)))
+                .time(NavFixTime::Receiver(
+                    start + SignedDuration::from_secs(offset_secs),
+                ))
                 .lat(Angle::degrees(lat))
                 .lon(Angle::degrees(lon))
                 .heading(Angle::degrees(90.0))
@@ -47,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         recorder.add(
             EventMarker::builder()
                 .variant_path(variant_path)
-                .time(start + Duration::seconds(offset_secs))
+                .time(start + SignedDuration::from_secs(offset_secs))
                 .maybe_annotation(annotation)
                 .build()?,
         );

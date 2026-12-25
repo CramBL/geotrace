@@ -56,7 +56,7 @@ fn file_with_a_boot_column(
         .create_dataset("time")
         .with_data::<i64>(
             &(0..samples)
-                .map(|index| test_util::base().timestamp_micros() + index as i64)
+                .map(|index| test_util::base().as_microsecond() + index as i64)
                 .collect::<Vec<_>>(),
         )
         .with_shape(&[samples as u64]);

@@ -7,6 +7,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, BootTime, Channel as SdkChannel, EventMarker as SdkEventMarker,
     EventTime as SdkEventTime, NavFile, NavFileBuilder, NavFix, NavFixTime,
@@ -15,7 +16,11 @@ use gt_types::{Channel, EventMarker, LoadedFile};
 
 const BASE_SECONDS: i64 = 1_700_000_000;
 
-fn at(offset_secs: i64) -> DateTime<Utc> {
+fn at(offset_secs: i64) -> Timestamp {
+    Timestamp::from_second(BASE_SECONDS + offset_secs).expect("valid timestamp")
+}
+
+fn chrono_at(offset_secs: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(BASE_SECONDS + offset_secs, 0).expect("valid timestamp")
 }
 
@@ -142,12 +147,12 @@ fn an_event_marker_keeps_the_time_it_was_written_with() {
     let markers = loaded_event_markers(&file);
 
     assert_eq!(markers.len(), 2);
-    assert_eq!(markers[0].time.utc(), at(2));
+    assert_eq!(markers[0].time.utc(), chrono_at(2));
     assert_eq!(
         markers[0].time.boot_time.map(BootTime::as_micros),
         Some(700)
     );
-    assert_eq!(markers[1].time.utc(), at(4));
+    assert_eq!(markers[1].time.utc(), chrono_at(4));
     assert_eq!(markers[1].time.boot_time, None);
 }
 

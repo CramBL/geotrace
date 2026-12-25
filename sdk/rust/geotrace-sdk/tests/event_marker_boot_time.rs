@@ -48,7 +48,7 @@ fn file_with_a_boot_column(
     let mut group = file.create_group("event_markers");
     group
         .create_dataset("sys_time_us")
-        .with_data::<u64>(&[test_util::base().timestamp_micros().cast_unsigned()])
+        .with_data::<u64>(&[test_util::base().as_microsecond().cast_unsigned()])
         .with_shape(&[1]);
     group
         .create_dataset("lat")

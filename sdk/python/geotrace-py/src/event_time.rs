@@ -1,8 +1,7 @@
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::{BootTime, EventTime};
 use pyo3::prelude::*;
 
-use crate::timestamps;
+use crate::timestamps::{self, PyTimestamp};
 
 /// The time of one event marker.
 ///
@@ -19,9 +18,9 @@ pub struct PyEventTime {
 impl PyEventTime {
     #[new]
     #[pyo3(signature = (sys_time, *, boot_time_us=None))]
-    fn new(sys_time: DateTime<FixedOffset>, boot_time_us: Option<u64>) -> PyResult<Self> {
+    fn new(sys_time: PyTimestamp, boot_time_us: Option<u64>) -> PyResult<Self> {
         let inner = EventTime::builder()
-            .sys_time(sys_time.to_utc())
+            .sys_time(sys_time.0)
             .maybe_boot_time(timestamps::boot_time_or_value_error(boot_time_us)?)
             .build();
         Ok(Self { inner })
@@ -29,8 +28,8 @@ impl PyEventTime {
 
     /// Host-clock timestamp (timezone-aware UTC).
     #[getter]
-    fn sys_time(&self) -> DateTime<FixedOffset> {
-        self.inner.sys_time.fixed_offset()
+    fn sys_time(&self) -> PyTimestamp {
+        PyTimestamp(self.inner.sys_time)
     }
 
     /// Exact microseconds from the producer's boot-clock origin, or ``None`` when absent.

@@ -21,12 +21,13 @@
 
 use std::{env, error::Error, fs};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Annotation, DateTime, Duration, MarkerIcon, NavFileBuilder, NavFix, NavFixTime, Utc,
+    Angle, Annotation, MarkerIcon, NavFileBuilder, NavFix, NavFixTime, SignedDuration,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let start = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+    let start = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
 
     let mut recorder = NavFileBuilder::new()
         .with_title("Merged GPS + annotations")?
@@ -36,7 +37,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     for &(offset_secs, lat, lon, heading) in GPS_FIXES {
         recorder.add(
             NavFix::builder()
-                .time(NavFixTime::Receiver(start + Duration::seconds(offset_secs)))
+                .time(NavFixTime::Receiver(
+                    start + SignedDuration::from_secs(offset_secs),
+                ))
                 .lat(Angle::degrees(lat))
                 .lon(Angle::degrees(lon))
                 .heading(Angle::degrees(heading))
@@ -47,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for &(offset_secs, label, icon) in ANNOTATIONS {
         recorder.add(
             Annotation::builder()
-                .time(start + Duration::seconds(offset_secs))
+                .time(start + SignedDuration::from_secs(offset_secs))
                 .label(label)
                 .icon(icon)
                 .build()?,

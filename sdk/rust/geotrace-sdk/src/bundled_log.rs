@@ -3,7 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::str;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
 
 use crate::error::BundledLogError;
 
@@ -131,36 +132,36 @@ fn is_syslog(line: &str) -> bool {
     let Some((hour, minute, second)) = line.get(7..).and_then(parse_hms) else {
         return false;
     };
-    NaiveDate::from_ymd_opt(YEARLESS_DATE_VALIDATION_LEAP_YEAR, month, day).is_some()
-        && NaiveTime::from_hms_opt(hour, minute, second).is_some()
+    Date::new(YEARLESS_DATE_VALIDATION_LEAP_YEAR, month, day).is_ok()
+        && Time::new(hour, minute, second, 0).is_ok()
 }
 
 fn is_iso_space(line: &str) -> bool {
     let Some(timestamp) = line.get(..19) else {
         return false;
     };
-    NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S").is_ok()
+    DateTime::strptime("%Y-%m-%d %H:%M:%S", timestamp).is_ok()
 }
 
 fn is_iso_t(line: &str) -> bool {
     let end = line.find(' ').unwrap_or(line.len());
     line.get(..end)
-        .is_some_and(|timestamp| DateTime::parse_from_rfc3339(timestamp).is_ok())
+        .is_some_and(|timestamp| timestamp.parse::<Timestamp>().is_ok())
 }
 
-fn parse_month_abbrev(text: &str) -> Option<u32> {
+fn parse_month_abbrev(text: &str) -> Option<i8> {
     let index = MONTH_ABBREVS
         .iter()
         .position(|month| month.eq_ignore_ascii_case(text))?;
-    u32::try_from(index.saturating_add(1)).ok()
+    i8::try_from(index.saturating_add(1)).ok()
 }
 
-fn parse_day(bytes: &[u8], pos: usize) -> Option<u32> {
+fn parse_day(bytes: &[u8], pos: usize) -> Option<i8> {
     let text = str::from_utf8(bytes.get(pos..pos + 2)?).ok()?;
     text.trim().parse().ok()
 }
 
-fn parse_hms(text: &str) -> Option<(u32, u32, u32)> {
+fn parse_hms(text: &str) -> Option<(i8, i8, i8)> {
     let bytes = text.as_bytes();
     if bytes.get(2).copied() != Some(b':') || bytes.get(5).copied() != Some(b':') {
         return None;
@@ -175,7 +176,7 @@ const MONTH_ABBREVS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const YEARLESS_DATE_VALIDATION_LEAP_YEAR: i32 = 2000;
+const YEARLESS_DATE_VALIDATION_LEAP_YEAR: i16 = 2000;
 
 const FORMAT_DETECTION_LINE_LIMIT: usize = 10;
 

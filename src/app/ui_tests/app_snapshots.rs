@@ -550,18 +550,18 @@ fn snapshot_app_three_overlapping_files() {
 /// a 1 h 09 m recording gap - the `gnss.h5.gtd` case, where the receiver
 /// reported its pre-gap GPS epoch for the first fix after resuming.
 fn clock_excursion_gtd_bytes() -> Vec<u8> {
-    use geotrace_sdk::{Angle, Duration as SdkDuration, NavFileBuilder, NavFix, NavFixTime};
+    use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
 
-    let start = ui_tests::base_time();
+    let start = ui_tests::sdk_base_time();
     let mut recorder = NavFileBuilder::new().open();
     for i in 0..61i64 {
-        let gps = start + SdkDuration::seconds(i);
+        let gps = start + SignedDuration::from_secs(i);
         let ahead_ms = if i == 10 { 4_127_054 } else { 234 };
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Both {
                     gps,
-                    sys: gps + SdkDuration::milliseconds(ahead_ms),
+                    sys: gps + SignedDuration::from_millis(ahead_ms),
                 })
                 .lat(Angle::degrees(51.5 + i as f64 * 0.0002))
                 .lon(Angle::degrees(-0.1 - i as f64 * 0.00015))

@@ -1,10 +1,10 @@
 #![expect(clippy::panic_in_result_fn, reason = "test assertions")]
 
 use geotrace_sdk::{
-    Angle, Constellation, DebugTimeRepair, Duration, NavFile, NavFileBuilder, NavFileOpenMode,
-    NavFix, NavFixTime, PositionProvenance, SatelliteCoverage, SatelliteIdentity,
-    SatelliteMembership, SatelliteObservation, SatelliteObservationReport, SatelliteScope,
-    SatelliteUsage, SatelliteUsageReport, SolutionState,
+    Angle, Constellation, DebugTimeRepair, NavFile, NavFileBuilder, NavFileOpenMode, NavFix,
+    NavFixTime, PositionProvenance, SatelliteCoverage, SatelliteIdentity, SatelliteMembership,
+    SatelliteObservation, SatelliteObservationReport, SatelliteScope, SatelliteUsage,
+    SatelliteUsageReport, SignedDuration, SolutionState,
 };
 use geotrace_sdk_test_util as test_util;
 use rstest::rstest;
@@ -440,7 +440,7 @@ fn debug_repair_shifts_all_report_clocks_and_placements_once()
         unchanged.nav_points()[2].fix.time,
         NavFixTime::Receiver(test_util::t_ms(0))
     );
-    let repair = DebugTimeRepair::new(Duration::seconds(2))?;
+    let repair = DebugTimeRepair::new(SignedDuration::from_secs(2))?;
     let repaired =
         NavFile::read_with_mode(bytes.as_slice(), NavFileOpenMode::DebugTimeRepair(repair))?;
     let point = &repaired.nav_points()[2];

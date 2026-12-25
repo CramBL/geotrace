@@ -14,10 +14,11 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Annotation, AnnotationIcon, ColorHexField, Constellation, DateTime, Duration,
-    IconNameField, NavFile, NavFileBuilder, NavFix, NavFixTime, NavRecorder, SCRUBBED_SDK_VERSION,
-    SDK_VERSION_ATTR, Satellite, SatelliteReport, TravelMode, VariantPathField, Velocity,
+    Angle, Annotation, AnnotationIcon, ColorHexField, Constellation, IconNameField, NavFile,
+    NavFileBuilder, NavFix, NavFixTime, NavRecorder, SCRUBBED_SDK_VERSION, SDK_VERSION_ATTR,
+    Satellite, SatelliteReport, SignedDuration, TravelMode, VariantPathField, Velocity,
 };
 use hdf5_pure::{AttrValue, FileBuilder};
 
@@ -77,8 +78,8 @@ fn fixture_recorder(title: &str) -> NavRecorder {
 }
 
 fn minimal() -> NavFile {
-    let t0 = DateTime::from_timestamp_micros(1_700_000_000_000_000).expect("valid timestamp");
-    let t1 = t0 + Duration::seconds(10);
+    let t0 = Timestamp::from_microsecond(1_700_000_000_000_000).expect("valid timestamp");
+    let t1 = t0 + SignedDuration::from_secs(10);
 
     let mut recorder = fixture_recorder("minimal fixture");
 
@@ -130,7 +131,7 @@ fn minimal() -> NavFile {
 }
 
 fn out_of_range_values() -> NavFile {
-    let t0 = DateTime::from_timestamp_micros(1_700_000_000_000_000).expect("valid timestamp");
+    let t0 = Timestamp::from_microsecond(1_700_000_000_000_000).expect("valid timestamp");
 
     let mut recorder = fixture_recorder("out of range values fixture");
 
@@ -144,7 +145,7 @@ fn out_of_range_values() -> NavFile {
 
     recorder.add_nav_fix(
         NavFix::builder()
-            .time(NavFixTime::Receiver(t0 + Duration::seconds(1)))
+            .time(NavFixTime::Receiver(t0 + SignedDuration::from_secs(1)))
             .lat(Angle::degrees(91.0))
             .lon(Angle::degrees(-0.1278))
             .build(),
@@ -152,7 +153,7 @@ fn out_of_range_values() -> NavFile {
 
     recorder.add_nav_fix(
         NavFix::builder()
-            .time(NavFixTime::Receiver(t0 + Duration::seconds(2)))
+            .time(NavFixTime::Receiver(t0 + SignedDuration::from_secs(2)))
             .lat(Angle::degrees(51.5074))
             .lon(Angle::degrees(-181.0))
             .build(),
@@ -160,7 +161,7 @@ fn out_of_range_values() -> NavFile {
 
     recorder.add_nav_fix(
         NavFix::builder()
-            .time(NavFixTime::Receiver(t0 + Duration::seconds(3)))
+            .time(NavFixTime::Receiver(t0 + SignedDuration::from_secs(3)))
             .lat(Angle::degrees(51.5074))
             .lon(Angle::degrees(-0.1278))
             .heading(Angle::degrees(675.0))
@@ -213,7 +214,7 @@ fn unrecognized_style_values() -> NavFile {
 /// A file as a newer build would write it: a map marker with a `markers/icon`
 /// code outside the [`MarkerIcon`](geotrace_sdk::MarkerIcon) set.
 fn unrecognized_marker_icon() -> NavFile {
-    let t0 = DateTime::from_timestamp_micros(1_700_000_000_000_000).expect("valid timestamp");
+    let t0 = Timestamp::from_microsecond(1_700_000_000_000_000).expect("valid timestamp");
 
     let mut recorder = fixture_recorder("unrecognized marker icon fixture");
 
@@ -229,7 +230,7 @@ fn unrecognized_marker_icon() -> NavFile {
 
     recorder.add_nav_fix(
         NavFix::builder()
-            .time(NavFixTime::Receiver(t0 + Duration::seconds(10)))
+            .time(NavFixTime::Receiver(t0 + SignedDuration::from_secs(10)))
             .lat(Angle::degrees(51.5080))
             .lon(Angle::degrees(-0.1265))
             .heading(Angle::degrees(85.0))
@@ -239,7 +240,7 @@ fn unrecognized_marker_icon() -> NavFile {
 
     recorder.add_annotation(
         Annotation::builder()
-            .time(t0 + Duration::seconds(5))
+            .time(t0 + SignedDuration::from_secs(5))
             .label("hovercraft")
             .icon(AnnotationIcon::Unrecognized(UNRECOGNIZED_MARKER_ICON_CODE))
             .build()

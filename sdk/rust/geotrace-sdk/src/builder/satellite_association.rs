@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::error::{BuildError, UnplacedRecordCounts};
 use crate::time_types::GpsTime;
@@ -60,7 +60,7 @@ impl InternalSatReport {
         }
     }
 
-    fn append_at(mut self, target: &mut SatelliteEvidence, normalized_time: DateTime<Utc>) {
+    fn append_at(mut self, target: &mut SatelliteEvidence, normalized_time: Timestamp) {
         let placement = Some(SatelliteReportPlacement::new(
             normalized_time,
             self.input_order,
@@ -77,9 +77,9 @@ impl InternalSatReport {
 
     fn estimated_time_us(&self, anchors: &ClockDeltaAnchors) -> i64 {
         match self.time {
-            NavFixTime::Receiver(gps) | NavFixTime::Both { gps, .. } => gps.timestamp_micros(),
+            NavFixTime::Receiver(gps) | NavFixTime::Both { gps, .. } => gps.as_microsecond(),
             NavFixTime::Host(sys) => {
-                let host_us = sys.timestamp_micros();
+                let host_us = sys.as_microsecond();
                 let delta = anchors.nearest_delta(host_us);
                 host_us.saturating_add(delta)
             }
@@ -195,7 +195,7 @@ pub(super) fn associate_satellites(
         let estimated_us = report.estimated_time_us(&anchors);
         let nearest = match report.time {
             NavFixTime::Host(time) => host
-                .nearest(time.timestamp_micros())
+                .nearest(time.as_microsecond())
                 .into_iter()
                 .chain(receiver_only.nearest(estimated_us))
                 .min(),
@@ -207,13 +207,13 @@ pub(super) fn associate_satellites(
             let normalized_us = match (report.time, fix.sys_time()) {
                 (NavFixTime::Host(sys), Some(fix_sys)) => {
                     fix.effective_time().timestamp_micros().saturating_add(
-                        sys.timestamp_micros()
-                            .saturating_sub(fix_sys.timestamp_micros()),
+                        sys.as_microsecond()
+                            .saturating_sub(fix_sys.as_microsecond()),
                     )
                 }
                 _ => estimated_us,
             };
-            let normalized = DateTime::from_timestamp_micros(normalized_us).ok_or(
+            let normalized = Timestamp::from_microsecond(normalized_us).ok().ok_or(
                 BuildError::GhostFixTimeOutOfRange {
                     micros: normalized_us,
                 },
@@ -317,7 +317,7 @@ pub(super) fn ghost_nav_points_for(
                     (last_position, None)
                 }
             };
-            let normalized = DateTime::from_timestamp_micros(normalized_us).ok_or(
+            let normalized = Timestamp::from_microsecond(normalized_us).ok().ok_or(
                 BuildError::GhostFixTimeOutOfRange {
                     micros: normalized_us,
                 },
@@ -348,9 +348,9 @@ struct SegmentAnchors<'a> {
 impl SegmentAnchors<'_> {
     fn corrected_report_time(&self, report: &InternalSatReport) -> i64 {
         let NavFixTime::Host(sys) = report.time else {
-            return report.time.effective().timestamp_micros();
+            return report.time.effective().as_microsecond();
         };
-        let host_us = sys.timestamp_micros();
+        let host_us = sys.as_microsecond();
         match (
             self.before.gps_sys_clock_delta_us(),
             self.after.gps_sys_clock_delta_us(),
@@ -358,11 +358,11 @@ impl SegmentAnchors<'_> {
             (Some(start), Some(end)) => {
                 let host_start = self.before.sys_time().map_or(
                     self.before.effective_time().timestamp_micros() - start,
-                    |time| time.timestamp_micros(),
+                    Timestamp::as_microsecond,
                 );
                 let host_end = self.after.sys_time().map_or(
                     self.after.effective_time().timestamp_micros() - end,
-                    |time| time.timestamp_micros(),
+                    Timestamp::as_microsecond,
                 );
                 let span = i128::from(host_end) - i128::from(host_start);
                 let delta = if span < 1 {

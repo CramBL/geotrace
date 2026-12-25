@@ -6,14 +6,14 @@
 use std::fs;
 use std::io::Cursor;
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, BootTime, Constellation, DateTime, Error, NavFile, NavFileBuilder, NavFix, NavFixTime,
-    Utc,
+    Angle, BootTime, Constellation, Error, NavFile, NavFileBuilder, NavFix, NavFixTime,
 };
 use geotrace_sdk_test_util as test_util;
 
 fn valid_gtd_bytes() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let t = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+    let t = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
     let mut recorder = NavFileBuilder::new().open();
     recorder.add(
         NavFix::builder()

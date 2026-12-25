@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, FixedOffset};
 use geotrace_sdk::NavFile;
 use pyo3::IntoPyObjectExt as _;
 use pyo3::exceptions::PyIndexError;
@@ -11,6 +10,7 @@ use crate::bundled_log::PyBundledLog;
 use crate::channel::PyChannel;
 use crate::markers::{PyEventMarkerPoint, PyEventMarkerStyle, PyMarker};
 use crate::nav_point::PyNavPoint;
+use crate::timestamps::PyTimestamp;
 
 /// Sequence views and iterators retain the file through an [`Arc`].
 /// PyO3 requires column getters and sequence methods in one `#[pymethods]` block.
@@ -124,21 +124,21 @@ nav_file_sequence! {
         }
 
         /// Every point's GPS-receiver timestamp, or ``None`` when unreported.
-        fn gps_times(&self) -> Vec<Option<DateTime<FixedOffset>>> {
+        fn gps_times(&self) -> Vec<Option<PyTimestamp>> {
             self.file
                 .nav_points()
                 .iter()
-                .map(|p| p.fix.gps_time().map(|time| time.fixed_offset()))
+                .map(|p| p.fix.gps_time().map(PyTimestamp))
                 .collect()
         }
 
         /// Every point's system-clock timestamp, ``None`` where the recorder
         /// supplied none.
-        fn sys_times(&self) -> Vec<Option<DateTime<FixedOffset>>> {
+        fn sys_times(&self) -> Vec<Option<PyTimestamp>> {
             self.file
                 .nav_points()
                 .iter()
-                .map(|p| p.fix.sys_time().map(|time| time.fixed_offset()))
+                .map(|p| p.fix.sys_time().map(PyTimestamp))
                 .collect()
         }
 

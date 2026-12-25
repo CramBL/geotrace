@@ -1,14 +1,15 @@
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, BuildError, Constellation, DateTime, Duration, NavFile, NavFileBuilder, NavFix,
-    NavFixTime, Satellite, SatelliteCoverage, SatelliteIdentity, SatelliteMembership,
-    SatelliteObservation, SatelliteObservationReport, SatelliteReport, SatelliteScope,
-    SatelliteUsage, SatelliteUsageReport, SolutionMethod, SolutionState, Velocity,
+    Angle, BuildError, Constellation, NavFile, NavFileBuilder, NavFix, NavFixTime, Satellite,
+    SatelliteCoverage, SatelliteIdentity, SatelliteMembership, SatelliteObservation,
+    SatelliteObservationReport, SatelliteReport, SatelliteScope, SatelliteUsage,
+    SatelliteUsageReport, SignedDuration, SolutionMethod, SolutionState, Velocity,
 };
 
 pub fn headingless_navigation_recording() -> Result<NavFile, BuildError> {
     let mut recorder = NavFileBuilder::new().open();
     for (second, latitude, longitude) in [(0, 0.0, 0.0), (5, 10.0, 10.0), (10, 0.0, 1.0)] {
-        let time = DateTime::UNIX_EPOCH + Duration::seconds(second);
+        let time = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second);
         let state = if second == 5 {
             SolutionState::Unknown
         } else {
@@ -42,7 +43,7 @@ pub fn headingless_navigation_recording() -> Result<NavFile, BuildError> {
         recorder.add_satellite_usage_report(
             SatelliteUsageReport::builder()
                 .time(NavFixTime::Receiver(
-                    DateTime::UNIX_EPOCH + Duration::milliseconds(5_000 + offset),
+                    Timestamp::UNIX_EPOCH + SignedDuration::from_millis(5_000 + offset),
                 ))
                 .scope(SatelliteScope::Global)
                 .coverage(SatelliteCoverage::Partial)
@@ -54,7 +55,7 @@ pub fn headingless_navigation_recording() -> Result<NavFile, BuildError> {
     recorder.add_satellite_observation_report(
         SatelliteObservationReport::builder()
             .time(NavFixTime::Receiver(
-                DateTime::UNIX_EPOCH + Duration::milliseconds(5_200),
+                Timestamp::UNIX_EPOCH + SignedDuration::from_millis(5_200),
             ))
             .scope(SatelliteScope::Global)
             .coverage(SatelliteCoverage::Partial)
@@ -85,7 +86,7 @@ pub fn progressive_navigation_recording(detail: NavigationDetail) -> Result<NavF
     .into_iter()
     .enumerate()
     {
-        let time = NavFixTime::Receiver(DateTime::UNIX_EPOCH + Duration::seconds(second));
+        let time = NavFixTime::Receiver(Timestamp::UNIX_EPOCH + SignedDuration::from_secs(second));
         recorder.add(
             NavFix::builder()
                 .time(time)
@@ -158,8 +159,8 @@ pub fn sparse_navigation_recording() -> Result<NavFile, BuildError> {
         (11, Some(SolutionState::NoFix), Some(12)),
     ] {
         let time = NavFixTime::Receiver(
-            DateTime::from_timestamp(1_792_670_400, 0).unwrap_or_default()
-                + Duration::seconds(second),
+            Timestamp::from_second(1_792_670_400).unwrap_or_default()
+                + SignedDuration::from_secs(second),
         );
         let fix = if second == 2 {
             NavFix::status_only(time, SolutionState::NoFix)

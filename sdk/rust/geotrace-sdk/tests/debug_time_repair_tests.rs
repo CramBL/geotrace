@@ -3,10 +3,11 @@
     reason = "test functions mix ? propagation with assert! - both are correct in test code"
 )]
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, BootTime, Channel, DateTime, DebugTimeRepair, Duration, EventMarker, MarkerIcon,
-    NavFile, NavFileBuilder, NavFileOpenMode, NavFix, NavFixTime, PositionProvenance, Satellite,
-    SatelliteReport, SolutionState, Unit, Utc,
+    Angle, BootTime, Channel, DebugTimeRepair, EventMarker, MarkerIcon, NavFile, NavFileBuilder,
+    NavFileOpenMode, NavFix, NavFixTime, PositionProvenance, Satellite, SatelliteReport,
+    SignedDuration, SolutionState, Unit,
 };
 use geotrace_sdk_test_util as test_util;
 use hdf5_pure::{AttrValue, FileBuilder};
@@ -20,11 +21,11 @@ fn untagged_regular_open_keeps_repeated_time() -> Result<(), Box<dyn std::error:
         nav_fix_times(&file),
         vec![
             t0,
-            t0 + Duration::seconds(3),
-            t0 + Duration::seconds(6),
+            t0 + SignedDuration::from_secs(3),
+            t0 + SignedDuration::from_secs(6),
             t0,
-            t0 + Duration::seconds(3),
-            t0 + Duration::seconds(6)
+            t0 + SignedDuration::from_secs(3),
+            t0 + SignedDuration::from_secs(6)
         ]
     );
     Ok(())
@@ -33,7 +34,8 @@ fn untagged_regular_open_keeps_repeated_time() -> Result<(), Box<dyn std::error:
 #[test]
 fn explicit_debug_open_mode_repairs_repeated_time() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = test_util::base();
-    let mode = NavFileOpenMode::DebugTimeRepair(DebugTimeRepair::new(Duration::seconds(5))?);
+    let mode =
+        NavFileOpenMode::DebugTimeRepair(DebugTimeRepair::new(SignedDuration::from_secs(5))?);
     let file = NavFile::read_with_mode(repeated_time_gtd_bytes(t0, None).as_slice(), mode)?;
 
     assert_repaired_timeline(&file, t0);
@@ -44,7 +46,7 @@ fn explicit_debug_open_mode_repairs_repeated_time() -> Result<(), Box<dyn std::e
 #[test]
 fn tagged_regular_open_repairs_repeated_time() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = test_util::base();
-    let tag = DebugTimeRepair::new(Duration::seconds(5))?;
+    let tag = DebugTimeRepair::new(SignedDuration::from_secs(5))?;
     let file = NavFile::read(repeated_time_gtd_bytes(t0, Some(tag)).as_slice())?;
 
     assert_repaired_timeline(&file, t0);
@@ -55,7 +57,7 @@ fn tagged_regular_open_repairs_repeated_time() -> Result<(), Box<dyn std::error:
 #[test]
 fn debug_time_repair_tag_round_trips_through_write_and_read()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tag = DebugTimeRepair::new(Duration::seconds(7))?;
+    let tag = DebugTimeRepair::new(SignedDuration::from_secs(7))?;
     let mut recorder = NavFileBuilder::new().open();
     recorder.add_nav_fix(
         NavFix::builder()
@@ -80,7 +82,7 @@ fn debug_time_repair_tag_round_trips_through_write_and_read()
 #[test]
 fn explicit_repair_updates_the_applied_threshold_on_write() -> Result<(), Box<dyn std::error::Error>>
 {
-    let time = |seconds| test_util::base() + Duration::seconds(seconds);
+    let time = |seconds| test_util::base() + SignedDuration::from_secs(seconds);
     let original_times = [800, 804, 600, 604, 440, 444].map(time);
     let mut recorder = NavFileBuilder::new().open();
     for timestamp in original_times {
@@ -96,8 +98,8 @@ fn explicit_repair_updates_the_applied_threshold_on_write() -> Result<(), Box<dy
     for (point, timestamp) in file.nav_points_mut().iter_mut().zip(original_times) {
         point.fix.time = NavFixTime::Receiver(timestamp);
     }
-    let original = DebugTimeRepair::new(Duration::seconds(150))?;
-    let override_repair = DebugTimeRepair::new(Duration::seconds(180))?;
+    let original = DebugTimeRepair::new(SignedDuration::from_secs(150))?;
+    let override_repair = DebugTimeRepair::new(SignedDuration::from_secs(180))?;
     file.set_applied_debug_time_repair_tag(original);
     let bytes = test_util::to_bytes(&file)?;
     let overridden = NavFile::read_with_mode(
@@ -124,7 +126,7 @@ fn explicit_repair_updates_the_applied_threshold_on_write() -> Result<(), Box<dy
     Ok(())
 }
 
-fn assert_repaired_timeline(file: &NavFile, t0: DateTime<Utc>) {
+fn assert_repaired_timeline(file: &NavFile, t0: Timestamp) {
     assert_eq!(
         file.nav_points()
             .iter()
@@ -143,11 +145,11 @@ fn assert_repaired_timeline(file: &NavFile, t0: DateTime<Utc>) {
         nav_fix_times(file),
         vec![
             t0,
-            t0 + Duration::seconds(3),
-            t0 + Duration::seconds(6),
-            t0 + Duration::seconds(11),
-            t0 + Duration::seconds(14),
-            t0 + Duration::seconds(17)
+            t0 + SignedDuration::from_secs(3),
+            t0 + SignedDuration::from_secs(6),
+            t0 + SignedDuration::from_secs(11),
+            t0 + SignedDuration::from_secs(14),
+            t0 + SignedDuration::from_secs(17)
         ]
     );
     for point in file.nav_points() {
@@ -166,25 +168,31 @@ fn assert_repaired_timeline(file: &NavFile, t0: DateTime<Utc>) {
         .and_then(|point| point.satellites().as_ref());
     assert_eq!(
         second_span_first_fix.and_then(SatelliteReport::gps_time),
-        Some(t0 + Duration::seconds(11))
+        Some(t0 + SignedDuration::from_secs(11))
     );
     assert_eq!(
         second_span_first_fix.and_then(SatelliteReport::sys_time),
-        Some(t0 + Duration::seconds(11))
+        Some(t0 + SignedDuration::from_secs(11))
     );
     assert_eq!(
         file.markers()
             .iter()
             .map(|marker| marker.annotation.time())
             .collect::<Vec<_>>(),
-        vec![t0 + Duration::seconds(6), t0 + Duration::seconds(14)]
+        vec![
+            t0 + SignedDuration::from_secs(6),
+            t0 + SignedDuration::from_secs(14)
+        ]
     );
     assert_eq!(
         file.event_markers()
             .iter()
             .map(|marker| marker.time.sys_time)
             .collect::<Vec<_>>(),
-        vec![t0 + Duration::seconds(6), t0 + Duration::seconds(14)]
+        vec![
+            t0 + SignedDuration::from_secs(6),
+            t0 + SignedDuration::from_secs(14)
+        ]
     );
     assert_eq!(
         file.channels()
@@ -193,11 +201,11 @@ fn assert_repaired_timeline(file: &NavFile, t0: DateTime<Utc>) {
             .map(|channel| channel.times().to_vec()),
         Some(vec![
             t0,
-            t0 + Duration::seconds(3),
-            t0 + Duration::seconds(6),
-            t0 + Duration::seconds(11),
-            t0 + Duration::seconds(14),
-            t0 + Duration::seconds(17)
+            t0 + SignedDuration::from_secs(3),
+            t0 + SignedDuration::from_secs(6),
+            t0 + SignedDuration::from_secs(11),
+            t0 + SignedDuration::from_secs(14),
+            t0 + SignedDuration::from_secs(17)
         ])
     );
     assert_eq!(
@@ -205,11 +213,14 @@ fn assert_repaired_timeline(file: &NavFile, t0: DateTime<Utc>) {
             .iter()
             .find(|channel| channel.name() == "sparse")
             .map(|channel| channel.times().to_vec()),
-        Some(vec![t0 + Duration::seconds(6), t0 + Duration::seconds(14)])
+        Some(vec![
+            t0 + SignedDuration::from_secs(6),
+            t0 + SignedDuration::from_secs(14)
+        ])
     );
 }
 
-fn nav_fix_times(file: &NavFile) -> Vec<DateTime<Utc>> {
+fn nav_fix_times(file: &NavFile) -> Vec<Timestamp> {
     file.nav_points()
         .iter()
         .map(|point| point.fix.effective_gps_time())
@@ -217,11 +228,11 @@ fn nav_fix_times(file: &NavFile) -> Vec<DateTime<Utc>> {
 }
 
 #[expect(clippy::expect_used, reason = "test fixture assembly must succeed")]
-fn repeated_time_gtd_bytes(t0: DateTime<Utc>, tag: Option<DebugTimeRepair>) -> Vec<u8> {
-    let offsets = [0, 3, 6, 0, 3, 6].map(Duration::seconds);
+fn repeated_time_gtd_bytes(t0: Timestamp, tag: Option<DebugTimeRepair>) -> Vec<u8> {
+    let offsets = [0, 3, 6, 0, 3, 6].map(SignedDuration::from_secs);
     let times_us: Vec<i64> = offsets
         .iter()
-        .map(|offset| (t0 + *offset).timestamp_micros())
+        .map(|offset| (t0 + *offset).as_microsecond())
         .collect();
     let times_us_as_u64: Vec<u64> = times_us
         .iter()
@@ -235,8 +246,7 @@ fn repeated_time_gtd_bytes(t0: DateTime<Utc>, tag: Option<DebugTimeRepair>) -> V
         fb.set_attr(
             "debug_time_repair_backward_jump_threshold_us",
             AttrValue::I64(
-                tag.backward_jump_threshold()
-                    .num_microseconds()
+                i64::try_from(tag.backward_jump_threshold().as_micros())
                     .expect("threshold fits the tag"),
             ),
         );
@@ -334,8 +344,8 @@ fn repeated_time_gtd_bytes(t0: DateTime<Utc>, tag: Option<DebugTimeRepair>) -> V
     fb.add_group(tracked_sats.finish());
 
     let marker_times = [
-        (t0 + Duration::seconds(6)).timestamp_micros(),
-        (t0 + Duration::seconds(3)).timestamp_micros(),
+        (t0 + SignedDuration::from_secs(6)).as_microsecond(),
+        (t0 + SignedDuration::from_secs(3)).as_microsecond(),
     ];
     let mut markers = fb.create_group("markers");
     markers
@@ -367,8 +377,10 @@ fn repeated_time_gtd_bytes(t0: DateTime<Utc>, tag: Option<DebugTimeRepair>) -> V
     fb.add_group(markers.finish());
 
     let event_times = [
-        u64::try_from((t0 + Duration::seconds(6)).timestamp_micros()).expect("positive timestamp"),
-        u64::try_from((t0 + Duration::seconds(3)).timestamp_micros()).expect("positive timestamp"),
+        u64::try_from((t0 + SignedDuration::from_secs(6)).as_microsecond())
+            .expect("positive timestamp"),
+        u64::try_from((t0 + SignedDuration::from_secs(3)).as_microsecond())
+            .expect("positive timestamp"),
     ];
     let mut event_markers = fb.create_group("event_markers");
     event_markers
@@ -420,8 +432,8 @@ fn repeated_time_gtd_bytes(t0: DateTime<Utc>, tag: Option<DebugTimeRepair>) -> V
     sparse
         .create_dataset("time")
         .with_data::<i64>(&[
-            (t0 + Duration::seconds(6)).timestamp_micros(),
-            (t0 + Duration::seconds(3)).timestamp_micros(),
+            (t0 + SignedDuration::from_secs(6)).as_microsecond(),
+            (t0 + SignedDuration::from_secs(3)).as_microsecond(),
         ])
         .with_shape(&[2]);
     sparse
@@ -437,7 +449,7 @@ fn repeated_time_gtd_bytes(t0: DateTime<Utc>, tag: Option<DebugTimeRepair>) -> V
 #[test]
 fn debug_time_repair_can_tag_a_nav_file_with_builder_output()
 -> Result<(), Box<dyn std::error::Error>> {
-    let tag = DebugTimeRepair::new(Duration::seconds(9))?;
+    let tag = DebugTimeRepair::new(SignedDuration::from_secs(9))?;
     let mut recorder = NavFileBuilder::new().open();
     recorder.add_nav_fix(
         NavFix::builder()

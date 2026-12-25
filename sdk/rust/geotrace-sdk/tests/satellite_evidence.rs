@@ -1,8 +1,8 @@
 use geotrace_sdk::{
-    Angle, Constellation, ConstellationSet, Duration, NavFix, NavFixTime, NavPoint, Satellite,
+    Angle, Constellation, ConstellationSet, NavFix, NavFixTime, NavPoint, Satellite,
     SatelliteCoverage, SatelliteEvidence, SatelliteIdentity, SatelliteMembership,
     SatelliteObservation, SatelliteObservationReport, SatelliteReport, SatelliteReportPlacement,
-    SatelliteScope, SatelliteUsage, SatelliteUsageReport,
+    SatelliteScope, SatelliteUsage, SatelliteUsageReport, SignedDuration,
 };
 use geotrace_sdk_test_util as test_util;
 use rstest::rstest;
@@ -12,7 +12,7 @@ fn legacy_report() -> SatelliteReport {
     SatelliteReport {
         time: NavFixTime::Both {
             gps: test_util::base(),
-            sys: test_util::base() + Duration::seconds(2),
+            sys: test_util::base() + SignedDuration::from_secs(2),
         },
         tracked: vec![
             Satellite::builder()
@@ -129,7 +129,7 @@ fn independent_reports_preserve_unknown_membership_and_present_zero() {
         .build();
     let observation = SatelliteObservationReport::builder()
         .time(NavFixTime::Receiver(
-            test_util::base() + Duration::milliseconds(400),
+            test_util::base() + SignedDuration::from_millis(400),
         ))
         .scope(SatelliteScope::Global)
         .coverage(SatelliteCoverage::Complete)
@@ -190,18 +190,18 @@ fn absent_complete_empty_and_partial_empty_are_distinct() {
         }))]
 #[case::different_normalized_times(|evidence: &mut SatelliteEvidence| {
     evidence.usage[0].placement = Some(SatelliteReportPlacement::new(test_util::base(), 0));
-    evidence.observations[0].placement = Some(SatelliteReportPlacement::new(test_util::base() + Duration::milliseconds(400), 1));
+    evidence.observations[0].placement = Some(SatelliteReportPlacement::new(test_util::base() + SignedDuration::from_millis(400), 1));
 })]
 #[case::different_receiver_times(|evidence: &mut SatelliteEvidence| evidence.usage.iter_mut().for_each(|r| {
             r.time = NavFixTime::Both {
-                gps: test_util::base() + Duration::milliseconds(1),
-                sys: test_util::base() + Duration::seconds(2),
+                gps: test_util::base() + SignedDuration::from_millis(1),
+                sys: test_util::base() + SignedDuration::from_secs(2),
             }
         }))]
 #[case::different_host_times(|evidence: &mut SatelliteEvidence| evidence.usage.iter_mut().for_each(|r| {
             r.time = NavFixTime::Both {
                 gps: test_util::base(),
-                sys: test_util::base() + Duration::seconds(3),
+                sys: test_util::base() + SignedDuration::from_secs(3),
             }
         }))]
 #[case::different_clock_presence(|evidence: &mut SatelliteEvidence| evidence

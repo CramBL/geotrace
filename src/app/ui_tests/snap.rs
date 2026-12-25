@@ -526,18 +526,17 @@ fn recording_scope_parks_the_whole_batch_on_one_consent_dialog() {
 /// through the response handler seeds a fresh scheduler's stores.
 #[test]
 fn snap_runs_persist_and_restore_through_the_app() {
-    use geotrace_sdk::{
-        Angle, DateTime, Duration as SdkDuration, NavFileBuilder, NavFix, NavFixTime,
-    };
+    use geotrace_sdk::jiff::Timestamp;
+    use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, SignedDuration};
     use gt_store::{HistoryDatabase, Recordings};
 
     // One real recording so the blob has a valid group to live in.
-    let t0 = DateTime::from_timestamp(1_000, 0).expect("valid timestamp");
+    let t0 = Timestamp::from_second(1_000).expect("valid timestamp");
     let mut recorder = NavFileBuilder::new().open();
     for i in 0..10i64 {
         recorder.add_nav_fix(
             NavFix::builder()
-                .time(NavFixTime::Receiver(t0 + SdkDuration::seconds(i)))
+                .time(NavFixTime::Receiver(t0 + SignedDuration::from_secs(i)))
                 .lat(Angle::degrees(55.68))
                 .lon(Angle::degrees(12.56))
                 .heading(Angle::degrees(0.0))

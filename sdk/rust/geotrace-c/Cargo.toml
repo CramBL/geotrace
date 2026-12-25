@@ -29,7 +29,6 @@ name = "gen_fixture"
 sanitizer_canary = []
 
 [dependencies]
-chrono.workspace = true
 geotrace-sdk = { path = "../geotrace-sdk" }
 geotrace-sdk-units = { path = "../geotrace-sdk-units" }
 # Only the `gen_fixture` bin uses this, to craft the files no writer can produce.

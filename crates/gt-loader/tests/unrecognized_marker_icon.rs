@@ -6,13 +6,14 @@
     reason = "the fixture helper beside the tests is not covered by clippy's in-test relaxations"
 )]
 
+use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
-    Angle, Annotation, AnnotationIcon, DateTime, Duration, NavFileBuilder, NavFix, NavFixTime, Utc,
+    Angle, Annotation, AnnotationIcon, NavFileBuilder, NavFix, NavFixTime, SignedDuration,
 };
 use gt_types::MarkerIcon;
 
-fn base_time() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_700_000_000, 0).expect("fixed timestamp is within range")
+fn base_time() -> Timestamp {
+    Timestamp::from_second(1_700_000_000).expect("fixed timestamp is within range")
 }
 
 fn recording_with_an_unrecognized_marker_icon() -> Vec<u8> {
@@ -21,7 +22,7 @@ fn recording_with_an_unrecognized_marker_icon() -> Vec<u8> {
         recorder.add_nav_fix(
             NavFix::builder()
                 .time(NavFixTime::Receiver(
-                    base_time() + Duration::seconds(second),
+                    base_time() + SignedDuration::from_secs(second),
                 ))
                 .lat(Angle::degrees(55.0))
                 .lon(Angle::degrees(12.0 + second as f64 * 0.001))

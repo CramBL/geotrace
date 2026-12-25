@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// The GeoTrace commit a released SDK build was made from, and its committer
 /// timestamp in RFC 3339.
@@ -8,14 +8,14 @@ pub(crate) struct BuildProvenance {
     pub(crate) commit_time: &'static str,
 }
 
-pub(crate) fn commit_time() -> Option<DateTime<Utc>> {
+pub(crate) fn commit_time() -> Option<Timestamp> {
     parse_rfc3339("the commit time build.rs wrote", PROVENANCE?.commit_time)
 }
 
 /// `None` for a `raw` that is not RFC 3339, logged as a warning naming `source`.
-pub(crate) fn parse_rfc3339(source: &str, raw: &str) -> Option<DateTime<Utc>> {
-    match DateTime::parse_from_rfc3339(raw) {
-        Ok(time) => Some(time.with_timezone(&Utc)),
+pub(crate) fn parse_rfc3339(source: &str, raw: &str) -> Option<Timestamp> {
+    match raw.parse::<Timestamp>() {
+        Ok(time) => Some(time),
         Err(err) => {
             log::warn!("{source} is {raw:?}, which is not RFC 3339: {err}");
             None

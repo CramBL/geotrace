@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::error::Error;
 use crate::types::{
@@ -51,23 +51,23 @@ pub(crate) fn repair_repeated_time_spans(
 #[derive(Debug, Default)]
 struct TimeRepairCursor {
     span_index: usize,
-    previous_repaired: Option<DateTime<Utc>>,
+    previous_repaired: Option<Timestamp>,
 }
 
 #[derive(Debug)]
 struct TimeRepairMap {
-    nav_shifts: Vec<Duration>,
+    nav_shifts: Vec<SignedDuration>,
     spans: Vec<TimeRepairSpan>,
 }
 
 impl TimeRepairMap {
     fn from_nav_times(
-        times: impl IntoIterator<Item = DateTime<Utc>>,
-        backward_jump_threshold: Duration,
+        times: impl IntoIterator<Item = Timestamp>,
+        backward_jump_threshold: SignedDuration,
     ) -> Result<Self, Error> {
         let mut nav_shifts = Vec::new();
         let mut spans: Vec<TimeRepairSpan> = Vec::new();
-        let mut current_shift = Duration::zero();
+        let mut current_shift = SignedDuration::ZERO;
         let mut current_span: Option<TimeRepairSpan> = None;
         let mut previous_original = None;
         let mut previous_repaired = None;
@@ -98,11 +98,11 @@ impl TimeRepairMap {
 
     fn shift_for_series_time(
         &self,
-        time: DateTime<Utc>,
+        time: Timestamp,
         cursor: &mut TimeRepairCursor,
-    ) -> Result<Duration, Error> {
+    ) -> Result<SignedDuration, Error> {
         let Some((span_index, span)) = self.best_span_for_series_time(time, cursor) else {
-            return Ok(Duration::zero());
+            return Ok(SignedDuration::ZERO);
         };
         cursor.span_index = span_index;
         cursor.previous_repaired = Some(shift_time(time, span.shift)?);
@@ -111,7 +111,7 @@ impl TimeRepairMap {
 
     fn best_span_for_series_time(
         &self,
-        time: DateTime<Utc>,
+        time: Timestamp,
         cursor: &TimeRepairCursor,
     ) -> Option<(usize, TimeRepairSpan)> {
         let containing_span = self
@@ -130,8 +130,8 @@ impl TimeRepairMap {
             .find(|(_, span)| {
                 span.contains(time)
                     && cursor.previous_repaired.is_none_or(|previous| {
-                        time.checked_add_signed(span.shift)
-                            .is_some_and(|repaired| repaired >= previous)
+                        time.checked_add(span.shift)
+                            .is_ok_and(|repaired| repaired >= previous)
                     })
             })
             .or(containing_span)
@@ -147,13 +147,13 @@ impl TimeRepairMap {
 
 #[derive(Debug, Clone, Copy)]
 struct TimeRepairSpan {
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    shift: Duration,
+    start: Timestamp,
+    end: Timestamp,
+    shift: SignedDuration,
 }
 
 impl TimeRepairSpan {
-    fn new(time: DateTime<Utc>, shift: Duration) -> Self {
+    fn new(time: Timestamp, shift: SignedDuration) -> Self {
         Self {
             start: time,
             end: time,
@@ -161,7 +161,7 @@ impl TimeRepairSpan {
         }
     }
 
-    fn with_time(self, time: DateTime<Utc>) -> Self {
+    fn with_time(self, time: Timestamp) -> Self {
         Self {
             start: self.start.min(time),
             end: self.end.max(time),
@@ -169,12 +169,12 @@ impl TimeRepairSpan {
         }
     }
 
-    fn contains(self, time: DateTime<Utc>) -> bool {
+    fn contains(self, time: Timestamp) -> bool {
         self.start <= time && time <= self.end
     }
 }
 
-fn shift_nav_point(point: &mut NavPoint, shift: Duration) -> Result<(), Error> {
+fn shift_nav_point(point: &mut NavPoint, shift: SignedDuration) -> Result<(), Error> {
     point.fix.time = shift_fix_time(point.fix.time, shift)?;
     let mut evidence = point.satellite_evidence().clone();
     for report in &mut evidence.usage {
@@ -193,7 +193,7 @@ fn shift_nav_point(point: &mut NavPoint, shift: Duration) -> Result<(), Error> {
     Ok(())
 }
 
-fn shift_marker(marker: &mut Marker, shift: Duration) -> Result<(), Error> {
+fn shift_marker(marker: &mut Marker, shift: SignedDuration) -> Result<(), Error> {
     marker.annotation = Annotation {
         time: shift_time(marker.annotation.time, shift)?,
         label: marker.annotation.label.clone(),
@@ -202,12 +202,12 @@ fn shift_marker(marker: &mut Marker, shift: Duration) -> Result<(), Error> {
     Ok(())
 }
 
-fn shift_event_marker(marker: &mut EventMarkerPoint, shift: Duration) -> Result<(), Error> {
+fn shift_event_marker(marker: &mut EventMarkerPoint, shift: SignedDuration) -> Result<(), Error> {
     marker.time.sys_time = shift_time(marker.time.sys_time, shift)?;
     Ok(())
 }
 
-fn shift_fix_time(time: NavFixTime, shift: Duration) -> Result<NavFixTime, Error> {
+fn shift_fix_time(time: NavFixTime, shift: SignedDuration) -> Result<NavFixTime, Error> {
     match time {
         NavFixTime::Both { gps, sys } => Ok(NavFixTime::Both {
             gps: shift_time(gps, shift)?,
@@ -218,12 +218,13 @@ fn shift_fix_time(time: NavFixTime, shift: Duration) -> Result<NavFixTime, Error
     }
 }
 
-fn shift_time(time: DateTime<Utc>, shift: Duration) -> Result<DateTime<Utc>, Error> {
-    time.checked_add_signed(shift)
+fn shift_time(time: Timestamp, shift: SignedDuration) -> Result<Timestamp, Error> {
+    time.checked_add(shift)
+        .ok()
         .ok_or(Error::DebugTimeRepairTimestampOutOfRange {
             timestamp: time,
-            shift_us: shift.num_microseconds().unwrap_or_else(|| {
-                if shift < Duration::zero() {
+            shift_us: i64::try_from(shift.as_micros()).unwrap_or_else(|_| {
+                if shift.is_negative() {
                     i64::MIN
                 } else {
                     i64::MAX
