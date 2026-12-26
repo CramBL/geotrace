@@ -4,9 +4,10 @@ use std::ops::RangeInclusive;
 
 use egui::{Button, DragValue, Label, RichText, Window};
 use gt_pending_writes::WriteAccess;
-use gt_store::{DatabaseRef, DbError, PruneMode};
+use gt_store::{DatabaseRef, DbError, PruneMode, RecordingEntry};
 
 use super::DESTRUCTIVE_DELETE_HOVER;
+use super::presentation::NamedRecording;
 use crate::app::history_db::{
     DeleteReason, HistoryWorker, PruneDialogGeneration, PrunePreviewRequestId,
     UNAVAILABLE_DATABASE_MESSAGE,
@@ -18,6 +19,7 @@ use crate::app::modals::{self, DialogActionRow, DialogBody};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 pub(super) struct PruneDialogFrame<'a> {
+    pub(super) listing: Option<&'a [RecordingEntry]>,
     pub(super) worker: &'a HistoryWorker,
     pub(super) write_access: WriteAccess,
     pub(super) keyboard_access: KeyboardAccess,
@@ -127,6 +129,7 @@ impl PruneDialog {
         &mut self,
         ctx: &egui::Context,
         PruneDialogFrame {
+            listing,
             worker,
             write_access,
             keyboard_access,
@@ -152,7 +155,7 @@ impl PruneDialog {
                 modals::dialog_body_above_the_action_row(
                     ui,
                     DialogBody::new(|ui| {
-                        self.body_ui(ui, write_access);
+                        self.body_ui(ui, listing, write_access);
                         // Criteria edits in `body_ui` clear the preview on the same frame.
                         action_row_state.set(self.action_row_state());
                     }),
@@ -208,7 +211,12 @@ impl PruneDialog {
             .then_some((pending.id, pending.criteria.to_prune_mode()))
     }
 
-    fn body_ui(&mut self, ui: &mut egui::Ui, write_access: WriteAccess) {
+    fn body_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        listing: Option<&[RecordingEntry]>,
+        write_access: WriteAccess,
+    ) {
         let criteria_before = self.current_criteria();
 
         ui.horizontal_wrapped(|ui| {
@@ -254,7 +262,7 @@ impl PruneDialog {
         ui.add_space(SECTION_SPACING);
         ui.separator();
 
-        self.preview_status_ui(ui);
+        self.preview_status_ui(ui, listing);
 
         if !write_access.allows_writing() {
             ui.add_space(SECTION_SPACING);
@@ -334,7 +342,7 @@ impl PruneDialog {
         }
     }
 
-    fn preview_status_ui(&self, ui: &mut egui::Ui) {
+    fn preview_status_ui(&self, ui: &mut egui::Ui, listing: Option<&[RecordingEntry]>) {
         match &self.preview {
             PrunePreviewState::Loading(request) if self.request_matches_current(*request) => {
                 ui.horizontal(|ui| {
@@ -355,11 +363,13 @@ impl PruneDialog {
                 let rec_label = gt_fmt::pluralize(count, "recording", "recordings");
                 ui.label(format!("{count} {rec_label} will be deleted"));
                 for candidate in candidates {
+                    let named = NamedRecording::resolve(candidate, listing);
                     ui.add(
-                        Label::new(candidate.to_string())
+                        Label::new(named.display_label())
                             .truncate()
                             .selectable(true),
-                    );
+                    )
+                    .on_hover_text(candidate.to_string());
                 }
             }
             PrunePreviewState::Failed {

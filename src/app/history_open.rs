@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use egui::{Button, Grid, Label, RichText};
+use egui::{Button, Grid, Label, RichText, Sense};
 use gt_loaded_files::LoadedFileId;
 use gt_pending_writes::{PendingWriteGuard, WriteKind};
 use gt_session_bridge::ErrorCode;
@@ -15,7 +15,7 @@ use gt_ui_components::HeldBodyLines;
 use super::anchored_dialog::AnchoredDialogKind;
 use super::association_batches::RecordingOperationOrigin;
 use super::auto_prune::AutoPruneOutcome;
-use super::history::{self, HistoryWindowAction, HistoryWindowFrame};
+use super::history::{self, HistoryWindowAction, HistoryWindowFrame, NamedRecording};
 use super::history_db::{
     IdentityRenameTargets, ListRequestId, OpenedRecording, RecordingUiStateError,
     SessionRestoration, UNAVAILABLE_DATABASE_MESSAGE,
@@ -1374,6 +1374,7 @@ impl App {
         let Some(refs) = &self.pending_auto_prune else {
             return;
         };
+        let cached_entries = self.history_listing.cached_entries();
         let limit = gt_fmt::format_bytes(self.storage_settings.auto_prune_max_bytes);
         let n = refs.len();
         let choice = modals::anchored_confirmation_dialog(
@@ -1396,8 +1397,13 @@ impl App {
                     HeldBodyLines::measured_content().and_at_most(AUTO_PRUNE_RECORDINGS_MOST_LINES),
                     |ui| {
                         for r in refs {
-                            let label = format!("{}/{}", r.identity, r.group_name);
-                            ui.add(Label::new(label.as_str()).truncate());
+                            let named = NamedRecording::resolve(r, cached_entries);
+                            ui.add(
+                                Label::new(named.display_label())
+                                    .truncate()
+                                    .sense(Sense::hover()),
+                            )
+                            .on_hover_text(r.to_string());
                         }
                     },
                 );

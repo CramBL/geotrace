@@ -51,7 +51,7 @@ impl<'a> MetadataView<'a> {
             ("Debug time repair", repair_details.as_deref()),
         ]
         .into_iter()
-        .filter_map(|(caption, value)| value.map(|value| DetailRow { caption, value }))
+        .filter_map(|(caption, value)| value.map(|value| DetailRow::new(caption, value)))
         .collect();
         DetailsLayout::new(&rows).show_ui(ui)
     }

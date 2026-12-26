@@ -41,6 +41,8 @@ use crate::app::keyboard_scope::{
 };
 use crate::settings::StorageSettings;
 
+pub(super) use presentation::NamedRecording;
+
 #[cfg(test)]
 pub(super) use delete_recording_prompt::DELETE_RECORDING_WINDOW_TITLE;
 #[cfg(test)]
@@ -526,16 +528,6 @@ impl HistoryWindow {
             ListingFocusScope::new().request_focus(ctx);
         }
 
-        // Show Prune dialog (a separate window).
-        self.prune.show(
-            ctx,
-            PruneDialogFrame {
-                worker,
-                write_access,
-                keyboard_access,
-            },
-        );
-
         let ready_entries: Option<&[RecordingEntry]> = match listing {
             RecordingListing::Ready { entries, .. } => Some(entries),
             RecordingListing::Failed { .. }
@@ -546,6 +538,16 @@ impl HistoryWindow {
         let listing_snapshot = listing.snapshot();
         let listing_entries = listing_snapshot.map(|(_, entries)| entries);
         let listing_refreshing = listing.is_refreshing();
+
+        self.prune.show(
+            ctx,
+            PruneDialogFrame {
+                listing: listing_entries,
+                worker,
+                write_access,
+                keyboard_access,
+            },
+        );
         let initial_child_modal = self.child_modal_state(other_child_dialog_was_open);
         let mut visible_affected_count = None;
         let mut details_visible_affected_count = None;

@@ -2907,7 +2907,7 @@ fn prune_preview_ignores_stale_success_after_criteria_change() {
 
     assert!(h.inner.query_by_label("Computing prune preview").is_some());
     assert!(h.inner.query_by_label("Delete these recordings").is_none());
-    assert!(h.inner.query_by_label_contains("stale_rec").is_none());
+    assert!(h.inner.query_by_label_contains("device-a").is_none());
 
     let current_candidate = DatabaseRef {
         identity: "device-b".to_owned(),
@@ -2919,7 +2919,7 @@ fn prune_preview_ignores_stale_success_after_criteria_change() {
         .apply_prune_preview(req_b, mode_b, Ok(vec![current_candidate]));
     h.inner.run_steps(3);
 
-    assert!(h.inner.query_by_label_contains("current_rec").is_some());
+    assert!(h.inner.query_by_label_contains("device-b").is_some());
     assert!(h.inner.query_by_label("Delete these recordings").is_some());
 
     h.inner
@@ -3008,7 +3008,7 @@ fn prune_preview_ignores_stale_reply_after_close_and_reopen(#[case] stale: Stale
             .query_by_label_contains("Prune preview failed")
             .is_none()
     );
-    assert!(h.inner.query_by_label_contains("old_rec").is_none());
+    assert!(h.inner.query_by_label_contains("device-old").is_none());
 
     h.inner.state_mut().window.apply_prune_preview(
         new_request,
@@ -3019,7 +3019,7 @@ fn prune_preview_ignores_stale_reply_after_close_and_reopen(#[case] stale: Stale
         }]),
     );
     h.inner.run_steps(3);
-    assert!(h.inner.query_by_label_contains("fresh_rec").is_some());
+    assert!(h.inner.query_by_label_contains("device-fresh").is_some());
     assert!(h.inner.query_by_label("Delete these recordings").is_some());
 }
 
@@ -3097,10 +3097,14 @@ fn prune_preview_failure_exposes_error_and_retry_preserves_inputs() {
             .query_by_label("1 recording will be deleted")
             .is_some()
     );
+    let prune_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+    assert!(prune_window.query_by_label_contains("ride.gtd").is_some());
     assert!(
-        h.inner
-            .query_by_label_contains(&refs[0].group_name)
-            .is_some()
+        prune_window
+            .query_by_label_contains(&refs[0].to_string())
+            .is_none()
     );
     assert!(h.inner.query_by_label("Delete these recordings").is_some());
 }
@@ -3194,11 +3198,21 @@ fn prune_confirm_deletes_exact_previewed_candidates_once() {
             .step_until(|h| h.query_by_label("1 recording will be deleted").is_some()),
         "preview should list the single oldest ride recording"
     );
-    assert!(
-        h.inner
-            .query_by_label_contains(&oldest_ride.group_name)
-            .is_some()
-    );
+    let candidate_center = {
+        let prune_window = h
+            .inner
+            .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+        let candidate = prune_window.get_by_label_contains("ride.gtd");
+        assert!(
+            prune_window
+                .query_by_label_contains(&oldest_ride.to_string())
+                .is_none()
+        );
+        candidate.rect().center()
+    };
+    h.inner.hover_at_and_settle(candidate_center, 3);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    h.inner.get_by_label(&oldest_ride.to_string());
 
     h.inner.get_by_label("Delete these recordings").click();
     h.inner.run_steps(3);
@@ -3451,6 +3465,62 @@ fn prune_dialog_blocks_read_only_open_and_disables_delete_when_write_access_drop
         .click();
     h.inner.run_steps(2);
     assert!(!h.state().window.prune.is_open());
+}
+
+#[test]
+fn prune_dialog_formats_titled_candidates_with_utc_start_time_and_fallback_display_identity() {
+    let mut titled = listing::entry_with_identity("auto:survey.gtd");
+    titled.title = Some("Harbor survey".to_owned());
+    titled.meta.time_range =
+        NavPointTimeRange::covering(&[1_715_351_520_000_000, 1_715_355_120_000_000]);
+    let titled_ref = titled.db_ref.clone();
+    let missing_ref = DatabaseRef {
+        identity: "auto:unlisted.gtd".to_owned(),
+        group_name: "rec9".to_owned(),
+    };
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(vec![titled]));
+    h.inner.run_steps(3);
+
+    open_prune_dialog(&mut h);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+    let (request, mode) = h
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request active");
+    h.state_mut().window.apply_prune_preview(
+        request,
+        mode,
+        Ok(vec![titled_ref.clone(), missing_ref.clone()]),
+    );
+    h.inner.run_steps(3);
+
+    let titled_center = {
+        let prune_window = h
+            .inner
+            .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+        let row = prune_window.get_by_label("Harbor survey (2024-05-10 14:32 UTC)");
+        prune_window.get_by_label("unlisted.gtd");
+        assert!(
+            prune_window
+                .query_by_label_contains(&titled_ref.to_string())
+                .is_none()
+        );
+        assert!(
+            prune_window
+                .query_by_label_contains(&missing_ref.to_string())
+                .is_none()
+        );
+        row.rect().center()
+    };
+    h.inner.hover_at_and_settle(titled_center, 3);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    h.inner.get_by_label(&titled_ref.to_string());
 }
 
 #[test]

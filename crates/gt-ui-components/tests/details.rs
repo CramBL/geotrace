@@ -106,8 +106,8 @@ fn details_use_parent_width_during_first_layout(#[case] parent_width: f32) {
             |ui, rect: &mut egui::Rect| {
                 ui.set_width(parent_width);
                 *rect = DetailsLayout::new(&[
-                    DetailRow { caption: "Caption", value: "A sufficiently long value that wraps within the enclosing parent width and remains available to select and copy" },
-                    DetailRow { caption: "Second caption", value: "A second value" },
+                    DetailRow::new("Caption", "A sufficiently long value that wraps within the enclosing parent width and remains available to select and copy"),
+                    DetailRow::new("Second caption", "A second value"),
                 ]).show_ui(ui).rect;
             },
             egui::Rect::NOTHING,
