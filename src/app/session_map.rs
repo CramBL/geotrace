@@ -70,6 +70,7 @@ enum PresentationRejection {
 #[derive(Default)]
 pub(super) struct GuiCameraRequests {
     pub(super) center: Option<(f64, f64)>,
+    pub(super) log_jump: Option<(Latitude, Longitude)>,
     pub(super) zoom_to_visible: bool,
     pub(super) frame_bounds: Option<GeoBounds>,
     pub(super) reveal: Option<MatchRevealTarget>,
@@ -429,6 +430,7 @@ impl App {
 impl SharedAppState {
     fn has_gui_camera_requests(&self) -> bool {
         self.map_center_request.is_some()
+            || self.log_jump_request.is_some()
             || self.zoom_to_visible_request
             || self.frame_bounds_request.is_some()
             || self.reveal_query_matches_request.is_some()
@@ -437,6 +439,7 @@ impl SharedAppState {
     fn take_gui_camera_requests(&mut self) -> GuiCameraRequests {
         GuiCameraRequests {
             center: self.map_center_request.take(),
+            log_jump: self.log_jump_request.take(),
             zoom_to_visible: std::mem::take(&mut self.zoom_to_visible_request),
             frame_bounds: self.frame_bounds_request.take(),
             reveal: self.reveal_query_matches_request.take(),
@@ -464,6 +467,7 @@ impl SharedAppState {
             && !self.has_gui_camera_requests()
         {
             self.map_center_request = earlier.requests.center;
+            self.log_jump_request = earlier.requests.log_jump;
             self.zoom_to_visible_request = earlier.requests.zoom_to_visible;
             self.frame_bounds_request = earlier.requests.frame_bounds;
             if earlier.generation == self.loaded_files.data_generation() {

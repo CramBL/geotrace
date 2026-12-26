@@ -25,9 +25,10 @@ fn reset_clock_harness() -> Harness<'static, ViewerState> {
 fn device_clock_row_clicks_preserve_the_map_and_synchronized_rows_navigate() {
     let mut harness = self::reset_clock_harness();
     let timestamp = format!("{ICON_DEVICE_CLOCK}2026-01-01 00:00:05");
+    let sentinel = Some((Latitude::new(-10.0), Longitude::new(-20.0)));
     for recording in [0, 1] {
         super::anchor_log_to_recording(&mut harness, "reboots.log", recording);
-        harness.state_mut().map_center = Some((-10.0, -20.0));
+        harness.state_mut().log_jump = sentinel;
         let row = harness.topmost_matching(By::new().label(&timestamp)).rect();
         harness.hover_at_and_settle(row.center(), TOOLTIP_DELAY_FRAMES);
         harness.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
@@ -39,23 +40,24 @@ fn device_clock_row_clicks_preserve_the_map_and_synchronized_rows_navigate() {
         assert_eq!(harness.state().log_hover.row_placement, None);
         harness.click_at(row.center());
         harness.run_steps(2);
-        assert_eq!(harness.state().map_center, Some((-10.0, -20.0)));
+        assert_eq!(harness.state().log_jump, sentinel);
     }
     super::type_into_live_filter(&mut harness, "synced");
-    let placed = harness
-        .state()
-        .shown_log()
-        .unwrap()
-        .entry_placement(4)
-        .unwrap()
-        .position;
-    let expected = Some((placed.0.as_degrees(), placed.1.as_degrees()));
+    let expected = Some(
+        harness
+            .state()
+            .shown_log()
+            .unwrap()
+            .entry_placement(4)
+            .unwrap()
+            .position,
+    );
     let synchronized = harness
         .topmost_matching(By::new().label("host svc: synced"))
         .rect();
     harness.click_at(synchronized.center());
     harness.run_steps(2);
-    assert_eq!(harness.state().map_center, expected);
+    assert_eq!(harness.state().log_jump, expected);
     assert!(harness.state().log_hover.row_placement.is_some());
 }
 
@@ -109,7 +111,7 @@ fn device_clock_source_rows_remain_copyable_and_reachable_without_a_map_target()
     assert!((number.center().y - row.center().y).abs() < 0.1);
     harness.click_at(row.center());
     harness.run_steps(2);
-    assert_eq!(harness.state().map_center, None);
+    assert_eq!(harness.state().log_jump, None);
     assert_eq!(harness.state().log_hover.row_placement, None);
 }
 

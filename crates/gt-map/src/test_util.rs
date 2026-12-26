@@ -14,7 +14,9 @@
 use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
+use egui::{Color32, Pos2, Shape, ViewportId};
 use gt_filter::GlobalFilter;
 use gt_ionex::TecInstantSelection;
 use gt_ionex::maps::GlobalIonosphereMaps;
@@ -556,6 +558,8 @@ pub struct DrawState {
     /// frames so far put it.
     pub center_request: Option<(f64, f64)>,
 
+    pub log_jump_request: Option<(Latitude, Longitude)>,
+
     /// The callouts the map draws.
     pub callouts: CalloutStore,
 }
@@ -580,6 +584,7 @@ impl Default for DrawState {
             space_weather_warnings: Vec::new(),
             space_weather_levels: Vec::new(),
             center_request: None,
+            log_jump_request: None,
             callouts: CalloutStore::default(),
         }
     }
@@ -629,6 +634,7 @@ impl DrawState {
             sky_glyph_variant: &mut self.sky_glyph_variant,
             point_window_folds: &mut self.point_window_folds,
             center_request: self.center_request,
+            log_jump_request: self.log_jump_request.take(),
             zoom_to_visible: false,
             reveal_query_matches: None,
             frame_bounds: None,
@@ -897,6 +903,15 @@ pub struct HoverLabel {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PaintedCircle {
+    pub center: Pos2,
+    pub radius: f32,
+    pub fill: Color32,
+    pub stroke_width: f32,
+    pub stroke_color: Color32,
+}
+
 /// A rendered map a case drives frame by frame, reading what each frame drew
 /// and what it left open.
 pub struct RenderedMap {
@@ -913,6 +928,13 @@ impl RenderedMap {
     /// Renders one more frame, with the pointer where the last one left it.
     pub fn render_one_more_frame(&mut self) {
         self.harness.step();
+    }
+
+    pub fn step_by(&mut self, dt_sec: f64) {
+        let now = self.harness.inner.ctx.input(|input| input.time);
+        self.harness.inner.input_mut().time = Some(now + dt_sec);
+        self.render_one_more_frame();
+        self.harness.inner.input_mut().time = None;
     }
 
     /// Publishes `scope` as the hover, the way the side panel publishes the
@@ -1023,6 +1045,41 @@ impl RenderedMap {
                 {
                     Some((clipped.clip_rect, path.points.clone()))
                 }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn enable_motion(&self) {
+        self.harness
+            .inner
+            .ctx
+            .all_styles_mut(|style| style.animation_time = 0.2);
+    }
+
+    pub fn repaint_delay(&self) -> Duration {
+        self.harness
+            .inner
+            .output()
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .map_or(Duration::MAX, |output| output.repaint_delay)
+    }
+
+    pub fn painted_circles(&self) -> Vec<PaintedCircle> {
+        self.harness
+            .inner
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Circle(circle) => Some(PaintedCircle {
+                    center: circle.center,
+                    radius: circle.radius,
+                    fill: circle.fill,
+                    stroke_width: circle.stroke.width,
+                    stroke_color: circle.stroke.color,
+                }),
                 _ => None,
             })
             .collect()

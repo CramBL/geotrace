@@ -23,7 +23,9 @@ use gt_session_bridge::test_util::TestEndpoint;
 use gt_side_panel::{FilterPanelState, TreeState};
 use gt_snap::wire::Costing;
 use gt_track_builder::SegmentationConfig;
-use gt_types::{AssociationConfig, LoadWarning, TimeRange, TrackRef, Versioned};
+use gt_types::{
+    AssociationConfig, Latitude, LoadWarning, Longitude, TimeRange, TrackRef, Versioned,
+};
 use gt_ui_types::{DisplayMask, LoadedLogId, MapHighlight, SkyGlyphVariant};
 use jiff::{SignedDuration, Timestamp};
 use load_failures::LoadFailures;
@@ -163,6 +165,7 @@ struct SharedAppState {
     /// The callouts the session tools produced, one list per pane.
     callouts: gt_ui_types::CalloutStore,
     map_center_request: Option<(f64, f64)>,
+    log_jump_request: Option<(Latitude, Longitude)>,
     /// Requested screen position for the next sticky info popup, set by panel
     /// item clicks and consumed by `NavMap::draw` as the popup's default position.
     popup_pos_request: Option<egui::Pos2>,
@@ -719,6 +722,7 @@ impl App {
                 clicked_log_glyph: None,
                 callouts: gt_ui_types::CalloutStore::default(),
                 map_center_request: None,
+                log_jump_request: None,
                 popup_pos_request: None,
                 zoom_to_visible_request: false,
                 frame_bounds_request: None,

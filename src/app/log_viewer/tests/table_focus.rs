@@ -40,7 +40,7 @@ fn tab_traversal_reaches_the_table_and_leaves_the_map_unchanged() {
         }
     }
     assert!(reached_table);
-    assert_eq!(harness.state().map_center, None);
+    assert_eq!(harness.state().log_jump, None);
     harness.key_press(egui::Key::Tab);
     harness.run_steps(2);
     assert!(
@@ -67,7 +67,7 @@ fn an_arrow_immediately_after_focus_keeps_the_table_focused() {
     assert!(
         (scroll.offset_px(&harness) - scroll.row_height_px).abs() < SCROLL_READING_TOLERANCE_PX
     );
-    assert_eq!(harness.state().map_center, None);
+    assert_eq!(harness.state().log_jump, None);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn closing_local_controls_restores_table_focus_and_reading(
             .source_line,
         anchor.source_line
     );
-    assert_eq!(harness.state().map_center, None);
+    assert_eq!(harness.state().log_jump, None);
 }
 
 #[rstest]

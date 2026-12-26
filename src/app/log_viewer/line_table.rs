@@ -933,7 +933,7 @@ impl LogViewerWindow {
 /// What the table hands back to the app: where a click centres the map, and
 /// the hover it shares with the map's hexagons.
 pub(super) struct LineTableRequests<'a> {
-    pub(super) map_center: &'a mut Option<(f64, f64)>,
+    pub(super) log_jump: &'a mut Option<(Latitude, Longitude)>,
     pub(super) hover: &'a mut LogMatchHover,
 }
 
@@ -1295,13 +1295,13 @@ impl LogViewerWindow {
                         track: placement.fix.track,
                     });
                     if interaction == RowInteraction::CentreMap {
-                        clicked_position = Some((latitude.as_degrees(), longitude.as_degrees()));
+                        clicked_position = Some((latitude, longitude));
                     }
                 }
                 let selected_by_pointer =
                     input.finish_ui(ui, text, selection, &input_focus, layout_row);
                 if !selected_by_pointer && let Some(position) = clicked_position {
-                    *requests.map_center = Some(position);
+                    *requests.log_jump = Some(position);
                 }
             });
             focus.draw_focus(ui, output.inner_rect);

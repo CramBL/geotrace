@@ -16,7 +16,7 @@ use gt_log_view::{
 use gt_logfile::YearResolution;
 use gt_pending_writes::WriteAccess;
 use gt_store::DatabaseRef;
-use gt_types::FileIdx;
+use gt_types::{FileIdx, Latitude, Longitude};
 use gt_ui_theme::EM_DASH;
 use gt_ui_types::{LoadedLogId, LogMatchGlyph, LogMatchHover};
 use rustc_hash::FxHashMap;
@@ -108,7 +108,7 @@ pub(super) struct LogViewerContext<'a> {
     /// shown beside the loaded logs.
     pub attachments: &'a SessionLogAttachments,
 
-    pub map_center_request: &'a mut Option<(f64, f64)>,
+    pub log_jump_request: &'a mut Option<(Latitude, Longitude)>,
     /// The hexagon the map found under the cursor, and the row this viewer
     /// puts under it in return.
     pub log_hover: &'a mut LogMatchHover,
@@ -295,7 +295,7 @@ impl LogViewerWindow {
             recordings,
             recording_names,
             attachments,
-            map_center_request,
+            log_jump_request,
             log_hover,
             clicked_glyph,
             requests,
@@ -381,7 +381,7 @@ impl LogViewerWindow {
                     logs,
                     requests,
                     &mut LineTableRequests {
-                        map_center: map_center_request,
+                        log_jump: log_jump_request,
                         hover: log_hover,
                     },
                 );

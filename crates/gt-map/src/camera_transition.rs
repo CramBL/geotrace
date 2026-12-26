@@ -363,23 +363,9 @@ mod tests {
         )])
     }
 
-    fn enable_motion(map: &RenderedMap) {
-        map.harness
-            .inner
-            .ctx
-            .all_styles_mut(|style| style.animation_time = 0.2);
-    }
-
-    fn step_by(map: &mut RenderedMap, dt_sec: f64) {
-        let now = map.harness.inner.ctx.input(|input| input.time);
-        map.harness.inner.input_mut().time = Some(now + dt_sec);
-        map.render_one_more_frame();
-        map.harness.inner.input_mut().time = None;
-    }
-
     fn step_until_settled(map: &mut RenderedMap) -> bool {
         for _ in 0..30 {
-            step_by(map, ANIMATION_STEP_SEC);
+            map.step_by(ANIMATION_STEP_SEC);
             if map.map_mut().expect("rendered map").take_camera_settled() {
                 return true;
             }
@@ -509,11 +495,11 @@ mod tests {
     #[test]
     fn initial_load_snaps_and_subsequent_load_animates_with_target_bounds_and_settled_signal() {
         let mut rendered = MapScene::of(Vec::new()).render_one_frame();
-        enable_motion(&rendered);
+        rendered.enable_motion();
 
         let copenhagen = recording_at(&[(55.67, 12.55), (55.69, 12.59)]);
         rendered.add_file(copenhagen);
-        step_by(&mut rendered, ANIMATION_STEP_SEC);
+        rendered.step_by(ANIMATION_STEP_SEC);
         let map = rendered.map_mut().expect("rendered map");
         assert!(!map.is_camera_transitioning());
         assert!(!map.take_camera_settled());
@@ -521,7 +507,7 @@ mod tests {
 
         let paris = recording_at(&[(48.85, 2.34), (48.87, 2.36)]);
         rendered.add_file(paris);
-        step_by(&mut rendered, ANIMATION_STEP_SEC);
+        rendered.step_by(ANIMATION_STEP_SEC);
         let map = rendered.map_mut().expect("rendered map");
         assert!(map.is_camera_transitioning());
         assert!(!map.take_camera_settled());
@@ -549,15 +535,15 @@ mod tests {
     fn user_scroll_aborts_active_transition_without_marking_settled() {
         let mut rendered =
             MapScene::of(vec![recording_at(&[(55.67, 12.55), (55.69, 12.59)])]).render_one_frame();
-        enable_motion(&rendered);
+        rendered.enable_motion();
 
         rendered.overlays().presentation_camera = Some(PresentationCamera::Center {
             latitude: Latitude::new(48.8566),
             longitude: Longitude::new(2.3522),
         });
-        step_by(&mut rendered, ANIMATION_STEP_SEC);
+        rendered.step_by(ANIMATION_STEP_SEC);
         rendered.overlays().presentation_camera = None;
-        step_by(&mut rendered, 0.20);
+        rendered.step_by(0.20);
         assert!(
             rendered
                 .map()
@@ -597,7 +583,7 @@ mod tests {
     fn fit_notice_is_recorded_once_per_animated_transition() {
         let mut rendered =
             MapScene::of(vec![recording_at(&[(55.67, 12.55), (55.69, 12.59)])]).render_one_frame();
-        enable_motion(&rendered);
+        rendered.enable_motion();
         assert!(
             rendered
                 .map_mut()
@@ -607,12 +593,12 @@ mod tests {
         );
 
         rendered.add_file(recording_at(&[(87.0, 12.55), (88.0, 12.59)]));
-        step_by(&mut rendered, ANIMATION_STEP_SEC);
+        rendered.step_by(ANIMATION_STEP_SEC);
         let map = rendered.map_mut().expect("rendered map");
         assert!(map.is_camera_transitioning());
         assert!(map.take_fit_notice().is_some());
 
-        step_by(&mut rendered, ANIMATION_STEP_SEC);
+        rendered.step_by(ANIMATION_STEP_SEC);
         assert!(
             rendered
                 .map_mut()
