@@ -15,8 +15,15 @@ jiff.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-test-utils = { path = "../gt-test-utils" }
 rstest.workspace = true
+
+# Measures time-window enclosing fix range scans on large chunked tracks.
+[[bench]]
+name = "time_filter"
+harness = false
 
 [lints]
 workspace = true

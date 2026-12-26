@@ -2619,6 +2619,8 @@ dependencies = [
 name = "gt-filter"
 version = "0.20.0"
 dependencies = [
+ "criterion",
+ "gt-bench-util",
  "gt-test-utils",
  "gt-types",
  "jiff",
@@ -3030,11 +3032,13 @@ dependencies = [
 name = "gt-plot"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "egui",
  "egui-phosphor",
  "egui_plot",
  "geotrace-sdk-units",
  "gt-analysis",
+ "gt-bench-util",
  "gt-callout",
  "gt-egui-mipmap",
  "gt-filter",

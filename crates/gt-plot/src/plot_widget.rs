@@ -51,6 +51,9 @@ pub use legend::{LEGEND_DOCK_OFFSET, legend_is_docked};
 pub use overlay::EDGE_MARKER_INSET;
 
 mod backward_time_step;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod benchmark_support;
 mod callout_renderer;
 mod chips;
 mod clock_offset;
