@@ -6,6 +6,7 @@ use gt_store::{DatabaseRef, RecordingEntry, RecordingMeta};
 use gt_ui_components::{DetailRow, DetailsLayout};
 use gt_ui_theme::EM_DASH;
 
+use super::presentation::RecordingPresentation;
 use super::{DESTRUCTIVE_DELETE_HOVER, table};
 use crate::app::anchored_dialog::AnchoredDialogKind;
 use crate::app::modals;
@@ -14,6 +15,7 @@ use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct DeleteRecordingTarget {
     db_ref: DatabaseRef,
+    title: Option<String>,
     display_identity: String,
     started_at: String,
     attached_log_count: usize,
@@ -22,12 +24,14 @@ pub(super) struct DeleteRecordingTarget {
 
 impl DeleteRecordingTarget {
     pub(super) fn from_entry(entry: &RecordingEntry) -> Self {
+        let presentation = RecordingPresentation::from_entry(entry);
         let started_at = match entry.meta.time_range {
             Some(_) => format!("{} UTC", table::started_at_text(entry.meta.time_range)),
             None => EM_DASH.to_owned(),
         };
         Self {
             db_ref: entry.db_ref.clone(),
+            title: presentation.title().map(str::to_owned),
             display_identity: gt_loaded_files::display_identity(&entry.db_ref.identity)
                 .0
                 .to_owned(),
@@ -38,9 +42,11 @@ impl DeleteRecordingTarget {
     }
 
     fn matches_entry(&self, entry: &RecordingEntry) -> bool {
+        let presentation = RecordingPresentation::from_entry(entry);
         entry.db_ref == self.db_ref
             && entry.meta == self.meta
             && entry.log_attachments.len() == self.attached_log_count
+            && presentation.title() == self.title.as_deref()
     }
 }
 
@@ -167,17 +173,16 @@ impl DeleteRecordingPrompt {
             DELETE_RECORDING_WINDOW_TITLE,
             DeleteRecordingChoice::Dismiss,
             |ui, _regions| {
-                DetailsLayout::new(&[
-                    DetailRow {
-                        caption: "Identity",
-                        value: &target.display_identity,
-                    },
-                    DetailRow {
-                        caption: "Start time",
-                        value: &target.started_at,
-                    },
-                ])
-                .show_ui(ui);
+                let raw_ref = target.db_ref.to_string();
+                let mut rows = Vec::with_capacity(3);
+                if let Some(title) = &target.title {
+                    rows.push(DetailRow::new("Title", title).with_hover_text(&raw_ref));
+                }
+                rows.push(
+                    DetailRow::new("Identity", &target.display_identity).with_hover_text(&raw_ref),
+                );
+                rows.push(DetailRow::new("Start time", &target.started_at));
+                DetailsLayout::new(&rows).show_ui(ui);
                 ui.add_space(NOTICE_SPACING);
                 match resolution {
                     None => {

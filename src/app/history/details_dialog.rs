@@ -322,15 +322,12 @@ impl DetailsSession {
         let raw_identity = self.target.identity.as_str();
         metadata_section_header_ui(ui, raw_identity);
         let (_, is_auto) = gt_loaded_files::display_identity(raw_identity);
-        let mut rows = vec![DetailRow {
-            caption: "Stored identity",
-            value: raw_identity,
-        }];
+        let mut rows = vec![DetailRow::new("Stored identity", raw_identity)];
         if is_auto {
-            rows.push(DetailRow {
-                caption: "Identity origin",
-                value: AUTO_GENERATED_ORIGIN_LABEL,
-            });
+            rows.push(DetailRow::new(
+                "Identity origin",
+                AUTO_GENERATED_ORIGIN_LABEL,
+            ));
         }
         DetailsLayout::new(&rows).show_ui(ui);
     }
@@ -395,39 +392,24 @@ fn render_available_body_ui(
     ui.add_space(SECTION_SPACING);
 
     metadata_section_header_ui(ui, raw_identity);
-    let mut metadata_rows = vec![DetailRow {
-        caption: "Stored identity",
-        value: raw_identity,
-    }];
+    let mut metadata_rows = vec![DetailRow::new("Stored identity", raw_identity)];
     if presentation.is_auto_identity() {
-        metadata_rows.push(DetailRow {
-            caption: "Identity origin",
-            value: AUTO_GENERATED_ORIGIN_LABEL,
-        });
+        metadata_rows.push(DetailRow::new(
+            "Identity origin",
+            AUTO_GENERATED_ORIGIN_LABEL,
+        ));
     }
     if let Some(title) = presentation.title() {
-        metadata_rows.push(DetailRow {
-            caption: "Title",
-            value: title,
-        });
+        metadata_rows.push(DetailRow::new("Title", title));
     }
     if let Some(device) = presentation.device() {
-        metadata_rows.push(DetailRow {
-            caption: "Device",
-            value: device,
-        });
+        metadata_rows.push(DetailRow::new("Device", device));
     }
     if let Some(travel_mode) = presentation.travel_mode() {
-        metadata_rows.push(DetailRow {
-            caption: "Travel mode",
-            value: travel_mode,
-        });
+        metadata_rows.push(DetailRow::new("Travel mode", travel_mode));
     }
     if let Some(notes) = presentation.notes() {
-        metadata_rows.push(DetailRow {
-            caption: "Notes",
-            value: notes,
-        });
+        metadata_rows.push(DetailRow::new("Notes", notes));
     }
     DetailsLayout::new(&metadata_rows).show_ui(ui);
 
@@ -474,46 +456,19 @@ fn render_data_summary_ui(ui: &mut egui::Ui, entry: &RecordingEntry) {
 
     ui.label(RichText::new(format!("{ICON_CHART_LINE_UP} {DATA_SECTION_TITLE}")).strong());
     let mut rows = vec![
-        DetailRow {
-            caption: "Time range",
-            value: &time_range,
-        },
-        DetailRow {
-            caption: "Duration",
-            value: &duration,
-        },
+        DetailRow::new("Time range", &time_range),
+        DetailRow::new("Duration", &duration),
     ];
     if let Some(debug_tag) = meta.debug_tag {
-        rows.push(DetailRow {
-            caption: "Load",
-            value: debug_tag.label(),
-        });
+        rows.push(DetailRow::new("Load", debug_tag.label()));
     }
     rows.extend([
-        DetailRow {
-            caption: "Size",
-            value: &size,
-        },
-        DetailRow {
-            caption: "Tracks",
-            value: &tracks,
-        },
-        DetailRow {
-            caption: "Nav points",
-            value: &nav_points,
-        },
-        DetailRow {
-            caption: "Satellite reports",
-            value: &sat_reports,
-        },
-        DetailRow {
-            caption: "Markers",
-            value: &markers,
-        },
-        DetailRow {
-            caption: "Event markers",
-            value: &event_markers,
-        },
+        DetailRow::new("Size", &size),
+        DetailRow::new("Tracks", &tracks),
+        DetailRow::new("Nav points", &nav_points),
+        DetailRow::new("Satellite reports", &sat_reports),
+        DetailRow::new("Markers", &markers),
+        DetailRow::new("Event markers", &event_markers),
     ]);
     DetailsLayout::new(&rows).show_ui(ui);
 }

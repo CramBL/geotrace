@@ -493,14 +493,8 @@ fn render_dialog_body_ui(
     }: DialogBodyState<'_>,
 ) {
     DetailsLayout::new(&[
-        DetailRow {
-            caption: "Stored identity",
-            value: session.anchor.source_identity(),
-        },
-        DetailRow {
-            caption: "Affected",
-            value: scope_summary,
-        },
+        DetailRow::new("Stored identity", session.anchor.source_identity()),
+        DetailRow::new("Affected", scope_summary),
     ])
     .show_ui(ui);
     ui.add_space(SECTION_SPACING);

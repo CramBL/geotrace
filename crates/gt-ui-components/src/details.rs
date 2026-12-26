@@ -4,6 +4,22 @@ use egui::{Frame, Label, Layout, RichText, TextStyle, Tooltip};
 pub struct DetailRow<'a> {
     pub caption: &'a str,
     pub value: &'a str,
+    pub hover_text: Option<&'a str>,
+}
+
+impl<'a> DetailRow<'a> {
+    pub const fn new(caption: &'a str, value: &'a str) -> Self {
+        Self {
+            caption,
+            value,
+            hover_text: None,
+        }
+    }
+
+    pub const fn with_hover_text(mut self, hover_text: &'a str) -> Self {
+        self.hover_text = Some(hover_text);
+        self
+    }
 }
 
 pub struct DetailsLayout<'a> {
@@ -58,7 +74,10 @@ impl<'a> DetailsLayout<'a> {
                         Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(value_width);
-                            ui.add(Label::new(row.value).wrap().selectable(true));
+                            let response = ui.add(Label::new(row.value).wrap().selectable(true));
+                            if let Some(hover_text) = row.hover_text {
+                                response.on_hover_text(hover_text);
+                            }
                         },
                     );
                 });

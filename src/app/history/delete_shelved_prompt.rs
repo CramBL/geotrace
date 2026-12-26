@@ -11,16 +11,16 @@
 use std::mem;
 use std::time::Instant;
 
-use egui::{Button, Label, RichText};
+use egui::{Button, Label, RichText, Sense};
 use gt_pending_writes::WriteAccess;
-use gt_store::RecordingEntry;
+use gt_store::{DatabaseRef, RecordingEntry};
 
+use super::DESTRUCTIVE_DELETE_HOVER;
+use super::presentation::NamedRecording;
 use crate::app::anchored_dialog::AnchoredDialogKind;
 use crate::app::history_db::{DeleteShelvedTracksScope, IdentityRenameTargets};
 use crate::app::modals::{self, CountdownToTheClose, PointerOverTheDialog, TimeUntilTheClose};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
-
-use super::DESTRUCTIVE_DELETE_HOVER;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DeleteShelvedTracksChoice {
@@ -28,36 +28,79 @@ enum DeleteShelvedTracksChoice {
     Dismiss,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum DeleteShelvedTracksTarget {
+    EveryRecording,
+    OneRecording(NamedRecording),
+}
+
+impl DeleteShelvedTracksTarget {
+    fn from_scope(scope: DeleteShelvedTracksScope, listing: &[RecordingEntry]) -> Self {
+        match scope {
+            DeleteShelvedTracksScope::EveryRecording => Self::EveryRecording,
+            DeleteShelvedTracksScope::OneRecording(db_ref) => {
+                Self::OneRecording(NamedRecording::resolve(&db_ref, Some(listing)))
+            }
+        }
+    }
+
+    fn into_scope(self) -> DeleteShelvedTracksScope {
+        match self {
+            Self::EveryRecording => DeleteShelvedTracksScope::EveryRecording,
+            Self::OneRecording(recording) => {
+                DeleteShelvedTracksScope::OneRecording(recording.into_db_ref())
+            }
+        }
+    }
+
+    fn refresh_from_listing(&mut self, listing: &[RecordingEntry]) {
+        if let Self::OneRecording(recording) = self {
+            *recording = NamedRecording::resolve(recording.db_ref(), Some(listing));
+        }
+    }
+
+    fn retarget_identity(&mut self, targets: IdentityRenameTargets<'_>) {
+        if let Self::OneRecording(recording) = self {
+            recording.retarget_identity(targets);
+        }
+    }
+
+    fn covers(&self, db_ref: &DatabaseRef) -> bool {
+        match self {
+            Self::EveryRecording => true,
+            Self::OneRecording(recording) => recording.db_ref() == db_ref,
+        }
+    }
+}
+
 /// What a delete of shelved tracks removes, as the recording list last counted
 /// it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ShelvedTracksToDelete {
     tracks: usize,
-    /// The recordings the delete removes from history entirely, in the
-    /// listing's order, written as `identity/group_name`. A recording is in
-    /// this list when it holds only shelved tracks.
-    recordings_deleted_whole: Vec<String>,
+    /// Recordings that contain only shelved tracks, in listing order.
+    recordings_deleted_whole: Vec<NamedRecording>,
 }
 
 impl ShelvedTracksToDelete {
-    /// What a delete over `scope` removes, read from the recording list.
+    /// What a delete over `target` removes, read from the recording list.
     ///
     /// `total_tracks` and `shelved_tracks` both count a recording's live and
     /// shelved tracks and skip the tombstones of the tracks already deleted
     /// permanently. The two are therefore equal exactly for a recording that
     /// the purge would leave without a track, and the purge takes such a
     /// recording out of history whole.
-    fn of(scope: &DeleteShelvedTracksScope, listing: &[RecordingEntry]) -> Self {
+    fn of(target: &DeleteShelvedTracksTarget, listing: &[RecordingEntry]) -> Self {
         let mut shelved = Self::default();
         for entry in listing {
-            if entry.shelved_tracks == 0 || !scope.covers(&entry.db_ref) {
+            if entry.shelved_tracks == 0 || !target.covers(&entry.db_ref) {
                 continue;
             }
             shelved.tracks += entry.shelved_tracks;
             if entry.shelved_tracks == entry.total_tracks {
                 shelved
                     .recordings_deleted_whole
-                    .push(entry.db_ref.to_string());
+                    .push(NamedRecording::from_entry(entry));
             }
         }
         shelved
@@ -71,7 +114,7 @@ enum DeleteShelvedTracksPromptContents {
     EveryTrackIsLive(TimeUntilTheClose),
     /// What the delete removes, as the recording list last counted it.
     ShelvedTracks {
-        scope: DeleteShelvedTracksScope,
+        target: DeleteShelvedTracksTarget,
         shelved: ShelvedTracksToDelete,
     },
 }
@@ -82,7 +125,7 @@ pub(super) enum DeleteShelvedTracksPrompt {
     Closed,
     /// Asking the user, at the figures the recording list last reported.
     ConfirmingTheDelete {
-        scope: DeleteShelvedTracksScope,
+        target: DeleteShelvedTracksTarget,
         shelved: ShelvedTracksToDelete,
     },
     /// Reporting that every track is live again, counting down to its own
@@ -102,8 +145,9 @@ impl DeleteShelvedTracksPrompt {
         if !write_access.allows_writing() || self.is_up() {
             return;
         }
-        let shelved = ShelvedTracksToDelete::of(&scope, listing);
-        *self = Self::ConfirmingTheDelete { scope, shelved };
+        let target = DeleteShelvedTracksTarget::from_scope(scope, listing);
+        let shelved = ShelvedTracksToDelete::of(&target, listing);
+        *self = Self::ConfirmingTheDelete { target, shelved };
     }
 
     pub(super) fn close(&mut self) {
@@ -111,12 +155,11 @@ impl DeleteShelvedTracksPrompt {
     }
 
     pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
-        if let Self::ConfirmingTheDelete {
-            scope: DeleteShelvedTracksScope::OneRecording(recording),
-            ..
-        } = self
-        {
-            targets.retarget_ref_in_place(recording);
+        if let Self::ConfirmingTheDelete { target, shelved } = self {
+            target.retarget_identity(targets);
+            for recording in &mut shelved.recordings_deleted_whole {
+                recording.retarget_identity(targets);
+            }
         }
     }
 
@@ -163,9 +206,10 @@ impl DeleteShelvedTracksPrompt {
     ) -> Option<DeleteShelvedTracksPromptContents> {
         match self {
             Self::Closed => None,
-            Self::ConfirmingTheDelete { scope, shelved } => {
+            Self::ConfirmingTheDelete { target, shelved } => {
                 if let Some(listing) = listing {
-                    *shelved = ShelvedTracksToDelete::of(scope, listing);
+                    target.refresh_from_listing(listing);
+                    *shelved = ShelvedTracksToDelete::of(target, listing);
                 }
                 if shelved.tracks == 0 {
                     let countdown = CountdownToTheClose::started_at(now);
@@ -175,7 +219,7 @@ impl DeleteShelvedTracksPrompt {
                     ));
                 }
                 Some(DeleteShelvedTracksPromptContents::ShelvedTracks {
-                    scope: scope.clone(),
+                    target: target.clone(),
                     shelved: shelved.clone(),
                 })
             }
@@ -195,10 +239,10 @@ impl DeleteShelvedTracksPrompt {
         write_access: WriteAccess,
     ) -> Option<DeleteShelvedTracksScope> {
         match (mem::take(self), choice) {
-            (Self::ConfirmingTheDelete { scope, .. }, DeleteShelvedTracksChoice::Delete)
+            (Self::ConfirmingTheDelete { target, .. }, DeleteShelvedTracksChoice::Delete)
                 if write_access.allows_writing() =>
             {
-                Some(scope)
+                Some(target.into_scope())
             }
             _ => None,
         }
@@ -249,20 +293,27 @@ fn show_delete_shelved_tracks_confirmation(
         |ui, _regions| {
             pointer = PointerOverTheDialog::of(ui);
             match contents {
-                DeleteShelvedTracksPromptContents::ShelvedTracks { scope, shelved } => {
+                DeleteShelvedTracksPromptContents::ShelvedTracks { target, shelved } => {
                     let tracks = shelved.tracks;
                     let track_label = gt_fmt::pluralize(tracks, "track", "tracks");
-                    let removal = match scope {
-                        DeleteShelvedTracksScope::EveryRecording => format!(
-                            "{tracks} shelved {track_label} will be permanently removed from \
-                             their recordings."
-                        ),
-                        DeleteShelvedTracksScope::OneRecording(db_ref) => format!(
-                            "{tracks} shelved {track_label} will be permanently removed from \
-                             {db_ref}."
-                        ),
-                    };
-                    ui.add(Label::new(removal).wrap());
+                    match target {
+                        DeleteShelvedTracksTarget::EveryRecording => {
+                            let removal = format!(
+                                "{tracks} shelved {track_label} will be permanently removed from \
+                                 their recordings."
+                            );
+                            ui.add(Label::new(removal).wrap());
+                        }
+                        DeleteShelvedTracksTarget::OneRecording(recording) => {
+                            let removal = format!(
+                                "{tracks} shelved {track_label} will be permanently removed from \
+                                 {}.",
+                                recording.display_label()
+                            );
+                            ui.add(Label::new(removal).wrap().sense(Sense::hover()))
+                                .on_hover_text(recording.db_ref().to_string());
+                        }
+                    }
                     recordings_deleted_whole_ui(ui, &shelved.recordings_deleted_whole);
                     if !write_access.allows_writing() {
                         ui.add_space(NOTICE_SPACING);
@@ -327,26 +378,30 @@ fn show_delete_shelved_tracks_confirmation(
 ///
 /// One such recording is written out in the line itself. Several are counted in
 /// the line and written out under it, up to [`RECORDINGS_WRITTEN_OUT`] of them.
-fn recordings_deleted_whole_ui(ui: &mut egui::Ui, names: &[String]) {
-    if names.is_empty() {
+fn recordings_deleted_whole_ui(ui: &mut egui::Ui, recordings: &[NamedRecording]) {
+    if recordings.is_empty() {
         return;
     }
     ui.add_space(4.0);
-    match names {
-        [name] => {
-            let line =
-                format!("{name} holds only shelved tracks, so this delete removes it entirely.");
+    match recordings {
+        [recording] => {
+            let line = format!(
+                "{} holds only shelved tracks, so this delete removes it entirely.",
+                recording.display_label()
+            );
             ui.add(
                 Label::new(
                     RichText::new(line).color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
                 )
-                .wrap(),
-            );
+                .wrap()
+                .sense(Sense::hover()),
+            )
+            .on_hover_text(recording.db_ref().to_string());
         }
         _ => {
             let line = format!(
                 "{} recordings hold only shelved tracks, so this delete removes them entirely:",
-                names.len()
+                recordings.len()
             );
             ui.add(
                 Label::new(
@@ -354,10 +409,15 @@ fn recordings_deleted_whole_ui(ui: &mut egui::Ui, names: &[String]) {
                 )
                 .wrap(),
             );
-            for name in names.iter().take(RECORDINGS_WRITTEN_OUT) {
-                ui.add(Label::new(name.as_str()).truncate());
+            for recording in recordings.iter().take(RECORDINGS_WRITTEN_OUT) {
+                ui.add(
+                    Label::new(recording.display_label())
+                        .truncate()
+                        .sense(Sense::hover()),
+                )
+                .on_hover_text(recording.db_ref().to_string());
             }
-            let rest = names.len().saturating_sub(RECORDINGS_WRITTEN_OUT);
+            let rest = recordings.len().saturating_sub(RECORDINGS_WRITTEN_OUT);
             if rest > 0 {
                 ui.weak(format!("and {rest} more"));
             }

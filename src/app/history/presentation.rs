@@ -1,6 +1,9 @@
-use gt_store::RecordingEntry;
+use gt_store::{DatabaseRef, RecordingEntry};
 use gt_types::TravelMode;
 use gt_ui_theme::MIDDLE_DOT;
+
+use super::table;
+use crate::app::history_db::IdentityRenameTargets;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum IdentitySource {
@@ -135,6 +138,81 @@ impl RecordingPresentation {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) struct NamedRecording {
+    db_ref: DatabaseRef,
+    title: Option<String>,
+    started_at: Option<String>,
+    display_label: String,
+}
+
+impl NamedRecording {
+    pub(super) fn from_entry(entry: &RecordingEntry) -> Self {
+        let presentation = RecordingPresentation::from_entry(entry);
+        let mut named = Self {
+            db_ref: entry.db_ref.clone(),
+            title: presentation.title().map(str::to_owned),
+            started_at: entry
+                .meta
+                .time_range
+                .map(|range| format!("{} UTC", table::started_at_text(Some(range)))),
+            display_label: String::new(),
+        };
+        named.refresh_display_label();
+        named
+    }
+
+    pub(super) fn from_ref(db_ref: DatabaseRef) -> Self {
+        let mut named = Self {
+            db_ref,
+            title: None,
+            started_at: None,
+            display_label: String::new(),
+        };
+        named.refresh_display_label();
+        named
+    }
+
+    pub(in crate::app) fn resolve(
+        db_ref: &DatabaseRef,
+        listing: Option<&[RecordingEntry]>,
+    ) -> Self {
+        match listing.and_then(|entries| entries.iter().find(|entry| entry.db_ref == *db_ref)) {
+            Some(entry) => Self::from_entry(entry),
+            None => Self::from_ref(db_ref.clone()),
+        }
+    }
+
+    pub(super) fn retarget_identity(&mut self, targets: IdentityRenameTargets<'_>) {
+        if targets.retarget_ref_in_place(&mut self.db_ref) {
+            self.refresh_display_label();
+        }
+    }
+
+    pub(super) fn db_ref(&self) -> &DatabaseRef {
+        &self.db_ref
+    }
+
+    pub(in crate::app) fn display_label(&self) -> &str {
+        &self.display_label
+    }
+
+    pub(super) fn into_db_ref(self) -> DatabaseRef {
+        self.db_ref
+    }
+
+    fn refresh_display_label(&mut self) {
+        let primary = self
+            .title
+            .as_deref()
+            .unwrap_or_else(|| gt_loaded_files::display_identity(&self.db_ref.identity).0);
+        self.display_label = match &self.started_at {
+            Some(started) => format!("{primary} ({started})"),
+            None => primary.to_owned(),
+        };
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct PresentedRecording<'a> {
     pub(super) entry: &'a RecordingEntry,
@@ -205,4 +283,45 @@ impl AsRef<str> for NonBlankText {
 struct CachedRevision {
     revision: u64,
     presentations: Vec<RecordingPresentation>,
+}
+
+#[cfg(test)]
+mod tests {
+    use gt_store::{IdentityRename, NavPointTimeRange};
+    use rstest::rstest;
+
+    use super::NamedRecording;
+    use crate::app::history_db::IdentityRenameTargets;
+    use crate::app::test_util::listing;
+
+    #[rstest]
+    #[case::titled_and_timed(
+        Some("Harbor survey"),
+        Some(1_715_351_520_000_000),
+        "Harbor survey (2024-05-10 14:32 UTC)"
+    )]
+    #[case::untitled_and_timed(None, Some(1_715_351_520_000_000), "commute (2024-05-10 14:32 UTC)")]
+    #[case::untitled_and_untimed(None, None, "commute")]
+    fn retarget_identity_preserves_title_and_utc_start_time(
+        #[case] title: Option<&str>,
+        #[case] start_us: Option<i64>,
+        #[case] expected_label: &str,
+    ) {
+        let mut entry = listing::entry_with_identity("auto:ride.gtd");
+        entry.title = title.map(str::to_owned);
+        entry.meta.time_range =
+            start_us.and_then(|start| NavPointTimeRange::covering(&[start, start + 60_000_000]));
+        let mut named = NamedRecording::from_entry(&entry);
+
+        named.retarget_identity(IdentityRenameTargets::new(
+            IdentityRename {
+                source: "auto:ride.gtd",
+                destination: "commute",
+            },
+            None,
+        ));
+
+        assert_eq!(named.db_ref().identity, "commute");
+        assert_eq!(named.display_label(), expected_label);
+    }
 }

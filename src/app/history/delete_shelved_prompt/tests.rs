@@ -2,10 +2,15 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gt_pending_writes::WriteAccess;
-use gt_store::{DatabaseRef, RecordingEntry};
+use gt_store::{DatabaseRef, NavPointTimeRange, RecordingEntry};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use rstest::rstest;
 
+use super::super::presentation::NamedRecording;
+use super::{
+    DELETE_SHELVED_TRACKS_LABEL, DeleteShelvedTracksChoice, DeleteShelvedTracksPrompt,
+    DeleteShelvedTracksPromptContents, DeleteShelvedTracksTarget, ShelvedTracksToDelete,
+};
 use crate::app::history_db::DeleteShelvedTracksScope;
 use crate::app::modals::{
     COUNT_A_REPORTING_DIALOG_RUNS_BEFORE_IT_CLOSES, PointerOverTheDialog, TimeUntilTheClose,
@@ -13,11 +18,6 @@ use crate::app::modals::{
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::test_util;
 use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
-
-use super::{
-    DELETE_SHELVED_TRACKS_LABEL, DeleteShelvedTracksChoice, DeleteShelvedTracksPrompt,
-    DeleteShelvedTracksPromptContents, ShelvedTracksToDelete,
-};
 
 /// Two recordings, one of them with a live track left: three shelved tracks in
 /// all, and one recording that a sweep would delete whole.
@@ -52,18 +52,22 @@ fn prompt_reporting_every_track_live_at(now: Instant) -> DeleteShelvedTracksProm
     prompt
 }
 
+fn named_recording(identity: &str, group_name: &str) -> NamedRecording {
+    NamedRecording::from_ref(DatabaseRef {
+        identity: identity.to_owned(),
+        group_name: group_name.to_owned(),
+    })
+}
+
 fn shelved_tracks(
     tracks: usize,
-    recordings_deleted_whole: &[&str],
+    recordings_deleted_whole: Vec<NamedRecording>,
 ) -> Option<DeleteShelvedTracksPromptContents> {
     Some(DeleteShelvedTracksPromptContents::ShelvedTracks {
-        scope: DeleteShelvedTracksScope::EveryRecording,
+        target: DeleteShelvedTracksTarget::EveryRecording,
         shelved: ShelvedTracksToDelete {
             tracks,
-            recordings_deleted_whole: recordings_deleted_whole
-                .iter()
-                .map(|name| (*name).to_owned())
-                .collect(),
+            recordings_deleted_whole,
         },
     })
 }
@@ -92,7 +96,7 @@ fn the_confirmation_counts_the_shelved_tracks_the_recording_list_last_reported()
 
     assert_eq!(
         prompt.contents_to_show(Instant::now(), Some(&listing())),
-        shelved_tracks(3, &["walk.gtd/rec0"])
+        shelved_tracks(3, vec![named_recording("walk.gtd", "rec0")])
     );
 }
 
@@ -106,7 +110,7 @@ fn a_confirmation_over_one_recording_counts_only_that_recordings_shelved_tracks(
     assert_eq!(
         prompt.contents_to_show(Instant::now(), Some(&listing())),
         Some(DeleteShelvedTracksPromptContents::ShelvedTracks {
-            scope: first_recording(),
+            target: DeleteShelvedTracksTarget::OneRecording(named_recording("ride.gtd", "rec0")),
             shelved: ShelvedTracksToDelete {
                 tracks: 1,
                 recordings_deleted_whole: Vec::new(),
@@ -119,12 +123,12 @@ fn a_confirmation_over_one_recording_counts_only_that_recordings_shelved_tracks(
 /// entirely. The listing reports such a recording as an equal total and shelved
 /// count.
 #[rstest]
-#[case::a_live_track_stays(TotalTracks(4), ShelvedTracks(1), &[])]
-#[case::every_track_is_shelved(TotalTracks(2), ShelvedTracks(2), &["ride.gtd/rec0"])]
+#[case::a_live_track_stays(TotalTracks(4), ShelvedTracks(1), false)]
+#[case::every_track_is_shelved(TotalTracks(2), ShelvedTracks(2), true)]
 fn the_confirmation_lists_the_recordings_the_delete_removes_entirely(
     #[case] total_tracks: TotalTracks,
     #[case] ShelvedTracks(shelved_tracks): ShelvedTracks,
-    #[case] expected: &[&str],
+    #[case] deleted_whole: bool,
 ) {
     let listing = [test_util::listing::entry_with_shelved_tracks(
         "ride.gtd",
@@ -132,9 +136,14 @@ fn the_confirmation_lists_the_recordings_the_delete_removes_entirely(
         ShelvedTracks(shelved_tracks),
     )];
 
-    let shelved = ShelvedTracksToDelete::of(&DeleteShelvedTracksScope::EveryRecording, &listing);
+    let shelved = ShelvedTracksToDelete::of(&DeleteShelvedTracksTarget::EveryRecording, &listing);
 
     assert_eq!(shelved.tracks, shelved_tracks);
+    let expected = if deleted_whole {
+        vec![named_recording("ride.gtd", "rec0")]
+    } else {
+        Vec::new()
+    };
     assert_eq!(shelved.recordings_deleted_whole, expected);
 }
 
@@ -147,7 +156,7 @@ fn the_confirmation_keeps_its_count_while_a_recording_list_request_is_in_flight(
 
     assert_eq!(
         prompt.contents_to_show(Instant::now(), None),
-        shelved_tracks(3, &["walk.gtd/rec0"])
+        shelved_tracks(3, vec![named_recording("walk.gtd", "rec0")])
     );
 }
 
@@ -364,6 +373,60 @@ fn read_only_mode_blocks_opening_and_disables_delete_when_write_access_drops() {
     harness.inner.run_steps(2);
     assert!(!harness.state().prompt.is_up());
     assert!(!harness.state().delete_requested);
+}
+
+#[test]
+fn confirmation_displays_human_names_and_preserves_raw_ref_on_hover() {
+    let mut titled = test_util::listing::entry_with_shelved_tracks(
+        "auto:survey.gtd",
+        TotalTracks(2),
+        ShelvedTracks(2),
+    );
+    titled.title = Some("Harbor survey".to_owned());
+    titled.meta.time_range =
+        NavPointTimeRange::covering(&[1_715_351_520_000_000, 1_715_355_120_000_000]);
+    let raw_ref = titled.db_ref.to_string();
+    let scope = DeleteShelvedTracksScope::OneRecording(titled.db_ref.clone());
+
+    let mut prompt = DeleteShelvedTracksPrompt::default();
+    prompt.open(scope, &[titled], WriteAccess::Owner);
+    let mut harness = TestHarness::builder().size(VIEWPORT).ui_state(
+        prompt_ui,
+        PromptUnderTest {
+            prompt,
+            now: Instant::now(),
+            listing: None,
+            write_access: WriteAccess::Owner,
+            background_pressed: false,
+            delete_requested: false,
+        },
+    );
+    harness.inner.run_steps(4);
+
+    let scope_line = harness.inner.get_by_label(
+        "2 shelved tracks will be permanently removed from Harbor survey (2024-05-10 14:32 UTC).",
+    );
+    let scope_center = scope_line.rect().center();
+    harness.inner.get_by_label(
+        "Harbor survey (2024-05-10 14:32 UTC) holds only shelved tracks, so this delete removes \
+         it entirely.",
+    );
+    assert!(harness.inner.query_by_label_contains(&raw_ref).is_none());
+
+    harness.inner.hover_at_and_settle(scope_center, 3);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    harness.inner.get_by_label(&raw_ref);
+
+    let fallback = NamedRecording::resolve(
+        &DatabaseRef {
+            identity: "auto:missing.gtd".to_owned(),
+            group_name: "rec9".to_owned(),
+        },
+        None,
+    );
+    assert_eq!(fallback.display_label(), "missing.gtd");
 }
 
 const CANCEL_LABEL: &str = "Cancel";

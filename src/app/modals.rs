@@ -770,14 +770,8 @@ pub fn show_recording_details_dialog(ui: &egui::Ui, request: &mut Option<Recordi
                 let recorded_time =
                     gt_fmt::format_human_terse_duration(details.metadata.total_duration);
                 DetailsLayout::new(&[
-                    DetailRow {
-                        caption: "Time range",
-                        value: &time_range,
-                    },
-                    DetailRow {
-                        caption: "Recorded time",
-                        value: &recorded_time,
-                    },
+                    DetailRow::new("Time range", &time_range),
+                    DetailRow::new("Recorded time", &recorded_time),
                 ])
                 .show_ui(ui);
                 let metadata_view = MetadataView::from_file_metadata(

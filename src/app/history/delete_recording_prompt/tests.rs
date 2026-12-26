@@ -226,4 +226,31 @@ fn resolved_dialog_disables_confirm_shows_reason_and_closes_on_dismiss() {
     assert!(harness.state().deleted.is_empty());
 }
 
+#[test]
+fn confirmation_dialog_shows_title_alongside_stripped_identity_and_raw_ref_on_hover() {
+    let mut entry = timed_entry("auto:survey-2026.gtd", 40, 1_715_351_520_000_000);
+    entry.title = Some("Harbor survey".to_owned());
+    let expected_raw_ref = entry.db_ref.to_string();
+    let mut harness = open_prompt_harness(entry);
+
+    harness.inner.get_by_label("Title");
+    let title_center = harness.inner.get_by_label("Harbor survey").rect().center();
+    harness.inner.get_by_label("Identity");
+    harness.inner.get_by_label("survey-2026.gtd");
+    harness.inner.get_by_label("Start time");
+    harness.inner.get_by_label("2024-05-10 14:32 UTC");
+    assert!(
+        harness
+            .inner
+            .query_by_label_contains(&expected_raw_ref)
+            .is_none()
+    );
+
+    harness.inner.hover_at_and_settle(title_center, 3);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    harness.inner.get_by_label(&expected_raw_ref);
+}
+
 const VIEWPORT: egui::Vec2 = egui::vec2(800.0, 600.0);
