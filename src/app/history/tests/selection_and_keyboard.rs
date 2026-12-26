@@ -837,7 +837,7 @@ fn selection_stays_on_database_ref_across_sort_shelf_filter_and_removal() {
     harness.inner.run_steps(2);
     assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
 
-    harness.state_mut().window.filters.search = "gamma".to_owned();
+    harness.state_mut().window.filters.set_search("gamma");
     harness.inner.run_steps(2);
     let gamma_only = three_recordings().remove(2);
     let gamma_presentation = RecordingPresentation::from_entry(&gamma_only);
@@ -857,7 +857,7 @@ fn selection_stays_on_database_ref_across_sort_shelf_filter_and_removal() {
     harness.inner.run_steps(2);
     assert!(harness.state().opened_recordings.is_empty());
 
-    harness.state_mut().window.filters.search.clear();
+    harness.state_mut().window.filters.set_search("");
     harness.inner.run_steps(2);
     harness.inner.key_press(Key::Enter);
     harness.inner.run_steps(2);

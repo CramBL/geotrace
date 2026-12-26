@@ -31,6 +31,7 @@ use super::delete_recording_prompt::{
     DELETE_RECORDING_CONFIRM_LABEL, DELETE_RECORDING_WINDOW_TITLE, DeleteRecordingTarget,
 };
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
+use super::filters::RangeBound;
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::prune_dialog::PRUNE_WINDOW_TITLE;
 use super::row_actions::{
@@ -45,11 +46,12 @@ use super::table::{
     OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
 };
 use super::{
-    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, FILTERS_LABEL, HISTORY_WINDOW_SIZING,
+    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, DATE_FROM_PICKER_LABEL,
+    DATE_TO_LABEL, DATE_TO_PICKER_LABEL, EMPTY_HISTORY_LABEL, FILTERS_LABEL, HISTORY_WINDOW_SIZING,
     HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame, LOADING_HISTORY_LABEL,
-    MIN_POINTS_LABEL, PRUNE_LABEL, READ_ONLY_STATUS_LABEL, REFRESHING_LABEL, RETRY_LABEL,
-    SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL, SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
-    SortColumn, SortDirection,
+    MAX_POINTS_LABEL, MIN_POINTS_LABEL, NO_MATCHING_RECORDINGS_LABEL, PRUNE_LABEL,
+    READ_ONLY_STATUS_LABEL, REFRESHING_LABEL, RETRY_LABEL, SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL,
+    SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL, SortColumn, SortDirection,
 };
 use crate::app::history_db::{
     DbOp, DeleteReason, DeleteShelvedTracksScope, HistoryWorker, ListRequestId,
@@ -65,6 +67,7 @@ use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
 use crate::app::test_util::recordings;
 use crate::settings::StorageSettings;
 
+mod filters;
 mod name_hierarchy;
 mod selection_and_keyboard;
 mod toolbar;
@@ -692,7 +695,7 @@ fn open_shelf_opens_the_window_on_the_recordings_shelved_tracks() {
         .map(|entry| entry.db_ref.clone())
         .expect("the listed recording");
     h.state_mut().window.open = false;
-    h.state_mut().window.filters.search = "another recording".to_owned();
+    h.state_mut().window.filters.set_search("another recording");
 
     h.state_mut().listing.invalidate();
     h.state_mut().window.open_shelf(db_ref);
@@ -702,7 +705,7 @@ fn open_shelf_opens_the_window_on_the_recordings_shelved_tracks() {
         h.inner.step_until(|h| h.query_by_label("#3").is_some()),
         "the shelf should list the recording's shelved tracks"
     );
-    assert!(h.state().window.filters.search.is_empty());
+    assert!(h.state().window.filters.search().is_empty());
 }
 
 /// A shelved track keeps the number it had before an earlier track was deleted
@@ -2088,8 +2091,16 @@ fn a_date_filter_leaves_out_a_recording_with_no_time_range(
         1_024,
     );
     let mut harness = history_harness(vec![dated, listing::entry_with_identity("auto:blank.gtd")]);
-    harness.window.filters.date_from = filter_date_from.to_owned();
-    harness.window.filters.date_to = filter_date_to.to_owned();
+    harness
+        .window
+        .filters
+        .dates_mut()
+        .set_draft(RangeBound::Lower, filter_date_from);
+    harness
+        .window
+        .filters
+        .dates_mut()
+        .set_draft(RangeBound::Upper, filter_date_to);
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
         .ui_state(show_history, harness);
@@ -3782,7 +3793,7 @@ struct RetainedHistoryView {
 impl RetainedHistoryView {
     fn assert_preserved(&self, h: &TestHarness<HistoryHarness>) {
         assert_eq!(h.state().window.sort, self.sort);
-        assert_eq!(h.state().window.filters.search, "ride");
+        assert_eq!(h.state().window.filters.search(), "ride");
         assert_eq!(h.inner.ctx.memory(|memory| memory.focused()), self.focused);
         assert!(h.inner.query_by_label_contains(".gtd").is_none());
         let row_top = h.inner.get_by_label(&self.visible_shelf_row).rect().top();
@@ -4670,7 +4681,7 @@ fn filtering_sorting_and_refreshing_cannot_retarget_open_delete_confirmation() {
         column: SortColumn::Recording,
         direction: SortDirection::Descending,
     };
-    h.state_mut().window.filters.search = "beta".to_owned();
+    h.state_mut().window.filters.set_search("beta");
     h.state_mut().listing.invalidate();
     assert!(
         h.inner

@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
 use std::time::Instant;
 
-use egui::{Popup, RichText, ScrollArea};
+use egui::{Align, Button, Layout, Popup, RichText, ScrollArea};
 use egui_phosphor::regular::{
+    FUNNEL as ICON_FUNNEL, FUNNEL_X as ICON_FUNNEL_X, MAGNIFYING_GLASS as ICON_MAGNIFYING_GLASS,
     SORT_ASCENDING as ICON_SORT_ASCENDING, SORT_DESCENDING as ICON_SORT_DESCENDING,
 };
 use gt_pending_writes::WriteAccess;
@@ -17,11 +18,12 @@ use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
+use crate::app::history::filters::{ActiveFilterSummary, HistoryFilters};
 use crate::app::history::presentation::{ListingPresentationCache, PresentedRecording};
 use crate::app::history::prune_dialog::PruneDialog;
 use crate::app::history::selection::RecordingSelection;
 use crate::app::history::shelf::ShelfState;
-use crate::app::history::toolbar::{HistoryFilterDrafts, HistoryToolbar, ToolbarAction};
+use crate::app::history::toolbar::{HistoryToolbar, ToolbarAction};
 use crate::app::history_db::{
     DeleteReason, DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId,
     ShelfTrackTableRequestId,
@@ -48,13 +50,15 @@ pub(super) use table::{
 };
 #[cfg(test)]
 pub(super) use toolbar::{
-    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, FILTERS_LABEL, MIN_POINTS_LABEL,
+    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, DATE_FROM_PICKER_LABEL,
+    DATE_TO_LABEL, DATE_TO_PICKER_LABEL, FILTERS_LABEL, MAX_POINTS_LABEL, MIN_POINTS_LABEL,
     PRUNE_LABEL, READ_ONLY_STATUS_LABEL, SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL,
     SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
 };
 
 mod delete_recording_prompt;
 mod delete_shelved_prompt;
+mod filters;
 mod presentation;
 mod prune_dialog;
 mod row_actions;
@@ -242,7 +246,7 @@ impl HistorySort {
 
 pub struct HistoryWindow {
     pub open: bool,
-    filters: HistoryFilterDrafts,
+    filters: HistoryFilters,
     prune: PruneDialog,
     delete_recording_prompt: DeleteRecordingPrompt,
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
@@ -345,7 +349,7 @@ impl HistoryWindow {
     pub fn new() -> Self {
         Self {
             open: false,
-            filters: HistoryFilterDrafts::default(),
+            filters: HistoryFilters::default(),
             prune: PruneDialog::new(),
             delete_recording_prompt: DeleteRecordingPrompt::default(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
@@ -418,6 +422,7 @@ impl HistoryWindow {
         self.selection.clear_pending_scroll();
         self.listing_viewport_rect_last_frame = None;
         self.toolbar_popover_open_last_frame = false;
+        self.filters.dismiss_date_pickers();
         self.prune.close();
         self.delete_recording_prompt.close();
     }
@@ -556,6 +561,7 @@ impl HistoryWindow {
             }
 
             let mut visible = toolbar_outcome.visible;
+            let active_filters = toolbar_outcome.active_filters;
             self.sort.apply(&mut visible);
 
             let Some(columns) = prepared_columns else {
@@ -566,7 +572,7 @@ impl HistoryWindow {
                     });
                 }
                 ui.centered_and_justified(|ui| {
-                    ui.label("No recordings in history yet");
+                    ui.label(EMPTY_HISTORY_LABEL);
                 });
                 return;
             };
@@ -576,55 +582,62 @@ impl HistoryWindow {
             });
             let max_listing_height = (ui.available_height() - footer_room).max(MIN_LISTING_HEIGHT);
 
-            let listing_keyboard_enabled = keyboard_access.available(ctx)
-                && !popup_was_open
-                && !prune_was_open
-                && !delete_recording_was_open
-                && !delete_shelved_was_open
-                && !self.prune.is_open()
-                && !self.delete_recording_prompt.is_up()
-                && !self.delete_shelved_prompt.is_up()
-                && self.rename.is_none()
-                && !ctx.text_edit_focused();
+            if visible.is_empty() {
+                if no_matches_empty_state_ui(ui, max_listing_height, active_filters) {
+                    self.filters.clear_all();
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                let listing_keyboard_enabled = keyboard_access.available(ctx)
+                    && !popup_was_open
+                    && !prune_was_open
+                    && !delete_recording_was_open
+                    && !delete_shelved_was_open
+                    && !self.prune.is_open()
+                    && !self.delete_recording_prompt.is_up()
+                    && !self.delete_shelved_prompt.is_up()
+                    && self.rename.is_none()
+                    && !ctx.text_edit_focused();
 
-            let mut shelf_raised_the_delete = None;
-            let mut delete_recording_requested = None;
-            let mut open_requested = None;
-            ScrollArea::horizontal()
-                .id_salt("history_listing")
-                .show(ui, |ui| {
-                    table::history_table(
-                        ui,
-                        table::HistoryTable {
-                            max_listing_height,
-                            visible: &visible,
-                            columns,
-                            loaded_metas,
-                            row_opens,
-                            worker,
-                            rename: &mut self.rename,
-                            selection: &mut self.selection,
-                            listing_viewport_rect_last_frame: &mut self
-                                .listing_viewport_rect_last_frame,
-                            listing_keyboard_enabled,
-                            shelf: &mut self.shelf,
-                            shelf_raised_the_delete: &mut shelf_raised_the_delete,
-                            delete_recording_requested: &mut delete_recording_requested,
-                            open_requested: &mut open_requested,
-                            sort: &mut self.sort,
-                            write_access,
-                        },
-                    );
-                });
-            if let Some(recording) = open_requested {
-                action = Some(HistoryWindowAction::OpenRecording(recording));
-            }
-            if let Some(recording) = shelf_raised_the_delete {
-                self.delete_shelved_prompt
-                    .open(DeleteShelvedTracksScope::OneRecording(recording), entries);
-            }
-            if let Some(target) = delete_recording_requested {
-                self.delete_recording_prompt.open(target, write_access);
+                let mut shelf_raised_the_delete = None;
+                let mut delete_recording_requested = None;
+                let mut open_requested = None;
+                ScrollArea::horizontal()
+                    .id_salt("history_listing")
+                    .show(ui, |ui| {
+                        table::history_table(
+                            ui,
+                            table::HistoryTable {
+                                max_listing_height,
+                                visible: &visible,
+                                columns,
+                                loaded_metas,
+                                row_opens,
+                                worker,
+                                rename: &mut self.rename,
+                                selection: &mut self.selection,
+                                listing_viewport_rect_last_frame: &mut self
+                                    .listing_viewport_rect_last_frame,
+                                listing_keyboard_enabled,
+                                shelf: &mut self.shelf,
+                                shelf_raised_the_delete: &mut shelf_raised_the_delete,
+                                delete_recording_requested: &mut delete_recording_requested,
+                                open_requested: &mut open_requested,
+                                sort: &mut self.sort,
+                                write_access,
+                            },
+                        );
+                    });
+                if let Some(recording) = open_requested {
+                    action = Some(HistoryWindowAction::OpenRecording(recording));
+                }
+                if let Some(recording) = shelf_raised_the_delete {
+                    self.delete_shelved_prompt
+                        .open(DeleteShelvedTracksScope::OneRecording(recording), entries);
+                }
+                if let Some(target) = delete_recording_requested {
+                    self.delete_recording_prompt.open(target, write_access);
+                }
             }
             let listing_bottom = ui.min_rect().bottom();
 
@@ -710,6 +723,48 @@ impl HistoryWindow {
     }
 }
 
+fn no_matches_empty_state_ui(
+    ui: &mut egui::Ui,
+    height: f32,
+    active_filters: ActiveFilterSummary,
+) -> bool {
+    let mut clear_clicked = false;
+    let (icon, cue) = match (active_filters.search_active, active_filters.ranges_active) {
+        (true, true) => (ICON_FUNNEL, "Adjust or clear the active search and filters"),
+        (true, false) => (ICON_MAGNIFYING_GLASS, "Adjust or clear the search text"),
+        (false, true) | (false, false) => (ICON_FUNNEL, "Adjust or clear the active filters"),
+    };
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        Layout::top_down(Align::Center),
+        |ui| {
+            let content_height = ui.text_style_height(&egui::TextStyle::Body)
+                * NO_MATCHES_TEXT_LINES
+                + ui.spacing().interact_size.y
+                + ui.spacing().item_spacing.y * NO_MATCHES_SPACING_GAPS
+                + SECTION_SPACING;
+            let top_pad = ((height - content_height) * CENTER_PADDING_FRACTION)
+                .max(NO_MATCHES_MIN_TOP_PAD_PX);
+            ui.add_space(top_pad);
+            ui.label(RichText::new(format!("{icon} {NO_MATCHING_RECORDINGS_LABEL}")).strong());
+            ui.weak(cue);
+            ui.add_space(SECTION_SPACING);
+            if ui
+                .add(Button::new(format!(
+                    "{ICON_FUNNEL_X} {}",
+                    toolbar::CLEAR_FILTERS_LABEL
+                )))
+                .on_hover_text(CLEAR_ALL_FILTERS_HOVER)
+                .accessible_name(toolbar::CLEAR_FILTERS_LABEL)
+                .clicked()
+            {
+                clear_clicked = true;
+            }
+        },
+    );
+    clear_clicked
+}
+
 fn format_duration(dur: SignedDuration) -> String {
     let total_secs = dur.as_secs().max(0);
     let d = total_secs / 86400;
@@ -741,6 +796,13 @@ pub(super) const REFRESHING_LABEL: &str = "Refreshing";
 pub(in crate::app) const RETRY_LABEL: &str = "Retry";
 
 pub(super) const LOADING_HISTORY_LABEL: &str = "Loading history";
+pub(super) const EMPTY_HISTORY_LABEL: &str = "No recordings in history yet";
+pub(super) const NO_MATCHING_RECORDINGS_LABEL: &str = "No matching recordings";
+const CLEAR_ALL_FILTERS_HOVER: &str = "Clear search and all range filters";
+const NO_MATCHES_TEXT_LINES: f32 = 2.0;
+const NO_MATCHES_SPACING_GAPS: f32 = 3.0;
+const CENTER_PADDING_FRACTION: f32 = 0.5;
+const NO_MATCHES_MIN_TOP_PAD_PX: f32 = 12.0;
 const RETRY_HISTORY_HOVER: &str = "Reload the recording list from history";
 const SECTION_SPACING: f32 = 4.0;
 
