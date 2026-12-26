@@ -43,6 +43,8 @@ pub(crate) enum InternalError {
     Busy,
     #[error("{0}")]
     Conflict(String),
+    #[error("the stored track table is damaged")]
+    DamagedTrackTable,
     #[error(transparent)]
     Hdf5(#[from] hdf5_pure::Error),
     #[error(transparent)]
@@ -58,6 +60,7 @@ impl InternalError {
     pub(crate) fn into_db_error(self, path: &Path) -> DbError {
         match self {
             Self::Busy => DbError::Busy,
+            Self::DamagedTrackTable => DbError::StoredTrackTableDamaged,
             Self::Hdf5(e) => crate::classify_hdf5_error_at(path, e),
             Self::Io(e) => DbError::Io(e),
             Self::Conflict(msg) => DbError::Backend(msg),
@@ -1205,6 +1208,32 @@ pub(crate) fn stored_track_table_of_recording(
     Ok(stored_track_table(&rec_grp)
         .into_present_rows()
         .unwrap_or_default())
+}
+
+pub(crate) fn stored_track_table_with_nav_times_of_recording(
+    db_path: &Path,
+    identity: &str,
+    group_name: &str,
+) -> Result<(Vec<TrackRange>, Option<Vec<i64>>), InternalError> {
+    let file = open_database(db_path)?;
+    let root = file.root();
+    let by_id = root.group("by_identity")?;
+    let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
+    let rows = match stored_track_table(&rec_grp) {
+        StoredTrackTable::Present(rows) => rows,
+        StoredTrackTable::Missing => Vec::new(),
+        StoredTrackTable::Damaged => return Err(InternalError::DamagedTrackTable),
+    };
+    let nav_times = match rec_grp.group("nav_points") {
+        Ok(nav_grp) => match nav_grp.dataset("time") {
+            Ok(dataset) => Some(dataset.read::<i64>()?),
+            Err(hdf5_pure::Error::Format(FormatError::PathNotFound(_))) => None,
+            Err(error) => return Err(error.into()),
+        },
+        Err(hdf5_pure::Error::Format(FormatError::PathNotFound(_))) => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok((rows, nav_times))
 }
 
 /// Every log attached to a recording, in the order

@@ -13,8 +13,9 @@ use geotrace_sdk::{
 use gt_history::{
     Database, DatabaseRef, DbError, HistoryAccess, HistoryDatabase, IdentityRename, LogAttachment,
     LogAttachmentId, LogContentHash, ReadOnlyDatabase, ReadOnlyHistoryDatabase, RecordingDebugTag,
-    RecordingMeta, StoredFixPlacementRule, StoredRecording, StoredSegmentation,
-    StoredTrackSplitRule, StoredTrackTable, TrackLayoutVisibility, TrackRange, TrackState,
+    RecordingMeta, StoredFixPlacementRule, StoredRecording, StoredSegmentation, StoredTrackKey,
+    StoredTrackRangeError, StoredTrackRowIndex, StoredTrackSplitRule, StoredTrackTable,
+    StoredTrackTimeRange, StoredUtcTimeRange, TrackLayoutVisibility, TrackRange, TrackState,
 };
 #[cfg(feature = "backend-sys")]
 use gt_history_backend_pure::PureDb;
@@ -6644,4 +6645,123 @@ fn boot_clock_readings_and_reference_survive_history_reopening_and_shelving(
             .as_micros(),
         0
     );
+}
+
+#[test]
+fn track_table_summary_reads_unordered_timestamps_and_preserves_tombstone_rows() {
+    let base = Timestamp::from_second(1_715_351_520).unwrap();
+    let offsets_secs = [0_i64, 5, 40, 10, 25, 100];
+    let mut recorder = NavFileBuilder::new().open();
+    for (index, &offset) in offsets_secs.iter().enumerate() {
+        recorder.add_nav_fix(
+            NavFix::builder()
+                .time(NavFixTime::Receiver(
+                    base + SignedDuration::from_secs(offset),
+                ))
+                .lat(Angle::degrees(51.5 + index as f64 * 0.001))
+                .lon(Angle::degrees(-0.1))
+                .heading(Angle::degrees(90.0))
+                .build(),
+        );
+    }
+    let mut bytes = Vec::new();
+    recorder.finish().unwrap().write(&mut bytes).unwrap();
+    let meta = gt_history::extract_meta(&bytes).unwrap();
+    let tracks = [
+        TrackRange {
+            start: 0,
+            end: 2,
+            state: TrackState::Live,
+        },
+        TrackRange {
+            start: 2,
+            end: 2,
+            state: TrackState::Deleted,
+        },
+        TrackRange {
+            start: 2,
+            end: 5,
+            state: TrackState::Shelved,
+        },
+        TrackRange {
+            start: 5,
+            end: 6,
+            state: TrackState::Shelved,
+        },
+    ];
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("summary.h5");
+    let mut db = Database::open_or_create(&path).unwrap();
+    let db_ref = db
+        .insert(
+            "device-a",
+            &meta,
+            &tracks,
+            fixtures::default_segmentation(),
+            &bytes,
+        )
+        .unwrap();
+
+    let access = HistoryAccess::lock();
+    let summary = access.read_track_table_summary(&db, &db_ref).unwrap();
+    let shelved: Vec<_> = summary.shelved_tracks().collect();
+    assert_eq!(shelved.len(), 2);
+
+    assert_eq!(
+        shelved[0].key(),
+        &StoredTrackKey::new(db_ref.clone(), StoredTrackRowIndex::new(2))
+    );
+    assert_eq!(shelved[0].row().display_number(), 3);
+    assert_eq!(shelved[0].nav_point_count(), 3);
+    assert_eq!(
+        shelved[0].time_range(),
+        StoredTrackTimeRange::Span(
+            StoredUtcTimeRange::new(
+                base + SignedDuration::from_secs(10),
+                base + SignedDuration::from_secs(40),
+            )
+            .unwrap(),
+        )
+    );
+
+    assert_eq!(
+        shelved[1].key(),
+        &StoredTrackKey::new(db_ref.clone(), StoredTrackRowIndex::new(3))
+    );
+    assert_eq!(shelved[1].row().display_number(), 4);
+    assert_eq!(shelved[1].nav_point_count(), 1);
+    assert_eq!(
+        shelved[1].time_range(),
+        StoredTrackTimeRange::Span(
+            StoredUtcTimeRange::new(
+                base + SignedDuration::from_secs(100),
+                base + SignedDuration::from_secs(100),
+            )
+            .unwrap(),
+        )
+    );
+
+    db.set_tracks(
+        &db_ref,
+        &[TrackRange {
+            start: 0,
+            end: 99,
+            state: TrackState::Shelved,
+        }],
+        fixtures::default_segmentation(),
+    )
+    .unwrap();
+    let err = access
+        .read_track_table_summary(&db, &db_ref)
+        .expect_err("out-of-bounds stored track range must fail");
+    assert!(matches!(
+        err,
+        DbError::InvalidStoredTrackRange(StoredTrackRangeError::OutOfBounds {
+            row,
+            start: 0,
+            end: 99,
+            nav_point_count: 6,
+        }) if row == StoredTrackRowIndex::new(0)
+    ));
 }
