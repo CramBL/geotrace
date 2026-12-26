@@ -225,7 +225,7 @@ fn hover_selected_and_focused_rows_have_distinct_theme_aware_visuals(#[case] dar
         gamma_pos.y,
         visuals.selection.stroke
     ));
-    assert!(has_table_focus_stroke(&harness));
+    assert!(!has_table_focus_stroke(&harness));
     assert!(fill_x_span_for_row(&harness, beta_pos.y, hover_fill).is_some());
     assert!(!has_stroke_around_y(
         &harness,
@@ -242,6 +242,14 @@ fn hover_selected_and_focused_rows_have_distinct_theme_aware_visuals(#[case] dar
         visuals.selection.stroke
     ));
     assert!(!has_table_focus_stroke(&harness));
+
+    harness.state_mut().window.filters.set_search("beta");
+    harness
+        .inner
+        .ctx
+        .memory_mut(|memory| memory.request_focus(egui::Id::unique(HISTORY_TABLE_FOCUS_ID)));
+    harness.inner.run_steps(2);
+    assert!(has_table_focus_stroke(&harness));
 }
 
 #[test]
@@ -768,7 +776,7 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
             harness.inner.run_steps(2);
             harness
                 .inner
-                .get_by_label("Delete shelved data (1)…")
+                .get_by_label("Delete shelved tracks (1)…")
                 .click();
             harness.inner.run_steps(2);
         }

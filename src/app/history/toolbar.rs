@@ -776,9 +776,9 @@ fn storage_menu_ui(
                     }
 
                     let delete_shelved_label = if shelved_track_count > 0 {
-                        format!("Delete shelved data ({shelved_track_count})…")
+                        format!("Delete shelved tracks ({shelved_track_count})…")
                     } else {
-                        "Delete shelved data…".to_owned()
+                        "Delete shelved tracks…".to_owned()
                     };
                     let can_delete_shelved =
                         shelved_track_count > 0 && writes_recordings && !child_modal.is_open();

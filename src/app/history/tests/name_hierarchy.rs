@@ -1,5 +1,6 @@
 use egui::{Key, Role, Shape};
 use egui_kittest::kittest::Queryable as _;
+use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
 use gt_store::{DatabaseRef, NavPointTimeRange, RecordingDebugTag, RecordingEntry};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use gt_ui_theme::{EM_DASH, MIDDLE_DOT};
@@ -397,8 +398,10 @@ fn auto_identity_appears_in_details_tooltip_and_notes_icon_shows_notes_tooltip()
 
 #[test]
 fn numeric_columns_and_headers_right_align_and_started_utc_labels_times() {
-    let mut timed =
-        listing::entry_with_shelved_tracks("auto:timed.gtd", TotalTracks(3), ShelvedTracks(2));
+    let mut timed = listing::with_stored_logs(
+        listing::entry_with_shelved_tracks("auto:timed.gtd", TotalTracks(3), ShelvedTracks(2)),
+        2,
+    );
     timed.title = Some("Harbor survey".to_owned());
     timed.device = Some("Fieldlogger".to_owned());
     timed.meta.time_range =
@@ -425,7 +428,12 @@ fn numeric_columns_and_headers_right_align_and_started_utc_labels_times() {
         h.run();
     }
 
-    super::header_node(&h, "Recording");
+    let recording_header_left = super::header_node(&h, "Recording").rect().left();
+    let recording_name_left = h.inner.get_by_label("Harbor survey").rect().left();
+    assert!(
+        (recording_header_left - recording_name_left).abs() < 1.0,
+        "Recording header should align with recording names when shelved tracks exist: header={recording_header_left:.1}, name={recording_name_left:.1}"
+    );
     super::header_node(&h, "Started UTC");
     assert!(
         h.inner
@@ -443,6 +451,23 @@ fn numeric_columns_and_headers_right_align_and_started_utc_labels_times() {
     let size_header_right = super::header_node(&h, "Size").rect().right();
     let size_value_right = h.inner.get_by_label("256.0 KB").rect().right();
     assert!((size_header_right - size_value_right).abs() < 2.0);
+
+    let logs_header = super::header_node(&h, "Logs").rect();
+    let logs_value = h
+        .inner
+        .get_by_label(format!("{ICON_PAPERCLIP} 2").as_str())
+        .rect();
+    assert!(
+        (logs_header.right() - logs_value.right()).abs() < 2.0,
+        "Logs header and cell should right-align: header_right={:.1}, cell_right={:.1}",
+        logs_header.right(),
+        logs_value.right()
+    );
+    assert!(
+        logs_header.left() > size_header_right + 10.0,
+        "Logs header should be clearly separated from Size: size_right={size_header_right:.1}, logs_left={:.1}",
+        logs_header.left()
+    );
 
     let points_header_right = super::header_node(&h, "Points").rect().right();
     let points_count_right = h.inner.get_by_label("8.9k").rect().right();
@@ -507,6 +532,100 @@ fn long_primary_and_secondary_text_truncate_without_widening_or_duplicate_toolti
     super::hover_widget(&mut h, "very-long-recording-identity");
     assert_eq!(super::visible_tooltips(&h), 1);
     h.inner.get_by_label(DOUBLE_CLICK_TO_OPEN_HOVER);
+}
+
+#[test]
+fn caret_gutter_omits_without_shelved_tracks_and_stays_stable_when_filtering() {
+    let clean_only = listing::entry_with_identity("auto:clean.gtd");
+    let mut h_clean = TestHarness::builder()
+        .size(egui::vec2(960.0, 420.0))
+        .ui_state(
+            super::show_history,
+            super::history_harness(vec![clean_only]),
+        );
+    h_clean.inner.run_steps(6);
+
+    let clean_header_left = super::header_node(&h_clean, "Recording").rect().left();
+    let clean_name_left = h_clean.inner.get_by_label("clean.gtd").rect().left();
+    assert!(
+        (clean_header_left - clean_name_left).abs() < 1.0,
+        "Recording header and name should align flush left without shelved tracks: header={clean_header_left:.1}, name={clean_name_left:.1}"
+    );
+
+    let clean_row = listing::entry_with_identity("auto:clean.gtd");
+    let shelved_row =
+        listing::entry_with_shelved_tracks("auto:shelved.gtd", TotalTracks(3), ShelvedTracks(2));
+    let mut h_mixed = TestHarness::builder()
+        .size(egui::vec2(960.0, 420.0))
+        .ui_state(
+            super::show_history,
+            super::history_harness(vec![clean_row, shelved_row]),
+        );
+    h_mixed.inner.run_steps(6);
+
+    let mixed_header_left = super::header_node(&h_mixed, "Recording").rect().left();
+    let mixed_clean_left = h_mixed.inner.get_by_label("clean.gtd").rect().left();
+    let mixed_shelved_left = h_mixed.inner.get_by_label("shelved.gtd").rect().left();
+    assert!(
+        mixed_clean_left > clean_name_left + 8.0,
+        "caret gutter should reserve space only when shelved tracks exist in entries: clean={clean_name_left:.1}, mixed={mixed_clean_left:.1}"
+    );
+    assert!((mixed_header_left - mixed_clean_left).abs() < 1.0);
+    assert!((mixed_header_left - mixed_shelved_left).abs() < 1.0);
+
+    h_mixed.state_mut().window.filters.set_search("clean");
+    h_mixed.inner.run_steps(4);
+    assert!(h_mixed.inner.query_by_label("shelved.gtd").is_none());
+    let filtered_header_left = super::header_node(&h_mixed, "Recording").rect().left();
+    let filtered_clean_left = h_mixed.inner.get_by_label("clean.gtd").rect().left();
+    assert!((filtered_header_left - mixed_header_left).abs() < 1.0);
+    assert!((filtered_clean_left - mixed_clean_left).abs() < 1.0);
+}
+
+#[rstest]
+#[case::narrow_1x(egui::vec2(640.0, 420.0), 1.0)]
+#[case::scaled_1_5x(egui::vec2(960.0, 600.0), 1.5)]
+#[case::scaled_2x(egui::vec2(1280.0, 800.0), 2.0)]
+fn primary_name_keeps_readable_floor_beside_all_inline_badges(
+    #[case] viewport: egui::Vec2,
+    #[case] scale: f32,
+) {
+    let mut entry = listing::entry_with_shelved_tracks(
+        "auto:crowded.gtd",
+        TotalTracks(333),
+        ShelvedTracks(222),
+    );
+    entry.title = Some("Extended coastal harbor survey route with many badges".to_owned());
+    entry.notes = Some("Field notes attached".to_owned());
+    entry.meta.debug_tag = Some(RecordingDebugTag::TimeRepair);
+    entry.meta.time_range =
+        NavPointTimeRange::covering(&[1_715_351_520_000_000, 1_715_355_180_000_000]);
+    entry.meta.nav_point_count = 12_300_000;
+    entry.meta.gtd_size_bytes = 132_746_444;
+
+    let mut h = TestHarness::builder()
+        .size(viewport)
+        .ui_state(super::show_history, super::history_harness(vec![entry]));
+    h.inner.set_pixels_per_point(scale);
+    h.inner.run_steps(8);
+
+    let title_rect = h
+        .inner
+        .get_by_label("Extended coastal harbor survey route with many badges")
+        .rect();
+    let body_size = h
+        .inner
+        .ctx
+        .style_of(h.inner.ctx.theme())
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .expect("body font")
+        .size;
+    assert!(
+        title_rect.width() >= body_size * 5.5,
+        "primary name should keep readable width beside all inline badges: width={:.1}, body={body_size:.1}",
+        title_rect.width()
+    );
 }
 
 #[test]

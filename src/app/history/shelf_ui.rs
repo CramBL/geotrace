@@ -9,7 +9,7 @@ use gt_pending_writes::WriteAccess;
 use gt_store::{DatabaseRef, StoredTrackKey, StoredTrackSummary, StoredTrackTimeRange};
 use gt_ui_theme::buttons::{self, FramelessIconButton};
 use gt_ui_theme::labels;
-use gt_ui_theme::{EM_DASH, ThemedColor};
+use gt_ui_theme::{EM_DASH, MIDDLE_DOT, ThemedColor};
 
 use super::shelf::{
     FailedUnshelve, GroupUnshelveStatus, InitialShelfTracks, OpenShelf, ShelfRefreshState,
@@ -26,10 +26,18 @@ pub(super) enum ShelfAction {
     UnshelveTrack(StoredTrackKey),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ShelfConnectorKind {
+    BranchThrough,
+    EndBranch,
+    None,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ShelfGroupPosition {
     pub(super) is_first: bool,
     pub(super) is_last: bool,
+    pub(super) connector: ShelfConnectorKind,
 }
 
 #[derive(Clone, Copy)]
@@ -108,14 +116,26 @@ pub(super) fn build_shelf_rows(open: &OpenShelf) -> Vec<ShelfListingRow> {
     }
 
     let last = rows.len().saturating_sub(1);
+    let last_connected = rows
+        .iter()
+        .rposition(|row| matches!(row, ShelfRow::ShelvedTrack { .. }))
+        .or_else(|| rows.len().checked_sub(1));
     rows.into_iter()
         .enumerate()
-        .map(|(index, row)| ShelfListingRow {
-            row,
-            position: ShelfGroupPosition {
-                is_first: index == 0,
-                is_last: index == last,
-            },
+        .map(|(index, row)| {
+            let connector = match last_connected {
+                Some(last_branch) if index < last_branch => ShelfConnectorKind::BranchThrough,
+                Some(last_branch) if index == last_branch => ShelfConnectorKind::EndBranch,
+                _ => ShelfConnectorKind::None,
+            };
+            ShelfListingRow {
+                row,
+                position: ShelfGroupPosition {
+                    is_first: index == 0,
+                    is_last: index == last,
+                    connector,
+                },
+            }
         })
         .collect()
 }
@@ -151,6 +171,8 @@ impl ShelfGroupMetrics {
                     + labels::text_width(ui, UNSHELVING_ALL_LABEL, TextStyle::Body),
             )
             .max(body_height + spacing + labels::text_width(ui, UNSHELVED_LABEL, TextStyle::Body))
+            + spacing
+            + SHELF_DESTRUCTIVE_DIVIDER_WIDTH
             + spacing
             + FramelessIconButton::new(ICON_TRASH).width(ui);
         let action_slot_width =
@@ -230,6 +252,8 @@ pub(super) struct ShelfRowRender<'a> {
     pub(super) metrics: ShelfGroupMetrics,
     pub(super) row_rect: egui::Rect,
     pub(super) clip_rect: egui::Rect,
+    pub(super) layer_id: egui::LayerId,
+    pub(super) any_drag: bool,
     pub(super) column_count: usize,
     pub(super) recording: Option<&'a DatabaseRef>,
     pub(super) error_message: Option<&'a str>,
@@ -246,6 +270,8 @@ pub(super) fn render_shelf_row(
         metrics,
         row_rect,
         clip_rect,
+        layer_id,
+        any_drag,
         column_count,
         recording,
         error_message,
@@ -281,6 +307,11 @@ pub(super) fn render_shelf_row(
                 band_left..=(band_left + band_width),
                 fill_top..=fill_bottom,
             );
+            let hover_rect = egui::Rect::from_x_y_ranges(band_rect.x_range(), row_rect.y_range())
+                .intersect(clip_rect);
+            let hovered = matches!(item.row, ShelfRow::ShelvedTrack { .. })
+                && !any_drag
+                && ui.ctx().rect_contains_pointer(layer_id, hover_rect);
 
             paint_shelf_group_chrome(
                 ui,
@@ -290,6 +321,7 @@ pub(super) fn render_shelf_row(
                     clip_rect,
                     connector_x,
                     position: item.position,
+                    hovered,
                     draw_top_divider: !item.position.is_first
                         && matches!(
                             item.row,
@@ -337,6 +369,7 @@ struct ShelfChrome {
     clip_rect: egui::Rect,
     connector_x: f32,
     position: ShelfGroupPosition,
+    hovered: bool,
     draw_top_divider: bool,
 }
 
@@ -348,12 +381,17 @@ fn paint_shelf_group_chrome(
         clip_rect,
         connector_x,
         position,
+        hovered,
         draw_top_divider,
     }: ShelfChrome,
 ) {
     let visuals = ui.visuals();
     let painter = Painter::new(ui.ctx().clone(), ui.layer_id(), clip_rect);
-    let fill = SHELF_GROUP_FILL.resolve(visuals.dark_mode);
+    let fill = if hovered {
+        SHELF_TRACK_HOVER_FILL.resolve(visuals.dark_mode)
+    } else {
+        SHELF_GROUP_FILL.resolve(visuals.dark_mode)
+    };
     let border_color = visuals
         .widgets
         .noninteractive
@@ -394,25 +432,27 @@ fn paint_shelf_group_chrome(
     }
 
     let center_y = row_rect.center().y;
-    let vertical_bottom = if position.is_last {
-        center_y
-    } else {
-        band_rect.bottom()
+    let vertical_bottom = match position.connector {
+        ShelfConnectorKind::BranchThrough => Some(band_rect.bottom()),
+        ShelfConnectorKind::EndBranch => Some(center_y),
+        ShelfConnectorKind::None => None,
     };
-    painter.line_segment(
-        [
-            Pos2::new(connector_x, row_rect.top()),
-            Pos2::new(connector_x, vertical_bottom),
-        ],
-        connector,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(connector_x, center_y),
-            Pos2::new(band_rect.left(), center_y),
-        ],
-        connector,
-    );
+    if let Some(vertical_bottom) = vertical_bottom {
+        painter.line_segment(
+            [
+                Pos2::new(connector_x, row_rect.top()),
+                Pos2::new(connector_x, vertical_bottom),
+            ],
+            connector,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(connector_x, center_y),
+                Pos2::new(band_rect.left(), center_y),
+            ],
+            connector,
+        );
+    }
 }
 
 struct ShelfContentArgs<'a> {
@@ -552,56 +592,64 @@ fn shelved_track_row_ui(
         .max(0.0);
     let spacing = ui.spacing().item_spacing.x;
 
-    ui.allocate_ui_with_layout(
-        egui::vec2(summary_max, row_height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.set_min_width(summary_max);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                egui::vec2(metrics.track_number_width, row_height),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_min_width(metrics.track_number_width);
-                    ui.add(
-                        Label::new(format!("#{}", summary.row().display_number()))
-                            .wrap_mode(TextWrapMode::Extend),
-                    );
-                },
-            );
-            ui.add_space(SHELF_COL_GAP);
-            ui.allocate_ui_with_layout(
-                egui::vec2(metrics.points_width, row_height),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    ui.set_min_width(metrics.points_width);
-                    ui.add(
-                        Label::new(shelved_track_points_label(summary.nav_point_count()))
-                            .wrap_mode(TextWrapMode::Extend),
-                    );
-                },
-            );
-            ui.add_space(SHELF_COL_GAP);
-            if time_span_width > 0.0 {
-                let span_text = format_stored_track_time_range(summary.time_range());
-                let span_hover = stored_track_time_range_hover(summary.time_range(), &span_text);
+    let track_number = format!("#{}", summary.row().display_number());
+    let points_label = shelved_track_points_label(summary.nav_point_count());
+    let span_text = format_stored_track_time_range(summary.time_range());
+    let span_hover = stored_track_time_range_hover(summary.time_range(), &span_text);
+
+    let summary_response = ui
+        .allocate_ui_with_layout(
+            egui::vec2(summary_max, row_height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(summary_max);
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
-                    egui::vec2(time_span_width, row_height),
+                    egui::vec2(metrics.track_number_width, row_height),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        ui.set_min_width(time_span_width);
-                        ui.add(
-                            Label::new(RichText::new(&span_text).weak())
-                                .truncate()
-                                .show_tooltip_when_elided(false)
-                                .sense(Sense::hover()),
-                        )
-                        .on_hover_text(span_hover);
+                        ui.set_min_width(metrics.track_number_width);
+                        ui.add(Label::new(&track_number).wrap_mode(TextWrapMode::Extend));
                     },
                 );
-            }
-        },
-    );
+                ui.add_space(SHELF_COL_GAP);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(metrics.points_width, row_height),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.set_min_width(metrics.points_width);
+                        ui.add(Label::new(&points_label).wrap_mode(TextWrapMode::Extend));
+                    },
+                );
+                ui.add_space(SHELF_COL_GAP);
+                if time_span_width > 0.0 {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(time_span_width, row_height),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(time_span_width);
+                            ui.add(
+                                Label::new(RichText::new(&span_text).weak())
+                                    .truncate()
+                                    .show_tooltip_when_elided(false)
+                                    .sense(Sense::hover()),
+                            )
+                            .on_hover_text(span_hover);
+                        },
+                    );
+                }
+            },
+        )
+        .response;
+    if time_span_width == 0.0 && summary_max > 0.0 {
+        let full_summary =
+            format!("{track_number} {MIDDLE_DOT} {points_label} {MIDDLE_DOT} {span_hover}");
+        let id = ui
+            .scope_id()
+            .with(("shelved_track_summary_hover", summary.row()));
+        ui.interact(summary_response.rect, id, Sense::hover())
+            .on_hover_text(full_summary);
+    }
     ui.add_space((SHELF_SUMMARY_ACTION_GAP - spacing).max(0.0));
     ui.allocate_ui_with_layout(
         egui::vec2(metrics.action_slot_width, row_height),
@@ -660,7 +708,7 @@ fn shelf_footer_row_ui(
                     .weak(),
                 )
                 .truncate()
-                .show_tooltip_when_elided(false),
+                .sense(Sense::hover()),
             );
             if refreshing {
                 ui.spinner();
@@ -709,6 +757,8 @@ fn shelf_footer_row_ui(
                 }
             }
 
+            shelf_action_divider_ui(ui, row_height);
+
             let can_delete = writes_recordings
                 && !child_modal.is_open()
                 && status == GroupUnshelveStatus::Available;
@@ -723,11 +773,14 @@ fn shelf_footer_row_ui(
             } else {
                 DELETE_SHELVED_HOVER
             };
-            let delete = FramelessIconButton::new(
-                RichText::new(ICON_TRASH).color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-            )
-            .enabled(can_delete)
-            .hover_text_ui(ui, delete_hover);
+            let trash_icon = if can_delete {
+                RichText::new(ICON_TRASH).color(gt_ui_theme::warning_amber(ui.visuals().dark_mode))
+            } else {
+                RichText::new(ICON_TRASH)
+            };
+            let delete = FramelessIconButton::new(trash_icon)
+                .enabled(can_delete)
+                .hover_text_ui(ui, delete_hover);
             delete.widget_info(|| {
                 WidgetInfo::labeled(Role::Button, can_delete, DELETE_SHELVED_TRACKS_ACTION_LABEL)
             });
@@ -737,6 +790,31 @@ fn shelf_footer_row_ui(
                 *raised_the_delete = Some(recording.clone());
             }
         },
+    );
+}
+
+fn shelf_action_divider_ui(ui: &mut egui::Ui, row_height: f32) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(SHELF_DESTRUCTIVE_DIVIDER_WIDTH, row_height),
+        Sense::empty(),
+    );
+    let divider_height =
+        ui.text_style_height(&TextStyle::Body) * SHELF_DESTRUCTIVE_DIVIDER_HEIGHT_FRACTION;
+    let half_height = divider_height * 0.5;
+    let center = rect.center();
+    let color = ui
+        .visuals()
+        .widgets
+        .noninteractive
+        .bg_stroke
+        .color
+        .gamma_multiply(SHELF_BORDER_ALPHA * SHELF_DIVIDER_ALPHA);
+    ui.painter().line_segment(
+        [
+            Pos2::new(center.x, center.y - half_height),
+            Pos2::new(center.x, center.y + half_height),
+        ],
+        Stroke::new(1.0, color),
     );
 }
 
@@ -911,12 +989,153 @@ const SHELF_GROUP_FILL: ThemedColor = ThemedColor::new(
     Color32::from_rgb(31, 33, 38),
     Color32::from_rgb(242, 244, 248),
 );
+pub(super) const SHELF_TRACK_HOVER_FILL: ThemedColor = ThemedColor::new(
+    Color32::from_rgb(44, 48, 56),
+    Color32::from_rgb(228, 233, 242),
+);
 
 const SHELF_GROUP_PAD_X: f32 = 10.0;
 const SHELF_COL_GAP: f32 = 12.0;
 const SHELF_SUMMARY_ACTION_GAP: f32 = 16.0;
+const SHELF_DESTRUCTIVE_DIVIDER_WIDTH: f32 = 4.0;
+const SHELF_DESTRUCTIVE_DIVIDER_HEIGHT_FRACTION: f32 = 0.85;
 const SHELF_BAND_RIGHT_INSET: f32 = 4.0;
 const SHELF_GROUP_BOTTOM_GAP: f32 = 2.0;
 const SHELF_BORDER_ALPHA: f32 = 0.75;
 const SHELF_CONNECTOR_ALPHA: f32 = 0.45;
 const SHELF_DIVIDER_ALPHA: f32 = 0.5;
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable as _;
+    use gt_store::{DatabaseRef, TrackRange, TrackState};
+    use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
+
+    use super::*;
+    use crate::app::test_util::recordings;
+
+    #[test]
+    fn narrow_shelf_row_shows_full_summary_hover_and_footer_elision_tooltip() {
+        let recording = DatabaseRef {
+            identity: "auto:ride.gtd".to_owned(),
+            group_name: "rec0".to_owned(),
+        };
+        let base_us = 1_715_351_520_000_000_i64;
+        let mut nav_times = vec![base_us; 40];
+        for (offset, slot) in nav_times[10..25].iter_mut().enumerate() {
+            *slot = base_us + (20 + offset as i64) * 1_000_000;
+        }
+        nav_times[10] = base_us + 90_000_000;
+        nav_times[17] = base_us + 5_000_000;
+        nav_times[24] = base_us + 30_000_000;
+        let summary = recordings::synthetic_track_table_summary(
+            &recording,
+            &[
+                TrackRange {
+                    start: 0,
+                    end: 10,
+                    state: TrackState::Live,
+                },
+                TrackRange {
+                    start: 10,
+                    end: 25,
+                    state: TrackState::Shelved,
+                },
+            ],
+            Some(&nav_times),
+        );
+        let track_summary = summary
+            .shelved_tracks()
+            .next()
+            .expect("shelved track")
+            .clone();
+        let rows = vec![
+            ShelfListingRow {
+                row: ShelfRow::ShelvedTrack {
+                    summary: track_summary,
+                    status: TrackUnshelveStatus::Available,
+                },
+                position: ShelfGroupPosition {
+                    is_first: true,
+                    is_last: false,
+                    connector: ShelfConnectorKind::EndBranch,
+                },
+            },
+            ShelfListingRow {
+                row: ShelfRow::EveryShelvedTrack {
+                    refreshing: false,
+                    shelved_count: 222,
+                    status: GroupUnshelveStatus::Available,
+                },
+                position: ShelfGroupPosition {
+                    is_first: false,
+                    is_last: true,
+                    connector: ShelfConnectorKind::None,
+                },
+            },
+        ];
+
+        let content_width = 210.0;
+        let row_height = 24.0;
+        let mut h = TestHarness::builder().size(egui::vec2(480.0, 200.0)).ui({
+            let recording = recording.clone();
+            move |ui| {
+                let metrics = ShelfGroupMetrics::measure(ui, 16.0, &rows);
+                for item in &rows {
+                    let mut raised_the_delete = None;
+                    let mut shelf_action = None;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(content_width, row_height),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            shelf_content_ui(
+                                ui,
+                                ShelfContentArgs {
+                                    row: &item.row,
+                                    metrics,
+                                    content_width,
+                                    recording: Some(&recording),
+                                    error_message: None,
+                                    raised_the_delete: &mut raised_the_delete,
+                                    shelf_action: &mut shelf_action,
+                                    write_access: WriteAccess::Owner,
+                                    child_modal: ChildModalState::Clear,
+                                },
+                            );
+                        },
+                    );
+                }
+            }
+        });
+        h.inner.run_steps(4);
+
+        assert!(
+            h.inner
+                .query_by_label("2024-05-10 14:32:05 – 14:33:30 UTC")
+                .is_none(),
+            "narrow shelf row should omit the inline UTC span"
+        );
+        let track_center = h.inner.get_by_label("#2").rect().center();
+        h.inner.hover_at_and_settle(track_center, 3);
+        h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+        h.inner.get_by_label(
+            format!("#2 {MIDDLE_DOT} 15 points {MIDDLE_DOT} 2024-05-10 14:32:05 – 14:33:30 UTC")
+                .as_str(),
+        );
+
+        let footer_center = h
+            .inner
+            .get_by_label_contains("222 shelved tracks")
+            .rect()
+            .center();
+        h.inner.hover_at_and_settle(footer_center, 3);
+        h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+        assert!(
+            h.inner
+                .query_all(By::new().label_contains("222 shelved tracks"))
+                .count()
+                >= 2,
+            "truncated shelf footer count should show an elision tooltip on hover"
+        );
+    }
+}

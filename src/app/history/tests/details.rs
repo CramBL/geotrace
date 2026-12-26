@@ -1,4 +1,4 @@
-use egui::{Key, OutputCommand, Role};
+use egui::{Key, OutputCommand, Role, Shape};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::{
     ARROW_CLOCKWISE as ICON_RETRY, COPY as ICON_COPY, INFO as ICON_INFO,
@@ -19,8 +19,9 @@ use rstest::rstest;
 
 use super::super::CHILD_MODAL_OPEN_HOVER;
 use super::super::details_dialog::{
-    CLOSE_DETAILS_LABEL, COPY_IDENTITY_LABEL, DETAILS_CLOSE_MIN_GAP_PX,
-    RECORDING_DETAILS_WINDOW_TITLE, RECORDING_UNAVAILABLE_NOTICE, RecordingDetailsDialog,
+    AWAITING_CHOICE_BUTTON_LABEL, CLOSE_DETAILS_LABEL, COPY_IDENTITY_LABEL,
+    DETAILS_CLOSE_MIN_GAP_PX, RECORDING_DETAILS_WINDOW_TITLE, RECORDING_UNAVAILABLE_NOTICE,
+    RecordingDetailsDialog,
 };
 use super::super::selection::HISTORY_TABLE_FOCUS_ID;
 use super::{
@@ -235,7 +236,7 @@ fn details_displays_complete_metadata_all_channels_and_copies_raw_identity() {
     details.get_by_label("Fieldlogger X1");
     details.get_by_label("hovercraft");
     details.get_by_label("Signal drop under steel bridge");
-    details.get_by_label(format!("{} UTC", table::time_range_text(rich_meta.time_range)).as_str());
+    details.get_by_label(table::time_range_text(rich_meta.time_range).as_str());
     details.get_by_label(table::duration_text(rich_meta.time_range).as_str());
     details.get_by_label(RecordingDebugTag::TimeRepair.label());
     details.get_by_label(gt_fmt::format_bytes(rich_meta.gtd_size_bytes).as_str());
@@ -543,11 +544,32 @@ fn details_shared_actions_route_open_states_attached_logs_rename_and_delete() {
     let details = harness
         .inner
         .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE);
+    let waiting_button = details.get_by_label(AWAITING_CHOICE_LABEL);
+    assert!(waiting_button.accesskit_node().is_disabled());
+    let waiting_rect = waiting_button.rect();
+    let waiting_texts: Vec<String> = harness
+        .inner
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text_shape) if waiting_rect.contains(text_shape.pos) => {
+                Some(text_shape.galley.job.text.clone())
+            }
+            _ => None,
+        })
+        .collect();
     assert!(
-        details
-            .get_by_label(AWAITING_CHOICE_LABEL)
-            .accesskit_node()
-            .is_disabled()
+        waiting_texts
+            .iter()
+            .any(|text| text.contains(AWAITING_CHOICE_BUTTON_LABEL)),
+        "Details AwaitingChoice button should display {AWAITING_CHOICE_BUTTON_LABEL:?}, got {waiting_texts:?}",
+    );
+    assert!(
+        waiting_texts
+            .iter()
+            .all(|text| !text.contains(OPEN_RECORDING_LABEL)),
+        "Details AwaitingChoice button must not display {OPEN_RECORDING_LABEL:?}, got {waiting_texts:?}",
     );
 
     harness.state_mut().row_opens.set_state_for_test(

@@ -412,7 +412,7 @@ fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
         }
         HistoryBlockingSurface::DeleteShelvedDialog => {
             open_history_storage_menu(&mut harness);
-            harness.get_by_label("Delete shelved data (1)…").click();
+            harness.get_by_label("Delete shelved tracks (1)…").click();
             harness.run_steps(3);
             assert!(harness.query_by_label("Delete shelved tracks").is_some());
         }
@@ -673,7 +673,7 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
         }
         HistoryLocalEscapeLayer::DeleteShelvedDialog => {
             open_history_storage_menu(&mut harness);
-            harness.get_by_label("Delete shelved data (1)…").click();
+            harness.get_by_label("Delete shelved tracks (1)…").click();
             harness.run_steps(3);
             assert!(harness.state().history_window.has_open_dialog());
         }

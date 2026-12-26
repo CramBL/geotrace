@@ -12,6 +12,7 @@ use gt_store::{
     StoredTrackTableSummary,
 };
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
+use gt_ui_theme::MIDDLE_DOT;
 use gt_ui_theme::buttons::SortCaret;
 use jiff::SignedDuration;
 use strum::{EnumCount, EnumIter};
@@ -33,6 +34,7 @@ use crate::app::history::toolbar::{HistoryToolbar, ToolbarAction};
 use crate::app::history_db::{
     DeleteReason, DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets,
     PrunePreviewRequestId, RenameIdentityRequestId, ShelfTrackTableRequestId, TrackShelveRequestId,
+    UNAVAILABLE_DATABASE_MESSAGE,
 };
 use crate::app::history_list::RecordingListing;
 use crate::app::history_row_opens::HistoryRowOpens;
@@ -107,12 +109,10 @@ impl SortColumn {
 
     fn cell_layout(self) -> egui::Layout {
         match self {
-            Self::Duration | Self::Points | Self::Size => {
+            Self::Duration | Self::Logs | Self::Points | Self::Size => {
                 egui::Layout::right_to_left(egui::Align::Center)
             }
-            Self::Logs | Self::Recording | Self::Started => {
-                egui::Layout::left_to_right(egui::Align::Center)
-            }
+            Self::Recording | Self::Started => egui::Layout::left_to_right(egui::Align::Center),
         }
     }
 
@@ -583,7 +583,7 @@ impl HistoryWindow {
             }
             if !worker.available() {
                 ui.label(
-                    RichText::new("History database is unavailable.")
+                    RichText::new(UNAVAILABLE_DATABASE_MESSAGE)
                         .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
                 );
                 return;
@@ -723,6 +723,7 @@ impl HistoryWindow {
                                 listing_viewport_rect_last_frame: &mut self
                                     .listing_viewport_rect_last_frame,
                                 listing_keyboard_enabled,
+                                has_shelved_tracks: shelved_track_count > 0,
                                 shelf: &mut self.shelf,
                                 shelf_raised_the_delete: &mut shelf_raised_the_delete,
                                 delete_recording_requested: &mut delete_recording_requested,
@@ -782,18 +783,13 @@ impl HistoryWindow {
 
             ui.separator();
             // Footer totals include recordings excluded by the active filters.
-            let stored_count = entries.len();
-            let total_size: u64 = entries.iter().map(|e| e.meta.gtd_size_bytes).sum();
+            let footer_totals = HistoryFooterTotals {
+                stored_count: entries.len(),
+                total_size_bytes: entries.iter().map(|e| e.meta.gtd_size_bytes).sum(),
+                shelved_track_count,
+            };
             ui.horizontal_wrapped(|ui| {
-                let rec_label = gt_fmt::pluralize(stored_count, "recording", "recordings");
-                ui.weak(format!(
-                    "{stored_count} {rec_label} - {}",
-                    gt_fmt::format_bytes(total_size)
-                ));
-                if shelved_track_count > 0 {
-                    let track_label = gt_fmt::pluralize(shelved_track_count, "track", "tracks");
-                    ui.weak(format!("- {shelved_track_count} shelved {track_label}"));
-                }
+                ui.weak(footer_totals.summary());
                 if matches!(activity, ListingActivity::Refreshing) {
                     ui.spinner();
                     ui.weak(REFRESHING_LABEL);
@@ -1175,6 +1171,32 @@ struct ChildDialogSnapshot {
     details_was_open: bool,
     toolbar_popover_was_open: bool,
     toolbar_popover_open: bool,
+}
+
+struct HistoryFooterTotals {
+    stored_count: usize,
+    total_size_bytes: u64,
+    shelved_track_count: usize,
+}
+
+impl HistoryFooterTotals {
+    fn summary(self) -> String {
+        let Self {
+            stored_count,
+            total_size_bytes,
+            shelved_track_count,
+        } = self;
+        let rec_label = gt_fmt::pluralize(stored_count, "recording", "recordings");
+        let mut parts = vec![format!("{stored_count} {rec_label}")];
+        if total_size_bytes > 0 {
+            parts.push(gt_fmt::format_bytes(total_size_bytes));
+        }
+        if shelved_track_count > 0 {
+            let track_label = gt_fmt::pluralize(shelved_track_count, "track", "tracks");
+            parts.push(format!("{shelved_track_count} shelved {track_label}"));
+        }
+        parts.join(&format!(" {MIDDLE_DOT} "))
+    }
 }
 
 struct HistoryEscapeContext {

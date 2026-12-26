@@ -1,5 +1,5 @@
 //! The confirmation for permanently deleting shelved tracks, which the History
-//! window's "Delete shelved data…" button raises over every recording and the
+//! window's "Delete shelved tracks…" button raises over every recording and the
 //! shelf's closing line over the one recording it is open on.
 //!
 //! The figures come from the recording list, which the window reads again after
@@ -300,14 +300,14 @@ fn show_delete_shelved_tracks_confirmation(
                         DeleteShelvedTracksTarget::EveryRecording => {
                             let removal = format!(
                                 "{tracks} shelved {track_label} will be permanently removed from \
-                                 their recordings."
+                                 their recordings"
                             );
                             ui.add(Label::new(removal).wrap());
                         }
                         DeleteShelvedTracksTarget::OneRecording(recording) => {
                             let removal = format!(
                                 "{tracks} shelved {track_label} will be permanently removed from \
-                                 {}.",
+                                 {}",
                                 recording.display_label()
                             );
                             ui.add(Label::new(removal).wrap().sense(Sense::hover()))
@@ -386,7 +386,7 @@ fn recordings_deleted_whole_ui(ui: &mut egui::Ui, recordings: &[NamedRecording])
     match recordings {
         [recording] => {
             let line = format!(
-                "{} holds only shelved tracks, so this delete removes it entirely.",
+                "{} holds only shelved tracks, so this delete removes it entirely",
                 recording.display_label()
             );
             ui.add(
@@ -425,7 +425,7 @@ fn recordings_deleted_whole_ui(ui: &mut egui::Ui, recordings: &[NamedRecording])
     }
 }
 
-pub(super) const DELETE_SHELVED_WINDOW_TITLE: &str = "Delete shelved data?";
+pub(super) const DELETE_SHELVED_WINDOW_TITLE: &str = "Delete shelved tracks?";
 
 pub(super) const DELETE_SHELVED_TRACKS_LABEL: &str = "Delete shelved tracks";
 

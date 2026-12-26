@@ -3,6 +3,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gt_pending_writes::WriteAccess;
 use gt_store::{NavPointTimeRange, RecordingEntry};
 use gt_test_utils::{By, TestHarness};
+use gt_ui_theme::MIDDLE_DOT;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::Offset;
 use rstest::rstest;
@@ -574,7 +575,8 @@ fn no_matches_empty_state_is_distinct_clears_all_filters_and_preserves_columns_a
     h.inner.get_by_label("0 of 4 recordings");
     h.inner.get_by_label_contains(NO_MATCHING_RECORDINGS_LABEL);
     assert!(h.inner.query_by_label(EMPTY_HISTORY_LABEL).is_none());
-    h.inner.get_by_label("4 recordings - 7.5 KB");
+    h.inner
+        .get_by_label(format!("4 recordings {MIDDLE_DOT} 7.5 KB").as_str());
 
     h.inner
         .get(By::new().role(Role::Button).label(CLEAR_FILTERS_LABEL))
