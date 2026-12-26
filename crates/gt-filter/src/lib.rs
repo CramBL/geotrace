@@ -122,6 +122,65 @@ impl TimeWindow {
         }
     }
 
+    /// The smallest contiguous range of fix indices in `track` enclosing every
+    /// fix inside this window.
+    ///
+    /// Returns `0..0` when no fix is inside the window. Uses `track.lod.full_point_chunks()`
+    /// when present and falls back to scanning `track.points` when chunks are absent.
+    pub fn enclosing_fix_range(self, track: &LoadedTrack) -> Range<usize> {
+        match self {
+            Self::All => return 0..track.points.len(),
+            Self::Empty => return 0..0,
+            Self::From(_) | Self::Until(_) | Self::Between(_) => {}
+        }
+        let chunks = track.lod.full_point_chunks();
+        if chunks.is_empty() {
+            return time_filtered_range_for_window(&track.points, self);
+        }
+        let Some((first_chunk_idx, first_point)) =
+            chunks.iter().enumerate().find_map(|(chunk_idx, chunk)| {
+                let time = chunk.extent().time();
+                if !self.overlaps(time) {
+                    return None;
+                }
+                let mut slots = chunk.slots();
+                if self.covers(time) {
+                    return slots.next().map(|start| (chunk_idx, start));
+                }
+                let offset = track
+                    .points
+                    .get(slots.clone())?
+                    .iter()
+                    .position(|point| self.contains(point.tpv.time().utc()))?;
+                Some((chunk_idx, slots.start + offset))
+            })
+        else {
+            return 0..0;
+        };
+        let tail_chunks = chunks.get(first_chunk_idx..).unwrap_or_default();
+        let last_point = tail_chunks
+            .iter()
+            .rev()
+            .find_map(|chunk| {
+                let time = chunk.extent().time();
+                if !self.overlaps(time) {
+                    return None;
+                }
+                let mut slots = chunk.slots();
+                if self.covers(time) {
+                    return slots.next_back();
+                }
+                let offset = track
+                    .points
+                    .get(slots.clone())?
+                    .iter()
+                    .rposition(|point| self.contains(point.tpv.time().utc()))?;
+                Some(slots.start + offset)
+            })
+            .unwrap_or(first_point);
+        first_point..last_point + 1
+    }
+
     /// Iterate over maximal runs of fixes in `selection` with times inside this window.
     ///
     /// The iterator follows recording order and joins adjacent runs across point chunks.
@@ -270,14 +329,22 @@ pub fn point_passes_time_filter(time: Timestamp, filter: &GlobalFilter) -> bool 
 /// Use [`point_passes_time_filter`] to test individual fixes or
 /// [`TimeWindow::fix_ranges`] to iterate over accepted runs in a track.
 pub fn time_filtered_range(points: &[NavPoint], filter: &GlobalFilter) -> Range<usize> {
-    let inside_window = |point: &NavPoint| point_passes_time_filter(point.tpv.time().utc(), filter);
-    match (
-        points.iter().position(inside_window),
-        points.iter().rposition(inside_window),
-    ) {
-        (Some(first), Some(last)) => first..last + 1,
-        _ => 0..0,
+    time_filtered_range_for_window(points, filter.time_window())
+}
+
+fn time_filtered_range_for_window(points: &[NavPoint], window: TimeWindow) -> Range<usize> {
+    match window {
+        TimeWindow::All => return 0..points.len(),
+        TimeWindow::Empty => return 0..0,
+        TimeWindow::From(_) | TimeWindow::Until(_) | TimeWindow::Between(_) => {}
     }
+    let inside_window = |point: &NavPoint| window.contains(point.tpv.time().utc());
+    let Some(first) = points.iter().position(inside_window) else {
+        return 0..0;
+    };
+    let tail = points.get(first..).unwrap_or_default();
+    let last_offset = tail.iter().rposition(inside_window).unwrap_or(0);
+    first..first + last_offset + 1
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
