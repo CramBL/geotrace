@@ -632,8 +632,13 @@ impl App {
             } => self
                 .open_the_recording_read_from_history(origin, db_ref, placement, settings, result),
             Response::Mutated { op, result } => self.apply_mutation_response(&op, &result),
-            Response::PrunePreview(Ok(refs)) => self.history_window.set_prune_preview(refs),
-            Response::PrunePreview(Err(e)) => log::error!("Prune preview failed: {e}"),
+            Response::PrunePreview {
+                request,
+                mode,
+                result,
+            } => self
+                .history_window
+                .apply_prune_preview(request, mode, result),
             Response::AutoPruned(Ok(AutoPruneOutcome::NotNeeded)) => {}
             Response::AutoPruned(Ok(AutoPruneOutcome::DeleteAttempt(Ok(n)))) => {
                 let rec_label = gt_fmt::pluralize(n, "recording", "recordings");
@@ -806,7 +811,7 @@ impl App {
 
     pub(super) fn show_history_window(&mut self, ui: &egui::Ui) {
         if !self.history_window.open {
-            self.history_window.reset_keyboard_scope();
+            self.history_window.reset_closed();
             return;
         }
         self.history_listing.request_if_missing(&self.history);

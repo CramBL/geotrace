@@ -25,6 +25,7 @@
 
 - **Environment Data:** Fixed the error logged for a day of TEC maps that was not archived when no Earthdata token is set.
 - **Interface:** Fixed pressing Delete in History or another foreground window unloading the background Track data selection and blocking forward text deletion.
+- **Recordings:** Fixed the Prune History dialog applying outdated previews after changing criteria or reopening, and showing no error or Retry action when a preview failed.
 - **Recordings:** Fixed a memory corruption that a crafted `.gtd` file could cause when added to the history (RUSTSEC-2026-0719).
 
 ## 0.20.0 - 2026-11-28
