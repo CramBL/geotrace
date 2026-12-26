@@ -1484,6 +1484,63 @@ fn solo_map_presentation_draws_only_the_selected_range() {
     assert!(start_flag_drawn(&map));
 }
 
+#[test]
+fn hover_fade_sleeps_through_hysteresis_fades_smoothly_and_stops_repainting_when_settled() {
+    let files = vec![gt_test_utils::loaded_file_with_tracks(vec![
+        track_at(55.0, 12.0),
+        track_at(55.01, 12.01),
+    ])];
+    let track0 = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+    let track1 = TrackRef::new(FileIdx::new(0), TrackIdx::new(1));
+    let mut map = MapScene::of(files).render_one_frame();
+    map.release_camera_overrides();
+    map.enable_motion();
+
+    map.draw_state().highlight.hover = Some(HighlightScope::Track(track0));
+    map.step_by(0.016);
+    assert_eq!(map.map().unwrap().hover_fade.progress, 0.0);
+    let wait_delay = map.repaint_delay();
+    assert!(
+        wait_delay > ANIMATION_FRAME_INTERVAL
+            && wait_delay <= Duration::from_secs_f64(HOVER_HYSTERESIS_SEC + 0.001),
+        "expected hysteresis sleep, got {wait_delay:?}"
+    );
+
+    map.draw_state().highlight.hover = Some(HighlightScope::Track(track0));
+    map.step_by(HOVER_HYSTERESIS_SEC + 0.004);
+    let first_step_progress = map.map().unwrap().hover_fade.progress;
+    assert!(
+        first_step_progress > 0.0 && first_step_progress < 0.05,
+        "first step after hysteresis should advance smoothly, got {first_step_progress}"
+    );
+    assert!(map.repaint_delay() <= ANIMATION_FRAME_INTERVAL);
+
+    for _ in 0..10 {
+        map.draw_state().highlight.hover = Some(HighlightScope::Track(track0));
+        map.step_by(0.05);
+    }
+    assert_eq!(map.map().unwrap().hover_fade.progress, 1.0);
+    assert_eq!(map.repaint_delay(), Duration::MAX);
+
+    map.draw_state().highlight.hover = Some(HighlightScope::Track(track1));
+    map.step_by(0.05);
+    assert_eq!(map.map().unwrap().hover_fade.progress, 1.0);
+    assert_eq!(map.repaint_delay(), Duration::MAX);
+
+    map.draw_state().highlight.hover = None;
+    map.step_by(0.05);
+    let fading_out = map.map().unwrap().hover_fade.progress;
+    assert!(fading_out > 0.0 && fading_out < 1.0);
+    assert!(map.repaint_delay() <= ANIMATION_FRAME_INTERVAL);
+
+    for _ in 0..60 {
+        map.draw_state().highlight.hover = None;
+        map.step_by(0.05);
+    }
+    assert_eq!(map.map().unwrap().hover_fade.progress, 0.0);
+    assert_eq!(map.repaint_delay(), Duration::MAX);
+}
+
 static NO_EVENT_MARKER_PATH_HIDDEN: EventMarkerVisibility = EventMarkerVisibility::new();
 
 static NO_GENERATED_MARKER_KIND_HIDDEN: GeneratedMarkerVisibility =
