@@ -312,16 +312,25 @@ pub(super) enum HistoryWindowAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ChildModalState {
     Clear,
-    Open,
+    Other,
+    Prune,
 }
 
 impl ChildModalState {
-    fn from_open(open: bool) -> Self {
-        if open { Self::Open } else { Self::Clear }
+    pub(super) fn blocks_prune(self) -> bool {
+        matches!(self, Self::Other)
     }
 
     pub(super) fn is_open(self) -> bool {
-        matches!(self, Self::Open)
+        !matches!(self, Self::Clear)
+    }
+
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Other, _) | (_, Self::Other) => Self::Other,
+            (Self::Prune, _) | (_, Self::Prune) => Self::Prune,
+            (Self::Clear, Self::Clear) => Self::Clear,
+        }
     }
 }
 
@@ -413,6 +422,7 @@ impl HistoryWindow {
         self.shelf.apply_identity_rename(targets);
         self.delete_shelved_prompt.apply_identity_rename(targets);
         self.details_dialog.apply_identity_rename(targets);
+        self.prune.apply_identity_rename();
     }
 
     pub(super) fn finish_identity_rename(
@@ -450,6 +460,7 @@ impl HistoryWindow {
         self.delete_recording_prompt.reconcile_listing(entries);
         self.rename_identity_dialog.reconcile_listing(entries);
         self.details_dialog.reconcile_listing(entries);
+        self.prune.reconcile_listing(entries);
         self.selection.reconcile_listing(entries);
     }
 
@@ -515,10 +526,8 @@ impl HistoryWindow {
         let delete_recording_was_open = self.delete_recording_prompt.is_up();
         let delete_shelved_was_open = self.delete_shelved_prompt.is_up();
         let details_was_open = self.details_dialog.is_open();
-        let other_child_dialog_was_open = prune_was_open
-            || delete_recording_was_open
-            || delete_shelved_was_open
-            || rename_was_open;
+        let previous_child_modal = self.active_child_modal();
+        let other_child_dialog_was_open = previous_child_modal.is_open();
         let toolbar_popover_was_open = self.toolbar_popover_open_last_frame;
         let mut toolbar_popover_open = false;
 
@@ -548,7 +557,7 @@ impl HistoryWindow {
                 keyboard_access,
             },
         );
-        let initial_child_modal = self.child_modal_state(other_child_dialog_was_open);
+        let initial_child_modal = previous_child_modal.union(self.active_child_modal());
         let mut visible_affected_count = None;
         let mut details_visible_affected_count = None;
         let mut pending_modal_open = None;
@@ -693,9 +702,11 @@ impl HistoryWindow {
                 let mut details_requested = None;
                 let mut rename_identity_requested = None;
                 let mut open_requested = None;
-                let child_modal = ChildModalState::from_open(
-                    initial_child_modal.is_open() || pending_modal_open.is_some(),
-                );
+                let child_modal = pending_modal_open
+                    .as_ref()
+                    .map_or(initial_child_modal, |pending| {
+                        initial_child_modal.union(pending.child_modal_state())
+                    });
                 ScrollArea::horizontal()
                     .id_salt("history_listing")
                     .show(ui, |ui| {
@@ -827,7 +838,7 @@ impl HistoryWindow {
                 worker,
                 write_access,
                 keyboard_access,
-                other_child_dialog_was_open,
+                previous_child_modal,
             },
         ) {
             action = Some(details_action);
@@ -909,7 +920,7 @@ impl HistoryWindow {
     }
 
     fn open_prune_dialog(&mut self, ctx: &egui::Context, write_access: WriteAccess) {
-        if !write_access.allows_writing() || self.has_active_child_modal() {
+        if !write_access.allows_writing() || self.has_non_prune_child_modal() {
             return;
         }
         self.prune.open(write_access);
@@ -967,13 +978,13 @@ impl HistoryWindow {
             worker,
             write_access,
             keyboard_access,
-            other_child_dialog_was_open,
+            previous_child_modal,
         }: DetailsDialogContext<'_>,
     ) -> Option<HistoryWindowAction> {
         if !self.details_dialog.is_open() {
             return None;
         }
-        let child_modal = self.child_modal_state(other_child_dialog_was_open);
+        let child_modal = previous_child_modal.union(self.active_child_modal());
         let listing_entries = listing_snapshot.map(|(_, entries)| entries);
         let details_presentations = match listing_snapshot {
             Some((revision, entries)) => self.presentations.for_revision(revision, entries),
@@ -1102,15 +1113,24 @@ impl HistoryWindow {
         ctx.request_repaint();
     }
 
-    fn has_active_child_modal(&self) -> bool {
-        self.prune.is_open()
-            || self.delete_recording_prompt.is_up()
+    fn has_non_prune_child_modal(&self) -> bool {
+        self.delete_recording_prompt.is_up()
             || self.delete_shelved_prompt.is_up()
             || self.rename_identity_dialog.is_up()
     }
 
-    fn child_modal_state(&self, other_child_dialog_was_open: bool) -> ChildModalState {
-        ChildModalState::from_open(other_child_dialog_was_open || self.has_active_child_modal())
+    fn has_active_child_modal(&self) -> bool {
+        self.prune.is_open() || self.has_non_prune_child_modal()
+    }
+
+    fn active_child_modal(&self) -> ChildModalState {
+        if self.has_non_prune_child_modal() {
+            ChildModalState::Other
+        } else if self.prune.is_open() {
+            ChildModalState::Prune
+        } else {
+            ChildModalState::Clear
+        }
     }
 }
 
@@ -1124,6 +1144,17 @@ enum PendingModalOpen {
     },
 }
 
+impl PendingModalOpen {
+    fn child_modal_state(&self) -> ChildModalState {
+        match self {
+            Self::Prune => ChildModalState::Prune,
+            Self::DeleteRecording(_) | Self::DeleteShelved(_) | Self::RenameIdentity { .. } => {
+                ChildModalState::Other
+            }
+        }
+    }
+}
+
 struct DetailsDialogContext<'a> {
     listing_snapshot: Option<(u64, &'a [RecordingEntry])>,
     listing_refreshing: bool,
@@ -1133,7 +1164,7 @@ struct DetailsDialogContext<'a> {
     worker: &'a HistoryWorker,
     write_access: WriteAccess,
     keyboard_access: KeyboardAccess,
-    other_child_dialog_was_open: bool,
+    previous_child_modal: ChildModalState,
 }
 
 struct ChildDialogSnapshot {

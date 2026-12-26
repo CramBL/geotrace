@@ -2,9 +2,12 @@ use std::cell::Cell;
 use std::mem;
 use std::ops::RangeInclusive;
 
-use egui::{Button, DragValue, Label, RichText, Window};
+use egui::{Button, DragValue, Label, Order, RichText};
 use gt_pending_writes::WriteAccess;
-use gt_store::{DatabaseRef, DbError, PruneMode, RecordingEntry};
+use gt_store::{
+    ChannelSummary, DatabaseRef, DbError, LogAttachmentId, PruneMode, RecordingEntry, RecordingMeta,
+};
+use gt_ui_components::{ToolWindow, ToolWindowRaise, ToolWindowSizing};
 
 use super::DESTRUCTIVE_DELETE_HOVER;
 use super::presentation::NamedRecording;
@@ -27,9 +30,11 @@ pub(super) struct PruneDialogFrame<'a> {
 
 pub(super) struct PruneDialog {
     open: bool,
+    pending_raise: bool,
     was_open_last_frame: bool,
     keyboard_scope: WindowKeyboardScope,
     generation: PruneDialogGeneration,
+    last_listing: Option<Vec<ListingEntrySnapshot>>,
     mode: PruneKind,
     age_days: u32,
     size_limit_mb: u32,
@@ -38,12 +43,18 @@ pub(super) struct PruneDialog {
 }
 
 impl PruneDialog {
+    pub(super) fn window_id() -> egui::Id {
+        egui::Id::unique(Some(PRUNE_WINDOW_TITLE))
+    }
+
     pub(super) fn new() -> Self {
         Self {
             open: false,
+            pending_raise: false,
             was_open_last_frame: false,
             keyboard_scope: WindowKeyboardScope::default(),
             generation: PruneDialogGeneration::default(),
+            last_listing: None,
             mode: PruneKind::Age,
             age_days: DEFAULT_AGE_DAYS,
             size_limit_mb: DEFAULT_SIZE_LIMIT_MB,
@@ -53,22 +64,46 @@ impl PruneDialog {
     }
 
     pub(super) fn open(&mut self, write_access: WriteAccess) {
-        if !write_access.allows_writing() || self.open {
+        if !write_access.allows_writing() {
+            return;
+        }
+        if self.open {
+            self.pending_raise = true;
+            self.keyboard_scope.activate();
             return;
         }
         self.open = true;
+        self.pending_raise = false;
         self.generation = self.generation.next();
         self.preview = PrunePreviewState::Idle;
+        self.keyboard_scope.activate();
     }
 
     pub(super) fn close(&mut self) {
         if self.open || !matches!(self.preview, PrunePreviewState::Idle) {
             self.open = false;
+            self.pending_raise = false;
             self.generation = self.generation.next();
             self.preview = PrunePreviewState::Idle;
         }
         self.keyboard_scope
             .reset_closed(&mut self.was_open_last_frame);
+    }
+
+    pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {
+        let snapshot: Vec<ListingEntrySnapshot> = entries
+            .iter()
+            .map(ListingEntrySnapshot::from_entry)
+            .collect();
+        let changed = self.last_listing.as_deref() != Some(snapshot.as_slice());
+        self.last_listing = Some(snapshot);
+        if changed {
+            self.invalidate_active_preview();
+        }
+    }
+
+    pub(super) fn apply_identity_rename(&mut self) {
+        self.invalidate_active_preview();
     }
 
     pub(super) fn request_preview(&mut self, worker: &HistoryWorker) {
@@ -136,6 +171,7 @@ impl PruneDialog {
         }: PruneDialogFrame<'_>,
     ) {
         if !self.open {
+            self.pending_raise = false;
             self.keyboard_scope
                 .reset_closed(&mut self.was_open_last_frame);
             return;
@@ -143,25 +179,40 @@ impl PruneDialog {
         let escape_guard = self
             .keyboard_scope
             .begin_window_frame(ctx, &mut self.was_open_last_frame);
+        if self.pending_raise {
+            ToolWindow::expand(ctx, Self::window_id());
+            match ToolWindow::raise_in_order(ctx, PRUNE_WINDOW_ORDER, Self::window_id()) {
+                ToolWindowRaise::AlreadyFrontmost | ToolWindowRaise::Queued => {
+                    self.pending_raise = false;
+                }
+                ToolWindowRaise::WaitingForLayout => {
+                    ctx.request_repaint();
+                }
+                ToolWindowRaise::WaitingForPointer => {}
+            }
+        }
         let mut open = self.open;
         let action_row_state = Cell::new(self.action_row_state());
 
-        let window = Window::new(PRUNE_WINDOW_TITLE)
-            .open(&mut open)
-            .resizable(true)
-            .collapsible(false)
-            .default_width(PRUNE_WINDOW_DEFAULT_WIDTH)
-            .show(ctx, |ui| {
-                modals::dialog_body_above_the_action_row(
-                    ui,
-                    DialogBody::new(|ui| {
-                        self.body_ui(ui, listing, write_access);
-                        // Criteria edits in `body_ui` clear the preview on the same frame.
-                        action_row_state.set(self.action_row_state());
-                    }),
-                    DialogActionRow::buttons(|ui| action_row_state.get().ui(ui, write_access)),
-                )
-            });
+        let window = ToolWindow {
+            id: Self::window_id(),
+            title: PRUNE_WINDOW_TITLE,
+            viewport: ctx.content_rect(),
+            sizing: PRUNE_WINDOW_SIZING,
+            movable: true,
+            resizable: true,
+        }
+        .show_ui_in_order(ctx, PRUNE_WINDOW_ORDER, &mut open, None, |ui| {
+            modals::dialog_body_above_the_action_row(
+                ui,
+                DialogBody::new(|ui| {
+                    self.body_ui(ui, listing, write_access);
+                    // Criteria edits in `body_ui` clear the preview on the same frame.
+                    action_row_state.set(self.action_row_state());
+                }),
+                DialogActionRow::buttons(|ui| action_row_state.get().ui(ui, write_access)),
+            )
+        });
 
         if let Some(window) = &window
             && self.keyboard_scope.finish_window_escape(
@@ -221,16 +272,19 @@ impl PruneDialog {
 
         ui.horizontal_wrapped(|ui| {
             ui.label("Mode");
-            ui.selectable_value(&mut self.mode, PruneKind::Age, "By age");
-            ui.selectable_value(&mut self.mode, PruneKind::TotalSize, "By total size");
-            ui.selectable_value(&mut self.mode, PruneKind::Count, "By count");
+            ui.selectable_value(&mut self.mode, PruneKind::Age, "By age")
+                .on_hover_text(PRUNE_MODE_AGE_HOVER);
+            ui.selectable_value(&mut self.mode, PruneKind::TotalSize, "By total size")
+                .on_hover_text(PRUNE_MODE_SIZE_HOVER);
+            ui.selectable_value(&mut self.mode, PruneKind::Count, "By count")
+                .on_hover_text(PRUNE_MODE_COUNT_HOVER);
         });
 
         ui.add_space(SECTION_SPACING);
 
         match self.mode {
             PruneKind::Age => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Remove recordings older than");
                     ui.add(DragValue::new(&mut self.age_days).range(AGE_DAYS_RANGE))
                         .labelled_by(label.id);
@@ -238,7 +292,7 @@ impl PruneDialog {
                 });
             }
             PruneKind::TotalSize => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Keep total size under");
                     ui.add(DragValue::new(&mut self.size_limit_mb).range(SIZE_LIMIT_MB_RANGE))
                         .labelled_by(label.id);
@@ -246,7 +300,7 @@ impl PruneDialog {
                 });
             }
             PruneKind::Count => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = ui.label("Keep at most");
                     ui.add(DragValue::new(&mut self.keep_count).range(KEEP_COUNT_RANGE))
                         .labelled_by(label.id);
@@ -273,6 +327,19 @@ impl PruneDialog {
                 )
                 .wrap(),
             );
+        }
+    }
+
+    fn invalidate_active_preview(&mut self) {
+        if !self.open {
+            return;
+        }
+        if matches!(
+            self.preview,
+            PrunePreviewState::Loading(_) | PrunePreviewState::Ready(_)
+        ) {
+            self.generation = self.generation.next();
+            self.preview = PrunePreviewState::Stale;
         }
     }
 
@@ -338,7 +405,8 @@ impl PruneDialog {
             PrunePreviewState::Idle
             | PrunePreviewState::Loading(_)
             | PrunePreviewState::Ready(_)
-            | PrunePreviewState::Failed { .. } => PruneActionRowState::Idle,
+            | PrunePreviewState::Failed { .. }
+            | PrunePreviewState::Stale => PruneActionRowState::Idle,
         }
     }
 
@@ -358,11 +426,8 @@ impl PruneDialog {
             PrunePreviewState::Ready(ReadyPrunePreview::Deletable(preview))
                 if self.request_matches_current(preview.request) =>
             {
-                let candidates = preview.candidates();
-                let count = candidates.len();
-                let rec_label = gt_fmt::pluralize(count, "recording", "recordings");
-                ui.label(format!("{count} {rec_label} will be deleted"));
-                for candidate in candidates {
+                ui.label(preview.summary_header(listing));
+                for candidate in preview.candidates() {
                     let named = NamedRecording::resolve(candidate, listing);
                     ui.add(
                         Label::new(named.display_label())
@@ -385,10 +450,66 @@ impl PruneDialog {
                     .wrap(),
                 );
             }
+            PrunePreviewState::Stale => {
+                ui.add(
+                    Label::new(
+                        RichText::new(STALE_PREVIEW_NOTICE)
+                            .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+                    )
+                    .wrap(),
+                );
+            }
             PrunePreviewState::Idle
             | PrunePreviewState::Loading(_)
             | PrunePreviewState::Ready(_)
             | PrunePreviewState::Failed { .. } => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ListingEntrySnapshot {
+    db_ref: DatabaseRef,
+    meta: RecordingMeta,
+    total_tracks: usize,
+    shelved_tracks: usize,
+    title: Option<String>,
+    device: Option<String>,
+    notes: Option<String>,
+    travel_mode: Option<String>,
+    channels: Vec<ChannelSummary>,
+    log_attachment_ids: Vec<LogAttachmentId>,
+}
+
+impl ListingEntrySnapshot {
+    fn from_entry(
+        RecordingEntry {
+            db_ref,
+            meta,
+            total_tracks,
+            shelved_tracks,
+            title,
+            device,
+            notes,
+            travel_mode,
+            channels,
+            log_attachments,
+        }: &RecordingEntry,
+    ) -> Self {
+        Self {
+            db_ref: db_ref.clone(),
+            meta: *meta,
+            total_tracks: *total_tracks,
+            shelved_tracks: *shelved_tracks,
+            title: title.clone(),
+            device: device.clone(),
+            notes: notes.clone(),
+            travel_mode: travel_mode.clone(),
+            channels: channels.clone(),
+            log_attachment_ids: log_attachments
+                .iter()
+                .map(|attachment| attachment.id)
+                .collect(),
         }
     }
 }
@@ -449,6 +570,27 @@ impl DeletablePrunePreview {
     fn candidates(&self) -> &[DatabaseRef] {
         &self.candidates
     }
+
+    fn reclaimed_bytes(&self, listing: Option<&[RecordingEntry]>) -> Option<u64> {
+        let entries = listing?;
+        let total = self.candidates.iter().try_fold(0_u64, |sum, candidate| {
+            let entry = entries.iter().find(|entry| entry.db_ref == *candidate)?;
+            (entry.meta.gtd_size_bytes > 0).then(|| sum.saturating_add(entry.meta.gtd_size_bytes))
+        })?;
+        (total > 0).then_some(total)
+    }
+
+    fn summary_header(&self, listing: Option<&[RecordingEntry]>) -> String {
+        let count = self.candidates.len();
+        let rec_label = gt_fmt::pluralize(count, "recording", "recordings");
+        match self.reclaimed_bytes(listing) {
+            Some(bytes) => format!(
+                "{count} {rec_label} ({}) will be deleted",
+                gt_fmt::format_bytes(bytes)
+            ),
+            None => format!("{count} {rec_label} will be deleted"),
+        }
+    }
 }
 
 enum ReadyPrunePreview {
@@ -465,6 +607,7 @@ enum PrunePreviewState {
     Idle,
     Loading(PrunePreviewRequest),
     Ready(ReadyPrunePreview),
+    Stale,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -545,9 +688,28 @@ enum PruneDialogAction {
     RequestPreview,
 }
 
-pub(super) const PRUNE_WINDOW_TITLE: &str = "Prune History…";
+pub(super) const PRUNE_WINDOW_TITLE: &str = "Prune history";
+
+pub(super) const PRUNE_WINDOW_ORDER: Order = Order::Foreground;
 
 pub(super) const DELETE_PRUNE_CONFIRM_LABEL: &str = "Delete these recordings";
+
+pub(super) const STALE_PREVIEW_NOTICE: &str = "History changed. Run Preview again before deleting.";
+
+pub(super) const PRUNE_MODE_AGE_HOVER: &str =
+    "Remove recordings whose last fix is older than the day limit";
+
+pub(super) const PRUNE_MODE_SIZE_HOVER: &str =
+    "Remove the oldest recordings first until total stored size is within the limit";
+
+pub(super) const PRUNE_MODE_COUNT_HOVER: &str =
+    "Keep the newest recordings per identity and remove older recordings beyond the limit";
+
+const PRUNE_WINDOW_SIZING: ToolWindowSizing = ToolWindowSizing {
+    preferred_fraction: egui::vec2(0.45, 0.55),
+    minimum_size: egui::vec2(320.0, 180.0),
+    maximum_fraction: egui::vec2(0.9, 0.9),
+};
 
 const DEFAULT_AGE_DAYS: u32 = 90;
 const DEFAULT_SIZE_LIMIT_MB: u32 = 500;
@@ -557,7 +719,6 @@ const AGE_DAYS_RANGE: RangeInclusive<u32> = 1..=3_650;
 const SIZE_LIMIT_MB_RANGE: RangeInclusive<u32> = 1..=100_000;
 const KEEP_COUNT_RANGE: RangeInclusive<u32> = 1..=10_000;
 
-const PRUNE_WINDOW_DEFAULT_WIDTH: f32 = 420.0;
 const SECTION_SPACING: f32 = 4.0;
 
 const SECONDS_PER_DAY: u64 = 86_400;

@@ -757,7 +757,7 @@ fn storage_menu_ui(
 
                     ui.separator();
                     let writes_recordings = write_access.allows_writing();
-                    let can_prune = writes_recordings && !child_modal.is_open();
+                    let can_prune = writes_recordings && !child_modal.blocks_prune();
                     let prune_disabled_hover = if !writes_recordings {
                         READ_ONLY_RECORDING_HISTORY_HOVER
                     } else {
