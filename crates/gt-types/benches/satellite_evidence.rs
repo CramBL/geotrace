@@ -9,8 +9,9 @@ use gt_types::{
     GeoBounds, GpsTime, Latitude, LoadedTrack, Longitude, MeasuredTrackGeometry, MercBounds,
     NavPoint, PointIdx, SatelliteCoverage, SatelliteEvidence, SatelliteIdentity,
     SatelliteMembership, SatelliteObservation, SatelliteObservationReport, SatelliteQueryScope,
-    SatelliteReportMetadata, SatelliteScope, SatelliteUsage, SatelliteUsageReport, SkyGeometry,
-    TimePositionVelocity, TimeRange, TrackGeometry, TrackLod, TrackMetadata,
+    SatelliteReportMetadata, SatelliteScope, SatelliteUsage, SatelliteUsageReport,
+    SkyEvidenceTimeBounds, SkyGeometry, TimePositionVelocity, TimeRange, TrackGeometry, TrackLod,
+    TrackMetadata,
 };
 use jiff::{SignedDuration, Timestamp};
 use uom::si::f64::Length;
@@ -258,6 +259,7 @@ impl EvidencePlacement {
 
         let end = start + SignedDuration::from_secs((TRACK_POINTS - 1) as i64);
         let bounding_box = GeoBounds::single_position(Latitude::new(55.0), Longitude::new(12.0));
+        let sky_evidence_bounds = SkyEvidenceTimeBounds::from_points(&points);
         LoadedTrack {
             metadata: TrackMetadata {
                 index: 1,
@@ -271,6 +273,7 @@ impl EvidencePlacement {
                 generated_marker_count: 0,
                 event_marker_count: 0,
                 fix_stats: None,
+                sky_evidence_bounds,
             },
             points,
             geometry: TrackGeometry::Measured(MeasuredTrackGeometry {

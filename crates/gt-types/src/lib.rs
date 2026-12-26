@@ -40,7 +40,9 @@ pub use satellite_evidence::{
     SatelliteQueryScope, SatelliteReportMetadata, SatelliteScope, SatelliteUsage,
     SatelliteUsageReport, UtilizationEvidence,
 };
-pub use sky_evidence::{NearbySkyEvidence, SkyCounts, SkyEvidence, SkyGeometry, SkySatellite};
+pub use sky_evidence::{
+    NearbySkyEvidence, SkyCounts, SkyEvidence, SkyEvidenceTimeBounds, SkyGeometry, SkySatellite,
+};
 pub use solar_position::SunlitSide;
 pub use system_boot_clock::{
     BootClockBackwardStep, SystemBootComparison, SystemBootDelta, SystemBootTimePair,

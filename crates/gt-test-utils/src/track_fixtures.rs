@@ -28,6 +28,7 @@ pub fn empty_track_metadata() -> TrackMetadata {
         generated_marker_count: 0,
         event_marker_count: 0,
         fix_stats: None,
+        sky_evidence_bounds: None,
     }
 }
 
@@ -60,9 +61,10 @@ pub fn track_geometry(points: &[NavPoint]) -> TrackGeometry {
 
 /// A [`LoadedTrack`] over `points`, with the geometry that the track builder
 /// measures for them. Its metadata has the time range, TPV count,
-/// out-of-range fix count and satellite report count that the builder derives
-/// from `points`, and every other field of [`empty_track_metadata`]. A track
-/// of no points takes [`empty_track_metadata`] whole.
+/// out-of-range fix count, satellite report count and sky-evidence time
+/// bounds that the builder derives from `points`, and every other field of
+/// [`empty_track_metadata`]. A track of no points takes
+/// [`empty_track_metadata`] whole.
 pub fn loaded_track_with_points(points: Vec<NavPoint>) -> LoadedTrack {
     let geometry = track_geometry(&points);
     let (metadata, points) = match vec1::Vec1::try_from_vec(points) {
@@ -73,6 +75,7 @@ pub fn loaded_track_with_points(points: Vec<NavPoint>) -> LoadedTrack {
                 tpv_count: measured.tpv_count,
                 invalid_position_count: measured.invalid_position_count,
                 satellite_report_count: measured.satellite_report_count,
+                sky_evidence_bounds: measured.sky_evidence_bounds,
                 ..empty_track_metadata()
             };
             (metadata, points.into_vec())
