@@ -3,7 +3,8 @@ use std::num::NonZeroUsize;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egui::{Event, Key, LayerId, Modifiers, Order, Role};
+use egui::collapsing_header::CollapsingState;
+use egui::{Event, Key, LayerId, Modifiers, Order, Role, Window};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::NOTE as ICON_NOTE;
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
@@ -21,6 +22,7 @@ use gt_test_utils::window_fit::{
 use gt_test_utils::{
     AuditedWindow, By, ControlLabel, HarnessInteraction as _, TestHarness, WindowFitAssertions as _,
 };
+use gt_ui_components::ToolWindow;
 use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::SortCaret;
 use strum::{EnumCount as _, IntoEnumIterator as _};
@@ -31,7 +33,11 @@ use super::delete_recording_prompt::{
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
 use super::filters::RangeBound;
 use super::presentation::{PresentedRecording, RecordingPresentation};
-use super::prune_dialog::{DELETE_PRUNE_CONFIRM_LABEL, PRUNE_WINDOW_TITLE};
+use super::prune_dialog::{
+    DELETE_PRUNE_CONFIRM_LABEL, PRUNE_MODE_AGE_HOVER, PRUNE_MODE_COUNT_HOVER,
+    PRUNE_MODE_SIZE_HOVER, PRUNE_WINDOW_ORDER, PRUNE_WINDOW_TITLE, PruneDialog,
+    STALE_PREVIEW_NOTICE,
+};
 use super::rename_identity_dialog::{
     MERGE_IDENTITIES_CONFIRM_LABEL, NEW_IDENTITY_FIELD_LABEL, RENAME_IDENTITY_CONFIRM_LABEL,
     RENAME_IDENTITY_WINDOW_TITLE,
@@ -2792,6 +2798,7 @@ enum PruneDialogAuditState {
     Failed,
     Idle,
     Loading,
+    Stale,
 }
 
 fn history_harness_with_recordings(
@@ -3092,11 +3099,20 @@ fn prune_preview_failure_exposes_error_and_retry_preserves_inputs() {
         .apply_prune_preview(request, mode, result);
     h.inner.run_steps(3);
 
-    assert!(
-        h.inner
-            .query_by_label("1 recording will be deleted")
-            .is_some()
+    let oldest_size = h
+        .state()
+        .entries()
+        .expect("listing ready")
+        .iter()
+        .find(|entry| entry.db_ref == refs[0])
+        .expect("oldest recording entry")
+        .meta
+        .gtd_size_bytes;
+    let expected_header = format!(
+        "1 recording ({}) will be deleted",
+        gt_fmt::format_bytes(oldest_size)
     );
+    assert!(h.inner.query_by_label(&expected_header).is_some());
     let prune_window = h
         .inner
         .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
@@ -3193,10 +3209,23 @@ fn prune_confirm_deletes_exact_previewed_candidates_once() {
     h.inner.run_steps(3);
     h.inner.get_by_label("Preview").click();
 
+    let oldest_size = h
+        .state()
+        .entries()
+        .expect("listing ready")
+        .iter()
+        .find(|entry| entry.db_ref == oldest_ride)
+        .expect("oldest recording entry")
+        .meta
+        .gtd_size_bytes;
+    let expected_header = format!(
+        "1 recording ({}) will be deleted",
+        gt_fmt::format_bytes(oldest_size)
+    );
     assert!(
         h.inner
-            .step_until(|h| h.query_by_label("1 recording will be deleted").is_some()),
-        "preview should list the single oldest ride recording"
+            .step_until(|h| h.query_by_label(&expected_header).is_some()),
+        "preview should list the single oldest ride recording with its reclaimed size"
     );
     let candidate_center = {
         let prune_window = h
@@ -3277,13 +3306,17 @@ fn prune_empty_preview_is_non_destructive_and_close_dismisses() {
 }
 
 #[rstest::rstest]
-#[case::idle(PruneDialogAuditState::Idle, "Cancel")]
-#[case::loading(PruneDialogAuditState::Loading, "Cancel")]
-#[case::empty(PruneDialogAuditState::Empty, "Close")]
-#[case::deletable(PruneDialogAuditState::Deletable, "Cancel")]
-#[case::failed(PruneDialogAuditState::Failed, "Cancel")]
+#[case::idle_cramped(PruneDialogAuditState::Idle, CRAMPED_VIEWPORT, "Cancel")]
+#[case::loading_cramped(PruneDialogAuditState::Loading, CRAMPED_VIEWPORT, "Cancel")]
+#[case::empty_cramped(PruneDialogAuditState::Empty, CRAMPED_VIEWPORT, "Close")]
+#[case::deletable_cramped(PruneDialogAuditState::Deletable, CRAMPED_VIEWPORT, "Cancel")]
+#[case::failed_cramped(PruneDialogAuditState::Failed, CRAMPED_VIEWPORT, "Cancel")]
+#[case::stale_cramped(PruneDialogAuditState::Stale, CRAMPED_VIEWPORT, "Cancel")]
+#[case::stale_narrow(PruneDialogAuditState::Stale, NARROW_VIEWPORT, "Cancel")]
+#[case::deletable_narrow(PruneDialogAuditState::Deletable, NARROW_VIEWPORT, "Cancel")]
 fn prune_dialog_keeps_action_row_reachable_in_every_state(
     #[case] state: PruneDialogAuditState,
+    #[case] viewport: egui::Vec2,
     #[case] dismiss_label: &str,
 ) {
     let mut harness = history_harness(Vec::new());
@@ -3333,10 +3366,14 @@ fn prune_dialog_keeps_action_row_reachable_in_every_state(
                 Err(DbError::Backend("disk read failed".to_owned())),
             );
         }
+        PruneDialogAuditState::Stale => {
+            harness.window.prune.request_preview(&harness.worker);
+            harness.set_entries(vec![listing::entry_with_identity("auto:added.gtd")]);
+        }
     }
 
     let mut h = TestHarness::builder()
-        .size(CRAMPED_VIEWPORT)
+        .size(viewport)
         .ui_state(show_history, harness);
     for _ in 0..8 {
         h.step();
@@ -3521,6 +3558,416 @@ fn prune_dialog_formats_titled_candidates_with_utc_start_time_and_fallback_displ
     h.inner.hover_at_and_settle(titled_center, 3);
     h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
     h.inner.get_by_label(&titled_ref.to_string());
+}
+
+#[derive(Clone, Copy)]
+enum PruneInvalidationTrigger {
+    IdentityRename,
+    ListingAdded,
+    ListingModified,
+    ListingRemoved,
+}
+
+#[derive(Clone, Copy)]
+enum PrunePreviewPhase {
+    Empty,
+    Loading,
+    Ready,
+}
+
+#[rstest::rstest]
+#[case::ready_listing_added(PrunePreviewPhase::Ready, PruneInvalidationTrigger::ListingAdded)]
+#[case::ready_listing_removed(PrunePreviewPhase::Ready, PruneInvalidationTrigger::ListingRemoved)]
+#[case::ready_listing_modified(PrunePreviewPhase::Ready, PruneInvalidationTrigger::ListingModified)]
+#[case::ready_identity_rename(PrunePreviewPhase::Ready, PruneInvalidationTrigger::IdentityRename)]
+#[case::loading_listing_added(PrunePreviewPhase::Loading, PruneInvalidationTrigger::ListingAdded)]
+#[case::loading_identity_rename(
+    PrunePreviewPhase::Loading,
+    PruneInvalidationTrigger::IdentityRename
+)]
+#[case::empty_listing_added(PrunePreviewPhase::Empty, PruneInvalidationTrigger::ListingAdded)]
+fn prune_preview_invalidates_on_listing_change_and_identity_rename_while_preserving_inputs(
+    #[case] phase: PrunePreviewPhase,
+    #[case] trigger: PruneInvalidationTrigger,
+) {
+    let make_alpha = |size_bytes| {
+        let mut entry = listing::entry_with_identity("auto:alpha.gtd");
+        entry.meta.gtd_size_bytes = size_bytes;
+        entry
+    };
+    let make_beta = || {
+        let mut entry = listing::entry_with_identity("auto:beta.gtd");
+        entry.db_ref.group_name = "rec1".to_owned();
+        entry.meta.gtd_size_bytes = 4_096;
+        entry
+    };
+    let alpha_ref = make_alpha(2_048).db_ref;
+    let beta_ref = make_beta().db_ref;
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(
+            show_history,
+            history_harness(vec![make_alpha(2_048), make_beta()]),
+        );
+    h.inner.run_steps(3);
+
+    open_prune_dialog(&mut h);
+    h.inner.get_by_label("By count").click();
+    h.inner.run_steps(2);
+    h.inner
+        .get_by_role_and_label(Role::SpinButton, "Keep at most")
+        .set_value_accesskit(3.0);
+    h.inner.run_steps(2);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(2);
+
+    let (initial_request, initial_mode) = h
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("initial preview request active");
+    assert_eq!(initial_mode, PruneMode::ByCount { keep: 3 });
+
+    match phase {
+        PrunePreviewPhase::Loading => {}
+        PrunePreviewPhase::Ready => {
+            h.state_mut().window.apply_prune_preview(
+                initial_request,
+                initial_mode,
+                Ok(vec![alpha_ref.clone()]),
+            );
+            h.inner.run_steps(2);
+            h.inner.get_by_label(DELETE_PRUNE_CONFIRM_LABEL);
+        }
+        PrunePreviewPhase::Empty => {
+            h.state_mut()
+                .window
+                .apply_prune_preview(initial_request, initial_mode, Ok(Vec::new()));
+            h.inner.run_steps(2);
+            h.inner.get_by_label("Nothing to prune");
+        }
+    }
+
+    match trigger {
+        PruneInvalidationTrigger::ListingAdded => {
+            let mut gamma = listing::entry_with_identity("auto:gamma.gtd");
+            gamma.db_ref.group_name = "rec2".to_owned();
+            h.state_mut()
+                .set_entries(vec![make_alpha(2_048), make_beta(), gamma]);
+        }
+        PruneInvalidationTrigger::ListingRemoved => {
+            h.state_mut().set_entries(vec![make_beta()]);
+        }
+        PruneInvalidationTrigger::ListingModified => {
+            h.state_mut()
+                .set_entries(vec![make_alpha(8_192), make_beta()]);
+        }
+        PruneInvalidationTrigger::IdentityRename => {
+            let targets = IdentityRenameTargets::new(
+                IdentityRename {
+                    source: "auto:alpha.gtd",
+                    destination: "commute",
+                },
+                None,
+            );
+            h.state_mut().window.apply_identity_rename(targets);
+        }
+    }
+    h.inner.run_steps(3);
+
+    if matches!(phase, PrunePreviewPhase::Loading) {
+        h.state_mut().window.apply_prune_preview(
+            initial_request,
+            initial_mode,
+            Ok(vec![alpha_ref]),
+        );
+        h.inner.run_steps(2);
+    }
+
+    let prune_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+    prune_window.get_by_label(STALE_PREVIEW_NOTICE);
+    assert!(
+        prune_window
+            .query_by_label(DELETE_PRUNE_CONFIRM_LABEL)
+            .is_none()
+    );
+    assert!(prune_window.query_by_label("Preview").is_some());
+    assert_eq!(
+        prune_window
+            .get_by_role_and_label(Role::SpinButton, "Keep at most")
+            .accesskit_node()
+            .numeric_value(),
+        Some(3.0)
+    );
+
+    prune_window.get_by_label("Preview").click();
+    h.inner.run_steps(2);
+    let (fresh_request, fresh_mode) = h
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("fresh preview request active");
+    assert_ne!(fresh_request.generation(), initial_request.generation());
+    assert_eq!(fresh_mode, PruneMode::ByCount { keep: 3 });
+
+    h.state_mut()
+        .window
+        .apply_prune_preview(fresh_request, fresh_mode, Ok(vec![beta_ref]));
+    h.inner.run_steps(3);
+
+    let prune_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+    assert!(prune_window.query_by_label(STALE_PREVIEW_NOTICE).is_none());
+    prune_window.get_by_label("1 recording (4.0 KB) will be deleted");
+    prune_window.get_by_label(DELETE_PRUNE_CONFIRM_LABEL);
+}
+
+#[test]
+fn prune_preview_keeps_ready_state_on_unchanged_listing_refresh() {
+    let make_alpha = || {
+        let mut entry = listing::entry_with_identity("auto:alpha.gtd");
+        entry.meta.gtd_size_bytes = 2_048;
+        entry
+    };
+    let alpha_ref = make_alpha().db_ref;
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(vec![make_alpha()]));
+    h.inner.run_steps(3);
+
+    open_prune_dialog(&mut h);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(2);
+    let (request, mode) = h
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request active");
+    h.state_mut()
+        .window
+        .apply_prune_preview(request, mode, Ok(vec![alpha_ref]));
+    h.inner.run_steps(2);
+
+    h.state_mut().set_entries(vec![make_alpha()]);
+    h.inner.run_steps(3);
+
+    let prune_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+    assert!(prune_window.query_by_label(STALE_PREVIEW_NOTICE).is_none());
+    prune_window.get_by_label("1 recording (2.0 KB) will be deleted");
+    prune_window.get_by_label(DELETE_PRUNE_CONFIRM_LABEL);
+}
+
+#[derive(Clone, Copy)]
+enum ReclaimedSizeCase {
+    AllKnown,
+    AllZero,
+    PartiallyMissing,
+    PartiallyZero,
+}
+
+#[rstest::rstest]
+#[case::all_known(ReclaimedSizeCase::AllKnown, "2 recordings (3.5 KB) will be deleted")]
+#[case::all_zero(ReclaimedSizeCase::AllZero, "2 recordings will be deleted")]
+#[case::partially_zero(ReclaimedSizeCase::PartiallyZero, "2 recordings will be deleted")]
+#[case::partially_missing(ReclaimedSizeCase::PartiallyMissing, "2 recordings will be deleted")]
+fn prune_preview_displays_total_reclaimed_bytes_and_omits_absent_or_unmatched_sizes(
+    #[case] case: ReclaimedSizeCase,
+    #[case] expected_header: &str,
+) {
+    let mut first = listing::entry_with_identity("auto:survey.gtd");
+    first.title = Some("Harbor survey".to_owned());
+    first.meta.time_range =
+        NavPointTimeRange::covering(&[1_715_351_520_000_000, 1_715_355_120_000_000]);
+
+    let mut second = listing::entry_with_identity("auto:commute.gtd");
+    second.db_ref.group_name = "rec1".to_owned();
+
+    let (entries, candidates) = match case {
+        ReclaimedSizeCase::AllKnown => {
+            first.meta.gtd_size_bytes = 2_048;
+            second.meta.gtd_size_bytes = 1_536;
+            let refs = vec![first.db_ref.clone(), second.db_ref.clone()];
+            (vec![first, second], refs)
+        }
+        ReclaimedSizeCase::AllZero => {
+            let refs = vec![first.db_ref.clone(), second.db_ref.clone()];
+            (vec![first, second], refs)
+        }
+        ReclaimedSizeCase::PartiallyZero => {
+            first.meta.gtd_size_bytes = 2_048;
+            let refs = vec![first.db_ref.clone(), second.db_ref.clone()];
+            (vec![first, second], refs)
+        }
+        ReclaimedSizeCase::PartiallyMissing => {
+            first.meta.gtd_size_bytes = 2_048;
+            let refs = vec![first.db_ref.clone(), second.db_ref.clone()];
+            (vec![first], refs)
+        }
+    };
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(entries));
+    h.inner.run_steps(3);
+
+    open_prune_dialog(&mut h);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(2);
+    let (request, mode) = h
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request active");
+    h.state_mut()
+        .window
+        .apply_prune_preview(request, mode, Ok(candidates));
+    h.inner.run_steps(3);
+
+    let prune_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+    prune_window.get_by_label(expected_header);
+    prune_window.get_by_label("Harbor survey (2024-05-10 14:32 UTC)");
+    prune_window.get_by_label("commute.gtd");
+    assert!(prune_window.query_by_label_contains(EM_DASH).is_none());
+    assert!(prune_window.query_by_label_contains("0 B").is_none());
+}
+
+#[test]
+fn reopening_open_prune_dialog_expands_and_raises_without_clearing_preview() {
+    assert_eq!(PRUNE_WINDOW_TITLE, "Prune history");
+
+    let mut entry =
+        listing::entry_with_shelved_tracks("auto:alpha.gtd", TotalTracks(3), ShelvedTracks(1));
+    entry.meta.gtd_size_bytes = 4_096;
+    let entry_ref = entry.db_ref.clone();
+
+    struct PruneWithOverlay {
+        history: HistoryHarness,
+        show_foreground_overlay: bool,
+    }
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1024.0, 640.0))
+        .ui_state(
+            |ui, state: &mut PruneWithOverlay| {
+                show_history(ui, &mut state.history);
+                if state.show_foreground_overlay {
+                    Window::new("Foreground overlay")
+                        .order(PRUNE_WINDOW_ORDER)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("Overlay body");
+                        });
+                }
+            },
+            PruneWithOverlay {
+                history: history_harness(vec![entry]),
+                show_foreground_overlay: false,
+            },
+        );
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
+    h.inner.run_steps(2);
+    h.inner.get_by_label(PRUNE_LABEL).click();
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(2);
+    let (request, mode) = h
+        .state()
+        .history
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request active");
+    h.state_mut()
+        .history
+        .window
+        .apply_prune_preview(request, mode, Ok(vec![entry_ref]));
+    h.inner.run_steps(3);
+
+    let collapse_id = PruneDialog::window_id().with("collapsing");
+    let mut collapsing = CollapsingState::load(&h.inner.ctx, collapse_id)
+        .expect("prune tool window collapsing state");
+    collapsing.set_open(false);
+    collapsing.store(&h.inner.ctx);
+    h.state_mut().show_foreground_overlay = true;
+    h.inner.run_steps(4);
+
+    assert_eq!(
+        ToolWindow::is_frontmost_after_layout_in_order(
+            &h.inner.ctx,
+            PRUNE_WINDOW_ORDER,
+            PruneDialog::window_id(),
+        ),
+        Some(false)
+    );
+    assert!(h.inner.query_by_label(DELETE_PRUNE_CONFIRM_LABEL).is_none());
+
+    h.inner
+        .get_by_label(STORAGE_SETTINGS_LABEL)
+        .click_accesskit();
+    h.inner.run_steps(2);
+    assert!(
+        h.inner
+            .get_by_label("Delete shelved data (1)…")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.inner.get_by_label(PRUNE_LABEL).click_accesskit();
+    h.inner.run_steps(5);
+
+    assert_eq!(
+        ToolWindow::is_frontmost_after_layout_in_order(
+            &h.inner.ctx,
+            PRUNE_WINDOW_ORDER,
+            PruneDialog::window_id(),
+        ),
+        Some(true)
+    );
+    let prune_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+    prune_window.get_by_label("1 recording (4.0 KB) will be deleted");
+    prune_window.get_by_label("alpha.gtd");
+    prune_window.get_by_label(DELETE_PRUNE_CONFIRM_LABEL);
+}
+
+#[rstest::rstest]
+#[case::by_age("By age", PRUNE_MODE_AGE_HOVER)]
+#[case::by_total_size("By total size", PRUNE_MODE_SIZE_HOVER)]
+#[case::by_count("By count", PRUNE_MODE_COUNT_HOVER)]
+fn prune_mode_selectors_explain_pruning_semantics_on_hover(
+    #[case] mode_label: &str,
+    #[case] expected_hover: &str,
+) {
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(Vec::new()));
+    h.inner.run_steps(3);
+
+    open_prune_dialog(&mut h);
+    let selector_center = h
+        .inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE)
+        .get_by_label(mode_label)
+        .rect()
+        .center();
+    h.inner.hover_at_and_settle(selector_center, 3);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    h.inner.get_by_label(expected_hover);
 }
 
 #[test]
@@ -5181,12 +5628,14 @@ fn child_modals_enforce_mutual_exclusion_across_toolbar_table_shelf_and_open_pat
 enum ArmedChildDialog {
     DeleteRecording,
     DeleteShelvedTracks,
+    Prune,
     RenameIdentity,
 }
 
 #[rstest::rstest]
 #[case::delete_recording(ArmedChildDialog::DeleteRecording, DELETE_RECORDING_WINDOW_TITLE)]
 #[case::delete_shelved(ArmedChildDialog::DeleteShelvedTracks, DELETE_SHELVED_WINDOW_TITLE)]
+#[case::prune(ArmedChildDialog::Prune, PRUNE_WINDOW_TITLE)]
 #[case::rename_identity(ArmedChildDialog::RenameIdentity, RENAME_IDENTITY_WINDOW_TITLE)]
 fn clicking_history_never_buries_an_armed_confirmation_or_rename_dialog(
     #[case] dialog: ArmedChildDialog,
@@ -5220,6 +5669,12 @@ fn clicking_history_never_buries_an_armed_confirmation_or_rename_dialog(
                 &entries,
                 WriteAccess::Owner,
             );
+        }
+        ArmedChildDialog::Prune => {
+            let ctx = h.inner.ctx.clone();
+            h.state_mut()
+                .window
+                .open_prune_dialog(&ctx, WriteAccess::Owner);
         }
         ArmedChildDialog::RenameIdentity => {
             h.state_mut()

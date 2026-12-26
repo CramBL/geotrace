@@ -55,6 +55,14 @@ impl ToolWindow<'_> {
     }
 
     pub fn raise(ctx: &egui::Context, window_id: egui::Id) -> ToolWindowRaise {
+        Self::raise_in_order(ctx, Order::Middle, window_id)
+    }
+
+    pub fn raise_in_order(
+        ctx: &egui::Context,
+        order: Order,
+        window_id: egui::Id,
+    ) -> ToolWindowRaise {
         let (pointer_down, pointer_transition) = ctx.input(|input| {
             (
                 input.pointer.any_down(),
@@ -67,18 +75,26 @@ impl ToolWindow<'_> {
             }
             return ToolWindowRaise::WaitingForPointer;
         }
-        match Self::is_frontmost_after_layout(ctx, window_id) {
+        match Self::is_frontmost_after_layout_in_order(ctx, order, window_id) {
             Some(true) => return ToolWindowRaise::AlreadyFrontmost,
             None => return ToolWindowRaise::WaitingForLayout,
             Some(false) => {}
         }
-        ctx.move_to_top(LayerId::new(Order::Middle, window_id));
+        ctx.move_to_top(LayerId::new(order, window_id));
         ctx.request_repaint();
         ToolWindowRaise::Queued
     }
 
     pub fn is_frontmost_after_layout(ctx: &egui::Context, window_id: egui::Id) -> Option<bool> {
-        let target = LayerId::new(Order::Middle, window_id);
+        Self::is_frontmost_after_layout_in_order(ctx, Order::Middle, window_id)
+    }
+
+    pub fn is_frontmost_after_layout_in_order(
+        ctx: &egui::Context,
+        order: Order,
+        window_id: egui::Id,
+    ) -> Option<bool> {
+        let target = LayerId::new(order, window_id);
         ctx.memory(|memory| {
             let areas = memory.areas();
             if !areas.visible_last_frame(&target) {
@@ -105,6 +121,17 @@ impl ToolWindow<'_> {
     pub fn show_ui<R>(
         self,
         ctx: &egui::Context,
+        open: &mut bool,
+        pending_rect: Option<&mut Option<egui::Rect>>,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        self.show_ui_in_order(ctx, Order::Middle, open, pending_rect, body)
+    }
+
+    pub fn show_ui_in_order<R>(
+        self,
+        ctx: &egui::Context,
+        order: Order,
         open: &mut bool,
         pending_rect: Option<&mut Option<egui::Rect>>,
         body: impl FnOnce(&mut egui::Ui) -> R,
@@ -139,7 +166,7 @@ impl ToolWindow<'_> {
             egui::Rect::from_center_size(center, size)
         });
         if let Some(rect) = current_rect {
-            self.establish_current_rect(ctx, rect);
+            self.establish_current_rect(ctx, order, rect);
             ctx.data_mut(|data| data.remove::<bool>(placement_id));
         }
         let initial_top_left = area_state
@@ -158,6 +185,7 @@ impl ToolWindow<'_> {
         };
         let mut window = Window::new(title)
             .id(id)
+            .order(order)
             .open(open)
             .movable(movable)
             .resizable(resizable)
@@ -189,9 +217,10 @@ impl ToolWindow<'_> {
         })
     }
 
-    fn establish_current_rect(&self, ctx: &egui::Context, rect: egui::Rect) {
+    fn establish_current_rect(&self, ctx: &egui::Context, order: Order, rect: egui::Rect) {
         // The invisible area pass sets current geometry before egui restores its title pivot.
         Area::new(self.id)
+            .order(order)
             .pivot(Align2::LEFT_TOP)
             .current_pos(rect.min)
             .default_size(rect.size())
