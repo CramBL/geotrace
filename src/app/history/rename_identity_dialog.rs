@@ -200,7 +200,11 @@ impl RenameIdentityDialog {
         if self.session.is_none() {
             return RenameDialogOutcome::Open;
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+        let is_pending = self
+            .session
+            .as_ref()
+            .is_some_and(|session| matches!(session.lifecycle, RenameLifecycle::Pending { .. }));
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) && !is_pending {
             self.close();
             return RenameDialogOutcome::Cancelled;
         }
@@ -213,7 +217,6 @@ impl RenameIdentityDialog {
         let Some(session) = self.session.as_mut() else {
             return RenameDialogOutcome::Open;
         };
-        let is_pending = matches!(session.lifecycle, RenameLifecycle::Pending { .. });
         if !is_pending && let Some(entries) = complete_entries {
             let affected =
                 count_recordings_with_identity(entries, session.anchor.source_identity());
@@ -286,11 +289,13 @@ impl RenameIdentityDialog {
                         ui,
                         ActionButtonState {
                             can_submit,
+                            can_dismiss: !is_pending,
                             merging,
                             confirm_label,
                             confirm_hover,
                             disabled_hover,
                             dismiss_label,
+                            disabled_dismiss_hover: RENAME_PENDING_CANCEL_HOVER,
                         },
                     )
                 }),
@@ -300,7 +305,7 @@ impl RenameIdentityDialog {
         let effective_choice =
             choice.or_else(|| (enter_committed && can_submit).then_some(DialogChoice::Confirm));
         match effective_choice {
-            Some(DialogChoice::Dismiss) => {
+            Some(DialogChoice::Dismiss) if !is_pending => {
                 self.close();
                 RenameDialogOutcome::Cancelled
             }
@@ -310,7 +315,7 @@ impl RenameIdentityDialog {
                 }
                 RenameDialogOutcome::Open
             }
-            None => RenameDialogOutcome::Open,
+            Some(DialogChoice::Dismiss) | None => RenameDialogOutcome::Open,
         }
     }
 
@@ -465,11 +470,13 @@ struct DialogBodyState<'a> {
 
 struct ActionButtonState {
     can_submit: bool,
+    can_dismiss: bool,
     merging: bool,
     confirm_label: &'static str,
     confirm_hover: &'static str,
     disabled_hover: &'static str,
     dismiss_label: &'static str,
+    disabled_dismiss_hover: &'static str,
 }
 
 fn render_dialog_body_ui(
@@ -535,11 +542,13 @@ fn render_action_buttons_ui(
     ui: &mut egui::Ui,
     ActionButtonState {
         can_submit,
+        can_dismiss,
         merging,
         confirm_label,
         confirm_hover,
         disabled_hover,
         dismiss_label,
+        disabled_dismiss_hover,
     }: ActionButtonState,
 ) -> Option<DialogChoice> {
     let mut action = None;
@@ -555,7 +564,10 @@ fn render_action_buttons_ui(
     if confirm.clicked() {
         action = Some(DialogChoice::Confirm);
     }
-    if ui.button(dismiss_label).clicked() {
+    let dismiss = ui
+        .add_enabled(can_dismiss, Button::new(dismiss_label))
+        .on_disabled_hover_text(disabled_dismiss_hover);
+    if dismiss.clicked() {
         action = Some(DialogChoice::Dismiss);
     }
     action
@@ -656,6 +668,8 @@ const UNCHANGED_DESTINATION_HOVER: &str = "Destination matches the current ident
 const SOURCE_MISSING_NOTICE: &str = "This identity is no longer in history";
 
 const RENAME_IN_PROGRESS_HOVER: &str = "Identity rename is in progress";
+
+const RENAME_PENDING_CANCEL_HOVER: &str = "Wait for the identity rename to finish";
 
 const RENAME_IDENTITY_CONFIRM_HOVER: &str =
     "Rename this identity across all recordings stored under it";

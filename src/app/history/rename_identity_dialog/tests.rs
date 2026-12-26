@@ -7,9 +7,9 @@ use rstest::rstest;
 
 use super::{
     MERGE_IDENTITIES_CONFIRM_LABEL, NEW_IDENTITY_FIELD_LABEL, ParsedIdentityRename,
-    RENAME_IDENTITY_CONFIRM_LABEL, RENAME_IDENTITY_WINDOW_TITLE, RenameDialogOutcome,
-    RenameDraftIssue, RenameIdentityAnchor, RenameIdentityDialog, RenameIdentityFrame,
-    RenameLifecycle,
+    RENAME_IDENTITY_CONFIRM_LABEL, RENAME_IDENTITY_WINDOW_TITLE, RENAME_PENDING_CANCEL_HOVER,
+    RenameDialogOutcome, RenameDraftIssue, RenameIdentityAnchor, RenameIdentityDialog,
+    RenameIdentityFrame, RenameLifecycle,
 };
 use crate::app::history_db::{HistoryWorker, RenameIdentityRequestId};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
@@ -262,6 +262,26 @@ fn unavailable_worker_and_stale_replies_keep_draft_and_correlate_requests() {
     harness
         .inner
         .get_by_label_contains("Identity rename is in progress");
+
+    let cancel_center = {
+        let cancel = harness.inner.get_by_role_and_label(Role::Button, "Cancel");
+        assert!(cancel.accesskit_node().is_disabled());
+        cancel.rect().center()
+    };
+    harness.inner.hover_at_and_settle(cancel_center, 3);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    harness.inner.get_by_label(RENAME_PENDING_CANCEL_HOVER);
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(2);
+    assert!(harness.state().dialog.is_up());
+    assert_eq!(harness.state().cancelled_count, 0);
+    assert_eq!(
+        harness.state().dialog.session.as_ref().unwrap().draft,
+        "ride.gtd v2"
+    );
 
     assert!(
         !harness
