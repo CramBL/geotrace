@@ -15,6 +15,10 @@ use gt_ui_components::{DetailRow, DetailsLayout, ToolWindow, ToolWindowRaise, To
 use gt_ui_theme::{EM_DASH, buttons, labels};
 
 use super::delete_recording_prompt::DeleteRecordingTarget;
+use super::pending_deletes::{
+    DELETING_RECORDING_DISABLED_HOVER, DELETING_RECORDING_HOVER, DELETING_RECORDING_LABEL,
+    RecordingDeleteState,
+};
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::row_actions::{self, OpenAttachedLog, SecondaryActionAvailability};
 use super::table::{
@@ -38,6 +42,7 @@ pub(super) struct RecordingDetailsFrame<'a> {
     pub(super) write_access: WriteAccess,
     pub(super) keyboard_access: KeyboardAccess,
     pub(super) child_modal: ChildModalState,
+    pub(super) delete_state: RecordingDeleteState,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -127,6 +132,7 @@ impl RecordingDetailsDialog {
             write_access,
             keyboard_access,
             child_modal,
+            delete_state,
         }: RecordingDetailsFrame<'_>,
     ) -> DetailsOutcome {
         if !self.is_open() {
@@ -181,7 +187,8 @@ impl RecordingDetailsDialog {
                 .min_scrolled_height(0.0)
                 .max_height(body_max_height)
                 .show(ui, |ui| {
-                    if let Some(log_open) = resolved.body_ui(ui, session, child_modal) {
+                    if let Some(log_open) = resolved.body_ui(ui, session, child_modal, delete_state)
+                    {
                         action = Some(DetailsAction::OpenAttachedLog(log_open));
                     }
                 });
@@ -196,6 +203,7 @@ impl RecordingDetailsDialog {
                     row_opens,
                     write_access,
                     child_modal,
+                    delete_state,
                     needs_initial_focus: &mut needs_initial_focus,
                 },
             );
@@ -252,7 +260,6 @@ impl RecordingDetailsDialog {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn target(&self) -> Option<&DatabaseRef> {
         match &self.state {
             DetailsDialogState::Closed => None,
@@ -346,9 +353,12 @@ impl ResolvedDetailsTarget<'_> {
         ui: &mut egui::Ui,
         session: &DetailsSession,
         child_modal: ChildModalState,
+        delete_state: RecordingDeleteState,
     ) -> Option<OpenAttachedLog> {
         match self {
-            Self::Available(presented) => render_available_body_ui(ui, presented, child_modal),
+            Self::Available(presented) => {
+                render_available_body_ui(ui, presented, child_modal, delete_state)
+            }
             Self::Refreshing => {
                 session.unavailable_header_ui(ui);
                 ui.add_space(SECTION_SPACING);
@@ -381,6 +391,7 @@ fn render_available_body_ui(
         presentation,
     }: PresentedRecording<'_>,
     child_modal: ChildModalState,
+    delete_state: RecordingDeleteState,
 ) -> Option<OpenAttachedLog> {
     let raw_identity = entry.db_ref.identity.as_str();
 
@@ -421,7 +432,7 @@ fn render_available_body_ui(
     ui.add_space(SECTION_SPACING);
     ui.separator();
     ui.add_space(SECTION_SPACING);
-    let opened_log = render_attached_logs_ui(ui, entry, child_modal);
+    let opened_log = render_attached_logs_ui(ui, entry, child_modal, delete_state);
 
     ui.add_space(SECTION_SPACING);
     ui.separator();
@@ -477,6 +488,7 @@ fn render_attached_logs_ui(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
     child_modal: ChildModalState,
+    delete_state: RecordingDeleteState,
 ) -> Option<OpenAttachedLog> {
     let heading = if entry.log_attachments.is_empty() {
         format!("{ICON_PAPERCLIP} {ATTACHED_LOGS_SECTION_TITLE}")
@@ -507,13 +519,16 @@ fn render_attached_logs_ui(
                     ui.add(Label::new(name.as_ref()).wrap().selectable(true));
                 },
             );
+            let enabled = !delete_state.is_deleting() && !child_modal.is_open();
+            let disabled_hover = if delete_state.is_deleting() {
+                DELETING_RECORDING_DISABLED_HOVER
+            } else {
+                CHILD_MODAL_OPEN_HOVER
+            };
             if ui
-                .add_enabled(
-                    !child_modal.is_open(),
-                    Button::new(row_actions::OPEN_LOG_LABEL).small(),
-                )
+                .add_enabled(enabled, Button::new(row_actions::OPEN_LOG_LABEL).small())
                 .on_hover_text(row_actions::OPEN_LOG_HOVER)
-                .on_disabled_hover_text(CHILD_MODAL_OPEN_HOVER)
+                .on_disabled_hover_text(disabled_hover)
                 .clicked()
             {
                 opened = Some(OpenAttachedLog {
@@ -662,6 +677,7 @@ struct ActionRowContext<'a> {
     row_opens: &'a HistoryRowOpens,
     write_access: WriteAccess,
     child_modal: ChildModalState,
+    delete_state: RecordingDeleteState,
     needs_initial_focus: &'a mut bool,
 }
 
@@ -678,6 +694,7 @@ fn render_action_row_ui(
         row_opens,
         write_access,
         child_modal,
+        delete_state,
         needs_initial_focus,
     }: ActionRowContext<'_>,
 ) -> ActionRowOutcome {
@@ -691,7 +708,9 @@ fn render_action_row_ui(
         ResolvedDetailsTarget::Refreshing | ResolvedDetailsTarget::Unavailable => None,
     };
 
-    if let Some(RowOpenState::Failed(message)) = open_state {
+    if !delete_state.is_deleting()
+        && let Some(RowOpenState::Failed(message)) = open_state
+    {
         let notice = format!("{OPEN_FAILED_ACCESSIBLE_PREFIX}: {message}");
         ui.add(
             Label::new(
@@ -708,6 +727,17 @@ fn render_action_row_ui(
     let mut close_response = None;
     ui.horizontal_wrapped(|ui| {
         match (resolved, open_state) {
+            (ResolvedDetailsTarget::Available(_), _) if delete_state.is_deleting() => {
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(ui.text_style_height(&TextStyle::Body)));
+                    let response = ui
+                        .weak(DELETING_RECORDING_LABEL)
+                        .on_hover_text(DELETING_RECORDING_HOVER);
+                    response.widget_info(|| {
+                        WidgetInfo::labeled(Role::ProgressIndicator, true, DELETING_RECORDING_LABEL)
+                    });
+                });
+            }
             (ResolvedDetailsTarget::Available(presented), Some(state)) => {
                 if render_open_control_ui(ui, state, child_modal) {
                     action = Some(DetailsAction::OpenRecording(presented.entry.db_ref.clone()));
@@ -725,6 +755,9 @@ fn render_action_row_ui(
         }
 
         let write_availability = match resolved {
+            ResolvedDetailsTarget::Available(_) if delete_state.is_deleting() => {
+                SecondaryActionAvailability::Disabled(DELETING_RECORDING_DISABLED_HOVER)
+            }
             ResolvedDetailsTarget::Available(_) if child_modal.is_open() => {
                 SecondaryActionAvailability::Disabled(CHILD_MODAL_OPEN_HOVER)
             }

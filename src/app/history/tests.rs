@@ -59,10 +59,10 @@ use super::table::{
 };
 use super::{
     CLEAR_RANGE_FILTERS_LABEL, CLEAR_SEARCH_AND_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL,
-    DATE_FROM_PICKER_LABEL, DATE_TO_LABEL, DATE_TO_PICKER_LABEL, EMPTY_HISTORY_LABEL,
-    FILTERS_LABEL, HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowAction,
-    HistoryWindowFrame, LOADING_HISTORY_LABEL, MAX_POINTS_LABEL, MIN_POINTS_LABEL,
-    NO_MATCHING_RECORDINGS_LABEL, NO_RECORDINGS_TO_FILTER_HOVER, PRUNE_LABEL,
+    DATE_FROM_PICKER_LABEL, DATE_TO_LABEL, DATE_TO_PICKER_LABEL, DeleteOutcome,
+    EMPTY_HISTORY_LABEL, FILTERS_LABEL, HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow,
+    HistoryWindowAction, HistoryWindowFrame, LOADING_HISTORY_LABEL, MAX_POINTS_LABEL,
+    MIN_POINTS_LABEL, NO_MATCHING_RECORDINGS_LABEL, NO_RECORDINGS_TO_FILTER_HOVER, PRUNE_LABEL,
     READ_ONLY_STATUS_LABEL, REFRESHING_LABEL, RETRY_LABEL, SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL,
     SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL, SortColumn, SortDirection,
 };
@@ -194,6 +194,7 @@ fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             keyboard_access: s.keyboard_access,
         },
     ) {
+        Some(HistoryWindowAction::DeleteFailed(_)) | None => {}
         Some(HistoryWindowAction::OpenRecording(db_ref)) => {
             s.opened_recordings.push(db_ref.clone());
             s.row_opens.begin(&s.worker, db_ref);
@@ -201,7 +202,6 @@ fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
         Some(HistoryWindowAction::RetryListing) => {
             s.listing.retry(&s.worker);
         }
-        None => {}
     }
 }
 
@@ -325,6 +325,44 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             Response::TracksShelveRejected { request, rejection } => {
                 s.window
                     .finish_shelf_unshelve(request, Err(rejection.to_string()));
+            }
+            Response::Mutated {
+                op:
+                    DbOp::RecordingsDeleted {
+                        request: Some(request),
+                        ..
+                    },
+                result,
+            } => {
+                let outcome = if result.is_ok() {
+                    DeleteOutcome::Succeeded
+                } else {
+                    DeleteOutcome::Failed
+                };
+                s.window.finish_recording_delete(request, outcome);
+            }
+            Response::Mutated {
+                op:
+                    DbOp::TracksDeleted {
+                        shelved_delete_request: Some(request),
+                        ..
+                    },
+                result,
+            } => {
+                let outcome = if result.is_ok() {
+                    DeleteOutcome::Succeeded
+                } else {
+                    DeleteOutcome::Failed
+                };
+                s.window.finish_shelved_tracks_delete(request, outcome);
+            }
+            Response::DeleteRecordingsRejected { request, .. } => {
+                s.window
+                    .finish_recording_delete(request, DeleteOutcome::Failed);
+            }
+            Response::DeleteShelvedTracksRejected { request, .. } => {
+                s.window
+                    .finish_shelved_tracks_delete(request, DeleteOutcome::Failed);
             }
             Response::AttachedLogLoaded { log: Ok(log), .. } => s.opened_log = Some(log),
             Response::PrunePreview {

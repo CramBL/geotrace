@@ -425,9 +425,9 @@ fn recordings_deleted_whole_ui(ui: &mut egui::Ui, recordings: &[NamedRecording])
     }
 }
 
-pub(super) const DELETE_SHELVED_WINDOW_TITLE: &str = "Delete shelved tracks?";
+pub(in crate::app) const DELETE_SHELVED_WINDOW_TITLE: &str = "Delete shelved tracks?";
 
-pub(super) const DELETE_SHELVED_TRACKS_LABEL: &str = "Delete shelved tracks";
+pub(in crate::app) const DELETE_SHELVED_TRACKS_LABEL: &str = "Delete shelved tracks";
 
 const NOTHING_LEFT_TO_DELETE_HOVER: &str = "Every track is live again";
 

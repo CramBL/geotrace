@@ -28,6 +28,11 @@ use jiff::{SignedDuration, Timestamp};
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use super::delete_recording_prompt::DeleteRecordingTarget;
+use super::pending_deletes::{
+    ActiveShelfDelete, DELETING_LABEL, DELETING_RECORDING_DISABLED_HOVER, DELETING_RECORDING_HOVER,
+    DELETING_RECORDING_LABEL, DELETING_SHELVED_TRACKS_LABEL, PendingHistoryDeletes,
+    RecordingDeleteState,
+};
 use super::presentation::PresentedRecording;
 use super::row_actions::{self, RecordingSecondaryAction, RecordingSecondaryMenu};
 use super::selection::{
@@ -78,6 +83,7 @@ pub(super) fn history_table(
         columns: PreparedColumns { floors, plan },
         loaded_metas,
         row_opens,
+        pending_deletes,
         worker,
         selection,
         listing_viewport_rect_last_frame,
@@ -129,6 +135,7 @@ pub(super) fn history_table(
                 },
                 loaded_metas,
                 row_opens,
+                pending_deletes,
                 write_access,
             },
         )
@@ -146,7 +153,10 @@ pub(super) fn history_table(
     } else {
         0.0
     };
-    let (listing, shelf_metrics) = listing_rows(ui, visible, shelf, caret_slot_width);
+    let shelf_delete = shelf
+        .recording()
+        .and_then(|recording| pending_deletes.shelf_delete(recording));
+    let (listing, shelf_metrics) = listing_rows(ui, visible, shelf, caret_slot_width, shelf_delete);
     let listing_row_heights: Vec<f32> = listing
         .iter()
         .map(|row| row_heights.for_listing_row(row))
@@ -230,6 +240,8 @@ pub(super) fn history_table(
                     let presented = *presented;
                     let entry = presented.entry;
                     let open_state = open_state_for_entry(entry, loaded_metas, row_opens);
+                    let delete_state = pending_deletes.recording_delete_state(&entry.db_ref);
+                    let deleting_shelved = pending_deletes.is_shelved_deleting(&entry.db_ref);
                     let is_selected = selected_db_ref
                         .as_ref()
                         .is_some_and(|selected| *selected == entry.db_ref);
@@ -238,13 +250,19 @@ pub(super) fn history_table(
                     row.set_selected(is_selected);
                     row.set_hovered(!any_drag && pointer_on_row_layer);
 
-                    let secondary_menu =
-                        RecordingSecondaryMenu::for_entry(entry, write_access, child_modal);
+                    let secondary_menu = RecordingSecondaryMenu::for_entry(
+                        entry,
+                        write_access,
+                        child_modal,
+                        delete_state,
+                    );
                     let row_controls = render_row(
                         &mut row,
                         RecordingRowRender {
                             presented,
                             open_state,
+                            delete_state,
+                            deleting_shelved,
                             open_slot_width: floors.open_slot,
                             caret_slot_width,
                             row_heights,
@@ -265,6 +283,7 @@ pub(super) fn history_table(
                     handle_recording_row_interaction(RecordingRowInteraction {
                         entry,
                         open_state,
+                        delete_state,
                         row_rect,
                         row_response: &row_response,
                         row_controls,
@@ -302,6 +321,7 @@ pub(super) fn history_table(
                                 shelf_action: &mut shelf_action,
                                 write_access,
                                 child_modal,
+                                delete_status: shelf_delete,
                             },
                         );
                     }
@@ -363,12 +383,14 @@ pub(super) fn history_table(
         }
     }
 
-    match shelf_action {
-        Some(ShelfAction::RetryRead) => shelf.retry_read(worker),
-        Some(ShelfAction::RetryUnshelve(target)) => shelf.retry_unshelve(&target, worker),
-        Some(ShelfAction::UnshelveAll) => shelf.start_unshelve_all(worker),
-        Some(ShelfAction::UnshelveTrack(key)) => shelf.start_unshelve_track(&key, worker),
-        None => {}
+    if shelf_delete.is_none() {
+        match shelf_action {
+            Some(ShelfAction::RetryRead) => shelf.retry_read(worker),
+            Some(ShelfAction::RetryUnshelve(target)) => shelf.retry_unshelve(&target, worker),
+            Some(ShelfAction::UnshelveAll) => shelf.start_unshelve_all(worker),
+            Some(ShelfAction::UnshelveTrack(key)) => shelf.start_unshelve_track(&key, worker),
+            None => {}
+        }
     }
 }
 
@@ -538,6 +560,7 @@ struct ListingKeyboardContext<'a> {
     page: PageViewport<'a>,
     loaded_metas: &'a [RecordingMeta],
     row_opens: &'a HistoryRowOpens,
+    pending_deletes: &'a PendingHistoryDeletes,
     write_access: WriteAccess,
 }
 
@@ -590,6 +613,7 @@ fn apply_listing_keyboard_commands(
         page,
         loaded_metas,
         row_opens,
+        pending_deletes,
         write_access,
     }: ListingKeyboardContext<'_>,
 ) -> ListingKeyboardActions {
@@ -598,6 +622,7 @@ fn apply_listing_keyboard_commands(
         match command {
             ListingKeyCommand::CollapseSelectedShelf => {
                 if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && !pending_deletes.is_recording_deleting(&selected.entry().db_ref)
                     && shelf.is_open_on(&selected.entry().db_ref)
                 {
                     shelf.close();
@@ -606,6 +631,7 @@ fn apply_listing_keyboard_commands(
             ListingKeyCommand::DeleteSelectedRecording => {
                 if write_access.allows_writing()
                     && let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && !pending_deletes.is_recording_deleting(&selected.entry().db_ref)
                 {
                     actions.delete_recording =
                         Some(DeleteRecordingTarget::from_entry(selected.entry()));
@@ -613,6 +639,7 @@ fn apply_listing_keyboard_commands(
             }
             ListingKeyCommand::ExpandSelectedShelf => {
                 if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && !pending_deletes.is_recording_deleting(&selected.entry().db_ref)
                     && selected.entry().shelved_tracks > 0
                     && !shelf.is_open_on(&selected.entry().db_ref)
                 {
@@ -623,7 +650,9 @@ fn apply_listing_keyboard_commands(
                 selection.navigate(step, visible, page);
             }
             ListingKeyCommand::OpenSelected => {
-                if let ResolvedSelection::Visible(selected) = selection.resolve(visible) {
+                if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && !pending_deletes.is_recording_deleting(&selected.entry().db_ref)
+                {
                     let open_state =
                         open_state_for_entry(selected.entry(), loaded_metas, row_opens);
                     if let Some(recording) = selected.open_command(open_state) {
@@ -634,6 +663,7 @@ fn apply_listing_keyboard_commands(
             ListingKeyCommand::RenameSelectedIdentity => {
                 if write_access.allows_writing()
                     && let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && !pending_deletes.is_recording_deleting(&selected.entry().db_ref)
                 {
                     actions.rename_identity = Some(selected.entry().db_ref.clone());
                 }
@@ -645,6 +675,7 @@ fn apply_listing_keyboard_commands(
             }
             ListingKeyCommand::ToggleSelectedShelf => {
                 if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && !pending_deletes.is_recording_deleting(&selected.entry().db_ref)
                     && selected.entry().shelved_tracks > 0
                 {
                     shelf.toggle(selected.entry().db_ref.clone());
@@ -692,6 +723,7 @@ struct BodyPointerEvents {
 struct RecordingRowInteraction<'a> {
     entry: &'a RecordingEntry,
     open_state: RowOpenState<'a>,
+    delete_state: RecordingDeleteState,
     row_rect: egui::Rect,
     row_response: &'a egui::Response,
     row_controls: NestedControlInteraction,
@@ -713,6 +745,7 @@ fn handle_recording_row_interaction(
     RecordingRowInteraction {
         entry,
         open_state,
+        delete_state,
         row_rect,
         row_response,
         row_controls,
@@ -741,7 +774,7 @@ fn handle_recording_row_interaction(
             selection.record_primary_click(entry.db_ref.clone());
             events.focus_requested = true;
             *selected_row_focus_rect = Some(row_rect);
-            if can_open && open_state.allows_open() {
+            if can_open && open_state.allows_open() && !delete_state.is_deleting() {
                 *open_requested = Some(entry.db_ref.clone());
             }
         } else if listing_focused_before_body && row_response.is_pointer_button_down_on() {
@@ -1025,6 +1058,7 @@ fn listing_rows<'a>(
     visible: &[PresentedRecording<'a>],
     shelf: &ShelfState,
     caret_slot_width: f32,
+    shelf_delete: Option<ActiveShelfDelete>,
 ) -> (Vec<ListingRow<'a>>, Option<ShelfGroupMetrics>) {
     let mut listing = Vec::with_capacity(visible.len());
     let mut metrics = None;
@@ -1033,12 +1067,13 @@ fn listing_rows<'a>(
         let Some(open) = shelf.open_for(&presented.entry.db_ref) else {
             continue;
         };
-        let shelf_rows = shelf_ui::build_shelf_rows(open);
+        let shelf_rows = shelf_ui::build_shelf_rows(open, shelf_delete);
         if !shelf_rows.is_empty() {
             metrics = Some(ShelfGroupMetrics::measure(
                 ui,
                 caret_slot_width,
                 &shelf_rows,
+                shelf_delete,
             ));
             listing.extend(shelf_rows.into_iter().map(ListingRow::Shelf));
         }
@@ -1052,6 +1087,7 @@ fn shelf_caret(
     entry: &RecordingEntry,
     caret_slot_width: f32,
     shelf: &mut ShelfState,
+    delete_state: RecordingDeleteState,
 ) -> NestedControlInteraction {
     let slot_size = egui::vec2(caret_slot_width, ui.available_height());
     if entry.shelved_tracks == 0 {
@@ -1059,10 +1095,18 @@ fn shelf_caret(
         return NestedControlInteraction::default();
     }
     let open = shelf.is_open_on(&entry.db_ref);
-    let (label, hover) = if open {
-        (HIDE_SHELVED_TRACKS_LABEL, HIDE_SHELVED_TRACKS_HOVER)
+    let enabled = !delete_state.is_deleting();
+    let label = if open {
+        HIDE_SHELVED_TRACKS_LABEL
     } else {
-        (SHOW_SHELVED_TRACKS_LABEL, SHOW_SHELVED_TRACKS_HOVER)
+        SHOW_SHELVED_TRACKS_LABEL
+    };
+    let hover = if !enabled {
+        DELETING_RECORDING_DISABLED_HOVER
+    } else if open {
+        HIDE_SHELVED_TRACKS_HOVER
+    } else {
+        SHOW_SHELVED_TRACKS_HOVER
     };
     let response = ui
         .allocate_ui_with_layout(
@@ -1071,8 +1115,9 @@ fn shelf_caret(
             |ui| {
                 ui.set_min_width(caret_slot_width);
                 let response = FramelessIconButton::new(gt_ui_theme::expand_arrow(open))
+                    .enabled(enabled)
                     .hover_text_ui(ui, hover);
-                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
                 response.ctx.accesskit_node_builder(response.id, |node| {
                     node.set_expanded(open);
                 });
@@ -1080,7 +1125,7 @@ fn shelf_caret(
             },
         )
         .inner;
-    if response.clicked() {
+    if enabled && response.clicked() {
         shelf.toggle(entry.db_ref.clone());
     }
     NestedControlInteraction::from_response(&response)
@@ -1121,6 +1166,7 @@ pub(super) struct HistoryTable<'a> {
     /// again.
     pub loaded_metas: &'a [RecordingMeta],
     pub row_opens: &'a HistoryRowOpens,
+    pub pending_deletes: &'a PendingHistoryDeletes,
     pub worker: &'a HistoryWorker,
     pub selection: &'a mut RecordingSelection,
     pub listing_viewport_rect_last_frame: &'a mut Option<egui::Rect>,
@@ -1141,6 +1187,8 @@ pub(super) struct HistoryTable<'a> {
 struct RecordingRowRender<'a> {
     presented: PresentedRecording<'a>,
     open_state: RowOpenState<'a>,
+    delete_state: RecordingDeleteState,
+    deleting_shelved: bool,
     open_slot_width: f32,
     caret_slot_width: f32,
     row_heights: RowHeightSpec,
@@ -1161,12 +1209,20 @@ struct RowOpenSlotOutcome {
 
 struct RowOpenSlot<'a> {
     state: RowOpenState<'a>,
+    delete_state: RecordingDeleteState,
     width: f32,
 }
 
 impl RowOpenSlot<'_> {
     fn ui(self, ui: &mut egui::Ui) -> RowOpenSlotOutcome {
-        let Self { state, width } = self;
+        let Self {
+            state,
+            delete_state,
+            width,
+        } = self;
+        if delete_state.is_deleting() {
+            return ActionSlotSpinner::Deleting.ui(ui, width);
+        }
         match state {
             RowOpenState::Available => {
                 let response = ui.add(
@@ -1179,27 +1235,7 @@ impl RowOpenSlot<'_> {
                     interaction: NestedControlInteraction::from_response(&response),
                 }
             }
-            RowOpenState::Opening => {
-                let slot_height = ui.available_height();
-                let spinner_size = ui
-                    .text_style_height(&egui::TextStyle::Body)
-                    .min(slot_height);
-                let (slot_rect, slot_response) =
-                    ui.allocate_exact_size(egui::vec2(width, slot_height), egui::Sense::hover());
-                let spinner_rect = egui::Rect::from_center_size(
-                    slot_rect.center(),
-                    egui::vec2(spinner_size, spinner_size),
-                );
-                Spinner::new().size(spinner_size).paint_at(ui, spinner_rect);
-                let slot_response = slot_response.on_hover_text(OPENING_RECORDING_HOVER);
-                slot_response.widget_info(|| {
-                    WidgetInfo::labeled(Role::ProgressIndicator, true, OPENING_RECORDING_LABEL)
-                });
-                RowOpenSlotOutcome {
-                    open_clicked: false,
-                    interaction: NestedControlInteraction::from_response(&slot_response),
-                }
-            }
+            RowOpenState::Opening => ActionSlotSpinner::Opening.ui(ui, width),
             RowOpenState::AwaitingChoice => {
                 let waiting = ui
                     .add_enabled(
@@ -1279,11 +1315,46 @@ impl RowOpenSlot<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ActionSlotSpinner {
+    Deleting,
+    Opening,
+}
+
+impl ActionSlotSpinner {
+    fn ui(self, ui: &mut egui::Ui, width: f32) -> RowOpenSlotOutcome {
+        let (accessible_label, hover) = match self {
+            Self::Deleting => (DELETING_RECORDING_LABEL, DELETING_RECORDING_HOVER),
+            Self::Opening => (OPENING_RECORDING_LABEL, OPENING_RECORDING_HOVER),
+        };
+        let slot_height = ui.available_height();
+        let spinner_size = ui
+            .text_style_height(&egui::TextStyle::Body)
+            .min(slot_height);
+        let (slot_rect, slot_response) =
+            ui.allocate_exact_size(egui::vec2(width, slot_height), egui::Sense::hover());
+        let spinner_rect = egui::Rect::from_center_size(
+            slot_rect.center(),
+            egui::vec2(spinner_size, spinner_size),
+        );
+        Spinner::new().size(spinner_size).paint_at(ui, spinner_rect);
+        let slot_response = slot_response.on_hover_text(hover);
+        slot_response
+            .widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, accessible_label));
+        RowOpenSlotOutcome {
+            open_clicked: false,
+            interaction: NestedControlInteraction::from_response(&slot_response),
+        }
+    }
+}
+
 fn render_row(
     row: &mut TableRow<'_, '_>,
     RecordingRowRender {
         presented,
         open_state,
+        delete_state,
+        deleting_shelved,
         open_slot_width,
         caret_slot_width,
         row_heights,
@@ -1304,12 +1375,20 @@ fn render_row(
             HistoryColumn::Sortable(SortColumn::Recording) => {
                 row.col(|ui| {
                     if caret_slot_width > 0.0 {
-                        controls.merge(shelf_caret(ui, entry, caret_slot_width, shelf));
+                        controls.merge(shelf_caret(
+                            ui,
+                            entry,
+                            caret_slot_width,
+                            shelf,
+                            delete_state,
+                        ));
                     }
                     controls.merge(recording_cell(
                         ui,
                         presented,
                         open_state,
+                        delete_state,
+                        deleting_shelved,
                         row_heights,
                         shelf,
                     ));
@@ -1351,7 +1430,7 @@ fn render_row(
                 row.col(|ui| {
                     let interaction = ui
                         .with_layout(SortColumn::Logs.cell_layout(), |ui| {
-                            attached_logs_cell(ui, entry, worker)
+                            attached_logs_cell(ui, entry, worker, delete_state)
                         })
                         .inner;
                     controls.merge(interaction);
@@ -1361,6 +1440,7 @@ fn render_row(
                 row.col(|ui| {
                     let slot = (RowOpenSlot {
                         state: open_state,
+                        delete_state,
                         width: open_slot_width,
                     })
                     .ui(ui);
@@ -1430,11 +1510,12 @@ fn attached_logs_cell(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
     worker: &HistoryWorker,
+    delete_state: RecordingDeleteState,
 ) -> NestedControlInteraction {
     let Some(label) = attached_logs_label(entry) else {
         return NestedControlInteraction::default();
     };
-    let outcome = row_actions::attached_logs_menu_ui(ui, entry, &label);
+    let outcome = row_actions::attached_logs_menu_ui(ui, entry, &label, delete_state);
     if let Some(open) = outcome.open {
         worker.load_attached_log(open.attachment, open.name);
     }
@@ -1681,6 +1762,8 @@ fn recording_cell(
     ui: &mut egui::Ui,
     presented: PresentedRecording<'_>,
     open_state: RowOpenState<'_>,
+    delete_state: RecordingDeleteState,
+    deleting_shelved: bool,
     row_heights: RowHeightSpec,
     shelf: &mut ShelfState,
 ) -> NestedControlInteraction {
@@ -1697,7 +1780,7 @@ fn recording_cell(
                 .allocate_ui_with_layout(
                     egui::vec2(avail_width, row_heights.body_height),
                     egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| primary_line_ui(ui, presented, shelf),
+                    |ui| primary_line_ui(ui, presented, delete_state, deleting_shelved, shelf),
                 )
                 .inner;
             if let Some(secondary) = presentation.secondary_line() {
@@ -1718,7 +1801,7 @@ fn recording_cell(
 
     if !cell.inner.indicator.tooltip_open && !cell.inner.indicator.hovered {
         DetailsTooltip::new(&cell.response).show(|ui| {
-            recording_details_tooltip_ui(ui, presented, open_state);
+            recording_details_tooltip_ui(ui, presented, open_state, delete_state);
         });
     }
 
@@ -1728,6 +1811,8 @@ fn recording_cell(
 fn primary_line_ui(
     ui: &mut egui::Ui,
     presented: PresentedRecording<'_>,
+    delete_state: RecordingDeleteState,
+    deleting_shelved: bool,
     shelf: &mut ShelfState,
 ) -> PrimaryLineOutcome {
     let presentation = presented.presentation;
@@ -1745,13 +1830,19 @@ fn primary_line_ui(
     let debug_slot = debug_tag.map_or(0.0, |tag| {
         labels::text_width(ui, tag.label(), egui::TextStyle::Small) + spacing
     });
+    let deleting_slot = if delete_state.is_deleting() {
+        labels::text_width(ui, DELETING_LABEL, egui::TextStyle::Small) + spacing
+    } else {
+        0.0
+    };
     let primary_text = presentation.primary_name();
 
-    if shelved_slot > 0.0 || note_slot > 0.0 || debug_slot > 0.0 {
+    if shelved_slot > 0.0 || note_slot > 0.0 || debug_slot > 0.0 || deleting_slot > 0.0 {
         let avail_width = ui.available_width();
         let primary_floor =
             (ui.text_style_height(&egui::TextStyle::Body) * PRIMARY_NAME_MIN_EMS).min(avail_width);
-        let primary_max = (avail_width - shelved_slot - note_slot - debug_slot).max(primary_floor);
+        let primary_max = (avail_width - shelved_slot - note_slot - debug_slot - deleting_slot)
+            .max(primary_floor);
         let primary_width = (whole_pixels(ui, label_width(ui, primary_text))
             + PRIMARY_LABEL_WIDTH_SLACK)
             .min(primary_max);
@@ -1780,7 +1871,7 @@ fn primary_line_ui(
     let mut indicator = InlineIndicatorState::default();
     let mut controls = NestedControlInteraction::default();
     if entry.shelved_tracks > 0 {
-        let badge = shelved_indicator_ui(ui, entry, shelf);
+        let badge = shelved_indicator_ui(ui, entry, delete_state, deleting_shelved, shelf);
         indicator.merge(badge.indicator);
         controls.merge(badge.controls);
     }
@@ -1792,6 +1883,19 @@ fn primary_line_ui(
         ui.add(
             Label::new(
                 RichText::new(debug_tag.label())
+                    .small()
+                    .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+            )
+            .truncate()
+            .show_tooltip_when_elided(false)
+            .sense(Sense::hover()),
+        );
+    }
+
+    if delete_state.is_deleting() {
+        ui.add(
+            Label::new(
+                RichText::new(DELETING_LABEL)
                     .small()
                     .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
             )
@@ -1820,9 +1924,12 @@ fn shelved_indicator_width(ui: &egui::Ui, shelved_tracks: usize) -> f32 {
 fn shelved_indicator_ui(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
+    delete_state: RecordingDeleteState,
+    deleting_shelved: bool,
     shelf: &mut ShelfState,
 ) -> PrimaryLineOutcome {
     let open = shelf.is_open_on(&entry.db_ref);
+    let enabled = !delete_state.is_deleting();
     let text = format!("{ICON_TRAY} {}", entry.shelved_tracks);
     let fill = ui.visuals().faint_bg_color;
     let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
@@ -1835,7 +1942,8 @@ fn shelved_indicator_ui(
             inactive.bg_fill = fill;
             inactive.bg_stroke = Stroke::new(SHELVED_BADGE_STROKE_WIDTH, border_color);
             inactive.fg_stroke.color = text_color;
-            ui.add(
+            ui.add_enabled(
+                enabled,
                 Button::new(RichText::new(&text).small())
                     .small()
                     .corner_radius(SHELVED_BADGE_CORNER_RADIUS_PX)
@@ -1843,20 +1951,31 @@ fn shelved_indicator_ui(
             )
         })
         .inner;
-    if response.clicked() {
+    if enabled && response.clicked() {
         shelf.toggle(entry.db_ref.clone());
     }
     let count_label = shelf_ui::shelved_tracks_count_label(entry.shelved_tracks);
-    let toggle_action = if open { "hide" } else { "show" };
-    let pronoun = gt_fmt::pluralize(entry.shelved_tracks, "it", "them");
-    let hover = format!(
-        "{count_label} of {} stored. Click to {toggle_action} {pronoun}.",
-        entry.total_tracks
-    );
-    let response = response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(hover);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, count_label.clone()));
+    let response = if enabled {
+        let hover = if deleting_shelved {
+            format!(
+                "{count_label} of {} stored. {DELETING_SHELVED_TRACKS_LABEL}.",
+                entry.total_tracks
+            )
+        } else {
+            let toggle_action = if open { "hide" } else { "show" };
+            let pronoun = gt_fmt::pluralize(entry.shelved_tracks, "it", "them");
+            format!(
+                "{count_label} of {} stored. Click to {toggle_action} {pronoun}.",
+                entry.total_tracks
+            )
+        };
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(hover)
+    } else {
+        response.on_disabled_hover_text(DELETING_RECORDING_DISABLED_HOVER)
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, count_label.clone()));
     PrimaryLineOutcome {
         indicator: InlineIndicatorState {
             hovered: response.hovered(),
@@ -1889,6 +2008,7 @@ fn recording_details_tooltip_ui(
     ui: &mut egui::Ui,
     presented: PresentedRecording<'_>,
     open_state: RowOpenState<'_>,
+    delete_state: RecordingDeleteState,
 ) {
     let entry = presented.entry;
     let presentation = presented.presentation;
@@ -1906,12 +2026,16 @@ fn recording_details_tooltip_ui(
         notes: presentation.notes(),
         debug_time_repair_threshold: None,
     };
-    let action_hint = match open_state {
-        RowOpenState::Available => DOUBLE_CLICK_TO_OPEN_HOVER,
-        RowOpenState::Failed(_) => DOUBLE_CLICK_TO_RETRY_OPEN_HOVER,
-        RowOpenState::Opening => OPENING_RECORDING_TOOLTIP_HINT,
-        RowOpenState::AwaitingChoice => AWAITING_CHOICE_TOOLTIP_HINT,
-        RowOpenState::Loaded => ALREADY_LOADED_TOOLTIP_HINT,
+    let action_hint = if delete_state.is_deleting() {
+        DELETING_RECORDING_TOOLTIP_HINT
+    } else {
+        match open_state {
+            RowOpenState::Available => DOUBLE_CLICK_TO_OPEN_HOVER,
+            RowOpenState::Failed(_) => DOUBLE_CLICK_TO_RETRY_OPEN_HOVER,
+            RowOpenState::Opening => OPENING_RECORDING_TOOLTIP_HINT,
+            RowOpenState::AwaitingChoice => AWAITING_CHOICE_TOOLTIP_HINT,
+            RowOpenState::Loaded => ALREADY_LOADED_TOOLTIP_HINT,
+        }
     };
 
     ui.add(Label::new(RichText::new(presentation.primary_name()).strong()).wrap());
@@ -1919,7 +2043,9 @@ fn recording_details_tooltip_ui(
     ui.separator();
     data_breakdown_ui(ui, entry);
     ui.separator();
-    if let RowOpenState::Failed(message) = open_state {
+    if !delete_state.is_deleting()
+        && let RowOpenState::Failed(message) = open_state
+    {
         ui.add(
             Label::new(
                 RichText::new(format!(
@@ -1967,6 +2093,8 @@ pub(super) const DOUBLE_CLICK_TO_RETRY_OPEN_HOVER: &str =
     "Double-click or press Enter to retry opening. Press I for details.";
 
 const OPENING_RECORDING_TOOLTIP_HINT: &str = "Opening recording. Press I for details.";
+
+const DELETING_RECORDING_TOOLTIP_HINT: &str = "Deleting recording. Press I for details.";
 
 const AWAITING_CHOICE_TOOLTIP_HINT: &str =
     "Choose track settings in the prompt. Press I for details.";

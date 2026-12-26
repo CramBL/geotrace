@@ -11,6 +11,7 @@ use gt_ui_theme::buttons::{self, FramelessIconButton};
 use gt_ui_theme::labels;
 use gt_ui_theme::{EM_DASH, MIDDLE_DOT, ThemedColor};
 
+use super::pending_deletes::ActiveShelfDelete;
 use super::shelf::{
     FailedUnshelve, GroupUnshelveStatus, InitialShelfTracks, OpenShelf, ShelfRefreshState,
     ShelfTracks, TrackUnshelveStatus, UnshelveTarget,
@@ -75,7 +76,10 @@ pub(super) struct ShelfListingRow {
     pub(super) position: ShelfGroupPosition,
 }
 
-pub(super) fn build_shelf_rows(open: &OpenShelf) -> Vec<ShelfListingRow> {
+pub(super) fn build_shelf_rows(
+    open: &OpenShelf,
+    delete_status: Option<ActiveShelfDelete>,
+) -> Vec<ShelfListingRow> {
     let mut rows = Vec::new();
     match &open.tracks {
         ShelfTracks::Initial(InitialShelfTracks::Unrequested | InitialShelfTracks::Loading(_)) => {
@@ -106,7 +110,7 @@ pub(super) fn build_shelf_rows(open: &OpenShelf) -> Vec<ShelfListingRow> {
                     shelved_count,
                     status: open.group_unshelve_status(),
                 });
-            } else if refreshing {
+            } else if refreshing || delete_status.is_some() {
                 rows.push(ShelfRow::Reading);
             }
             for failure in open.unshelve_failures() {
@@ -152,7 +156,12 @@ pub(super) struct ShelfGroupMetrics {
 }
 
 impl ShelfGroupMetrics {
-    pub(super) fn measure(ui: &egui::Ui, caret_slot_width: f32, rows: &[ShelfListingRow]) -> Self {
+    pub(super) fn measure(
+        ui: &egui::Ui,
+        caret_slot_width: f32,
+        rows: &[ShelfListingRow],
+        delete_status: Option<ActiveShelfDelete>,
+    ) -> Self {
         let mut track_number_width = 0.0_f32;
         let mut points_width = 0.0_f32;
         let mut time_span_width = 0.0_f32;
@@ -198,7 +207,12 @@ impl ShelfGroupMetrics {
                     let summary =
                         format!("{ICON_TRAY} {}", shelved_tracks_count_label(*shelved_count));
                     let mut width = labels::text_width(ui, &summary, TextStyle::Body);
-                    if *refreshing {
+                    if let Some(active) = delete_status {
+                        width += spacing
+                            + body_height
+                            + spacing
+                            + labels::text_width(ui, active.progress_label(), TextStyle::Body);
+                    } else if *refreshing {
                         width += spacing
                             + body_height
                             + spacing
@@ -207,9 +221,10 @@ impl ShelfGroupMetrics {
                     footer_left_width = footer_left_width.max(width);
                 }
                 ShelfRow::Reading => {
-                    let width = body_height
-                        + spacing
-                        + labels::text_width(ui, LOADING_SHELF_LABEL, TextStyle::Body);
+                    let label = delete_status
+                        .map_or(LOADING_SHELF_LABEL, ActiveShelfDelete::progress_label);
+                    let width =
+                        body_height + spacing + labels::text_width(ui, label, TextStyle::Body);
                     footer_left_width = footer_left_width.max(width);
                 }
                 ShelfRow::ReadError(_) | ShelfRow::UnshelveError(_) => {
@@ -261,6 +276,7 @@ pub(super) struct ShelfRowRender<'a> {
     pub(super) shelf_action: &'a mut Option<ShelfAction>,
     pub(super) write_access: WriteAccess,
     pub(super) child_modal: ChildModalState,
+    pub(super) delete_status: Option<ActiveShelfDelete>,
 }
 
 pub(super) fn render_shelf_row(
@@ -279,6 +295,7 @@ pub(super) fn render_shelf_row(
         shelf_action,
         write_access,
         child_modal,
+        delete_status,
     }: ShelfRowRender<'_>,
 ) {
     for col_index in 0..column_count {
@@ -356,6 +373,7 @@ pub(super) fn render_shelf_row(
                     shelf_action,
                     write_access,
                     child_modal,
+                    delete_status,
                 },
             );
         });
@@ -465,6 +483,7 @@ struct ShelfContentArgs<'a> {
     shelf_action: &'a mut Option<ShelfAction>,
     write_access: WriteAccess,
     child_modal: ChildModalState,
+    delete_status: Option<ActiveShelfDelete>,
 }
 
 fn shelf_content_ui(
@@ -479,6 +498,7 @@ fn shelf_content_ui(
         shelf_action,
         write_access,
         child_modal,
+        delete_status,
     }: ShelfContentArgs<'_>,
 ) {
     let row_height = ui.available_height();
@@ -486,22 +506,31 @@ fn shelf_content_ui(
     match row {
         ShelfRow::Reading => {
             ui.spinner();
-            ui.weak(LOADING_SHELF_LABEL);
+            if let Some(active) = delete_status {
+                let label = ui.weak(active.progress_label());
+                label.widget_info(|| {
+                    WidgetInfo::labeled(Role::ProgressIndicator, true, active.progress_label())
+                });
+            } else {
+                ui.weak(LOADING_SHELF_LABEL);
+            }
         }
         ShelfRow::ReadError(kind) => {
             let text = match error_message {
                 Some(message) => format!("{}: {message}", kind.prefix()),
                 None => kind.prefix().to_owned(),
             };
+            let retry_disabled_hover =
+                delete_status.map_or(RETRY_SHELF_HOVER, ActiveShelfDelete::disabled_hover);
             error_with_retry_ui(
                 ui,
                 ErrorWithRetryArgs {
                     content_width,
                     row_height,
                     message: &text,
-                    retry_enabled: true,
+                    retry_enabled: delete_status.is_none(),
                     retry_hover: RETRY_SHELF_HOVER,
-                    retry_disabled_hover: RETRY_SHELF_HOVER,
+                    retry_disabled_hover,
                 },
                 || *shelf_action = Some(ShelfAction::RetryRead),
             );
@@ -509,15 +538,19 @@ fn shelf_content_ui(
         ShelfRow::UnshelveError(failure) => {
             let text = format!("{}: {}", failure.target.failure_prefix(), failure.message);
             let retry_hover = failure.target.retry_hover();
+            let retry_disabled_hover = delete_status.map_or(
+                READ_ONLY_RECORDING_HISTORY_HOVER,
+                ActiveShelfDelete::disabled_hover,
+            );
             error_with_retry_ui(
                 ui,
                 ErrorWithRetryArgs {
                     content_width,
                     row_height,
                     message: &text,
-                    retry_enabled: writes_recordings,
+                    retry_enabled: writes_recordings && delete_status.is_none(),
                     retry_hover: &retry_hover,
-                    retry_disabled_hover: READ_ONLY_RECORDING_HISTORY_HOVER,
+                    retry_disabled_hover,
                 },
                 || *shelf_action = Some(ShelfAction::RetryUnshelve(failure.target.clone())),
             );
@@ -532,6 +565,7 @@ fn shelf_content_ui(
                     content_width,
                     row_height,
                     writes_recordings,
+                    delete_status,
                     shelf_action,
                 },
             );
@@ -553,6 +587,7 @@ fn shelf_content_ui(
                     recording,
                     writes_recordings,
                     child_modal,
+                    delete_status,
                     raised_the_delete,
                     shelf_action,
                 },
@@ -568,6 +603,7 @@ struct ShelvedTrackRowArgs<'a> {
     content_width: f32,
     row_height: f32,
     writes_recordings: bool,
+    delete_status: Option<ActiveShelfDelete>,
     shelf_action: &'a mut Option<ShelfAction>,
 }
 
@@ -580,6 +616,7 @@ fn shelved_track_row_ui(
         content_width,
         row_height,
         writes_recordings,
+        delete_status,
         shelf_action,
     }: ShelvedTrackRowArgs<'_>,
 ) {
@@ -656,7 +693,14 @@ fn shelved_track_row_ui(
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.set_min_width(metrics.action_slot_width);
-            track_unshelve_action_ui(ui, summary, status, writes_recordings, shelf_action);
+            track_unshelve_action_ui(
+                ui,
+                summary,
+                status,
+                writes_recordings,
+                delete_status,
+                shelf_action,
+            );
         },
     );
 }
@@ -671,6 +715,7 @@ struct ShelfFooterRowArgs<'a> {
     recording: Option<&'a DatabaseRef>,
     writes_recordings: bool,
     child_modal: ChildModalState,
+    delete_status: Option<ActiveShelfDelete>,
     raised_the_delete: &'a mut Option<DatabaseRef>,
     shelf_action: &'a mut Option<ShelfAction>,
 }
@@ -687,6 +732,7 @@ fn shelf_footer_row_ui(
         recording,
         writes_recordings,
         child_modal,
+        delete_status,
         raised_the_delete,
         shelf_action,
     }: ShelfFooterRowArgs<'_>,
@@ -710,7 +756,13 @@ fn shelf_footer_row_ui(
                 .truncate()
                 .sense(Sense::hover()),
             );
-            if refreshing {
+            if let Some(active) = delete_status {
+                ui.spinner();
+                let label = ui.weak(active.progress_label());
+                label.widget_info(|| {
+                    WidgetInfo::labeled(Role::ProgressIndicator, true, active.progress_label())
+                });
+            } else if refreshing {
                 ui.spinner();
                 ui.weak(REFRESHING_LABEL);
             }
@@ -746,10 +798,15 @@ fn shelf_footer_row_ui(
                         .on_disabled_hover_text(UNSHELVE_PENDING_HOVER);
                 }
                 GroupUnshelveStatus::Available => {
+                    let enabled = writes_recordings && delete_status.is_none();
+                    let disabled_hover = delete_status.map_or(
+                        READ_ONLY_RECORDING_HISTORY_HOVER,
+                        ActiveShelfDelete::disabled_hover,
+                    );
                     let clicked = ui
-                        .add_enabled(writes_recordings, Button::new(UNSHELVE_ALL_LABEL).small())
+                        .add_enabled(enabled, Button::new(UNSHELVE_ALL_LABEL).small())
                         .on_hover_text(UNSHELVE_ALL_HOVER)
-                        .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
+                        .on_disabled_hover_text(disabled_hover)
                         .clicked();
                     if clicked {
                         *shelf_action = Some(ShelfAction::UnshelveAll);
@@ -761,8 +818,11 @@ fn shelf_footer_row_ui(
 
             let can_delete = writes_recordings
                 && !child_modal.is_open()
+                && delete_status.is_none()
                 && status == GroupUnshelveStatus::Available;
-            let delete_hover = if !writes_recordings {
+            let delete_hover = if let Some(active) = delete_status {
+                active.disabled_hover()
+            } else if !writes_recordings {
                 READ_ONLY_RECORDING_HISTORY_HOVER
             } else if child_modal.is_open() {
                 CHILD_MODAL_OPEN_HOVER
@@ -823,15 +883,21 @@ fn track_unshelve_action_ui(
     summary: &StoredTrackSummary,
     status: TrackUnshelveStatus,
     writes_recordings: bool,
+    delete_status: Option<ActiveShelfDelete>,
     shelf_action: &mut Option<ShelfAction>,
 ) {
     let display_number = summary.row().display_number();
     match status {
         TrackUnshelveStatus::Available => {
+            let enabled = writes_recordings && delete_status.is_none();
+            let disabled_hover = delete_status.map_or(
+                READ_ONLY_RECORDING_HISTORY_HOVER,
+                ActiveShelfDelete::disabled_hover,
+            );
             let clicked = ui
-                .add_enabled(writes_recordings, Button::new(UNSHELVE_LABEL).small())
+                .add_enabled(enabled, Button::new(UNSHELVE_LABEL).small())
                 .on_hover_text(UNSHELVE_HOVER)
-                .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
+                .on_disabled_hover_text(disabled_hover)
                 .clicked();
             if clicked {
                 *shelf_action = Some(ShelfAction::UnshelveTrack(summary.key().clone()));
@@ -1080,7 +1146,7 @@ mod tests {
         let mut h = TestHarness::builder().size(egui::vec2(480.0, 200.0)).ui({
             let recording = recording.clone();
             move |ui| {
-                let metrics = ShelfGroupMetrics::measure(ui, 16.0, &rows);
+                let metrics = ShelfGroupMetrics::measure(ui, 16.0, &rows, None);
                 for item in &rows {
                     let mut raised_the_delete = None;
                     let mut shelf_action = None;
@@ -1100,6 +1166,7 @@ mod tests {
                                     shelf_action: &mut shelf_action,
                                     write_access: WriteAccess::Owner,
                                     child_modal: ChildModalState::Clear,
+                                    delete_status: None,
                                 },
                             );
                         },

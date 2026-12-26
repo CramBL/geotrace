@@ -41,6 +41,10 @@ impl DeleteRecordingTarget {
         }
     }
 
+    pub(super) fn db_ref(&self) -> &DatabaseRef {
+        &self.db_ref
+    }
+
     fn matches_entry(&self, entry: &RecordingEntry) -> bool {
         let presentation = RecordingPresentation::from_entry(entry);
         entry.db_ref == self.db_ref

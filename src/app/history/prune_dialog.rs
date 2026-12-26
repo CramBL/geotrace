@@ -12,8 +12,7 @@ use gt_ui_components::{ToolWindow, ToolWindowRaise, ToolWindowSizing};
 use super::DESTRUCTIVE_DELETE_HOVER;
 use super::presentation::NamedRecording;
 use crate::app::history_db::{
-    DeleteReason, HistoryWorker, PruneDialogGeneration, PrunePreviewRequestId,
-    UNAVAILABLE_DATABASE_MESSAGE,
+    HistoryWorker, PruneDialogGeneration, PrunePreviewRequestId, UNAVAILABLE_DATABASE_MESSAGE,
 };
 use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
@@ -169,12 +168,12 @@ impl PruneDialog {
             write_access,
             keyboard_access,
         }: PruneDialogFrame<'_>,
-    ) {
+    ) -> Option<Vec<DatabaseRef>> {
         if !self.open {
             self.pending_raise = false;
             self.keyboard_scope
                 .reset_closed(&mut self.was_open_last_frame);
-            return;
+            return None;
         }
         let escape_guard = self
             .keyboard_scope
@@ -228,24 +227,27 @@ impl PruneDialog {
 
         if !open {
             self.close();
-            return;
+            return None;
         }
 
         let action = window.and_then(|response| response.inner).flatten();
         match action {
             Some(PruneDialogAction::RequestPreview) => {
                 self.request_preview(worker);
+                None
             }
             Some(PruneDialogAction::Delete) if write_access.allows_writing() => {
-                if let Some(candidates) = self.take_current_deletable_candidates() {
+                let candidates = self.take_current_deletable_candidates();
+                if candidates.is_some() {
                     self.close();
-                    worker.delete_recordings(candidates, DeleteReason::Prune);
                 }
+                candidates
             }
             Some(PruneDialogAction::Cancel) => {
                 self.close();
+                None
             }
-            Some(PruneDialogAction::Delete) | None => {}
+            Some(PruneDialogAction::Delete) | None => None,
         }
     }
 
@@ -688,11 +690,11 @@ enum PruneDialogAction {
     RequestPreview,
 }
 
-pub(super) const PRUNE_WINDOW_TITLE: &str = "Prune history";
+pub(in crate::app) const PRUNE_WINDOW_TITLE: &str = "Prune history";
 
 pub(super) const PRUNE_WINDOW_ORDER: Order = Order::Foreground;
 
-pub(super) const DELETE_PRUNE_CONFIRM_LABEL: &str = "Delete these recordings";
+pub(in crate::app) const DELETE_PRUNE_CONFIRM_LABEL: &str = "Delete these recordings";
 
 pub(super) const STALE_PREVIEW_NOTICE: &str = "History changed. Run Preview again before deleting.";
 

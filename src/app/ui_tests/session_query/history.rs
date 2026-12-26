@@ -2050,7 +2050,7 @@ fn reopening_history_expires_the_cursor(#[case] reopen_from_session: bool) {
 
 #[rstest]
 #[case::mutation(Response::Mutated {
-    op: DbOp::RecordingsDeleted { count: 2, reason: DeleteReason::Manual },
+    op: DbOp::RecordingsDeleted { request: None, count: 2, reason: DeleteReason::Manual },
     result: Err(DbError::Backend("batch deletion failed".to_owned())),
 })]
 #[case::auto_prune(Response::AutoPruned(Ok(AutoPruneOutcome::DeleteAttempt(Err(
