@@ -12,9 +12,9 @@ use super::super::presentation::{PresentedRecording, RecordingPresentation};
 use super::super::selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 use super::{
     DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, DETAILS_LABEL, FILTERS_LABEL,
-    HistoryHarness, ICON_CARET_RIGHT, ICON_TRASH, NEW_IDENTITY_FIELD_LABEL, OPEN_RECORDING_LABEL,
-    PRUNE_LABEL, RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL, RENAME_IDENTITY_WINDOW_TITLE,
-    RETRY_LABEL, ResolvedSelection, RowOpenTestState, SEARCH_RECORDINGS_LABEL,
+    HistoryHarness, ICON_TRASH, NEW_IDENTITY_FIELD_LABEL, OPEN_RECORDING_LABEL, PRUNE_LABEL,
+    RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL, RENAME_IDENTITY_WINDOW_TITLE, RETRY_LABEL,
+    ResolvedSelection, RowOpenTestState, SEARCH_RECORDINGS_LABEL, SHOW_SHELVED_TRACKS_LABEL,
     STORAGE_SETTINGS_LABEL, ShelvedTracks, TotalTracks, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
     listing,
 };
@@ -377,7 +377,6 @@ fn double_click_and_enter_respect_row_open_state_guard(
 #[derive(Clone, Copy)]
 enum NestedRowControl {
     AttachedLogs,
-    DisabledShelfCaret,
     EnabledShelfCaret,
     OpenButton,
     OverflowMenu,
@@ -386,7 +385,6 @@ enum NestedRowControl {
 
 #[rstest]
 #[case::enabled_shelf_caret(NestedRowControl::EnabledShelfCaret, 0)]
-#[case::disabled_shelf_caret(NestedRowControl::DisabledShelfCaret, 0)]
 #[case::attached_logs(NestedRowControl::AttachedLogs, 0)]
 #[case::overflow_menu(NestedRowControl::OverflowMenu, 0)]
 #[case::open_button(NestedRowControl::OpenButton, 1)]
@@ -407,20 +405,12 @@ fn double_clicking_nested_controls_does_not_also_open_via_row(
     }
 
     let alpha_y = harness.inner.get_by_label("alpha.gtd").rect().center().y;
-    let beta_y = harness.inner.get_by_label("beta.gtd").rect().center().y;
     let target = match control {
         NestedRowControl::EnabledShelfCaret => harness
             .inner
-            .query_all(By::new().label(ICON_CARET_RIGHT))
+            .query_all(By::new().label(SHOW_SHELVED_TRACKS_LABEL))
             .find(|node| (node.rect().center().y - alpha_y).abs() < 6.0)
             .expect("enabled shelf caret")
-            .rect()
-            .center(),
-        NestedRowControl::DisabledShelfCaret => harness
-            .inner
-            .query_all(By::new().label(ICON_CARET_RIGHT))
-            .find(|node| (node.rect().center().y - beta_y).abs() < 6.0)
-            .expect("disabled shelf caret")
             .rect()
             .center(),
         NestedRowControl::AttachedLogs => harness
@@ -539,7 +529,10 @@ fn tab_traversal_reaches_history_table_and_open_shelf_controls() {
         harness.run();
     }
 
-    harness.inner.get_by_label(ICON_CARET_RIGHT).click();
+    harness
+        .inner
+        .get_by_label(SHOW_SHELVED_TRACKS_LABEL)
+        .click();
     assert!(
         harness
             .inner
@@ -905,7 +898,7 @@ fn cross_frame_click_after_nested_control_does_not_open_recording() {
     let alpha_y = harness.inner.get_by_label("alpha.gtd").rect().center().y;
     let caret_rect = harness
         .inner
-        .query_all(By::new().label(ICON_CARET_RIGHT))
+        .query_all(By::new().label(SHOW_SHELVED_TRACKS_LABEL))
         .find(|node| (node.rect().center().y - alpha_y).abs() < 6.0)
         .expect("alpha shelf caret")
         .rect();

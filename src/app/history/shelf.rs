@@ -1,3 +1,5 @@
+use std::mem;
+
 use gt_store::{
     DatabaseRef, DbError, RecordingEntry, StoredTrackKey, StoredTrackRowIndex,
     StoredTrackTableSummary,
@@ -43,18 +45,21 @@ impl UnshelveTarget {
         matches!(self, Self::All { .. })
     }
 
-    fn sort_key(&self) -> (u8, usize) {
+    pub(super) fn failure_prefix(&self) -> String {
         match self {
-            Self::Single(key) => (0, key.row().index()),
-            Self::All { .. } => (1, 0),
+            Self::Single(key) => {
+                format!("Failed to unshelve track #{}", key.row().display_number())
+            }
+            Self::All { .. } => "Failed to unshelve all tracks".to_owned(),
         }
     }
 
-    fn same_scope(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::All { recording: a, .. }, Self::All { recording: b, .. }) => a == b,
-            (Self::Single(a), Self::Single(b)) => a == b,
-            (Self::All { .. }, Self::Single(_)) | (Self::Single(_), Self::All { .. }) => false,
+    pub(super) fn retry_hover(&self) -> String {
+        match self {
+            Self::Single(key) => {
+                format!("Retry unshelving track #{}", key.row().display_number())
+            }
+            Self::All { .. } => "Retry unshelving all shelved tracks".to_owned(),
         }
     }
 
@@ -83,6 +88,21 @@ impl UnshelveTarget {
             }
         }
     }
+
+    fn sort_key(&self) -> (u8, usize) {
+        match self {
+            Self::Single(key) => (0, key.row().index()),
+            Self::All { .. } => (1, 0),
+        }
+    }
+
+    fn same_scope(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::All { recording: a, .. }, Self::All { recording: b, .. }) => a == b,
+            (Self::Single(a), Self::Single(b)) => a == b,
+            (Self::All { .. }, Self::Single(_)) | (Self::Single(_), Self::All { .. }) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +122,7 @@ pub(super) enum TrackUnshelveStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GroupUnshelveStatus {
     Available,
+    CompletedAwaitingRefresh,
     PendingAll,
     PendingTrack,
 }
@@ -322,7 +343,6 @@ impl ShelfState {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn retry_unshelve(&mut self, target: &UnshelveTarget, worker: &HistoryWorker) {
         match target {
             UnshelveTarget::Single(key) => self.start_unshelve_track(key, worker),
@@ -381,7 +401,7 @@ impl ShelfState {
         }
         if !shelf.unshelve_pending.is_empty() {
             self.unshelve_generation = self.unshelve_generation.next();
-            let pending = std::mem::take(&mut shelf.unshelve_pending);
+            let pending = mem::take(&mut shelf.unshelve_pending);
             for item in pending {
                 shelf.record_failure(item.target, message.to_owned());
             }
@@ -584,10 +604,17 @@ impl OpenShelf {
         if !self.unshelve_pending.is_empty() {
             return GroupUnshelveStatus::PendingTrack;
         }
+        if let ShelfTracks::Loaded { summary, .. } = &self.tracks
+            && !self.unshelve_completed.is_empty()
+            && summary
+                .shelved_tracks()
+                .all(|track| self.unshelve_completed.contains(&track.row()))
+        {
+            return GroupUnshelveStatus::CompletedAwaitingRefresh;
+        }
         GroupUnshelveStatus::Available
     }
 
-    #[cfg(test)]
     pub(super) fn unshelve_failures(&self) -> &[FailedUnshelve] {
         &self.unshelve_failures
     }
@@ -704,9 +731,12 @@ mod tests {
     use gt_store::{
         DatabaseRef, IdentityRename, StoredTrackKey, StoredTrackRowIndex, TrackRange, TrackState,
     };
+    use tempfile::TempDir;
 
     use super::{GroupUnshelveStatus, ShelfState, TrackUnshelveStatus, UnshelveTarget};
-    use crate::app::history_db::{DbOp, IdentityRenameTargets, Response, TrackShelveRequestId};
+    use crate::app::history_db::{
+        DbOp, HistoryWorker, IdentityRenameTargets, Response, TrackShelveRequestId,
+    };
     use crate::app::test_util::listing::{self, ShelvedTracks, TotalTracks};
     use crate::app::test_util::recordings;
 
@@ -735,12 +765,7 @@ mod tests {
         ]
     }
 
-    fn worker_with_tombstone_tracks() -> (
-        tempfile::TempDir,
-        crate::app::history_db::HistoryWorker,
-        DatabaseRef,
-        ShelfState,
-    ) {
+    fn worker_with_tombstone_tracks() -> (TempDir, HistoryWorker, DatabaseRef, ShelfState) {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("history.h5");
         let bytes = recordings::bytes_starting_at(1_715_351_520, 45);
@@ -785,7 +810,6 @@ mod tests {
             GroupUnshelveStatus::PendingTrack
         );
 
-        // Re-requesting the same track or Unshelve all sends no duplicate request.
         shelf.start_unshelve_track(&key2, &worker);
         shelf.start_unshelve_all(&worker);
         assert_eq!(shelf.pending_unshelve_requests(), pending);
@@ -816,7 +840,6 @@ mod tests {
             TrackUnshelveStatus::CompletedAwaitingRefresh
         );
 
-        // Still blocked until refreshed track table arrives.
         shelf.start_unshelve_track(&key2, &worker);
         assert!(shelf.pending_unshelve_requests().is_empty());
     }
@@ -831,12 +854,10 @@ mod tests {
         shelf.start_unshelve_track(&key2, &worker);
         let active_req = shelf.pending_unshelve_requests()[0];
 
-        // Wrong request ID in the same generation is ignored.
         let wrong_req = TrackShelveRequestId::for_test(stale_generation);
         shelf.finish_unshelve(wrong_req, Ok(()));
         assert_eq!(shelf.pending_unshelve_requests(), vec![active_req]);
 
-        // Drain the actual worker reply, then simulate failure for active_req.
         let _ = recordings::next_response(&worker);
         shelf.finish_unshelve(active_req, Err("database busy".to_owned()));
         assert!(shelf.pending_unshelve_requests().is_empty());
@@ -846,13 +867,11 @@ mod tests {
             UnshelveTarget::Single(key2.clone())
         );
 
-        // Retry sends a fresh correlated request and clears the failure.
         let failed_target = shelf.unshelve_failures()[0].target.clone();
         shelf.retry_unshelve(&failed_target, &worker);
         assert!(shelf.unshelve_failures().is_empty());
         assert_eq!(shelf.pending_unshelve_requests().len(), 1);
 
-        // Closing the shelf bumps generation so late replies are ignored.
         let retry_req = shelf.pending_unshelve_requests()[0];
         shelf.close();
         shelf.finish_unshelve(retry_req, Err("late error".to_owned()));
@@ -871,7 +890,6 @@ mod tests {
         shelf.finish_unshelve(req, Err("temporary error".to_owned()));
         assert_eq!(shelf.unshelve_failures().len(), 1);
 
-        // Identity rename retargets the recording and failed unshelve target.
         let renamed_identity = "renamed-device";
         let targets = IdentityRenameTargets::new(
             IdentityRename {
@@ -891,7 +909,6 @@ mod tests {
             UnshelveTarget::Single(StoredTrackKey::new(renamed_ref.clone(), row2))
         );
 
-        // Refreshing with row 2 now Live retires its failed unshelve.
         let mut updated_rows = tracks_with_tombstone();
         updated_rows[2].state = TrackState::Live;
         let updated_summary =
@@ -901,7 +918,6 @@ mod tests {
         shelf.apply_track_table(read_req, &renamed_ref, Ok(updated_summary));
         assert!(shelf.unshelve_failures().is_empty());
 
-        // Listing without the recording closes the shelf cleanly.
         let other = listing::entry_with_shelved_tracks("other", TotalTracks(2), ShelvedTracks(1));
         shelf.reconcile_with_listing(&[other]);
         assert!(!shelf.is_open());
@@ -922,5 +938,25 @@ mod tests {
         assert_eq!(shelf.error_message(), Some("worker unavailable"));
         assert_eq!(shelf.unshelve_failures().len(), 1);
         assert!(shelf.unshelve_failures()[0].target.is_all());
+    }
+
+    #[test]
+    fn group_status_waits_for_refresh_after_unshelve_all_completes() {
+        let (_dir, worker, recording, mut shelf) = worker_with_tombstone_tracks();
+        shelf.start_unshelve_all(&worker);
+        let req = shelf.pending_unshelve_requests()[0];
+        let Response::Mutated { result, .. } = recordings::next_response(&worker) else {
+            panic!("expected TracksUnshelved response");
+        };
+        result.expect("unshelve all succeeds");
+
+        shelf.finish_unshelve(req, Ok(()));
+        let open = shelf.open_for(&recording).expect("open shelf");
+        assert_eq!(
+            open.group_unshelve_status(),
+            GroupUnshelveStatus::CompletedAwaitingRefresh
+        );
+        shelf.start_unshelve_all(&worker);
+        assert!(shelf.pending_unshelve_requests().is_empty());
     }
 }

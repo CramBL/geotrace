@@ -3,8 +3,8 @@ use std::ops::RangeInclusive;
 use egui::scroll_area::ScrollAreaOutput;
 use egui::style::TableStyle;
 use egui::{
-    Button, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense, SetOpenCommand,
-    Spinner, StrokeKind, TextWrapMode, WidgetInfo,
+    Button, Event, Frame, Grid, Label, Margin, PointerButton, Popup, RichText, Role, Sense,
+    SetOpenCommand, Spinner, Stroke, StrokeKind, TextWrapMode, WidgetInfo,
 };
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use egui_phosphor::regular::ARROW_CLOCKWISE as ICON_RETRY;
@@ -13,16 +13,13 @@ use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
 use egui_phosphor::regular::NOTE as ICON_NOTE;
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
 use egui_phosphor::regular::SLIDERS_HORIZONTAL as ICON_SLIDERS_HORIZONTAL;
-use egui_phosphor::regular::TRASH as ICON_TRASH;
+use egui_phosphor::regular::TRAY as ICON_TRAY;
 use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_pending_writes::WriteAccess;
-use gt_store::{
-    ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, RecordingMeta, StoredTrackKey,
-};
+use gt_store::{ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, RecordingMeta};
 use gt_ui_components::{
-    ActionPresentation, ColumnBudget, ColumnFallback, ColumnPlan, ColumnRole, ColumnSpec,
-    DetailsTooltip, MetadataView,
+    ColumnBudget, ColumnFallback, ColumnPlan, ColumnRole, ColumnSpec, DetailsTooltip, MetadataView,
 };
 use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::{self, FramelessIconButton, SortHeaderButton};
@@ -37,11 +34,14 @@ use super::selection::{
     DoubleClickOrigin, ListingFocusScope, ListingKeyCommand, PageViewport, RecordingSelection,
     ResolvedSelection,
 };
-use super::shelf::{InitialShelfTracks, ShelfRefreshState, ShelfState, ShelfTracks};
-use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, SortColumn};
+use super::shelf::ShelfState;
+use super::shelf_ui::{
+    self, HIDE_SHELVED_TRACKS_LABEL, SHOW_SHELVED_TRACKS_LABEL, ShelfAction, ShelfGroupMetrics,
+    ShelfListingRow, ShelfRowRender,
+};
+use super::{HistorySort, RETRY_LABEL, SortColumn};
 use crate::app::history_db::HistoryWorker;
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
-use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 pub(super) struct PreparedColumns {
     floors: MetadataColumnFloors,
@@ -93,7 +93,8 @@ pub(super) fn history_table(
     }: HistoryTable<'_>,
 ) {
     shelf.request_if_needed(worker);
-    let listing = listing_rows(visible, shelf);
+    let caret_slot_width = shelf_caret_slot_width(ui);
+    let (listing, shelf_metrics) = listing_rows(ui, visible, shelf, caret_slot_width);
     let row_heights = RowHeightSpec::measure(ui);
     let listing_row_heights: Vec<f32> = listing
         .iter()
@@ -146,11 +147,11 @@ pub(super) fn history_table(
         }
     }
 
-    let scroll_to_listing_row = selection.take_pending_scroll_to().and_then(|target| {
+    let scroll_to_listing_row = selection.take_pending_scroll_if(|target| {
         listing.iter().position(|row| {
             matches!(
                 row,
-                ListingRow::Recording(presented) if presented.entry.db_ref == target
+                ListingRow::Recording(presented) if presented.entry.db_ref == *target
             )
         })
     });
@@ -165,8 +166,8 @@ pub(super) fn history_table(
         .auto_shrink([false, true])
         .max_scroll_height(body_max_height)
         .min_scrolled_height(0.0);
-    if let Some(row_index) = scroll_to_listing_row {
-        table = table.scroll_to_row(row_index, None);
+    if let Some((row_index, align)) = scroll_to_listing_row {
+        table = table.scroll_to_row(row_index, align);
     }
     for column in &plan.columns {
         table = table.column(Column::exact(column.width).clip(true));
@@ -236,6 +237,7 @@ pub(super) fn history_table(
                             presented,
                             open_state,
                             open_slot_width: floors.open_slot,
+                            caret_slot_width,
                             row_heights,
                             open_requested,
                             delete_recording_requested,
@@ -274,18 +276,23 @@ pub(super) fn history_table(
                 ListingRow::Shelf(shelf_row) => {
                     row.set_selected(false);
                     row.set_hovered(false);
-                    render_shelf_row(
-                        &mut row,
-                        ShelfRowRender {
-                            shelf_row,
-                            plan: &plan,
-                            recording: shelf.recording(),
-                            error_message: shelf.error_message(),
-                            raised_the_delete: shelf_raised_the_delete,
-                            shelf_action: &mut shelf_action,
-                            write_access,
-                        },
-                    );
+                    if let Some(metrics) = shelf_metrics {
+                        shelf_ui::render_shelf_row(
+                            &mut row,
+                            ShelfRowRender {
+                                item: shelf_row,
+                                metrics,
+                                row_rect,
+                                clip_rect: geometry.clip_rect,
+                                column_count: plan.columns.len(),
+                                recording: shelf.recording(),
+                                error_message: shelf.error_message(),
+                                raised_the_delete: shelf_raised_the_delete,
+                                shelf_action: &mut shelf_action,
+                                write_access,
+                            },
+                        );
+                    }
                 }
             }
         };
@@ -337,6 +344,7 @@ pub(super) fn history_table(
 
     match shelf_action {
         Some(ShelfAction::RetryRead) => shelf.retry_read(worker),
+        Some(ShelfAction::RetryUnshelve(target)) => shelf.retry_unshelve(&target, worker),
         Some(ShelfAction::UnshelveAll) => shelf.start_unshelve_all(worker),
         Some(ShelfAction::UnshelveTrack(key)) => shelf.start_unshelve_track(&key, worker),
         None => {}
@@ -858,50 +866,20 @@ fn recording_action_row_width(ui: &egui::Ui, open_slot_width: f32) -> f32 {
 }
 
 fn action_column_width(ui: &egui::Ui, open_slot_width: f32) -> f32 {
-    let recording_row = recording_action_row_width(ui, open_slot_width);
-    let shelf_closing_line = buttons::button_width(ui, UNSHELVE_ALL_LABEL)
-        + ui.spacing().item_spacing.x
-        + FramelessIconButton::new(ICON_TRASH).width(ui);
-    recording_row.max(shelf_closing_line)
+    recording_action_row_width(ui, open_slot_width)
 }
 
-/// The width the Points column needs for `entry`: its own nav-point count with
-/// the shelved-track note beside it, or the widest count a shelf line under it
-/// states, whichever is wider.
 pub(super) fn points_cell_width(ui: &egui::Ui, entry: &RecordingEntry) -> f32 {
-    let (count, shelved_note) = points_cell_texts(entry);
-    let recording_row = label_width(ui, &count)
-        + shelved_note.map_or(0.0, |note| {
-            ui.spacing().item_spacing.x + label_width(ui, &note)
-        });
-    widest_counts_a_shelf_line_states(entry.meta.nav_point_count)
-        .map(|count| label_width(ui, &gt_store::format_count_suffix(count)))
-        .fold(recording_row, f32::max)
+    label_width(
+        ui,
+        &gt_store::format_count_suffix(entry.meta.nav_point_count),
+    )
 }
 
-/// The counts whose formatted form can be the widest a shelf line under a
-/// recording of `nav_points` states.
-///
-/// A shelved track spans at most its recording's own points, and
-/// [`gt_store::format_count_suffix`] does not widen with the count: 999_900
-/// gives "999.9k", where the 1_000_000 above it gives "1m". Each band the
-/// counts reach contributes the highest count in it and the count a tenth of a
-/// step below, which is the one written with a decimal.
-fn widest_counts_a_shelf_line_states(nav_points: u64) -> impl Iterator<Item = u64> {
-    COUNT_FORM_BANDS
-        .into_iter()
-        .filter(move |band| nav_points >= band.first)
-        .flat_map(move |CountFormBand { first, past_last }| {
-            let highest = nav_points.min(past_last.saturating_sub(1));
-            [highest, highest.saturating_sub(first / 10)]
-        })
-}
-
-/// A run of counts [`gt_store::format_count_suffix`] writes in one form.
-#[derive(Clone, Copy)]
-struct CountFormBand {
-    first: u64,
-    past_last: u64,
+fn shelf_caret_slot_width(ui: &egui::Ui) -> f32 {
+    let closed = FramelessIconButton::new(gt_ui_theme::expand_arrow(false)).width(ui);
+    let open = FramelessIconButton::new(gt_ui_theme::expand_arrow(true)).width(ui);
+    whole_pixels(ui, closed.max(open))
 }
 
 fn label_width(ui: &egui::Ui, text: &str) -> f32 {
@@ -909,7 +887,7 @@ fn label_width(ui: &egui::Ui, text: &str) -> f32 {
 }
 
 /// `width` rounded up to a whole pixel.
-fn whole_pixels(ui: &egui::Ui, width: f32) -> f32 {
+pub(super) fn whole_pixels(ui: &egui::Ui, width: f32) -> f32 {
     let pixels_per_point = ui.pixels_per_point();
     (width * pixels_per_point).ceil() / pixels_per_point
 }
@@ -918,273 +896,72 @@ fn whole_pixels(ui: &egui::Ui, width: f32) -> f32 {
 /// open under it.
 enum ListingRow<'a> {
     Recording(PresentedRecording<'a>),
-    Shelf(ShelfRow),
-}
-
-#[derive(Clone, Copy)]
-enum ShelfErrorKind {
-    Initial,
-    Refresh,
-}
-
-impl ShelfErrorKind {
-    fn prefix(self) -> &'static str {
-        match self {
-            Self::Initial => "Failed to read shelved tracks",
-            Self::Refresh => "Failed to refresh shelved tracks",
-        }
-    }
-}
-
-enum ShelfAction {
-    RetryRead,
-    UnshelveAll,
-    UnshelveTrack(StoredTrackKey),
-}
-
-/// A line of the shelf open under a recording's row.
-enum ShelfRow {
-    Error(ShelfErrorKind),
-    /// The shelf's closing line, which unshelves every track above it.
-    EveryShelvedTrack {
-        refreshing: bool,
-        shelved_count: usize,
-    },
-    /// The worker's read of the recording's stored track table is in flight.
-    Reading,
-    /// One shelved track, addressed by its physical stored row.
-    ShelvedTrack {
-        key: StoredTrackKey,
-        nav_point_count: u64,
-    },
+    Shelf(ShelfListingRow),
 }
 
 /// The listing's lines: every visible recording, each followed by the lines of
 /// its shelf while the shelf is open on it.
-fn listing_rows<'a>(visible: &[PresentedRecording<'a>], shelf: &ShelfState) -> Vec<ListingRow<'a>> {
+fn listing_rows<'a>(
+    ui: &egui::Ui,
+    visible: &[PresentedRecording<'a>],
+    shelf: &ShelfState,
+    caret_slot_width: f32,
+) -> (Vec<ListingRow<'a>>, Option<ShelfGroupMetrics>) {
     let mut listing = Vec::with_capacity(visible.len());
+    let mut metrics = None;
     for &presented in visible {
         listing.push(ListingRow::Recording(presented));
         let Some(open) = shelf.open_for(&presented.entry.db_ref) else {
             continue;
         };
-        match &open.tracks {
-            ShelfTracks::Initial(
-                InitialShelfTracks::Unrequested | InitialShelfTracks::Loading(_),
-            ) => {
-                listing.push(ListingRow::Shelf(ShelfRow::Reading));
-            }
-            ShelfTracks::Initial(InitialShelfTracks::Failed(_)) => {
-                listing.push(ListingRow::Shelf(ShelfRow::Error(ShelfErrorKind::Initial)));
-            }
-            ShelfTracks::Loaded { summary, refresh } => {
-                if matches!(refresh, ShelfRefreshState::Failed(_)) {
-                    listing.push(ListingRow::Shelf(ShelfRow::Error(ShelfErrorKind::Refresh)));
-                }
-                let mut shelved_count = 0;
-                for track in summary.shelved_tracks() {
-                    shelved_count += 1;
-                    listing.push(ListingRow::Shelf(ShelfRow::ShelvedTrack {
-                        key: track.key().clone(),
-                        nav_point_count: track.nav_point_count(),
-                    }));
-                }
-                let refreshing = matches!(
-                    refresh,
-                    ShelfRefreshState::NeedsRefresh | ShelfRefreshState::Refreshing(_)
-                );
-                if shelved_count > 0 {
-                    listing.push(ListingRow::Shelf(ShelfRow::EveryShelvedTrack {
-                        refreshing,
-                        shelved_count,
-                    }));
-                } else if refreshing {
-                    listing.push(ListingRow::Shelf(ShelfRow::Reading));
-                }
-            }
+        let shelf_rows = shelf_ui::build_shelf_rows(open);
+        if !shelf_rows.is_empty() {
+            metrics = Some(ShelfGroupMetrics::measure(
+                ui,
+                caret_slot_width,
+                &shelf_rows,
+            ));
+            listing.extend(shelf_rows.into_iter().map(ListingRow::Shelf));
         }
     }
-    listing
+    (listing, metrics)
 }
 
-/// The caret that opens a recording's shelf, grayed out for a recording whose
-/// tracks are all live.
+/// Reserves the caret slot width on rows without shelved tracks so names align.
 fn shelf_caret(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
+    caret_slot_width: f32,
     shelf: &mut ShelfState,
 ) -> NestedControlInteraction {
+    let slot_size = egui::vec2(caret_slot_width, ui.available_height());
+    if entry.shelved_tracks == 0 {
+        ui.allocate_exact_size(slot_size, Sense::empty());
+        return NestedControlInteraction::default();
+    }
     let open = shelf.is_open_on(&entry.db_ref);
-    let has_shelved_tracks = entry.shelved_tracks > 0;
-    let hover = match (has_shelved_tracks, open) {
-        (false, _) => NO_SHELVED_TRACKS_HOVER,
-        (true, false) => SHOW_SHELVED_TRACKS_HOVER,
-        (true, true) => HIDE_SHELVED_TRACKS_HOVER,
+    let (label, hover) = if open {
+        (HIDE_SHELVED_TRACKS_LABEL, HIDE_SHELVED_TRACKS_HOVER)
+    } else {
+        (SHOW_SHELVED_TRACKS_LABEL, SHOW_SHELVED_TRACKS_HOVER)
     };
-    let response = FramelessIconButton::new(gt_ui_theme::expand_arrow(open))
-        .enabled(has_shelved_tracks)
-        .hover_text_ui(ui, hover);
+    let response = ui
+        .allocate_ui_with_layout(
+            slot_size,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(caret_slot_width);
+                let response = FramelessIconButton::new(gt_ui_theme::expand_arrow(open))
+                    .hover_text_ui(ui, hover);
+                response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                response
+            },
+        )
+        .inner;
     if response.clicked() {
         shelf.toggle(entry.db_ref.clone());
     }
     NestedControlInteraction::from_response(&response)
-}
-
-/// What one line of the open shelf draws, and where it reports a press.
-struct ShelfRowRender<'a> {
-    shelf_row: &'a ShelfRow,
-    plan: &'a ColumnPlan<HistoryColumn>,
-    /// The recording the shelf is open on, and [`None`] on the frame the shelf
-    /// closes under the row being drawn.
-    recording: Option<&'a DatabaseRef>,
-    error_message: Option<&'a str>,
-    /// Set to the shelf's recording when the closing line's delete is pressed.
-    /// The History window raises the confirmation over it.
-    raised_the_delete: &'a mut Option<DatabaseRef>,
-    shelf_action: &'a mut Option<ShelfAction>,
-    write_access: WriteAccess,
-}
-
-/// Stored row numbers remain stable after deletion because the database preserves tombstones.
-fn render_shelf_row(
-    row: &mut TableRow<'_, '_>,
-    ShelfRowRender {
-        shelf_row,
-        plan,
-        recording,
-        error_message,
-        raised_the_delete,
-        shelf_action,
-        write_access,
-    }: ShelfRowRender<'_>,
-) {
-    for column in &plan.columns {
-        row.col(|ui| match column.key {
-            HistoryColumn::Sortable(SortColumn::Recording) => {
-                ui.add_space(ui.spacing().indent);
-                match shelf_row {
-                    ShelfRow::Error(kind) => {
-                        let text = match error_message {
-                            Some(message) => format!("{}: {message}", kind.prefix()),
-                            None => kind.prefix().to_owned(),
-                        };
-                        ui.add(
-                            Label::new(
-                                RichText::new(&text)
-                                    .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-                            )
-                            .truncate()
-                            .show_tooltip_when_elided(false),
-                        )
-                        .on_hover_text(text);
-                    }
-                    ShelfRow::Reading => {
-                        ui.spinner();
-                        ui.weak(LOADING_SHELF_LABEL);
-                    }
-                    ShelfRow::ShelvedTrack { key, .. } => {
-                        ui.label(format!("#{}", key.row().display_number()));
-                    }
-                    ShelfRow::EveryShelvedTrack {
-                        refreshing,
-                        shelved_count,
-                    } => {
-                        ui.weak(format!(
-                            "{shelved_count} shelved {}",
-                            gt_fmt::pluralize(*shelved_count, "track", "tracks")
-                        ));
-                        if *refreshing {
-                            ui.spinner();
-                            ui.weak(REFRESHING_LABEL);
-                        }
-                    }
-                }
-            }
-            HistoryColumn::Sortable(SortColumn::Points) => {
-                if let ShelfRow::ShelvedTrack {
-                    nav_point_count, ..
-                } = shelf_row
-                {
-                    ui.with_layout(SortColumn::Points.cell_layout(), |ui| {
-                        ui.add(
-                            Label::new(gt_store::format_count_suffix(*nav_point_count))
-                                .wrap_mode(TextWrapMode::Extend),
-                        );
-                    });
-                }
-            }
-            HistoryColumn::Sortable(_) => {}
-            HistoryColumn::Actions => {
-                if matches!(shelf_row, ShelfRow::Reading) {
-                    return;
-                }
-                if matches!(shelf_row, ShelfRow::Error(_)) {
-                    if ui
-                        .add(Button::new(RETRY_LABEL).small())
-                        .on_hover_text(RETRY_SHELF_HOVER)
-                        .clicked()
-                    {
-                        *shelf_action = Some(ShelfAction::RetryRead);
-                    }
-                    return;
-                }
-                let mut actions_ui = |ui: &mut egui::Ui| {
-                    let writes_recordings = write_access.allows_writing();
-                    let (label, hover, next_action) = match shelf_row {
-                        ShelfRow::Error(_) | ShelfRow::Reading => return,
-                        ShelfRow::ShelvedTrack { key, .. } => (
-                            UNSHELVE_LABEL,
-                            UNSHELVE_HOVER,
-                            ShelfAction::UnshelveTrack(key.clone()),
-                        ),
-                        ShelfRow::EveryShelvedTrack { .. } => (
-                            UNSHELVE_ALL_LABEL,
-                            UNSHELVE_ALL_HOVER,
-                            ShelfAction::UnshelveAll,
-                        ),
-                    };
-                    let clicked = ui
-                        .add_enabled(writes_recordings, Button::new(label).small())
-                        .on_hover_text(hover)
-                        .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
-                        .clicked();
-                    if clicked {
-                        *shelf_action = Some(next_action);
-                    }
-
-                    let ShelfRow::EveryShelvedTrack { .. } = shelf_row else {
-                        return;
-                    };
-                    let delete = FramelessIconButton::new(
-                        RichText::new(ICON_TRASH)
-                            .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-                    )
-                    .enabled(writes_recordings)
-                    .hover_text_ui(
-                        ui,
-                        if writes_recordings {
-                            DELETE_SHELVED_HOVER
-                        } else {
-                            READ_ONLY_RECORDING_HISTORY_HOVER
-                        },
-                    );
-                    if delete.clicked()
-                        && let Some(recording) = recording
-                    {
-                        *raised_the_delete = Some(recording.clone());
-                    }
-                };
-                match plan.actions {
-                    ActionPresentation::Compact => {
-                        ui.menu_button(ICON_MORE, actions_ui)
-                            .response
-                            .on_hover_text("Shelf actions");
-                    }
-                    ActionPresentation::Full => actions_ui(ui),
-                }
-            }
-        });
-    }
 }
 
 fn sort_header(ui: &mut egui::Ui, column: SortColumn, sort: &mut HistorySort) {
@@ -1241,6 +1018,7 @@ struct RecordingRowRender<'a> {
     presented: PresentedRecording<'a>,
     open_state: RowOpenState<'a>,
     open_slot_width: f32,
+    caret_slot_width: f32,
     row_heights: RowHeightSpec,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
@@ -1383,6 +1161,7 @@ fn render_row(
         presented,
         open_state,
         open_slot_width,
+        caret_slot_width,
         row_heights,
         open_requested,
         delete_recording_requested,
@@ -1400,7 +1179,7 @@ fn render_row(
         match column.key {
             HistoryColumn::Sortable(SortColumn::Recording) => {
                 row.col(|ui| {
-                    controls.merge(shelf_caret(ui, entry, shelf));
+                    controls.merge(shelf_caret(ui, entry, caret_slot_width, shelf));
                     recording_cell(ui, presented, open_state, row_heights);
                 });
             }
@@ -1422,13 +1201,10 @@ fn render_row(
             }
             HistoryColumn::Sortable(SortColumn::Points) => {
                 breakdown_cell(row, entry, SortColumn::Points, |ui| {
-                    let (count, shelved_note) = points_cell_texts(entry);
-                    if let Some(note) = shelved_note {
-                        ui.add(
-                            Label::new(RichText::new(note).weak()).wrap_mode(TextWrapMode::Extend),
-                        );
-                    }
-                    ui.add(Label::new(count).wrap_mode(TextWrapMode::Extend));
+                    ui.add(
+                        Label::new(gt_store::format_count_suffix(entry.meta.nav_point_count))
+                            .wrap_mode(TextWrapMode::Extend),
+                    );
                 });
             }
             HistoryColumn::Sortable(SortColumn::Size) => {
@@ -1526,16 +1302,6 @@ fn attached_logs_cell(
         worker.load_attached_log(open.attachment, open.name);
     }
     NestedControlInteraction::from_response(&outcome.button_response)
-}
-
-/// What the Points cell of a recording row states: the recording's nav-point
-/// count, and the note of how many of its tracks are shelved for a recording
-/// that has one.
-fn points_cell_texts(entry: &RecordingEntry) -> (String, Option<String>) {
-    let count = gt_store::format_count_suffix(entry.meta.nav_point_count);
-    let shelved_note = (entry.shelved_tracks > 0)
-        .then(|| format!("({}/{} shelved)", entry.shelved_tracks, entry.total_tracks));
-    (count, shelved_note)
 }
 
 /// The Logs cell's label, and [`None`] for a recording storing no log.
@@ -1746,9 +1512,17 @@ pub(super) fn format_stored_count(n: u64) -> String {
     gt_fmt::format_count(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
-struct NotesIndicatorState {
+#[derive(Clone, Copy, Default)]
+struct InlineIndicatorState {
     hovered: bool,
     tooltip_open: bool,
+}
+
+impl InlineIndicatorState {
+    fn merge(&mut self, other: Self) {
+        self.hovered |= other.hovered;
+        self.tooltip_open |= other.tooltip_open;
+    }
 }
 
 fn recording_cell(
@@ -1766,7 +1540,7 @@ fn recording_cell(
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.spacing_mut().item_spacing.y = SECONDARY_LINE_GAP;
-            let note_state = ui
+            let indicator_state = ui
                 .allocate_ui_with_layout(
                     egui::vec2(avail_width, row_heights.body_height),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -1785,7 +1559,7 @@ fn recording_cell(
                     .sense(Sense::hover()),
                 );
             }
-            note_state
+            indicator_state
         },
     );
 
@@ -1796,10 +1570,16 @@ fn recording_cell(
     }
 }
 
-fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> NotesIndicatorState {
+fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> InlineIndicatorState {
     let presentation = presented.presentation;
-    let debug_tag = presented.entry.meta.debug_tag;
+    let entry = presented.entry;
+    let debug_tag = entry.meta.debug_tag;
     let spacing = ui.spacing().item_spacing.x;
+    let shelved_slot = if entry.shelved_tracks > 0 {
+        shelved_indicator_width(ui, entry.shelved_tracks) + spacing
+    } else {
+        0.0
+    };
     let note_slot = presentation
         .notes()
         .map_or(0.0, |_| label_width(ui, ICON_NOTE) + spacing);
@@ -1808,8 +1588,8 @@ fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> Note
     });
     let primary_text = presentation.primary_name();
 
-    if note_slot > 0.0 || debug_slot > 0.0 {
-        let primary_max = (ui.available_width() - note_slot - debug_slot).max(0.0);
+    if shelved_slot > 0.0 || note_slot > 0.0 || debug_slot > 0.0 {
+        let primary_max = (ui.available_width() - shelved_slot - note_slot - debug_slot).max(0.0);
         let primary_width = (whole_pixels(ui, label_width(ui, primary_text))
             + PRIMARY_LABEL_WIDTH_SLACK)
             .min(primary_max);
@@ -1835,13 +1615,13 @@ fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> Note
         );
     }
 
-    let note_state = match presentation.notes() {
-        Some(notes) => notes_indicator_ui(ui, notes),
-        None => NotesIndicatorState {
-            hovered: false,
-            tooltip_open: false,
-        },
-    };
+    let mut indicator_state = InlineIndicatorState::default();
+    if entry.shelved_tracks > 0 {
+        indicator_state.merge(shelved_indicator_ui(ui, entry));
+    }
+    if let Some(notes) = presentation.notes() {
+        indicator_state.merge(notes_indicator_ui(ui, notes));
+    }
 
     if let Some(debug_tag) = debug_tag {
         ui.add(
@@ -1855,10 +1635,57 @@ fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> Note
         );
     }
 
-    note_state
+    indicator_state
 }
 
-fn notes_indicator_ui(ui: &mut egui::Ui, notes: &str) -> NotesIndicatorState {
+fn shelved_indicator_width(ui: &egui::Ui, shelved_tracks: usize) -> f32 {
+    let text = format!("{ICON_TRAY} {shelved_tracks}");
+    whole_pixels(
+        ui,
+        labels::text_width(ui, &text, egui::TextStyle::Small)
+            + 2.0 * f32::from(SHELVED_BADGE_PAD_X)
+            + 2.0 * SHELVED_BADGE_STROKE_WIDTH,
+    )
+}
+
+fn shelved_indicator_ui(ui: &mut egui::Ui, entry: &RecordingEntry) -> InlineIndicatorState {
+    let text = format!("{ICON_TRAY} {}", entry.shelved_tracks);
+    let fill = ui.visuals().faint_bg_color;
+    let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let text_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    let response = Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(SHELVED_BADGE_STROKE_WIDTH, border_color))
+        .corner_radius(SHELVED_BADGE_CORNER_RADIUS_PX)
+        .inner_margin(Margin::symmetric(SHELVED_BADGE_PAD_X, 0))
+        .show(ui, |ui| {
+            ui.add(
+                Label::new(RichText::new(&text).small().color(text_color))
+                    .wrap_mode(TextWrapMode::Extend)
+                    .sense(Sense::hover()),
+            )
+        })
+        .inner;
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Label,
+            true,
+            shelf_ui::shelved_tracks_count_label(entry.shelved_tracks),
+        )
+    });
+    let hover = format!(
+        "{} of {} stored",
+        shelf_ui::shelved_tracks_count_label(entry.shelved_tracks),
+        entry.total_tracks
+    );
+    let response = response.on_hover_text(hover);
+    InlineIndicatorState {
+        hovered: response.hovered(),
+        tooltip_open: response.hovered(),
+    }
+}
+
+fn notes_indicator_ui(ui: &mut egui::Ui, notes: &str) -> InlineIndicatorState {
     let response = ui.add(
         Label::new(RichText::new(ICON_NOTE).weak())
             .wrap_mode(TextWrapMode::Extend)
@@ -1871,7 +1698,7 @@ fn notes_indicator_ui(ui: &mut egui::Ui, notes: &str) -> NotesIndicatorState {
             ui.add(Label::new(notes).wrap());
         })
         .is_some();
-    NotesIndicatorState {
+    InlineIndicatorState {
         hovered: response.hovered(),
         tooltip_open,
     }
@@ -1918,23 +1745,6 @@ fn recording_details_tooltip_ui(
     );
 }
 
-/// The three forms [`gt_store::format_count_suffix`] writes: plain digits under
-/// a thousand, thousands under a million, millions above it.
-const COUNT_FORM_BANDS: [CountFormBand; 3] = [
-    CountFormBand {
-        first: 0,
-        past_last: 1_000,
-    },
-    CountFormBand {
-        first: 1_000,
-        past_last: 1_000_000,
-    },
-    CountFormBand {
-        first: 1_000_000,
-        past_last: u64::MAX,
-    },
-];
-
 pub(in crate::app) const OPEN_RECORDING_LABEL: &str = "Open";
 
 pub(in crate::app) const OPENING_RECORDING_LABEL: &str = "Opening recording";
@@ -1959,29 +1769,19 @@ pub(super) const DOUBLE_CLICK_TO_RETRY_OPEN_HOVER: &str = "Double-click to retry
 
 const FAILED_INDICATOR_GAP: f32 = 2.0;
 
-pub(super) const UNSHELVE_LABEL: &str = "Unshelve";
-
-pub(super) const UNSHELVE_ALL_LABEL: &str = "Unshelve all";
-
-const UNSHELVE_HOVER: &str = "Put this track back in the recording";
-
-const UNSHELVE_ALL_HOVER: &str = "Put every shelved track back in the recording";
-
-const DELETE_SHELVED_HOVER: &str = "Permanently delete every shelved track of this recording";
-
 const SHOW_SHELVED_TRACKS_HOVER: &str = "List the shelved tracks of this recording";
 
 const HIDE_SHELVED_TRACKS_HOVER: &str = "Close the list of shelved tracks";
 
-const NO_SHELVED_TRACKS_HOVER: &str = "This recording has no shelved tracks";
-
-const LOADING_SHELF_LABEL: &str = "Loading shelved tracks";
-
-const RETRY_SHELF_HOVER: &str = "Reload this recording's shelved tracks";
-
 pub(super) const HAS_NOTES_ACCESSIBLE_LABEL: &str = "Recording has notes";
 
 const NOTES_TOOLTIP_TITLE: &str = "Notes";
+
+const SHELVED_BADGE_PAD_X: i8 = 4;
+
+const SHELVED_BADGE_STROKE_WIDTH: f32 = 1.0;
+
+const SHELVED_BADGE_CORNER_RADIUS_PX: u8 = 4;
 
 const PRIMARY_LABEL_WIDTH_SLACK: f32 = 1.0;
 

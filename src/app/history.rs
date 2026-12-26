@@ -76,6 +76,7 @@ mod rename_identity_dialog;
 mod row_actions;
 mod selection;
 mod shelf;
+mod shelf_ui;
 mod table;
 mod toolbar;
 
@@ -381,10 +382,11 @@ impl HistoryWindow {
         self.shelf.close();
     }
 
-    /// Clears the listing's filters to show the recording's row.
+    /// Clears the listing's filters and reveals the recording's row with its shelf open.
     pub fn open_shelf(&mut self, recording: DatabaseRef) {
         self.filters.clear_all();
         self.open = true;
+        self.selection.reveal(recording.clone());
         self.shelf.open(recording);
     }
 
