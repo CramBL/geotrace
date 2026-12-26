@@ -86,9 +86,18 @@ fn select_file_row_in_track_data(harness: &mut Harness<'_, App>, file: FileIdx) 
 fn open_history_and_wait_for_listing(harness: &mut Harness<'_, App>) {
     harness.state_mut().set_history_window_open(true);
     assert!(
-        harness.step_until(|harness| harness.query_by_label("Prune…").is_some()),
+        harness.step_until(|harness| harness
+            .query_by_label(history::STORAGE_SETTINGS_LABEL)
+            .is_some()),
         "History listing did not render"
     );
+    harness.run_steps(2);
+}
+
+fn open_history_storage_menu(harness: &mut Harness<'_, App>) {
+    harness
+        .get_by_label(history::STORAGE_SETTINGS_LABEL)
+        .click();
     harness.run_steps(2);
 }
 
@@ -207,12 +216,14 @@ fn track_data_delete_requires_ownership_and_unloads_when_active(#[case] detached
 #[derive(Clone, Copy)]
 enum TextFieldOwner {
     HistoryFilter,
+    HistoryFilterPopoverMinPoints,
     HistoryInlineRename,
     TrackDataMinDistance,
 }
 
 #[rstest]
 #[case::history_filter(TextFieldOwner::HistoryFilter)]
+#[case::history_filter_popover_min_points(TextFieldOwner::HistoryFilterPopoverMinPoints)]
 #[case::history_inline_rename(TextFieldOwner::HistoryInlineRename)]
 #[case::track_data_min_distance(TextFieldOwner::TrackDataMinDistance)]
 fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
@@ -225,7 +236,9 @@ fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
     let expected_after_delete = match owner {
         TextFieldOwner::HistoryFilter => {
             open_history_and_wait_for_listing(&mut harness);
-            harness.get_by_label("Filter recordings").click();
+            harness
+                .get_by_label(history::SEARCH_RECORDINGS_LABEL)
+                .click();
             harness.run_steps(2);
             harness
                 .input_mut()
@@ -235,6 +248,21 @@ fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
             harness.key_press(Key::Home);
             harness.step();
             "lpha"
+        }
+        TextFieldOwner::HistoryFilterPopoverMinPoints => {
+            open_history_and_wait_for_listing(&mut harness);
+            harness.get_by_label(history::FILTERS_LABEL).click();
+            harness.run_steps(2);
+            harness.get_by_label(history::MIN_POINTS_LABEL).click();
+            harness.run_steps(2);
+            harness
+                .input_mut()
+                .events
+                .push(Event::Text("12".to_owned()));
+            harness.step();
+            harness.key_press(Key::Home);
+            harness.step();
+            "2"
         }
         TextFieldOwner::HistoryInlineRename => {
             open_history_and_wait_for_listing(&mut harness);
@@ -276,7 +304,16 @@ fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
         TextFieldOwner::HistoryFilter => {
             assert_eq!(
                 harness
-                    .get_by_label("Filter recordings")
+                    .get_by_label(history::SEARCH_RECORDINGS_LABEL)
+                    .accesskit_node()
+                    .value(),
+                Some(expected_after_delete.to_owned())
+            );
+        }
+        TextFieldOwner::HistoryFilterPopoverMinPoints => {
+            assert_eq!(
+                harness
+                    .get_by_label(history::MIN_POINTS_LABEL)
                     .accesskit_node()
                     .value(),
                 Some(expected_after_delete.to_owned())
@@ -306,8 +343,10 @@ enum HistoryBlockingSurface {
     ClickedRow,
     ContextMenu,
     DeleteShelvedDialog,
+    FilterPopover,
     FocusedButton,
     PruneDialog,
+    StoragePopover,
 }
 
 #[rstest]
@@ -315,6 +354,8 @@ enum HistoryBlockingSurface {
 #[case::focused_button_detached(HistoryBlockingSurface::FocusedButton, true)]
 #[case::clicked_row_docked(HistoryBlockingSurface::ClickedRow, false)]
 #[case::context_menu_docked(HistoryBlockingSurface::ContextMenu, false)]
+#[case::filter_popover_docked(HistoryBlockingSurface::FilterPopover, false)]
+#[case::storage_popover_docked(HistoryBlockingSurface::StoragePopover, false)]
 #[case::prune_dialog_docked(HistoryBlockingSurface::PruneDialog, false)]
 #[case::delete_shelved_dialog_docked(HistoryBlockingSurface::DeleteShelvedDialog, false)]
 fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
@@ -333,7 +374,7 @@ fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
 
     match surface {
         HistoryBlockingSurface::FocusedButton => {
-            harness.get_by_label("Prune…").focus();
+            harness.get_by_label(history::FILTERS_LABEL).focus();
             harness.run_steps(2);
         }
         HistoryBlockingSurface::ClickedRow => {
@@ -347,12 +388,23 @@ fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
             harness.run_steps(2);
             assert!(Popup::is_any_open(&harness.ctx));
         }
+        HistoryBlockingSurface::FilterPopover => {
+            harness.get_by_label(history::FILTERS_LABEL).click();
+            harness.run_steps(2);
+            assert!(Popup::is_any_open(&harness.ctx));
+        }
+        HistoryBlockingSurface::StoragePopover => {
+            open_history_storage_menu(&mut harness);
+            assert!(Popup::is_any_open(&harness.ctx));
+        }
         HistoryBlockingSurface::PruneDialog => {
-            harness.get_by_label("Prune…").click();
+            open_history_storage_menu(&mut harness);
+            harness.get_by_label(history::PRUNE_LABEL).click();
             harness.run_steps(3);
             assert!(harness.query_by_label("Preview").is_some());
         }
         HistoryBlockingSurface::DeleteShelvedDialog => {
+            open_history_storage_menu(&mut harness);
             harness.get_by_label("Delete shelved data (1)…").click();
             harness.run_steps(3);
             assert!(harness.query_by_label("Delete shelved tracks").is_some());
@@ -538,12 +590,16 @@ enum HistoryLocalEscapeLayer {
     DeleteRecordingDialog,
     DeleteShelvedDialog,
     FilterField,
+    FilterPopover,
     InlineRename,
     PruneDialog,
+    StoragePopover,
 }
 
 #[rstest]
 #[case::filter_field(HistoryLocalEscapeLayer::FilterField)]
+#[case::filter_popover(HistoryLocalEscapeLayer::FilterPopover)]
+#[case::storage_popover(HistoryLocalEscapeLayer::StoragePopover)]
 #[case::inline_rename(HistoryLocalEscapeLayer::InlineRename)]
 #[case::context_menu(HistoryLocalEscapeLayer::ContextMenu)]
 #[case::prune_dialog(HistoryLocalEscapeLayer::PruneDialog)]
@@ -558,8 +614,25 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
 
     match layer {
         HistoryLocalEscapeLayer::FilterField => {
-            harness.get_by_label("Filter recordings").click();
+            harness
+                .get_by_label(history::SEARCH_RECORDINGS_LABEL)
+                .click();
             harness.run_steps(2);
+        }
+        HistoryLocalEscapeLayer::FilterPopover => {
+            harness.get_by_label(history::FILTERS_LABEL).click();
+            harness.run_steps(2);
+            harness.get_by_label(history::MIN_POINTS_LABEL).click();
+            harness.run_steps(2);
+            assert!(Popup::is_any_open(&harness.ctx));
+        }
+        HistoryLocalEscapeLayer::StoragePopover => {
+            open_history_storage_menu(&mut harness);
+            harness
+                .get_by_label(crate::app::storage_controls::AUTO_STORE_LABEL)
+                .click();
+            harness.run_steps(2);
+            assert!(Popup::is_any_open(&harness.ctx));
         }
         HistoryLocalEscapeLayer::InlineRename => open_inline_rename_for_dev(&mut harness),
         HistoryLocalEscapeLayer::ContextMenu => {
@@ -569,7 +642,8 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
             assert!(Popup::is_any_open(&harness.ctx));
         }
         HistoryLocalEscapeLayer::PruneDialog => {
-            harness.get_by_label("Prune…").click();
+            open_history_storage_menu(&mut harness);
+            harness.get_by_label(history::PRUNE_LABEL).click();
             harness.run_steps(3);
             assert!(harness.state().history_window.has_open_dialog());
         }
@@ -578,6 +652,7 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
             assert!(harness.state().history_window.has_open_dialog());
         }
         HistoryLocalEscapeLayer::DeleteShelvedDialog => {
+            open_history_storage_menu(&mut harness);
             harness.get_by_label("Delete shelved data (1)…").click();
             harness.run_steps(3);
             assert!(harness.state().history_window.has_open_dialog());
@@ -589,7 +664,9 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
     assert!(harness.state().history_window.open);
     assert!(harness.state().shared.borrow().tree.detached);
     match layer {
-        HistoryLocalEscapeLayer::ContextMenu => assert!(!Popup::is_any_open(&harness.ctx)),
+        HistoryLocalEscapeLayer::ContextMenu
+        | HistoryLocalEscapeLayer::FilterPopover
+        | HistoryLocalEscapeLayer::StoragePopover => assert!(!Popup::is_any_open(&harness.ctx)),
         HistoryLocalEscapeLayer::PruneDialog
         | HistoryLocalEscapeLayer::DeleteRecordingDialog
         | HistoryLocalEscapeLayer::DeleteShelvedDialog => {

@@ -45,8 +45,11 @@ use super::table::{
     OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
 };
 use super::{
-    HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame,
-    LOADING_HISTORY_LABEL, REFRESHING_LABEL, RETRY_LABEL, SortColumn, SortDirection,
+    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, FILTERS_LABEL, HISTORY_WINDOW_SIZING,
+    HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame, LOADING_HISTORY_LABEL,
+    MIN_POINTS_LABEL, PRUNE_LABEL, READ_ONLY_STATUS_LABEL, REFRESHING_LABEL, RETRY_LABEL,
+    SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL, SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
+    SortColumn, SortDirection,
 };
 use crate::app::history_db::{
     DbOp, DeleteReason, DeleteShelvedTracksScope, HistoryWorker, ListRequestId,
@@ -64,6 +67,7 @@ use crate::settings::StorageSettings;
 
 mod name_hierarchy;
 mod selection_and_keyboard;
+mod toolbar;
 
 /// Harness state for driving the History window: the window, a live (empty)
 /// worker so the list branch renders, and the settings toggles `show` needs.
@@ -409,12 +413,15 @@ fn the_row_actions_that_write_are_grayed_in_a_read_only_session() {
         !h.inner.get_by_label("Open").accesskit_node().is_disabled(),
         "opening a stored recording stays live: it writes nothing"
     );
+    open_storage_menu(&mut h);
     assert!(
         h.inner
-            .get_by_label_contains("Prune…")
+            .get_by_label(PRUNE_LABEL)
             .accesskit_node()
             .is_disabled()
     );
+    h.inner.key_press(egui::Key::Escape);
+    h.inner.run_steps(2);
     assert!(h.inner.query_by_label("Delete").is_none());
 
     h.inner.get_by_label(RECORDING_ACTIONS_LABEL).click();
@@ -685,7 +692,7 @@ fn open_shelf_opens_the_window_on_the_recordings_shelved_tracks() {
         .map(|entry| entry.db_ref.clone())
         .expect("the listed recording");
     h.state_mut().window.open = false;
-    h.state_mut().window.filter_text = "another recording".to_owned();
+    h.state_mut().window.filters.search = "another recording".to_owned();
 
     h.state_mut().listing.invalidate();
     h.state_mut().window.open_shelf(db_ref);
@@ -695,7 +702,7 @@ fn open_shelf_opens_the_window_on_the_recordings_shelved_tracks() {
         h.inner.step_until(|h| h.query_by_label("#3").is_some()),
         "the shelf should list the recording's shelved tracks"
     );
-    assert!(h.state().window.filter_text.is_empty());
+    assert!(h.state().window.filters.search.is_empty());
 }
 
 /// A shelved track keeps the number it had before an earlier track was deleted
@@ -1652,12 +1659,12 @@ fn cold_history_placement_and_reopen_preserve_user_geometry(#[case] rows: usize)
         .size(HEIGHT_AUDIT_VIEWPORT)
         .ui_state(show_history, history_harness_for_the_height_audit(rows));
     for _ in 0..4 {
-        if h.inner.query_by_label("Auto-store recordings").is_some() {
+        if h.inner.query_by_label(SEARCH_RECORDINGS_LABEL).is_some() {
             break;
         }
         h.step();
     }
-    assert!(h.inner.query_by_label("Auto-store recordings").is_some());
+    assert!(h.inner.query_by_label(SEARCH_RECORDINGS_LABEL).is_some());
     let first_visible = window_rect(&h);
     let viewport = h.inner.ctx.content_rect();
     assert!((first_visible.center() - viewport.center()).length() < 1.0);
@@ -1701,19 +1708,12 @@ fn filter_field_does_not_overlap_the_toolbar_controls() {
         h.step();
     }
 
-    let checkbox_left = h.inner.get_by_label(AUTO_STORE_LABEL).rect().left();
-    // The first text input in the window is the identity filter field.
-    let filter_right = h
-        .inner
-        .get_all_by_role(egui::accesskit::Role::TextInput)
-        .map(|n| n.rect())
-        .next()
-        .expect("identity filter field")
-        .right();
+    let filters_left = h.inner.get_by_label(FILTERS_LABEL).rect().left();
+    let search_right = h.inner.get_by_label(SEARCH_RECORDINGS_LABEL).rect().right();
     assert!(
-        filter_right <= checkbox_left + 1.0,
-        "the identity filter field (right edge {filter_right:.0}px) overlaps the \
-         Auto-store checkbox (left edge {checkbox_left:.0}px)",
+        search_right <= filters_left + 1.0,
+        "the search field (right edge {search_right:.0}px) overlaps the \
+         Filters button (left edge {filters_left:.0}px)",
     );
 }
 
@@ -2088,8 +2088,8 @@ fn a_date_filter_leaves_out_a_recording_with_no_time_range(
         1_024,
     );
     let mut harness = history_harness(vec![dated, listing::entry_with_identity("auto:blank.gtd")]);
-    harness.window.filter_date_from = filter_date_from.to_owned();
-    harness.window.filter_date_to = filter_date_to.to_owned();
+    harness.window.filters.date_from = filter_date_from.to_owned();
+    harness.window.filters.date_to = filter_date_to.to_owned();
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
         .ui_state(show_history, harness);
@@ -2262,15 +2262,13 @@ fn cursor_icon(h: &TestHarness<HistoryHarness>) -> egui::CursorIcon {
 #[case::recording_header(point_at_header, "Recording", egui::CursorIcon::PointingHand)]
 #[case::started_header(point_at_header, "Started UTC", egui::CursorIcon::PointingHand)]
 #[case::identity_cell(point_at_widget, "sensors.gtd", egui::CursorIcon::Default)]
-// The toolbar's "Identity" is a term with an explanation, not a control.
-#[case::term_label(point_at_widget, "Identity", egui::CursorIcon::Help)]
 // Values and captions do nothing on click.
 #[case::date_cell(point_at_widget, "2023-11-14 22:13", egui::CursorIcon::Default)]
 #[case::duration_cell(point_at_widget, "1h 00m", egui::CursorIcon::Default)]
 #[case::points_cell(point_at_widget, "8.9k", egui::CursorIcon::Default)]
-#[case::static_caption(point_at_widget, "GB", egui::CursorIcon::Default)]
-#[case::button(point_at_widget, "Prune…", egui::CursorIcon::Default)]
-#[case::checkbox(point_at_widget, AUTO_STORE_LABEL, egui::CursorIcon::Default)]
+#[case::static_caption(point_at_widget, "1 recording", egui::CursorIcon::Default)]
+#[case::filters_button(point_at_widget, FILTERS_LABEL, egui::CursorIcon::Default)]
+#[case::storage_button(point_at_widget, STORAGE_SETTINGS_LABEL, egui::CursorIcon::Default)]
 fn elements_request_a_cursor_that_matches_what_they_do(
     #[case] hover: fn(&mut TestHarness<HistoryHarness>, &str),
     #[case] label: &str,
@@ -2738,6 +2736,17 @@ fn history_harness_with_recordings(
     )
 }
 
+fn open_storage_menu(h: &mut TestHarness<HistoryHarness>) {
+    h.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
+    h.inner.run_steps(2);
+}
+
+fn open_prune_dialog(h: &mut TestHarness<HistoryHarness>) {
+    open_storage_menu(h);
+    h.inner.get_by_label(PRUNE_LABEL).click();
+    h.inner.run_steps(3);
+}
+
 #[test]
 fn prune_preview_ignores_stale_success_after_criteria_change() {
     let mut h = TestHarness::builder()
@@ -2745,8 +2754,7 @@ fn prune_preview_ignores_stale_success_after_criteria_change() {
         .ui_state(show_history, history_harness(Vec::new()));
     h.inner.run_steps(3);
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     h.inner.get_by_label("Preview").click();
     h.inner.run_steps(3);
 
@@ -2831,8 +2839,7 @@ fn prune_preview_ignores_stale_reply_after_close_and_reopen(#[case] stale: Stale
         .ui_state(show_history, history_harness(Vec::new()));
     h.inner.run_steps(3);
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     h.inner.get_by_label("Preview").click();
     h.inner.run_steps(3);
 
@@ -2863,8 +2870,7 @@ fn prune_preview_ignores_stale_reply_after_close_and_reopen(#[case] stale: Stale
     h.inner.run_steps(3);
     assert!(!h.inner.state().window.prune.is_open());
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     h.inner
         .state_mut()
         .window
@@ -2929,8 +2935,7 @@ fn prune_preview_failure_exposes_error_and_retry_preserves_inputs() {
     h.inner.state_mut().load_recordings_before_first_frame();
     h.inner.run_steps(3);
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     h.inner.get_by_label("By count").click();
     h.inner.run_steps(3);
     h.inner
@@ -3075,8 +3080,7 @@ fn prune_confirm_deletes_exact_previewed_candidates_once() {
     );
     h.inner.run_steps(3);
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     h.inner.get_by_label("By count").click();
     h.inner.run_steps(3);
     h.inner
@@ -3119,8 +3123,7 @@ fn prune_confirm_deletes_exact_previewed_candidates_once() {
     assert!(remaining.contains(&newest_ride));
     assert!(remaining.contains(&walk));
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     assert!(h.inner.query_by_label("Preview").is_some());
     assert!(h.inner.query_by_label("Delete these recordings").is_none());
 }
@@ -3140,8 +3143,7 @@ fn prune_empty_preview_is_non_destructive_and_close_dismisses() {
     );
     h.inner.run_steps(3);
 
-    h.inner.get_by_label("Prune…").click();
-    h.inner.run_steps(3);
+    open_prune_dialog(&mut h);
     h.inner.get_by_label("By count").click();
     h.inner.run_steps(3);
     h.inner.get_by_label("Preview").click();
@@ -3684,10 +3686,25 @@ fn hidden_sort_columns_remain_selectable_and_show_the_active_order() {
             .as_deref(),
         Some("Size")
     );
-    h.inner.get_by_label("largest first").click();
+    assert_eq!(
+        h.inner
+            .get_by_label(SORT_DIRECTION_LABEL)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("largest first")
+    );
+    h.inner.get_by_label(SORT_DIRECTION_LABEL).click();
     h.inner.run_steps(2);
     assert_eq!(h.state().window.sort.direction, SortDirection::Ascending);
-    h.inner.get_by_label("smallest first");
+    assert_eq!(
+        h.inner
+            .get_by_label(SORT_DIRECTION_LABEL)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("smallest first")
+    );
 }
 
 #[test]
@@ -3765,7 +3782,7 @@ struct RetainedHistoryView {
 impl RetainedHistoryView {
     fn assert_preserved(&self, h: &TestHarness<HistoryHarness>) {
         assert_eq!(h.state().window.sort, self.sort);
-        assert_eq!(h.state().window.filter_text, "ride");
+        assert_eq!(h.state().window.filters.search, "ride");
         assert_eq!(h.inner.ctx.memory(|memory| memory.focused()), self.focused);
         assert!(h.inner.query_by_label_contains(".gtd").is_none());
         let row_top = h.inner.get_by_label(&self.visible_shelf_row).rect().top();
@@ -3803,7 +3820,7 @@ fn invalidation_retains_content_expanded_shelf_scroll_sort_filter_and_focus_duri
     assert!(scroll_the_listing_until(&mut h, |h| {
         h.inner.query_by_label_contains(".gtd").is_none()
     }));
-    h.inner.get_by_label("Filter recordings").focus();
+    h.inner.get_by_label(SEARCH_RECORDINGS_LABEL).focus();
     h.inner.run_steps(2);
     h.inner.event(egui::Event::Text("ride".to_owned()));
     h.inner.run_steps(2);
@@ -3831,8 +3848,9 @@ fn invalidation_retains_content_expanded_shelf_scroll_sort_filter_and_focus_duri
             RecordingListing::Refreshing { .. }
         ));
         assert!(h.inner.query_by_label(LOADING_HISTORY_LABEL).is_none());
-        h.inner.get_by_label("Prune…");
-        h.inner.get_by_label_contains("12 recordings");
+        h.inner.get_by_label(STORAGE_SETTINGS_LABEL);
+        h.inner.get_by_label("12 of 12 recordings");
+        h.inner.get_by_label_contains("12 recordings - ");
         h.inner.get_by_label(REFRESHING_LABEL);
         before.assert_preserved(&h);
     }
@@ -3954,8 +3972,9 @@ fn listing_failure_shows_error_with_retry_without_retrying_automatically(
     assert!(h.state().worker.poll().is_empty());
     let expected_prefix = if had_cached_entries {
         h.inner.get_by_label_contains("ride.gtd");
-        h.inner.get_by_label("Prune…");
-        h.inner.get_by_label_contains("1 recording");
+        h.inner.get_by_label(STORAGE_SETTINGS_LABEL);
+        h.inner.get_by_label("1 recording");
+        h.inner.get_by_label_contains("1 recording - ");
         "Failed to refresh history"
     } else {
         assert!(h.inner.query_by_label(LOADING_HISTORY_LABEL).is_none());
@@ -4342,7 +4361,8 @@ fn row_open_states_present_accessible_controls_and_hover_details() {
         .get_by_role_and_label(Role::ProgressIndicator, OPENING_RECORDING_LABEL);
     let opening_center = opening.rect().center();
     h.inner.hover_at_and_settle(opening_center, 4);
-    h.inner.get_by_label(OPENING_RECORDING_HOVER);
+    h.inner
+        .get_by_role_and_label(Role::Label, OPENING_RECORDING_HOVER);
 
     let awaiting = h
         .inner
@@ -4650,7 +4670,7 @@ fn filtering_sorting_and_refreshing_cannot_retarget_open_delete_confirmation() {
         column: SortColumn::Recording,
         direction: SortDirection::Descending,
     };
-    h.state_mut().window.filter_text = "beta".to_owned();
+    h.state_mut().window.filters.search = "beta".to_owned();
     h.state_mut().listing.invalidate();
     assert!(
         h.inner

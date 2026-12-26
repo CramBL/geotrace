@@ -15,7 +15,6 @@ use crate::termination_signal::{TERMINATION_SIGNAL_FLAG, TerminationSignalAction
 pub mod app;
 pub mod settings;
 mod termination_signal;
-pub mod terms;
 
 /// The action requested on the command line, resolved before any GUI setup.
 ///
