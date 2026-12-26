@@ -716,6 +716,33 @@ fn resolved_quality_uses_explicit_state_and_optional_used_count(
     assert_eq!(point.fix_quality(), FixQuality::Unknown);
 }
 
+#[test]
+fn resolved_used_count_skips_nearer_list_with_unresolved_unknown() {
+    let mut point = point();
+    point.satellite_evidence.usage = vec![
+        UsageInput {
+            coverage: SatelliteCoverage::Complete,
+            offset_ms: 50,
+            memberships: vec![SatelliteMembership::Unknown],
+            ..UsageInput::default()
+        }
+        .report(),
+        UsageInput {
+            coverage: SatelliteCoverage::Complete,
+            offset_ms: 200,
+            memberships: vec![SatelliteMembership::Used, SatelliteMembership::Used],
+            ..UsageInput::default()
+        }
+        .report(),
+    ];
+
+    let resolved = point.resolved_used_count(SatelliteQueryScope::Global);
+    assert_eq!(
+        resolved.map(|value| (value.count, value.evidence)),
+        Some((2, NavigationEvidenceSource::UsageList(1)))
+    );
+}
+
 #[rstest]
 #[case::unreported(None, FixQuality::Unknown)]
 #[case::empty(Some(0), FixQuality::Lost)]

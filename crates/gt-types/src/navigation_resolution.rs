@@ -43,21 +43,21 @@ impl NavPoint {
                 evidence: Some(NavigationEvidenceSource::NavigationCount),
             };
         }
-        if let Some((index, report)) = self
+        if let Some((index, state)) = self
             .satellite_evidence
-            .select_usage_report(self.tpv.time(), |report| report.aggregate_state().is_some())
+            .select_usage_value(self.tpv.time(), SatelliteUsageReport::aggregate_state)
         {
             return ResolvedNavigationState {
-                state: report.aggregate_state().unwrap_or(SolutionState::Unknown),
+                state,
                 evidence: Some(NavigationEvidenceSource::UsageAggregate(index)),
             };
         }
-        if let Some((index, report)) = self
+        if let Some((index, state)) = self
             .satellite_evidence
-            .select_usage_report(self.tpv.time(), |report| report.list_state().is_some())
+            .select_usage_value(self.tpv.time(), SatelliteUsageReport::list_state)
         {
             return ResolvedNavigationState {
-                state: report.list_state().unwrap_or(SolutionState::Unknown),
+                state,
                 evidence: Some(NavigationEvidenceSource::UsageList(index)),
             };
         }
@@ -92,25 +92,25 @@ impl NavPoint {
                 evidence: NavigationEvidenceSource::NavigationCount,
             });
         }
-        for aggregate in [true, false] {
-            if let Some((index, report)) =
-                self.satellite_evidence
-                    .select_usage_report(self.tpv.time(), |report| {
-                        report
-                            .resolved_used_count(scope)
-                            .is_some_and(|count| count.is_aggregate == aggregate)
-                    })
-            {
-                let count = report.resolved_used_count(scope)?;
-                return Some(ResolvedSatelliteCount {
-                    count: count.count,
-                    evidence: if aggregate {
-                        NavigationEvidenceSource::UsageAggregate(index)
-                    } else {
-                        NavigationEvidenceSource::UsageList(index)
-                    },
-                });
-            }
+        if let Some((index, count)) = self
+            .satellite_evidence
+            .select_usage_value(self.tpv.time(), |report| {
+                report.metadata.aggregate_count(scope)
+            })
+        {
+            return Some(ResolvedSatelliteCount {
+                count,
+                evidence: NavigationEvidenceSource::UsageAggregate(index),
+            });
+        }
+        if let Some((index, count)) = self
+            .satellite_evidence
+            .select_usage_value(self.tpv.time(), |report| report.list_used_count(scope))
+        {
+            return Some(ResolvedSatelliteCount {
+                count,
+                evidence: NavigationEvidenceSource::UsageList(index),
+            });
         }
         None
     }
@@ -119,25 +119,28 @@ impl NavPoint {
         &self,
         scope: SatelliteQueryScope,
     ) -> Option<ResolvedSatelliteCount> {
-        for aggregate in [true, false] {
-            if let Some((index, report)) =
-                self.satellite_evidence
-                    .select_observation_report(self.tpv.time(), |report| {
-                        report
-                            .resolved_seen_count(scope)
-                            .is_some_and(|count| count.is_aggregate == aggregate)
-                    })
-            {
-                let count = report.resolved_seen_count(scope)?;
-                return Some(ResolvedSatelliteCount {
-                    count: count.count,
-                    evidence: if aggregate {
-                        NavigationEvidenceSource::ObservationAggregate(index)
-                    } else {
-                        NavigationEvidenceSource::ObservationList(index)
-                    },
-                });
-            }
+        if let Some((index, count)) = self
+            .satellite_evidence
+            .select_observation_value(self.tpv.time(), |report| {
+                report.metadata.aggregate_count(scope)
+            })
+        {
+            return Some(ResolvedSatelliteCount {
+                count,
+                evidence: NavigationEvidenceSource::ObservationAggregate(index),
+            });
+        }
+        if let Some((index, report)) = self
+            .satellite_evidence
+            .select_observation_report(self.tpv.time(), |report| {
+                report.metadata.complete_for(scope)
+            })
+            && let Some(count) = report.list_seen_count(scope)
+        {
+            return Some(ResolvedSatelliteCount {
+                count,
+                evidence: NavigationEvidenceSource::ObservationList(index),
+            });
         }
         None
     }
