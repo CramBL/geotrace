@@ -1533,6 +1533,35 @@ pub(crate) fn stored_track_table_of_recording(
         .unwrap_or_default())
 }
 
+pub(crate) fn stored_track_table_with_nav_times_of_recording(
+    db_path: &Path,
+    identity: &str,
+    group_name: &str,
+) -> Result<(Vec<TrackRange>, Option<Vec<i64>>), InternalError> {
+    let file = hdf5::File::open(db_path)?;
+    let by_id = file.group("by_identity")?;
+    let id_grp = open_identity_group(&by_id, identity, Some(group_name))?;
+    let rec_grp = id_grp.group(group_name)?;
+    let rows = match stored_track_table(&rec_grp) {
+        StoredTrackTable::Present(rows) => rows,
+        StoredTrackTable::Missing => Vec::new(),
+        StoredTrackTable::Damaged => {
+            return Err(InternalError::Snapshot(DbError::StoredTrackTableDamaged));
+        }
+    };
+    let nav_times = if rec_grp.link_exists("nav_points") {
+        let nav_grp = rec_grp.group("nav_points")?;
+        if nav_grp.link_exists("time") {
+            Some(nav_grp.dataset("time")?.read_raw::<i64>()?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok((rows, nav_times))
+}
+
 /// Every log attached to a recording, in the order
 /// [`LogAttachmentListingEntry::sort_by_name_then_id`] puts them.
 pub(crate) fn log_attachments(

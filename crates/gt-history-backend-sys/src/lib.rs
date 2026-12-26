@@ -147,6 +147,19 @@ impl ReadOnlyHistoryDatabase for ReadOnlySysDb {
         .map_err(Into::into)
     }
 
+    fn stored_track_table_with_nav_times(
+        &self,
+        db_ref: &DatabaseRef,
+    ) -> Result<(Vec<TrackRange>, Option<Vec<i64>>), DbError> {
+        let _guard = DB_LOCK.lock();
+        crate::copy::stored_track_table_with_nav_times_of_recording(
+            &self.path,
+            &db_ref.identity,
+            &db_ref.group_name,
+        )
+        .map_err(Into::into)
+    }
+
     fn snap_blob(&self, db_ref: &DatabaseRef) -> Result<Option<Vec<u8>>, DbError> {
         let _guard = DB_LOCK.lock();
         crate::copy::snap_blob(&self.path, &db_ref.identity, &db_ref.group_name).map_err(Into::into)
@@ -243,6 +256,13 @@ impl ReadOnlyHistoryDatabase for SysDb {
 
     fn stored_track_table(&self, db_ref: &DatabaseRef) -> Result<Vec<TrackRange>, DbError> {
         self.read_only.stored_track_table(db_ref)
+    }
+
+    fn stored_track_table_with_nav_times(
+        &self,
+        db_ref: &DatabaseRef,
+    ) -> Result<(Vec<TrackRange>, Option<Vec<i64>>), DbError> {
+        self.read_only.stored_track_table_with_nav_times(db_ref)
     }
 
     fn snap_blob(&self, db_ref: &DatabaseRef) -> Result<Option<Vec<u8>>, DbError> {

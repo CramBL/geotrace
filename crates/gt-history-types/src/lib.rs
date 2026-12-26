@@ -21,6 +21,10 @@ pub use track_snapshot::{
     HISTORY_LOCK, HistoryAccess, HistoryRenameOutcome, RecordingReplacement, StoredLayoutRevision,
     StoredTrackSnapshot, StoredTrackSnapshotUpdate, TrackLayoutVisibility,
 };
+pub use track_summary::{
+    StoredTrackKey, StoredTrackRangeError, StoredTrackRowIndex, StoredTrackSummary,
+    StoredTrackTableSummary, StoredTrackTimeRange, StoredUtcTimeRange,
+};
 pub use ui_state::{
     CURRENT_UI_STATE_VERSION, HIDDEN_TRACKS_DATASET, RecordingUiState, StoredUiStateVersion,
     UI_STATE_GROUP, UI_STATE_VERSION_ATTR, UiStateVersionReporter, UiStateVersionTooNew,
@@ -31,6 +35,7 @@ pub mod fixtures;
 mod history_entries;
 pub mod log_attachment;
 mod track_snapshot;
+mod track_summary;
 pub mod ui_state;
 
 /// Return the HDF5 child-group name used to store an identity.
@@ -753,6 +758,8 @@ pub enum DbError {
     /// releases the file.
     #[error("the database is open in another process")]
     Busy,
+    #[error(transparent)]
+    InvalidStoredTrackRange(#[from] StoredTrackRangeError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("database schema version {found} is newer than supported {supported}")]
@@ -849,6 +856,13 @@ pub trait ReadOnlyHistoryDatabase {
     /// `tracks`. A row's index in this table is the row
     /// [`HistoryDatabase::set_tracks_shelved`] takes.
     fn stored_track_table(&self, db_ref: &DatabaseRef) -> Result<Vec<TrackRange>, DbError>;
+
+    /// A recording's stored track table together with its raw `nav_points/time`
+    /// column when present.
+    fn stored_track_table_with_nav_times(
+        &self,
+        db_ref: &DatabaseRef,
+    ) -> Result<(Vec<TrackRange>, Option<Vec<i64>>), DbError>;
 
     /// The stored snap run bytes for a recording, or `None` when it carries
     /// none (never snapped, or stored before snap persistence existed).

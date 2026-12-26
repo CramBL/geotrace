@@ -9,8 +9,8 @@ use same_file::Handle;
 
 use crate::{
     DatabaseRef, DbError, HistoryDatabase, IdentityRename, ReadOnlyHistoryDatabase,
-    RecordingIdentityMove, RecordingMeta, StoredRecording, StoredSegmentation, TrackRange,
-    TrackState,
+    RecordingIdentityMove, RecordingMeta, StoredRecording, StoredSegmentation,
+    StoredTrackTableSummary, TrackRange, TrackState,
 };
 
 pub struct HistoryAccess {
@@ -68,6 +68,19 @@ impl HistoryAccess {
         let identity = Handle::from_path(database.path())?;
         let rows = database.stored_track_table(recording)?;
         Ok(self.snapshot(identity, recording.clone(), rows))
+    }
+
+    pub fn read_track_table_summary(
+        &self,
+        database: &impl ReadOnlyHistoryDatabase,
+        recording: &DatabaseRef,
+    ) -> Result<StoredTrackTableSummary, DbError> {
+        require_recording_group(recording)?;
+        let identity = Handle::from_path(database.path())?;
+        let (rows, nav_point_times) = database.stored_track_table_with_nav_times(recording)?;
+        let snapshot = self.snapshot(identity, recording.clone(), rows);
+        StoredTrackTableSummary::parse(snapshot, nav_point_times.as_deref())
+            .map_err(DbError::InvalidStoredTrackRange)
     }
 
     pub fn load_recording_with_snapshot(
