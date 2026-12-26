@@ -14,8 +14,8 @@ use gt_plot::AnalysisConfig;
 use gt_store::{
     DatabaseRef, HistoryAccess, HistoryDatabase as _, ReadOnlyRecordings, RecordingDebugTag,
     RecordingEntry, RecordingUiState, Recordings, RecordingsHandle, Store, StoredFixPlacementRule,
-    StoredRecording, StoredSegmentation, StoredTrackSnapshot, StoredTrackSplitRule, TrackRange,
-    TrackState,
+    StoredRecording, StoredSegmentation, StoredTrackSnapshot, StoredTrackSplitRule,
+    StoredTrackTableSummary, TrackRange, TrackState,
 };
 use gt_test_utils::history_fixtures::StoredTrackTableFixture;
 use gt_test_utils::{SyntheticGtdSpec, recording_fixtures};
@@ -81,6 +81,15 @@ pub fn synthetic_track_snapshot(
 ) -> StoredTrackSnapshot {
     let fixture = StoredTrackTableFixture::new(recording, rows);
     track_snapshot(&fixture.path(), recording)
+}
+
+pub fn synthetic_track_table_summary(
+    recording: &DatabaseRef,
+    rows: &[TrackRange],
+    nav_point_times: Option<&[i64]>,
+) -> StoredTrackTableSummary {
+    let snapshot = synthetic_track_snapshot(recording, rows);
+    StoredTrackTableSummary::parse(snapshot, nav_point_times).expect("valid synthetic track ranges")
 }
 
 pub fn opened_recording(recording: &DatabaseRef, stored: StoredRecording) -> OpenedRecording {

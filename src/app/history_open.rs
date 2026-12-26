@@ -526,7 +526,12 @@ impl App {
             Ok(()) => {
                 let mut loading_the_recording_again = false;
                 match op {
-                    history_db::DbOp::TracksUnshelved { db_ref, .. } => {
+                    history_db::DbOp::TracksUnshelved {
+                        request, db_ref, ..
+                    } => {
+                        if let Some(request) = request {
+                            self.history_window.finish_shelf_unshelve(*request, Ok(()));
+                        }
                         loading_the_recording_again = !self.shutdown.has_begun()
                             && self.reload_the_recording_if_it_is_loaded(db_ref);
                     }
@@ -573,13 +578,22 @@ impl App {
                     .info(mutation_toast(op, loading_the_recording_again));
             }
             Err(e) => {
-                if let history_db::DbOp::IdentityRenamed {
-                    request: Some(request),
-                    ..
-                } = op
-                {
-                    self.history_window
-                        .finish_identity_rename(*request, Err(format!("{e:#}")));
+                match op {
+                    history_db::DbOp::IdentityRenamed {
+                        request: Some(request),
+                        ..
+                    } => {
+                        self.history_window
+                            .finish_identity_rename(*request, Err(format!("{e:#}")));
+                    }
+                    history_db::DbOp::TracksUnshelved {
+                        request: Some(request),
+                        ..
+                    } => {
+                        self.history_window
+                            .finish_shelf_unshelve(*request, Err(format!("{e:#}")));
+                    }
+                    _ => {}
                 }
                 log::error!("History update failed: {e}");
                 self.toasts.error(format!("History update failed: {e}"));
@@ -721,6 +735,11 @@ impl App {
                 self.history_window
                     .finish_identity_rename(request, Err(rejection.to_string()));
             }
+            Response::TracksShelveRejected { request, rejection } => {
+                log::debug!("Did not unshelve tracks: {rejection}");
+                self.history_window
+                    .finish_shelf_unshelve(request, Err(rejection.to_string()));
+            }
             Response::PrunePreview {
                 request,
                 mode,
@@ -728,19 +747,7 @@ impl App {
             } => self
                 .history_window
                 .apply_prune_preview(request, mode, result),
-            Response::AutoPruned(Ok(AutoPruneOutcome::NotNeeded)) => {}
-            Response::AutoPruned(Ok(AutoPruneOutcome::DeleteAttempt(Ok(n)))) => {
-                let rec_label = gt_fmt::pluralize(n, "recording", "recordings");
-                self.toasts
-                    .info(format!("Auto-pruned {n} {rec_label}"))
-                    .duration(Some(std::time::Duration::from_secs(4)));
-            }
-            Response::AutoPruned(Ok(AutoPruneOutcome::NeedsConfirmation(candidates))) => {
-                self.pending_auto_prune = Some(candidates);
-            }
-            Response::AutoPruned(Ok(AutoPruneOutcome::DeleteAttempt(Err(e))) | Err(e)) => {
-                log::error!("Auto-prune failed: {e}");
-            }
+            Response::AutoPruned(outcome) => self.apply_auto_prune_outcome(outcome),
             // A failed cache write costs only the persisted copy - the
             // session stores keep working - so this logs the failure.
             Response::SnapRunsStored(result) => {
@@ -836,6 +843,24 @@ impl App {
         }
         if invalidates_listing {
             self.invalidate_history_listing();
+        }
+    }
+
+    fn apply_auto_prune_outcome(&mut self, outcome: Result<AutoPruneOutcome, DbError>) {
+        match outcome {
+            Ok(AutoPruneOutcome::NotNeeded) => {}
+            Ok(AutoPruneOutcome::DeleteAttempt(Ok(n))) => {
+                let rec_label = gt_fmt::pluralize(n, "recording", "recordings");
+                self.toasts
+                    .info(format!("Auto-pruned {n} {rec_label}"))
+                    .duration(Some(std::time::Duration::from_secs(4)));
+            }
+            Ok(AutoPruneOutcome::NeedsConfirmation(candidates)) => {
+                self.pending_auto_prune = Some(candidates);
+            }
+            Ok(AutoPruneOutcome::DeleteAttempt(Err(e))) | Err(e) => {
+                log::error!("Auto-prune failed: {e}");
+            }
         }
     }
 

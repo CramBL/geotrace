@@ -31,9 +31,9 @@ use gt_store::{
     LogAttachmentError, LogAttachmentId, LogAttachmentListingEntry, LogAttachments as _,
     LogContentHash, LogToAttach, PruneMode, ReadOnlyHistoryDatabase, ReadOnlyLogAttachments as _,
     ReadOnlyRecordings, RecordingIdentityMove, RecordingUiState, Recordings, RecordingsHandle,
-    StoredLayoutRevision, StoredLogSettings, StoredRecording, StoredTrackSnapshot,
-    StoredTrackSnapshotUpdate, StoredTrackTable, TrackRange, TrackState, UiStateVersionReporter,
-    UiStateVersionTooNew,
+    StoredLayoutRevision, StoredLogSettings, StoredRecording, StoredTrackRowIndex,
+    StoredTrackSnapshot, StoredTrackSnapshotUpdate, StoredTrackTable, StoredTrackTableSummary,
+    TrackRange, TrackState, UiStateVersionReporter, UiStateVersionTooNew,
 };
 use gt_track_builder::SegmentationConfig;
 use gt_ui_types::LoadedLogId;
@@ -173,8 +173,10 @@ pub enum DbOp {
     /// Tracks went back into a recording's working set. The app requests the
     /// recording `db_ref` from this worker again where the view holds it.
     TracksUnshelved {
-        count: usize,
+        request: Option<TrackShelveRequestId>,
         db_ref: DatabaseRef,
+        rows: Vec<StoredTrackRowIndex>,
+        count: usize,
     },
 }
 
@@ -293,6 +295,7 @@ enum WriteRequest {
     },
     SaveLog(LogSaveRequest),
     SetTracksShelved {
+        request: Option<TrackShelveRequestId>,
         removal: Box<RecordingTrackRemoval>,
         shelved: bool,
     },
@@ -417,6 +420,10 @@ impl WriteRequest {
                 request: Some(request),
                 ..
             } => Response::IdentityRenameRejected { request, rejection },
+            Self::SetTracksShelved {
+                request: Some(request),
+                ..
+            } => Response::TracksShelveRejected { request, rejection },
             Self::SaveLog(save) => Response::LogSaved(save.complete(Err(rejection.to_string()))),
             Self::StoreAttachedLogSettings(write) => {
                 Response::AttachedLogSettingsStored(write.complete(Err(rejection.to_string())))
@@ -517,6 +524,35 @@ pub struct ShelfTrackTableRequestId {
 
 impl ShelfTrackTableRequestId {
     pub fn generation(self) -> ShelfGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ShelfUnshelveGeneration(u64);
+
+impl ShelfUnshelveGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrackShelveRequestId {
+    generation: ShelfUnshelveGeneration,
+    id: Uuid,
+}
+
+impl TrackShelveRequestId {
+    #[cfg(test)]
+    pub(super) fn for_test(generation: ShelfUnshelveGeneration) -> Self {
+        Self {
+            generation,
+            id: Uuid::new_v4(),
+        }
+    }
+
+    pub fn generation(self) -> ShelfUnshelveGeneration {
         self.generation
     }
 }
@@ -748,11 +784,16 @@ pub enum Response {
     /// Outcome of a snap-run store. Failures cost only the cache entry
     /// (the session stores keep working), so the app logs them.
     SnapRunsStored(Result<(), DbError>),
-    /// Every row of a recording's stored track table, tombstones and all.
+    /// Every row of a recording's stored track table, tombstones and all, with
+    /// checked navigation point counts and UTC time ranges.
     StoredTrackTableLoaded {
         request: ShelfTrackTableRequestId,
         db_ref: DatabaseRef,
-        tracks: Result<StoredTrackSnapshot, DbError>,
+        tracks: Result<StoredTrackTableSummary, DbError>,
+    },
+    TracksShelveRejected {
+        request: TrackShelveRequestId,
+        rejection: WriteRejection,
     },
     /// The registry rejected the write, and the worker returned without
     /// touching the database.
@@ -1060,9 +1101,40 @@ impl HistoryWorker {
         shelved: bool,
     ) {
         self.send_write(WriteRequest::SetTracksShelved {
+            request: None,
             removal: Box::new(RecordingTrackRemoval::stored_rows(snapshot, rows)),
             shelved,
         });
+    }
+
+    pub(super) fn request_unshelve_tracks(
+        &self,
+        generation: ShelfUnshelveGeneration,
+        snapshot: StoredTrackSnapshot,
+        rows: Vec<StoredTrackRowIndex>,
+    ) -> Result<TrackShelveRequestId, String> {
+        let sender = self
+            .req_tx
+            .as_ref()
+            .ok_or_else(|| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        let request = TrackShelveRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        let mut raw_rows: Vec<usize> = rows.into_iter().map(StoredTrackRowIndex::index).collect();
+        raw_rows.sort_unstable();
+        raw_rows.dedup();
+        sender
+            .send(Request::Write {
+                request: WriteRequest::SetTracksShelved {
+                    request: Some(request),
+                    removal: Box::new(RecordingTrackRemoval::stored_rows(snapshot, raw_rows)),
+                    shelved: false,
+                },
+                admission: None,
+            })
+            .map_err(|_send_error| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        Ok(request)
     }
 
     #[cfg(test)]
@@ -1076,6 +1148,7 @@ impl HistoryWorker {
         let removal = Box::new(removal);
         let write = match action {
             StoredTrackAction::Shelve => WriteRequest::SetTracksShelved {
+                request: None,
                 removal,
                 shelved: true,
             },
@@ -1687,7 +1760,7 @@ fn handle_read_request(
         }
         ReadRequest::LoadStoredTrackTable { request, db_ref } => {
             let access = HistoryAccess::lock();
-            let tracks = access.read_track_snapshot(db, &db_ref);
+            let tracks = access.read_track_table_summary(db, &db_ref);
             Response::StoredTrackTableLoaded {
                 request,
                 db_ref,
@@ -1789,13 +1862,23 @@ fn handle_write_request(
     rename_log: &mut WorkerRenameLog,
 ) -> Response {
     match req {
-        WriteRequest::SetTracksShelved { removal, shelved } => {
+        WriteRequest::SetTracksShelved {
+            request,
+            removal,
+            shelved,
+        } => {
             let access = HistoryAccess::lock();
-            let db_ref = removal.snapshot.recording();
-            let count = removal.track_rows.len();
-            let result = access.read_track_snapshot(db, db_ref).and_then(|current| {
+            let db_ref = removal.snapshot.recording().clone();
+            let rows: Vec<StoredTrackRowIndex> = removal
+                .track_rows
+                .iter()
+                .copied()
+                .map(StoredTrackRowIndex::new)
+                .collect();
+            let count = rows.len();
+            let result = access.read_track_snapshot(db, &db_ref).and_then(|current| {
                 access.verify_track_snapshot(&removal.snapshot, &current)?;
-                db.set_tracks_shelved(db_ref, &removal.track_rows, shelved)
+                db.set_tracks_shelved(&db_ref, &removal.track_rows, shelved)
             });
             let op = if shelved {
                 DbOp::TracksShelved {
@@ -1804,8 +1887,10 @@ fn handle_write_request(
                 }
             } else {
                 DbOp::TracksUnshelved {
+                    request,
+                    db_ref,
+                    rows,
                     count,
-                    db_ref: db_ref.clone(),
                 }
             };
             Response::Mutated { op, result }
@@ -2157,7 +2242,7 @@ mod tests {
         else {
             panic!("expected a stored track table");
         };
-        let previous = tracks.expect("original track table");
+        let previous = tracks.expect("original track table").snapshot().clone();
 
         let mut db = Recordings::open_or_create(&path).expect("open database");
         let mut replacement = previous.rows().to_vec();
@@ -3179,6 +3264,7 @@ mod tests {
     #[rstest]
     #[case(
         WriteRequest::SetTracksShelved {
+            request: None,
             removal: Box::new(RecordingTrackRemoval::stored_rows(recordings::synthetic_track_snapshot(&db_ref(), &[]), vec![0])),
             shelved: true,
         },
@@ -3186,6 +3272,7 @@ mod tests {
     )]
     #[case(
         WriteRequest::SetTracksShelved {
+            request: None,
             removal: Box::new(RecordingTrackRemoval::stored_rows(recordings::synthetic_track_snapshot(&db_ref(), &[]), vec![0])),
             shelved: false,
         },

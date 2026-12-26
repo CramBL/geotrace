@@ -18,8 +18,7 @@ use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_pending_writes::WriteAccess;
 use gt_store::{
-    ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, RecordingMeta,
-    StoredTrackSnapshot, TrackState,
+    ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, RecordingMeta, StoredTrackKey,
 };
 use gt_ui_components::{
     ActionPresentation, ColumnBudget, ColumnFallback, ColumnPlan, ColumnRole, ColumnSpec,
@@ -200,7 +199,7 @@ pub(super) fn history_table(
         .map(|selected| selected.entry().db_ref.clone());
     let mut selected_row_focus_rect = None;
     let mut row_events = BodyPointerEvents::default();
-    let mut shelf_retry_requested = false;
+    let mut shelf_action = None;
 
     let body_output = table.body(|mut body| {
         let geometry = BodyRowGeometry::from_body(&mut body, &listing_row_heights);
@@ -281,11 +280,9 @@ pub(super) fn history_table(
                             shelf_row,
                             plan: &plan,
                             recording: shelf.recording(),
-                            track_snapshot: shelf.snapshot(),
                             error_message: shelf.error_message(),
-                            worker,
                             raised_the_delete: shelf_raised_the_delete,
-                            retry_requested: &mut shelf_retry_requested,
+                            shelf_action: &mut shelf_action,
                             write_access,
                         },
                     );
@@ -338,8 +335,11 @@ pub(super) fn history_table(
         focus_scope.draw_focus(ui, viewport_rect.intersect(ui.clip_rect()));
     }
 
-    if shelf_retry_requested {
-        shelf.retry(worker);
+    match shelf_action {
+        Some(ShelfAction::RetryRead) => shelf.retry_read(worker),
+        Some(ShelfAction::UnshelveAll) => shelf.start_unshelve_all(worker),
+        Some(ShelfAction::UnshelveTrack(key)) => shelf.start_unshelve_track(&key, worker),
+        None => {}
     }
 }
 
@@ -936,19 +936,25 @@ impl ShelfErrorKind {
     }
 }
 
+enum ShelfAction {
+    RetryRead,
+    UnshelveAll,
+    UnshelveTrack(StoredTrackKey),
+}
+
 /// A line of the shelf open under a recording's row.
 enum ShelfRow {
     Error(ShelfErrorKind),
     /// The shelf's closing line, which unshelves every track above it.
     EveryShelvedTrack {
         refreshing: bool,
-        stored_rows: Vec<usize>,
+        shelved_count: usize,
     },
     /// The worker's read of the recording's stored track table is in flight.
     Reading,
-    /// One shelved track, addressed by its row in that table.
+    /// One shelved track, addressed by its physical stored row.
     ShelvedTrack {
-        stored_row: usize,
+        key: StoredTrackKey,
         nav_point_count: u64,
     },
 }
@@ -971,29 +977,26 @@ fn listing_rows<'a>(visible: &[PresentedRecording<'a>], shelf: &ShelfState) -> V
             ShelfTracks::Initial(InitialShelfTracks::Failed(_)) => {
                 listing.push(ListingRow::Shelf(ShelfRow::Error(ShelfErrorKind::Initial)));
             }
-            ShelfTracks::Loaded { snapshot, refresh } => {
+            ShelfTracks::Loaded { summary, refresh } => {
                 if matches!(refresh, ShelfRefreshState::Failed(_)) {
                     listing.push(ListingRow::Shelf(ShelfRow::Error(ShelfErrorKind::Refresh)));
                 }
-                let mut stored_rows = Vec::new();
-                for (stored_row, track) in snapshot.rows().iter().enumerate() {
-                    if track.state != TrackState::Shelved {
-                        continue;
-                    }
-                    stored_rows.push(stored_row);
+                let mut shelved_count = 0;
+                for track in summary.shelved_tracks() {
+                    shelved_count += 1;
                     listing.push(ListingRow::Shelf(ShelfRow::ShelvedTrack {
-                        stored_row,
-                        nav_point_count: track.end.saturating_sub(track.start),
+                        key: track.key().clone(),
+                        nav_point_count: track.nav_point_count(),
                     }));
                 }
                 let refreshing = matches!(
                     refresh,
                     ShelfRefreshState::NeedsRefresh | ShelfRefreshState::Refreshing(_)
                 );
-                if !stored_rows.is_empty() {
+                if shelved_count > 0 {
                     listing.push(ListingRow::Shelf(ShelfRow::EveryShelvedTrack {
                         refreshing,
-                        stored_rows,
+                        shelved_count,
                     }));
                 } else if refreshing {
                     listing.push(ListingRow::Shelf(ShelfRow::Reading));
@@ -1034,13 +1037,11 @@ struct ShelfRowRender<'a> {
     /// The recording the shelf is open on, and [`None`] on the frame the shelf
     /// closes under the row being drawn.
     recording: Option<&'a DatabaseRef>,
-    track_snapshot: Option<&'a StoredTrackSnapshot>,
     error_message: Option<&'a str>,
-    worker: &'a HistoryWorker,
     /// Set to the shelf's recording when the closing line's delete is pressed.
     /// The History window raises the confirmation over it.
     raised_the_delete: &'a mut Option<DatabaseRef>,
-    retry_requested: &'a mut bool,
+    shelf_action: &'a mut Option<ShelfAction>,
     write_access: WriteAccess,
 }
 
@@ -1051,11 +1052,9 @@ fn render_shelf_row(
         shelf_row,
         plan,
         recording,
-        track_snapshot,
         error_message,
-        worker,
         raised_the_delete,
-        retry_requested,
+        shelf_action,
         write_access,
     }: ShelfRowRender<'_>,
 ) {
@@ -1083,17 +1082,16 @@ fn render_shelf_row(
                         ui.spinner();
                         ui.weak(LOADING_SHELF_LABEL);
                     }
-                    ShelfRow::ShelvedTrack { stored_row, .. } => {
-                        ui.label(format!("#{}", stored_row.saturating_add(1)));
+                    ShelfRow::ShelvedTrack { key, .. } => {
+                        ui.label(format!("#{}", key.row().display_number()));
                     }
                     ShelfRow::EveryShelvedTrack {
                         refreshing,
-                        stored_rows,
+                        shelved_count,
                     } => {
-                        let count = stored_rows.len();
                         ui.weak(format!(
-                            "{count} shelved {}",
-                            gt_fmt::pluralize(count, "track", "tracks")
+                            "{shelved_count} shelved {}",
+                            gt_fmt::pluralize(*shelved_count, "track", "tracks")
                         ));
                         if *refreshing {
                             ui.spinner();
@@ -1126,28 +1124,32 @@ fn render_shelf_row(
                         .on_hover_text(RETRY_SHELF_HOVER)
                         .clicked()
                     {
-                        *retry_requested = true;
+                        *shelf_action = Some(ShelfAction::RetryRead);
                     }
                     return;
                 }
                 let mut actions_ui = |ui: &mut egui::Ui| {
                     let writes_recordings = write_access.allows_writing();
-                    let (label, hover, rows) = match shelf_row {
+                    let (label, hover, next_action) = match shelf_row {
                         ShelfRow::Error(_) | ShelfRow::Reading => return,
-                        ShelfRow::ShelvedTrack { stored_row, .. } => {
-                            (UNSHELVE_LABEL, UNSHELVE_HOVER, vec![*stored_row])
-                        }
-                        ShelfRow::EveryShelvedTrack { stored_rows, .. } => {
-                            (UNSHELVE_ALL_LABEL, UNSHELVE_ALL_HOVER, stored_rows.clone())
-                        }
+                        ShelfRow::ShelvedTrack { key, .. } => (
+                            UNSHELVE_LABEL,
+                            UNSHELVE_HOVER,
+                            ShelfAction::UnshelveTrack(key.clone()),
+                        ),
+                        ShelfRow::EveryShelvedTrack { .. } => (
+                            UNSHELVE_ALL_LABEL,
+                            UNSHELVE_ALL_HOVER,
+                            ShelfAction::UnshelveAll,
+                        ),
                     };
                     let clicked = ui
                         .add_enabled(writes_recordings, Button::new(label).small())
                         .on_hover_text(hover)
                         .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
                         .clicked();
-                    if clicked && let Some(snapshot) = track_snapshot {
-                        worker.set_tracks_shelved(snapshot.clone(), rows, false);
+                    if clicked {
+                        *shelf_action = Some(next_action);
                     }
 
                     let ShelfRow::EveryShelvedTrack { .. } = shelf_row else {

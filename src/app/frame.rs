@@ -248,6 +248,8 @@ impl App {
             self.history_opens.fail_pending_reads();
             self.history_window
                 .fail_pending_identity_rename(UNAVAILABLE_DATABASE_MESSAGE.to_owned());
+            self.history_window
+                .fail_pending_shelf_requests(UNAVAILABLE_DATABASE_MESSAGE);
         }
         self.expire_stale_history_settings();
         self.resolve_initial_log_associations();

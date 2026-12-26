@@ -302,6 +302,21 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
                 s.window
                     .finish_identity_rename(request, Err(rejection.to_string()));
             }
+            Response::Mutated {
+                op:
+                    DbOp::TracksUnshelved {
+                        request: Some(request),
+                        ..
+                    },
+                result,
+            } => {
+                s.window
+                    .finish_shelf_unshelve(request, result.map_err(|error| format!("{error:#}")));
+            }
+            Response::TracksShelveRejected { request, rejection } => {
+                s.window
+                    .finish_shelf_unshelve(request, Err(rejection.to_string()));
+            }
             Response::AttachedLogLoaded { log: Ok(log), .. } => s.opened_log = Some(log),
             Response::PrunePreview {
                 request,
@@ -3679,9 +3694,10 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
     let mut harness = history_harness(vec![entry]);
     harness.window.shelf.set_loaded_for_test(
         recording.clone(),
-        recordings::synthetic_track_snapshot(
+        recordings::synthetic_track_table_summary(
             &recording,
             &one_live_a_tombstone_and_two_shelved_tracks(),
+            None,
         ),
     );
     let mut h = TestHarness::builder()
@@ -3876,9 +3892,10 @@ fn compact_shelf_actions_preserve_read_only_recovery_and_delete_controls() {
     harness.write_access = WriteAccess::ReadOnly;
     harness.window.shelf.set_loaded_for_test(
         recording.clone(),
-        recordings::synthetic_track_snapshot(
+        recordings::synthetic_track_table_summary(
             &recording,
             &one_live_a_tombstone_and_two_shelved_tracks(),
+            None,
         ),
     );
     let mut h = TestHarness::builder()
@@ -4409,9 +4426,10 @@ fn expanded_shelf_reconciles_with_refreshed_listing(
     let mut harness = history_harness(vec![entry]);
     harness.window.shelf.set_loaded_for_test(
         recording.clone(),
-        recordings::synthetic_track_snapshot(
+        recordings::synthetic_track_table_summary(
             &recording,
             &one_live_a_tombstone_and_two_shelved_tracks(),
+            None,
         ),
     );
     harness.listing.invalidate();

@@ -9,7 +9,7 @@ use egui_phosphor::regular::{
 use gt_pending_writes::WriteAccess;
 use gt_store::{
     DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingMeta,
-    StoredTrackSnapshot,
+    StoredTrackTableSummary,
 };
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
 use gt_ui_theme::buttons::SortCaret;
@@ -32,7 +32,7 @@ use crate::app::history::shelf::ShelfState;
 use crate::app::history::toolbar::{HistoryToolbar, ToolbarAction};
 use crate::app::history_db::{
     DeleteReason, DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets,
-    PrunePreviewRequestId, RenameIdentityRequestId, ShelfTrackTableRequestId,
+    PrunePreviewRequestId, RenameIdentityRequestId, ShelfTrackTableRequestId, TrackShelveRequestId,
 };
 use crate::app::history_list::RecordingListing;
 use crate::app::history_row_opens::HistoryRowOpens;
@@ -413,6 +413,18 @@ impl HistoryWindow {
         self.rename_identity_dialog.fail_pending(message);
     }
 
+    pub(super) fn finish_shelf_unshelve(
+        &mut self,
+        request: TrackShelveRequestId,
+        result: Result<(), String>,
+    ) {
+        self.shelf.finish_unshelve(request, result);
+    }
+
+    pub(super) fn fail_pending_shelf_requests(&mut self, message: &str) {
+        self.shelf.fail_pending_requests(message);
+    }
+
     pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {
         self.shelf.reconcile_with_listing(entries);
         self.delete_recording_prompt.reconcile_listing(entries);
@@ -425,7 +437,7 @@ impl HistoryWindow {
         &mut self,
         request: ShelfTrackTableRequestId,
         db_ref: &DatabaseRef,
-        tracks: Result<StoredTrackSnapshot, DbError>,
+        tracks: Result<StoredTrackTableSummary, DbError>,
     ) {
         self.shelf.apply_track_table(request, db_ref, tracks);
     }

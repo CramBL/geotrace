@@ -411,9 +411,10 @@ fn numeric_columns_and_headers_right_align_and_started_utc_labels_times() {
     let mut harness = super::history_harness(vec![timed, untimed]);
     harness.window.shelf.set_loaded_for_test(
         timed_ref.clone(),
-        recordings::synthetic_track_snapshot(
+        recordings::synthetic_track_table_summary(
             &timed_ref,
             &super::one_live_a_tombstone_and_two_shelved_tracks(),
+            None,
         ),
     );
 
@@ -615,9 +616,10 @@ fn mixed_two_line_virtualized_listing_supports_selection_keyboard_navigation_and
     let settled_window = super::window_rect(&h);
     h.state_mut().window.shelf.set_loaded_for_test(
         top_ref.clone(),
-        recordings::synthetic_track_snapshot(
+        recordings::synthetic_track_table_summary(
             &top_ref,
             &super::one_live_a_tombstone_and_two_shelved_tracks(),
+            None,
         ),
     );
     h.inner.run_steps(4);
