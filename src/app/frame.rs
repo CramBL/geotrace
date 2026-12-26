@@ -239,8 +239,12 @@ impl App {
         }
 
         // Apply any results the history worker has finished since last frame.
-        for resp in self.history.poll() {
+        let history_responses = self.history.poll_responses();
+        for resp in history_responses.completed {
             self.handle_history_response(resp);
+        }
+        if history_responses.disconnected && self.history.available() {
+            self.history_opens.fail_pending_reads();
         }
         self.expire_stale_history_settings();
         self.resolve_initial_log_associations();

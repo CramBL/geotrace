@@ -18,6 +18,7 @@ use super::auto_prune::AutoPruneOutcome;
 use super::history::{self, HistoryWindowAction, HistoryWindowFrame};
 use super::history_db::{
     ListRequestId, OpenedRecording, RecordingUiStateError, SessionRestoration,
+    UNAVAILABLE_DATABASE_MESSAGE,
 };
 use super::keyboard_scope::KeyboardAccess;
 use super::load_failures::{LoadFailure, LoadFailureCause, LoadReadRequest, LoadSource};
@@ -139,10 +140,12 @@ impl App {
     /// it is on finishes.
     pub(super) fn install_history_worker(&mut self, worker: history_db::HistoryWorker) {
         self.session_history.expire();
-        self.pending_resegment
-            .take_if(|prompt| prompt.origin.session_history().is_some());
-        self.queued_resegments
-            .retain(|prompt| prompt.origin.session_history().is_none());
+        self.history_opens.reset_for_worker_replacement();
+        let drop_prompt = |prompt: &ResegmentPrompt| {
+            prompt.origin.session_history().is_some() || prompt.origin.history_window().is_some()
+        };
+        self.pending_resegment.take_if(|prompt| drop_prompt(prompt));
+        self.queued_resegments.retain(|prompt| !drop_prompt(prompt));
         let previous = std::mem::replace(&mut self.history, worker);
         previous.shutdown();
         self.sync_db_path();
@@ -360,6 +363,9 @@ impl App {
                         "'{filename}' has fixes placed by rule {rule}, which this version does not implement. They can only be recalculated."
                     );
                 }
+                if let Some(request) = origin.history_window() {
+                    self.history_opens.await_choice(request);
+                }
                 let prompt = ResegmentPrompt {
                     origin,
                     filename,
@@ -394,6 +400,9 @@ impl App {
                     &stored.track_table,
                     track_snapshot,
                 );
+                if let Some(request) = origin.history_window() {
+                    self.history_opens.begin_loading(request);
+                }
                 self.loader.spawn_gtd_bytes(
                     stored.bytes.into(),
                     filename,
@@ -411,7 +420,7 @@ impl App {
     }
 
     pub(super) fn refresh_expired_history_load(
-        &self,
+        &mut self,
         completed: CompletedLoad,
     ) -> Option<CompletedLoad> {
         match completed {
@@ -424,12 +433,28 @@ impl App {
                     },
                 ..
             } if !previous.layout.is_current() => {
-                self.history.refresh_stored_open(
-                    previous.layout.recording().clone(),
+                let history_request = origin.history_window();
+                if history_request.is_some_and(|request| !self.history_opens.is_active(request)) {
+                    return None;
+                }
+                let recording = previous.layout.recording().clone();
+                let sent = self.history.refresh_stored_open(
+                    recording.clone(),
                     origin,
                     result.placement,
                     previous.settings,
                 );
+                if let Some(request) = history_request {
+                    if sent {
+                        self.history_opens.mark_reading(request);
+                    } else {
+                        log::error!(
+                            "Failed to refresh recording {recording} from history: history database is unavailable"
+                        );
+                        self.history_opens
+                            .fail(request, UNAVAILABLE_DATABASE_MESSAGE.to_owned());
+                    }
+                }
                 None
             }
             completed => Some(completed),
@@ -494,10 +519,18 @@ impl App {
                         loading_the_recording_again = !self.shutdown.has_begun()
                             && self.reload_the_recording_if_it_is_loaded(db_ref);
                     }
+                    history_db::DbOp::IdentityRenamed {
+                        outcome: Some(outcome),
+                        ..
+                    } => {
+                        if let Some(moves) = outcome.moves() {
+                            self.history_opens.apply_identity_moves(moves);
+                        }
+                    }
                     history_db::DbOp::TracksShelved { .. }
                     | history_db::DbOp::TracksDeleted { .. }
                     | history_db::DbOp::RecordingsDeleted { .. }
-                    | history_db::DbOp::IdentityRenamed { .. } => {}
+                    | history_db::DbOp::IdentityRenamed { outcome: None, .. } => {}
                 }
                 self.toasts
                     .info(mutation_toast(op, loading_the_recording_again));
@@ -555,6 +588,10 @@ impl App {
         if retry.is_some_and(|attempt| !self.load_failures.retry_is_pending(attempt)) {
             return;
         }
+        let history_window_request = origin.history_window();
+        if history_window_request.is_some_and(|request| !self.history_opens.is_active(request)) {
+            return;
+        }
         let operation = origin.session_history();
         if operation.is_some_and(|id| !self.session_history.is_pending(id)) {
             return;
@@ -577,6 +614,10 @@ impl App {
             }
             Err(e) => {
                 log::error!("Failed to load recording from history: {e}");
+                if let Some(request) = history_window_request {
+                    self.history_opens.fail(request, format!("{e:#}"));
+                    return;
+                }
                 if let Some(id) = operation {
                     let state = match e {
                         DbError::StoredTrackLayoutChanged => {
@@ -816,7 +857,30 @@ impl App {
     ) {
         if let Some(entries) = self.history_listing.accept_response(request, entries) {
             self.history_window.reconcile_listing(entries);
+            self.history_opens.reconcile_listing(entries);
         }
+    }
+
+    pub(super) fn open_history_recording_from_window(&mut self, db_ref: DatabaseRef) {
+        if self.is_history_recording_loaded(&db_ref) {
+            return;
+        }
+        self.history_opens.begin(&self.history, db_ref);
+    }
+
+    fn is_history_recording_loaded(&self, db_ref: &DatabaseRef) -> bool {
+        let shared = self.shared.borrow();
+        let files = shared.loaded_files.view();
+        if files.stored_recording_index(db_ref).is_some() {
+            return true;
+        }
+        let Some(entry) = self.history_listing.entry_for(db_ref) else {
+            return false;
+        };
+        files
+            .recording_metas()
+            .iter()
+            .any(|meta| meta.same_recording(&entry.meta))
     }
 
     pub(super) fn show_history_window(&mut self, ui: &egui::Ui) {
@@ -835,21 +899,27 @@ impl App {
         } else {
             KeyboardAccess::Permit
         };
-        if self.history_window.show(
+        match self.history_window.show(
             ui.ctx(),
             HistoryWindowFrame {
                 now: Instant::now(),
                 worker: &self.history,
                 listing: self.history_listing.view(),
                 loaded_metas: &loaded_metas,
+                row_opens: &self.history_opens,
                 storage: &mut self.storage_settings,
                 databases_opening: self.storage_open.databases_pending().is_some(),
                 write_access: self.pending_writes.write_access(),
                 keyboard_access,
             },
-        ) == Some(HistoryWindowAction::RetryListing)
-        {
-            self.history_listing.retry(&self.history);
+        ) {
+            Some(HistoryWindowAction::OpenRecording(db_ref)) => {
+                self.open_history_recording_from_window(db_ref);
+            }
+            Some(HistoryWindowAction::RetryListing) => {
+                self.history_listing.retry(&self.history);
+            }
+            None => {}
         }
         self.sync_db_path_if_auto_store_changed(storage_before_edit);
     }
@@ -1007,6 +1077,11 @@ impl App {
         {
             return;
         }
+        if let Some(request) = prompt.origin.history_window()
+            && !self.history_opens.is_active(request)
+        {
+            return;
+        }
         let operation = prompt.origin.session_history();
         if let Some(id) = operation
             && !(self.session_history.is_pending(id)
@@ -1135,6 +1210,15 @@ impl App {
 
         if let (Some(id), Some(choice)) = (operation, choice) {
             self.session_history.apply_settings_choice(id, choice);
+        }
+        if let (Some(request), Some(choice)) = (prompt.origin.history_window(), choice) {
+            match choice {
+                ResegmentChoice::Cancel => self.history_opens.cancel(request),
+                ResegmentChoice::RecalculateWithCurrentSettings
+                | ResegmentChoice::UseStoredTracks => {
+                    self.history_opens.begin_loading(request);
+                }
+            }
         }
         match choice {
             Some(ResegmentChoice::RecalculateWithCurrentSettings) => {

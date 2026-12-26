@@ -513,6 +513,35 @@ impl ShelfTrackTableRequestId {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HistoryOpenGeneration(u64);
+
+impl HistoryOpenGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryOpenRequestId {
+    generation: HistoryOpenGeneration,
+    id: Uuid,
+}
+
+impl HistoryOpenRequestId {
+    #[cfg(test)]
+    pub(super) fn for_test(generation: HistoryOpenGeneration) -> Self {
+        Self {
+            generation,
+            id: Uuid::new_v4(),
+        }
+    }
+
+    pub fn generation(self) -> HistoryOpenGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PruneDialogGeneration(u64);
 
 impl PruneDialogGeneration {
@@ -797,6 +826,27 @@ impl HistoryWorker {
         self.open_with_origin(db_ref, RecordingOperationOrigin::Independent);
     }
 
+    pub fn open_history_recording(
+        &self,
+        generation: HistoryOpenGeneration,
+        db_ref: DatabaseRef,
+    ) -> Option<HistoryOpenRequestId> {
+        let request = HistoryOpenRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        self.req_tx
+            .as_ref()?
+            .send(Request::Read(ReadRequest::Open {
+                origin: RecordingOperationOrigin::HistoryWindow(request),
+                target: OpenTarget::Address(db_ref),
+                placement: LoadedRecordingPlacement::AddAnEntry,
+                settings: None,
+            }))
+            .ok()?;
+        Some(request)
+    }
+
     pub(super) fn open_with_origin(&self, db_ref: DatabaseRef, origin: RecordingOperationOrigin) {
         self.send_read(ReadRequest::Open {
             origin,
@@ -869,13 +919,16 @@ impl HistoryWorker {
         origin: RecordingOperationOrigin,
         placement: LoadedRecordingPlacement,
         settings: StoredHistoryLoadSettings,
-    ) {
-        self.send_read(ReadRequest::Open {
-            origin,
-            target: OpenTarget::Address(recording),
-            placement,
-            settings: Some(Box::new(settings)),
-        });
+    ) -> bool {
+        self.req_tx.as_ref().is_some_and(|tx| {
+            tx.send(Request::Read(ReadRequest::Open {
+                origin,
+                target: OpenTarget::Address(recording),
+                placement,
+                settings: Some(Box::new(settings)),
+            }))
+            .is_ok()
+        })
     }
 
     /// Shelve the tracks in the stored table rows `rows` of a recording, or

@@ -1,4 +1,4 @@
-use gt_store::{DbError, HistoryEntries, NavPointTimeRange, RecordingEntry};
+use gt_store::{DatabaseRef, DbError, HistoryEntries, NavPointTimeRange, RecordingEntry};
 
 use super::history_db::{
     HistoryWorker, ListGeneration, ListRequestId, UNAVAILABLE_DATABASE_MESSAGE,
@@ -129,6 +129,19 @@ impl HistoryListCache {
         }
     }
 
+    pub(super) fn cached_entries(&self) -> Option<&[RecordingEntry]> {
+        match &self.state {
+            ListingState::Loaded { cached, .. } => Some(&cached.entries),
+            ListingState::Initial(_) => None,
+        }
+    }
+
+    pub(super) fn entry_for(&self, db_ref: &DatabaseRef) -> Option<&RecordingEntry> {
+        self.cached_entries()?
+            .iter()
+            .find(|entry| entry.db_ref == *db_ref)
+    }
+
     pub(super) fn latest_recording(&self) -> Option<&RecordingEntry> {
         self.cached_entries()?.iter().max_by(|a, b| {
             a.meta
@@ -154,13 +167,6 @@ impl HistoryListCache {
             },
             refresh: RefreshState::Idle,
         };
-    }
-
-    fn cached_entries(&self) -> Option<&[RecordingEntry]> {
-        match &self.state {
-            ListingState::Loaded { cached, .. } => Some(&cached.entries),
-            ListingState::Initial(_) => None,
-        }
     }
 
     fn active_request_id(&self) -> Option<ListRequestId> {
