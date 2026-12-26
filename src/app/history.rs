@@ -17,11 +17,13 @@ use jiff::civil::Date;
 use jiff::tz::Offset;
 use strum::{EnumCount, EnumIter};
 
+use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
 use crate::app::history::prune_dialog::PruneDialog;
 use crate::app::history::shelf::ShelfState;
 use crate::app::history_db::{
-    DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId, ShelfTrackTableRequestId,
+    DeleteReason, DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId,
+    ShelfTrackTableRequestId,
 };
 use crate::app::history_list::RecordingListing;
 use crate::app::history_row_opens::HistoryRowOpens;
@@ -33,13 +35,21 @@ use crate::app::storage_controls;
 use crate::settings::StorageSettings;
 
 #[cfg(test)]
+pub(super) use delete_recording_prompt::DELETE_RECORDING_WINDOW_TITLE;
+#[cfg(test)]
+pub(super) use row_actions::{
+    DELETE_RECORDING_LABEL, RECORDING_ACTIONS_LABEL, RENAME_RECORDING_LABEL,
+};
+#[cfg(test)]
 pub(super) use table::{
     ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
     OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
 };
 
+mod delete_recording_prompt;
 mod delete_shelved_prompt;
 mod prune_dialog;
+mod row_actions;
 mod shelf;
 mod table;
 
@@ -220,6 +230,7 @@ pub struct HistoryWindow {
     /// Start-date upper bound in `YYYY-MM-DD`, inclusive (empty = no filter).
     filter_date_to: String,
     prune: PruneDialog,
+    delete_recording_prompt: DeleteRecordingPrompt,
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
     /// In-progress inline identity rename, if any.
     rename: Option<RenameEdit>,
@@ -323,6 +334,7 @@ impl HistoryWindow {
             filter_date_from: String::new(),
             filter_date_to: String::new(),
             prune: PruneDialog::new(),
+            delete_recording_prompt: DeleteRecordingPrompt::default(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
             rename: None,
             shelf: ShelfState::default(),
@@ -362,6 +374,7 @@ impl HistoryWindow {
 
     pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {
         self.shelf.reconcile_with_listing(entries);
+        self.delete_recording_prompt.reconcile_listing(entries);
         if let Some(rename) = &self.rename
             && !entries
                 .iter()
@@ -393,6 +406,7 @@ impl HistoryWindow {
         self.keyboard_scope
             .reset_closed(&mut self.was_open_last_frame);
         self.prune.close();
+        self.delete_recording_prompt.close();
     }
 
     #[must_use]
@@ -420,6 +434,7 @@ impl HistoryWindow {
             .begin_window_frame(ctx, &mut self.was_open_last_frame);
         let rename_was_open = self.rename.is_some();
         let prune_was_open = self.prune.is_open();
+        let delete_recording_was_open = self.delete_recording_prompt.is_up();
         let delete_shelved_was_open = self.delete_shelved_prompt.is_up();
 
         // Show Prune dialog (a separate window).
@@ -563,6 +578,7 @@ impl HistoryWindow {
             let max_listing_height = (ui.available_height() - footer_room).max(MIN_LISTING_HEIGHT);
 
             let mut shelf_raised_the_delete = None;
+            let mut delete_recording_requested = None;
             let mut open_requested = None;
             ScrollArea::horizontal()
                 .id_salt("history_listing")
@@ -580,6 +596,7 @@ impl HistoryWindow {
                             rename: &mut self.rename,
                             shelf: &mut self.shelf,
                             shelf_raised_the_delete: &mut shelf_raised_the_delete,
+                            delete_recording_requested: &mut delete_recording_requested,
                             open_requested: &mut open_requested,
                             sort: &mut self.sort,
                             write_access,
@@ -592,6 +609,9 @@ impl HistoryWindow {
             if let Some(recording) = shelf_raised_the_delete {
                 self.delete_shelved_prompt
                     .open(DeleteShelvedTracksScope::OneRecording(recording), entries);
+            }
+            if let Some(target) = delete_recording_requested {
+                self.delete_recording_prompt.open(target, write_access);
             }
             let listing_bottom = ui.min_rect().bottom();
 
@@ -631,8 +651,15 @@ impl HistoryWindow {
         if let Some(scope) = self.delete_shelved_prompt.show(ctx, now, ready_entries) {
             worker.delete_shelved_tracks(scope);
         }
+        if let Some(target) = self
+            .delete_recording_prompt
+            .show(ctx, ready_entries, write_access)
+        {
+            worker.delete_recordings(vec![target], DeleteReason::Manual);
+        }
 
         let child_dialog_closed = (prune_was_open && !self.prune.is_open())
+            || (delete_recording_was_open && !self.delete_recording_prompt.is_up())
             || (delete_shelved_was_open && !self.delete_shelved_prompt.is_up());
         if child_dialog_closed {
             self.keyboard_scope.activate();
@@ -645,7 +672,9 @@ impl HistoryWindow {
                 keyboard_access,
                 escape_guard,
                 LocalEscapeClaim {
-                    child_dialog: prune_was_open || delete_shelved_was_open,
+                    child_dialog: prune_was_open
+                        || delete_recording_was_open
+                        || delete_shelved_was_open,
                     local_editor: rename_was_open,
                 },
             ) == WindowEscapeAction::CloseWindow
@@ -661,7 +690,10 @@ impl HistoryWindow {
     }
 
     pub(super) fn has_open_dialog(&self) -> bool {
-        self.open && (self.prune.is_open() || self.delete_shelved_prompt.is_up())
+        self.open
+            && (self.prune.is_open()
+                || self.delete_recording_prompt.is_up()
+                || self.delete_shelved_prompt.is_up())
     }
 
     /// The toolbar above the listing: the identity filter and the actions on

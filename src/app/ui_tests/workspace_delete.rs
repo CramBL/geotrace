@@ -2,6 +2,8 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modal, Modifiers, Popup};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
+use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
+use egui_phosphor::regular::TRASH as ICON_TRASH;
 use gt_side_panel::NodeKey;
 use gt_store::{
     DatabaseRef, HistoryAccess, ReadOnlyHistoryDatabase as _, ReadOnlyRecordings, TrackRange,
@@ -12,6 +14,7 @@ use gt_types::FileIdx;
 use rstest::rstest;
 use tempfile::TempDir;
 
+use crate::app::history;
 use crate::app::log_viewer::association_dialog::LogAssociationDialog;
 use crate::app::test_util::recordings;
 use crate::app::workspace_delete::{
@@ -93,7 +96,21 @@ fn open_inline_rename_for_dev(harness: &mut Harness<'_, App>) {
     let history_window = harness.get_by_role_and_label(Role::Window, "History");
     history_window.get_by_label("dev").click_secondary();
     harness.run_steps(2);
-    harness.get_by_label("Rename").click();
+    harness
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {}", history::RENAME_RECORDING_LABEL).as_str())
+        .click();
+    harness.run_steps(3);
+}
+
+fn open_recording_delete_confirmation(harness: &mut Harness<'_, App>) {
+    let history_window = harness.get_by_role_and_label(Role::Window, "History");
+    history_window
+        .get_by_label(history::RECORDING_ACTIONS_LABEL)
+        .click_accesskit();
+    harness.run_steps(2);
+    harness
+        .get_by_label(format!("{ICON_TRASH} {}", history::DELETE_RECORDING_LABEL).as_str())
+        .click_accesskit();
     harness.run_steps(3);
 }
 
@@ -518,6 +535,7 @@ fn pending_unload_prevents_a_second_delete_unload_on_the_same_frame() {
 #[derive(Clone, Copy)]
 enum HistoryLocalEscapeLayer {
     ContextMenu,
+    DeleteRecordingDialog,
     DeleteShelvedDialog,
     FilterField,
     InlineRename,
@@ -529,6 +547,7 @@ enum HistoryLocalEscapeLayer {
 #[case::inline_rename(HistoryLocalEscapeLayer::InlineRename)]
 #[case::context_menu(HistoryLocalEscapeLayer::ContextMenu)]
 #[case::prune_dialog(HistoryLocalEscapeLayer::PruneDialog)]
+#[case::delete_recording_dialog(HistoryLocalEscapeLayer::DeleteRecordingDialog)]
 #[case::delete_shelved_dialog(HistoryLocalEscapeLayer::DeleteShelvedDialog)]
 fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLocalEscapeLayer) {
     let (mut harness, _dir, _db_ref) = harness_with_loaded_history_recording();
@@ -554,6 +573,10 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
             harness.run_steps(3);
             assert!(harness.state().history_window.has_open_dialog());
         }
+        HistoryLocalEscapeLayer::DeleteRecordingDialog => {
+            open_recording_delete_confirmation(&mut harness);
+            assert!(harness.state().history_window.has_open_dialog());
+        }
         HistoryLocalEscapeLayer::DeleteShelvedDialog => {
             harness.get_by_label("Delete shelved data (1)…").click();
             harness.run_steps(3);
@@ -567,7 +590,9 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
     assert!(harness.state().shared.borrow().tree.detached);
     match layer {
         HistoryLocalEscapeLayer::ContextMenu => assert!(!Popup::is_any_open(&harness.ctx)),
-        HistoryLocalEscapeLayer::PruneDialog | HistoryLocalEscapeLayer::DeleteShelvedDialog => {
+        HistoryLocalEscapeLayer::PruneDialog
+        | HistoryLocalEscapeLayer::DeleteRecordingDialog
+        | HistoryLocalEscapeLayer::DeleteShelvedDialog => {
             assert!(!harness.state().history_window.has_open_dialog());
         }
         HistoryLocalEscapeLayer::FilterField | HistoryLocalEscapeLayer::InlineRename => {}
@@ -577,6 +602,29 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
     harness.run_steps(2);
     assert!(!harness.state().history_window.open);
     assert!(harness.state().shared.borrow().tree.detached);
+}
+
+#[test]
+fn recording_delete_confirmation_blocks_track_data_delete_and_resets_when_history_closes() {
+    let (mut harness, _dir, _db_ref) = harness_with_loaded_history_recording();
+    select_file_row_in_track_data(&mut harness, FileIdx::new(0));
+    open_history_and_wait_for_listing(&mut harness);
+    open_recording_delete_confirmation(&mut harness);
+    assert!(harness.state().history_window.has_open_dialog());
+    harness.get_by_label(history::DELETE_RECORDING_WINDOW_TITLE);
+
+    press_delete_and_step(&mut harness, Modifiers::NONE);
+    assert_eq!(harness.state().shared.borrow().loaded_files.len(), 1);
+    assert!(harness.state().history_window.has_open_dialog());
+
+    harness.state_mut().set_history_window_open(false);
+    harness.run_steps(2);
+    assert!(!harness.state().history_window.has_open_dialog());
+    assert!(
+        harness
+            .query_by_label(history::DELETE_RECORDING_WINDOW_TITLE)
+            .is_none()
+    );
 }
 
 #[test]

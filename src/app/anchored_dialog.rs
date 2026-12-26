@@ -12,6 +12,7 @@ pub(super) enum AnchoredDialogKind {
     AssociateLog,
     AutoPrune,
     DeleteArchivedDays,
+    DeleteRecording,
     DeleteShelvedTracks,
     ForceQuit,
     HistoryDatabaseCorrupted,
@@ -55,6 +56,8 @@ impl AnchoredDialogKind {
             // Room for an archive's name beside the days it loses, and for a
             // recording name on one line.
             Self::DeleteArchivedDays => 480.0,
+            // Room for the recording identity, start time, and permanence notice.
+            Self::DeleteRecording => 440.0,
             // Room for the sentence counting the shelved tracks on one line.
             Self::DeleteShelvedTracks => 420.0,
             // Fits inside the window that shutdown sizes itself down to.
