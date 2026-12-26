@@ -3341,8 +3341,10 @@ name = "gt-types"
 version = "0.20.0"
 dependencies = [
  "bon",
+ "criterion",
  "geo-types",
  "geotrace-sdk-units",
+ "gt-bench-util",
  "jiff",
  "proptest",
  "rstar",
