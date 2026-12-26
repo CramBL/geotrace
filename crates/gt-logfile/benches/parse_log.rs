@@ -1,79 +1,74 @@
-//! Throughput of the log line index: how long a journald-shaped log of a given
-//! size takes to detect, index and sort into entries.
-//!
-//! The design budget is an 80 MiB journal indexed in well under a second on a
-//! desktop, with 1 GiB still usable. The sizes below bracket both. The
-//! sequential path is measured by staying under one chunk: parsing runs on
-//! gt-logfile's own pool, so a bench cannot pick the worker count.
+//! Throughput of parsing journald-shaped logs across single-chunk and multi-chunk sizes.
 
-// Benches, like examples, favour brevity: the core's robustness restriction
-// lints (no unwrap/expect/panic/indexing) are not enforced on
-// measurement-only code, mirroring how clippy.toml relaxes them inside tests.
-#![allow(
-    clippy::restriction,
-    clippy::allow_attributes,
-    reason = "benchmark: development-only code"
-)]
+use std::sync::Arc;
 
-use std::{hint, sync::Arc};
-
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput};
+use gt_bench_util::{WorkloadAxis, benchmark_case_name, benchmark_entry_point};
 use gt_test_utils::log_fixtures;
 
-fn fixture(approx_bytes: usize) -> Arc<str> {
-    Arc::from(log_fixtures::syslog_journald_log(approx_bytes, 1))
+#[derive(Clone, Copy)]
+enum LogSize {
+    Mib12,
+    Mib256,
+    Mib64,
 }
 
-fn bench_parse_log(c: &mut Criterion) {
-    let mut group = c.benchmark_group("parse_log");
+impl LogSize {
+    const fn approx_bytes(self) -> usize {
+        match self {
+            Self::Mib12 => 12 * MIB,
+            Self::Mib64 => 64 * MIB,
+            Self::Mib256 => 256 * MIB,
+        }
+    }
+}
+
+impl WorkloadAxis for LogSize {
+    // `Mib12` stays below gt-logfile's 16 MiB chunk target and exercises the sequential path.
+    const VARIANTS: &'static [Self] = &[Self::Mib12, Self::Mib64, Self::Mib256];
+
+    fn case_label(self) -> &'static str {
+        match self {
+            Self::Mib12 => "12_mib",
+            Self::Mib64 => "64_mib",
+            Self::Mib256 => "256_mib",
+        }
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark pre-measurement check verifies synthetic log parses"
+)]
+fn bench_parse_log(criterion: &mut Criterion) {
+    let after_log = log_fixtures::after_the_synthetic_log();
+    let mut group = criterion.benchmark_group("parse_log");
     group.sample_size(10);
 
-    for approx_bytes in [100 * MIB, 1024 * MIB] {
-        let text = fixture(approx_bytes);
+    for &size in LogSize::VARIANTS {
+        let text: Arc<str> = Arc::from(log_fixtures::syslog_journald_log(size.approx_bytes(), 1));
+        let case = benchmark_case_name!("parse", size);
+        let parsed = gt_logfile::parse_log(Arc::clone(&text).into(), after_log)
+            .expect("synthetic journald log parses");
+        assert!(!parsed.entries().is_empty(), "{case} entries");
+        assert!(parsed.boot_sessions().len() > 1, "{case} boot sessions");
+        assert!(parsed.summary_block().is_some(), "{case} summary block");
+        assert_eq!(parsed.text().len(), text.len(), "{case} text length");
+        drop(parsed);
+
         group.throughput(Throughput::Bytes(text.len() as u64));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{} MiB", approx_bytes / MIB)),
-            &text,
-            |b, text| {
-                b.iter(|| {
-                    hint::black_box(gt_logfile::parse_log(
-                        Arc::clone(text).into(),
-                        log_fixtures::after_the_synthetic_log(),
-                    ))
-                });
-            },
-        );
+        group.bench_function(&case, |bencher| {
+            bencher.iter_batched(
+                || Arc::clone(&text),
+                |input| gt_logfile::parse_log(input.into(), after_log),
+                BatchSize::PerIteration,
+            );
+        });
     }
 
     group.finish();
 }
 
-/// The sequential path every log below one chunk takes.
-fn bench_parse_log_single_chunk(c: &mut Criterion) {
-    let text = fixture(SINGLE_CHUNK_BYTES);
-
-    let mut group = c.benchmark_group("parse_log_single_chunk");
-    group.sample_size(10);
-    group.throughput(Throughput::Bytes(text.len() as u64));
-    group.bench_with_input(
-        BenchmarkId::from_parameter(format!("{} MiB", SINGLE_CHUNK_BYTES / MIB)),
-        &text,
-        |b, text| {
-            b.iter(|| {
-                hint::black_box(gt_logfile::parse_log(
-                    Arc::clone(text).into(),
-                    log_fixtures::after_the_synthetic_log(),
-                ))
-            });
-        },
-    );
-    group.finish();
-}
-
-criterion_group!(benches, bench_parse_log, bench_parse_log_single_chunk);
-criterion_main!(benches);
-
 const MIB: usize = 1024 * 1024;
 
-/// This much text indexes on one thread, under gt-logfile's chunk size.
-const SINGLE_CHUNK_BYTES: usize = 12 * MIB;
+benchmark_entry_point!(bench_parse_log);
