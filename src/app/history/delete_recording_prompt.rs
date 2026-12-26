@@ -28,7 +28,7 @@ impl DeleteRecordingTarget {
         };
         Self {
             db_ref: entry.db_ref.clone(),
-            display_identity: super::identity_display_parts(&entry.db_ref.identity)
+            display_identity: gt_loaded_files::display_identity(&entry.db_ref.identity)
                 .0
                 .to_owned(),
             started_at,

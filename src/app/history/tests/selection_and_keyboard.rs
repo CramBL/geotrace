@@ -6,6 +6,7 @@ use gt_store::{DatabaseRef, NavPointTimeRange, RecordingEntry};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use rstest::rstest;
 
+use super::super::presentation::{PresentedRecording, RecordingPresentation};
 use super::super::selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 use super::{
     DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, HistoryHarness, ICON_CARET_RIGHT,
@@ -810,7 +811,7 @@ fn selection_stays_on_database_ref_across_sort_shelf_filter_and_removal() {
 
     harness
         .inner
-        .get_by_role_and_label(Role::Button, "Identity")
+        .get_by_role_and_label(Role::Button, "Recording")
         .click();
     harness.inner.run_steps(2);
     assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
@@ -822,7 +823,11 @@ fn selection_stays_on_database_ref_across_sort_shelf_filter_and_removal() {
     harness.state_mut().window.filter_text = "gamma".to_owned();
     harness.inner.run_steps(2);
     let gamma_only = three_recordings().remove(2);
-    let visible_gamma = [&gamma_only];
+    let gamma_presentation = RecordingPresentation::from_entry(&gamma_only);
+    let visible_gamma = [PresentedRecording {
+        entry: &gamma_only,
+        presentation: &gamma_presentation,
+    }];
     assert!(matches!(
         harness.state().window.selection.resolve(&visible_gamma),
         ResolvedSelection::Unresolved

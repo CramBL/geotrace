@@ -1,7 +1,50 @@
 use egui::{Event, EventFilter, FocusDirection, Key, Role, Sense, StrokeKind, WidgetInfo};
 use gt_store::{DatabaseRef, RecordingEntry, RecordingIdentityMove};
 
+use super::presentation::PresentedRecording;
 use crate::app::history_row_opens::RowOpenState;
+
+#[derive(Clone, Copy)]
+pub(super) struct PageViewport<'a> {
+    pub(super) visible_strides: &'a [f32],
+    pub(super) viewport_height: f32,
+}
+
+impl PageViewport<'_> {
+    fn rows_in_page(strides: impl Iterator<Item = f32>, viewport_height: f32) -> usize {
+        let mut height = 0.0_f32;
+        let mut count = 0_usize;
+        for stride in strides {
+            if count > 0 && height + stride > viewport_height {
+                break;
+            }
+            height += stride;
+            count += 1;
+        }
+        count.max(1)
+    }
+
+    fn step_down(self, from: usize) -> usize {
+        let strides = self
+            .visible_strides
+            .get(from..)
+            .unwrap_or(&[])
+            .iter()
+            .copied();
+        Self::rows_in_page(strides, self.viewport_height)
+    }
+
+    fn step_up(self, from: usize) -> usize {
+        let strides = self
+            .visible_strides
+            .get(..=from)
+            .unwrap_or(&[])
+            .iter()
+            .rev()
+            .copied();
+        Self::rows_in_page(strides, self.viewport_height)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DoubleClickOrigin {
@@ -85,11 +128,10 @@ impl RecordingSelection {
     pub(super) fn navigate(
         &mut self,
         step: NavigationStep,
-        visible: &[&RecordingEntry],
-        visible_rows: usize,
+        visible: &[PresentedRecording<'_>],
+        page: PageViewport<'_>,
     ) -> Option<&DatabaseRef> {
         let last = visible.len().checked_sub(1)?;
-        let page_step = visible_rows.max(1);
         let current = self
             .resolve(visible)
             .visible()
@@ -98,13 +140,15 @@ impl RecordingSelection {
             NavigationStep::First => 0,
             NavigationStep::Last => last,
             NavigationStep::Next => current.map_or(0, |index| index.saturating_add(1).min(last)),
-            NavigationStep::PageDown => {
-                current.map_or(0, |index| index.saturating_add(page_step).min(last))
+            NavigationStep::PageDown => current.map_or(0, |index| {
+                index.saturating_add(page.step_down(index)).min(last)
+            }),
+            NavigationStep::PageUp => {
+                current.map_or(last, |index| index.saturating_sub(page.step_up(index)))
             }
-            NavigationStep::PageUp => current.map_or(last, |index| index.saturating_sub(page_step)),
             NavigationStep::Previous => current.map_or(last, |index| index.saturating_sub(1)),
         };
-        let target = visible.get(target_index)?.db_ref.clone();
+        let target = visible.get(target_index)?.entry.db_ref.clone();
         self.selected = Some(target.clone());
         self.pending_scroll_to = Some(target);
         self.selected.as_ref()
@@ -143,18 +187,18 @@ impl RecordingSelection {
 
     pub(super) fn resolve<'a>(
         &'a self,
-        visible: &'a [&'a RecordingEntry],
+        visible: &'a [PresentedRecording<'a>],
     ) -> ResolvedSelection<'a> {
         let Some(selected) = self.selected.as_ref() else {
             return ResolvedSelection::None;
         };
-        if let Some((visible_index, entry)) = visible
+        if let Some((visible_index, presented)) = visible
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.db_ref == *selected)
+            .find(|(_, presented)| presented.entry.db_ref == *selected)
         {
             ResolvedSelection::Visible(SelectedRecording {
-                entry,
+                entry: presented.entry,
                 visible_index,
             })
         } else {

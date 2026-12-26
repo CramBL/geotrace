@@ -8,7 +8,6 @@ use gt_store::{
     DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingIdentityMove,
     RecordingMeta, StoredTrackSnapshot,
 };
-use gt_types::TravelMode;
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
 use gt_ui_theme::buttons::SortCaret;
 use gt_ui_theme::labels::LabelWithHover;
@@ -19,6 +18,7 @@ use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
+use crate::app::history::presentation::{ListingPresentationCache, PresentedRecording};
 use crate::app::history::prune_dialog::PruneDialog;
 use crate::app::history::selection::RecordingSelection;
 use crate::app::history::shelf::ShelfState;
@@ -51,6 +51,7 @@ pub(super) use table::{
 
 mod delete_recording_prompt;
 mod delete_shelved_prompt;
+mod presentation;
 mod prune_dialog;
 mod row_actions;
 mod selection;
@@ -60,8 +61,8 @@ mod table;
 /// The variants specify the table order before optional columns are omitted.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, EnumCount, EnumIter)]
 enum SortColumn {
-    Identity,
-    Date,
+    Recording,
+    Started,
     Duration,
     Points,
     Size,
@@ -69,11 +70,10 @@ enum SortColumn {
 }
 
 impl SortColumn {
-    /// The column's header text.
     fn title(self) -> &'static str {
         match self {
-            Self::Identity => "Identity",
-            Self::Date => "Date",
+            Self::Recording => "Recording",
+            Self::Started => "Started UTC",
             Self::Duration => "Duration",
             Self::Points => "Points",
             Self::Size => "Size",
@@ -81,25 +81,32 @@ impl SortColumn {
         }
     }
 
-    /// The direction a first click on this column sorts in: names read best
-    /// from A, while dates and magnitudes are most useful biggest-first.
+    fn cell_layout(self) -> egui::Layout {
+        match self {
+            Self::Duration | Self::Points | Self::Size => {
+                egui::Layout::right_to_left(egui::Align::Center)
+            }
+            Self::Logs | Self::Recording | Self::Started => {
+                egui::Layout::left_to_right(egui::Align::Center)
+            }
+        }
+    }
+
     fn initial_direction(self) -> SortDirection {
         match self {
-            Self::Identity => SortDirection::Ascending,
-            Self::Date | Self::Duration | Self::Points | Self::Size | Self::Logs => {
+            Self::Recording => SortDirection::Ascending,
+            Self::Started | Self::Duration | Self::Points | Self::Size | Self::Logs => {
                 SortDirection::Descending
             }
         }
     }
 
-    /// The header's hover hint for this column in `direction`, e.g. "newest
-    /// first".
     fn order_hint(self, direction: SortDirection) -> &'static str {
         match (self, direction) {
-            (Self::Identity, SortDirection::Ascending) => "A to Z",
-            (Self::Identity, SortDirection::Descending) => "Z to A",
-            (Self::Date, SortDirection::Ascending) => "oldest first",
-            (Self::Date, SortDirection::Descending) => "newest first",
+            (Self::Recording, SortDirection::Ascending) => "A to Z",
+            (Self::Recording, SortDirection::Descending) => "Z to A",
+            (Self::Started, SortDirection::Ascending) => "oldest first",
+            (Self::Started, SortDirection::Descending) => "newest first",
             (Self::Duration | Self::Points | Self::Size | Self::Logs, SortDirection::Ascending) => {
                 "smallest first"
             }
@@ -110,25 +117,39 @@ impl SortColumn {
         }
     }
 
-    /// Order two entries by this column's value, ascending. Identity compares
-    /// on the displayed name (case-insensitively), so the order matches what
-    /// the column shows.
-    fn compare(self, a: &RecordingEntry, b: &RecordingEntry) -> Ordering {
+    fn compare(self, a: PresentedRecording<'_>, b: PresentedRecording<'_>) -> Ordering {
         match self {
-            Self::Identity => compare_identities(&a.db_ref.identity, &b.db_ref.identity),
-            Self::Date => a
+            Self::Recording => a
+                .presentation
+                .primary_sort_key()
+                .cmp(b.presentation.primary_sort_key()),
+            Self::Started => a
+                .entry
                 .meta
                 .time_range
                 .map(NavPointTimeRange::start_us)
-                .cmp(&b.meta.time_range.map(NavPointTimeRange::start_us)),
+                .cmp(&b.entry.meta.time_range.map(NavPointTimeRange::start_us)),
             Self::Duration => a
+                .entry
                 .meta
                 .time_range
                 .map(NavPointTimeRange::duration_us)
-                .cmp(&b.meta.time_range.map(NavPointTimeRange::duration_us)),
-            Self::Points => a.meta.nav_point_count.cmp(&b.meta.nav_point_count),
-            Self::Size => a.meta.gtd_size_bytes.cmp(&b.meta.gtd_size_bytes),
-            Self::Logs => a.log_attachments.len().cmp(&b.log_attachments.len()),
+                .cmp(&b.entry.meta.time_range.map(NavPointTimeRange::duration_us)),
+            Self::Points => a
+                .entry
+                .meta
+                .nav_point_count
+                .cmp(&b.entry.meta.nav_point_count),
+            Self::Size => a
+                .entry
+                .meta
+                .gtd_size_bytes
+                .cmp(&b.entry.meta.gtd_size_bytes),
+            Self::Logs => a
+                .entry
+                .log_attachments
+                .len()
+                .cmp(&b.entry.log_attachments.len()),
         }
     }
 }
@@ -169,7 +190,7 @@ impl Default for HistorySort {
     /// Newest first, the database's own listing order.
     fn default() -> Self {
         Self {
-            column: SortColumn::Date,
+            column: SortColumn::Started,
             direction: SortDirection::Descending,
         }
     }
@@ -192,33 +213,18 @@ impl HistorySort {
         };
     }
 
-    /// Order `entries` in place.
-    ///
-    /// Ties break on the recording's database reference, which is unique, so
-    /// equal keys keep one stable order. The tie-break is independent of the
-    /// chosen direction.
-    fn apply(self, entries: &mut [&RecordingEntry]) {
+    /// Ties break on the recording's unique [`DatabaseRef`], independent of direction.
+    fn apply(self, entries: &mut [PresentedRecording<'_>]) {
         entries.sort_by(|a, b| {
             let by_column = match self.direction {
-                SortDirection::Ascending => self.column.compare(a, b),
-                SortDirection::Descending => self.column.compare(a, b).reverse(),
+                SortDirection::Ascending => self.column.compare(*a, *b),
+                SortDirection::Descending => self.column.compare(*a, *b).reverse(),
             };
             by_column
-                .then_with(|| a.db_ref.identity.cmp(&b.db_ref.identity))
-                .then_with(|| a.db_ref.group_name.cmp(&b.db_ref.group_name))
+                .then_with(|| a.entry.db_ref.identity.cmp(&b.entry.db_ref.identity))
+                .then_with(|| a.entry.db_ref.group_name.cmp(&b.entry.db_ref.group_name))
         });
     }
-}
-
-/// Compare two stored identities the way the Identity column shows them:
-/// by display name, case-insensitively, without allocating a lowercased copy
-/// per comparison.
-fn compare_identities(a: &str, b: &str) -> Ordering {
-    let a = identity_display_parts(a).0;
-    let b = identity_display_parts(b).0;
-    a.chars()
-        .flat_map(char::to_lowercase)
-        .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
 pub struct HistoryWindow {
@@ -238,6 +244,7 @@ pub struct HistoryWindow {
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
     /// In-progress inline identity rename, if any.
     rename: Option<RenameEdit>,
+    presentations: ListingPresentationCache,
     selection: RecordingSelection,
     shelf: ShelfState,
     /// Which column the list is ordered by, and which way.
@@ -343,6 +350,7 @@ impl HistoryWindow {
             delete_recording_prompt: DeleteRecordingPrompt::default(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
             rename: None,
+            presentations: ListingPresentationCache::default(),
             selection: RecordingSelection::default(),
             shelf: ShelfState::default(),
             sort: HistorySort::default(),
@@ -536,24 +544,28 @@ impl HistoryWindow {
                 ui.add_space(SECTION_SPACING);
             }
 
-            let filter_identity = self.filter_text.to_lowercase();
+            let filter_query = self.filter_text.to_lowercase();
             let filter_min_points: Option<u64> = self.filter_min_points.parse().ok();
             let filter_max_points: Option<u64> = self.filter_max_points.parse().ok();
             let filter_from_us = date_to_start_us(&self.filter_date_from);
             let filter_to_us = date_to_end_us(&self.filter_date_to);
 
-            let mut visible: Vec<&RecordingEntry> = entries
+            let presentations = self.presentations.for_revision(entries_revision, entries);
+            let mut visible: Vec<PresentedRecording<'_>> = entries
                 .iter()
-                .filter(|e| {
-                    if !filter_identity.is_empty()
-                        && !e
-                            .db_ref
-                            .identity
-                            .to_lowercase()
-                            .contains(filter_identity.as_str())
+                .zip(presentations.iter())
+                .map(|(entry, presentation)| PresentedRecording {
+                    entry,
+                    presentation,
+                })
+                .filter(|presented| {
+                    if !presented
+                        .presentation
+                        .matches_text_filter(filter_query.as_str())
                     {
                         return false;
                     }
+                    let e = presented.entry;
                     if filter_min_points.is_some_and(|min| e.meta.nav_point_count < min) {
                         return false;
                     }
@@ -839,17 +851,6 @@ impl HistoryWindow {
                 ui.add_space(4.0);
             });
     }
-}
-
-fn identity_display_parts(identity: &str) -> (&str, bool) {
-    gt_loaded_files::display_identity(identity)
-}
-
-/// Display form of a History entry's raw travel-mode wire value (the DB stores
-/// the `meta_travel_mode` attribute verbatim): known modes get their human
-/// spelling, unknown wire values pass through verbatim.
-fn travel_mode_display(wire: &str) -> String {
-    TravelMode::from_wire(wire).display_name().to_owned()
 }
 
 fn format_duration(dur: SignedDuration) -> String {

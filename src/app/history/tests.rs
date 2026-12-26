@@ -31,6 +31,7 @@ use super::delete_recording_prompt::{
     DELETE_RECORDING_CONFIRM_LABEL, DELETE_RECORDING_WINDOW_TITLE, DeleteRecordingTarget,
 };
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
+use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::prune_dialog::PRUNE_WINDOW_TITLE;
 use super::row_actions::{
     ATTACHED_LOGS_LABEL, DELETE_RECORDING_LABEL, OPEN_LOG_LABEL, RECORDING_ACTIONS_LABEL,
@@ -39,9 +40,9 @@ use super::row_actions::{
 use super::selection::ResolvedSelection;
 use super::table::{
     self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL,
-    DOUBLE_CLICK_TO_OPEN_HOVER, LOADED_LABEL, MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX,
-    OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER, OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER,
-    UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
+    DOUBLE_CLICK_TO_OPEN_HOVER, HAS_NOTES_ACCESSIBLE_LABEL, LOADED_LABEL, MAX_HOVER_CHANNELS,
+    OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER,
+    OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
 };
 use super::{
     HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame,
@@ -61,6 +62,7 @@ use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
 use crate::app::test_util::recordings;
 use crate::settings::StorageSettings;
 
+mod name_hierarchy;
 mod selection_and_keyboard;
 
 /// Harness state for driving the History window: the window, a live (empty)
@@ -190,8 +192,8 @@ fn history_harness_with_recording(identity: &str, stored_logs: &[&str]) -> Histo
     let dir = tempfile::tempdir().expect("temp dir");
     let mut db =
         gt_store::Recordings::open_or_create(&dir.path().join("history.h5")).expect("open db");
-    let bytes = gt_test_utils::GOLD_BYTES;
-    let db_ref = recordings::insert_recording_as_one_whole_file_track(&mut db, identity, bytes);
+    let bytes = recordings::bytes_starting_at(1_700_000_000, 209);
+    let db_ref = recordings::insert_recording_as_one_whole_file_track(&mut db, identity, &bytes);
     for name in stored_logs {
         db.attach_log(
             &db_ref,
@@ -551,8 +553,8 @@ fn history_harness_with_stored_tracks(tracks: &[TrackRange]) -> HistoryHarness {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut db =
         gt_store::Recordings::open_or_create(&dir.path().join("history.h5")).expect("open db");
-    let bytes = gt_test_utils::GOLD_BYTES;
-    let meta = gt_store::extract_meta(bytes).expect("meta");
+    let bytes = recordings::bytes_starting_at(1_700_000_000, 209);
+    let meta = gt_store::extract_meta(&bytes).expect("meta");
     let live: Vec<TrackRange> = tracks
         .iter()
         .map(|track| TrackRange {
@@ -566,7 +568,7 @@ fn history_harness_with_stored_tracks(tracks: &[TrackRange]) -> HistoryHarness {
             &meta,
             &live,
             recordings::segmentation(),
-            bytes,
+            &bytes,
         )
         .expect("insert recording");
     db.set_tracks(&db_ref, tracks, recordings::segmentation())
@@ -1424,20 +1426,34 @@ fn sortable_entries() -> Vec<RecordingEntry> {
 }
 
 /// The identities the sort produces, in list order.
-fn sorted_identities(sort: HistorySort, entries: &[RecordingEntry]) -> Vec<&str> {
-    let mut visible: Vec<&RecordingEntry> = entries.iter().collect();
+fn sorted_identities(sort: HistorySort, entries: &[RecordingEntry]) -> Vec<String> {
+    let presentations: Vec<RecordingPresentation> = entries
+        .iter()
+        .map(RecordingPresentation::from_entry)
+        .collect();
+    let mut visible: Vec<PresentedRecording<'_>> = entries
+        .iter()
+        .zip(presentations.iter())
+        .map(|(entry, presentation)| PresentedRecording {
+            entry,
+            presentation,
+        })
+        .collect();
     sort.apply(&mut visible);
-    visible.iter().map(|e| e.db_ref.identity.as_str()).collect()
+    visible
+        .iter()
+        .map(|presented| presented.entry.db_ref.identity.clone())
+        .collect()
 }
 
 /// Every column orders the list by its own value, in both directions.
-/// Identity compares case-insensitively on the displayed name, so `beta`
+/// Recording compares case-insensitively on the displayed primary name, so `beta`
 /// sorts between `Alpha` and `Gamma`.
 #[rstest::rstest]
-#[case(SortColumn::Identity, SortDirection::Ascending, ["Alpha", "beta", "Gamma"])]
-#[case(SortColumn::Identity, SortDirection::Descending, ["Gamma", "beta", "Alpha"])]
-#[case(SortColumn::Date, SortDirection::Ascending, ["beta", "Gamma", "Alpha"])]
-#[case(SortColumn::Date, SortDirection::Descending, ["Alpha", "Gamma", "beta"])]
+#[case(SortColumn::Recording, SortDirection::Ascending, ["Alpha", "beta", "Gamma"])]
+#[case(SortColumn::Recording, SortDirection::Descending, ["Gamma", "beta", "Alpha"])]
+#[case(SortColumn::Started, SortDirection::Ascending, ["beta", "Gamma", "Alpha"])]
+#[case(SortColumn::Started, SortDirection::Descending, ["Alpha", "Gamma", "beta"])]
 #[case(SortColumn::Duration, SortDirection::Ascending, ["Alpha", "Gamma", "beta"])]
 #[case(SortColumn::Duration, SortDirection::Descending, ["beta", "Gamma", "Alpha"])]
 #[case(SortColumn::Points, SortDirection::Ascending, ["Alpha", "Gamma", "beta"])]
@@ -1493,28 +1509,28 @@ fn ties_break_stably_and_independently_of_direction() {
 #[test]
 fn header_clicks_reverse_then_switch_columns() {
     let mut sort = HistorySort::default();
-    assert_eq!(sort.column, SortColumn::Date);
+    assert_eq!(sort.column, SortColumn::Started);
     assert_eq!(sort.direction, SortDirection::Descending);
 
-    sort.clicked(SortColumn::Date);
+    sort.clicked(SortColumn::Started);
     assert_eq!(
         sort.direction,
         SortDirection::Ascending,
         "re-click reverses"
     );
 
-    sort.clicked(SortColumn::Identity);
+    sort.clicked(SortColumn::Recording);
     assert_eq!(
         (sort.column, sort.direction),
-        (SortColumn::Identity, SortDirection::Ascending),
-        "identity starts A to Z",
+        (SortColumn::Recording, SortDirection::Ascending),
+        "recording starts A to Z",
     );
 
     sort.clicked(SortColumn::Size);
     assert_eq!(
         (sort.column, sort.direction),
         (SortColumn::Size, SortDirection::Descending),
-        "size starts largest first, not carrying identity's ascending order",
+        "size starts largest first, not carrying recording's ascending order",
     );
 }
 
@@ -1547,31 +1563,44 @@ fn every_sort_column_describes_itself() {
     }
 }
 
-/// The DB hands the listing the raw `meta_travel_mode` wire value. The
-/// hover must show the human spelling for known modes and the preserved
-/// wire value verbatim for unknown ones.
 #[rstest::rstest]
-#[case("bicycle", "Bicycle")]
-#[case("hovercraft", "hovercraft")]
-fn travel_mode_display_humanizes_the_wire_value(#[case] wire: &str, #[case] expected: &str) {
-    assert_eq!(super::travel_mode_display(wire), expected);
+#[case("bicycle", Some("Bicycle"))]
+#[case("hovercraft", Some("hovercraft"))]
+#[case("   ", None)]
+fn travel_mode_display_humanizes_the_wire_value(
+    #[case] wire: &str,
+    #[case] expected: Option<&str>,
+) {
+    let mut entry = listing::entry_with_identity("auto:ride.gtd");
+    entry.travel_mode = Some(wire.to_owned());
+    let presentation = RecordingPresentation::from_entry(&entry);
+    assert_eq!(presentation.travel_mode(), expected);
 }
 
-/// A travel mode alone must badge the row with the note icon, proving
-/// `identity_cell` feeds the field into the shared metadata presence check.
 #[test]
-fn travel_mode_alone_shows_the_metadata_note_icon() {
-    let mut entry = listing::entry_with_identity("auto:ride.gtd");
-    entry.travel_mode = Some("bicycle".to_owned());
-    let harness = history_harness(vec![entry]);
+fn note_icon_appears_only_for_nonblank_notes() {
+    let mut non_note_metadata = listing::entry_with_identity("auto:ride.gtd");
+    non_note_metadata.title = Some("Morning ride".to_owned());
+    non_note_metadata.device = Some("u-blox F9P".to_owned());
+    non_note_metadata.travel_mode = Some("bicycle".to_owned());
+    non_note_metadata.notes = Some("   \t\n  ".to_owned());
+
+    let mut with_notes = listing::entry_with_identity("auto:walk.gtd");
+    with_notes.notes = Some("Checked antenna gain".to_owned());
+
+    let harness = history_harness(vec![non_note_metadata, with_notes]);
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
         .ui_state(show_history, harness);
     h.run();
-    assert!(
-        h.inner.query_by_label(ICON_NOTE).is_some(),
-        "the note icon should appear for an entry whose only metadata is a travel mode"
+
+    assert_eq!(
+        h.inner
+            .query_all_by_label(HAS_NOTES_ACCESSIBLE_LABEL)
+            .count(),
+        1
     );
+    assert!(h.inner.query_by_label(ICON_NOTE).is_none());
 }
 
 /// Settled width of the History window, through the real rendering path
@@ -1864,12 +1893,12 @@ fn a_window_narrower_than_the_metadata_columns_keeps_the_shelf_caret() {
     }
 
     let caret = h.inner.get_by_label(ICON_CARET_RIGHT).rect();
-    // The identity column ends where the Date column starts.
-    let identity_right = header_node(&h, "Date").rect().left();
+    // The Recording column ends where the Started UTC column starts.
+    let recording_right = header_node(&h, SortColumn::Started.title()).rect().left();
     assert!(
-        caret.right() <= identity_right,
-        "the shelf caret ends at {:.1}px, past the identity column's right edge at \
-         {identity_right:.1}px in a {:.0}px viewport: the column clips the caret",
+        caret.right() <= recording_right,
+        "the shelf caret ends at {:.1}px, past the Recording column's right edge at \
+         {recording_right:.1}px in a {:.0}px viewport: the column clips the caret",
         caret.right(),
         NARROW_VIEWPORT.x,
     );
@@ -1952,18 +1981,18 @@ fn clicking_a_header_reorders_the_rendered_rows() {
         "the default order is newest first",
     );
 
-    // Sort by identity: a first click on a new column sorts it A to Z.
-    click_header(&h, "Identity");
+    // Sort by Recording: a first click on a new column sorts it A to Z.
+    click_header(&h, SortColumn::Recording.title());
     h.run();
     assert_eq!(listed_order(&h, &identities), ["Alpha", "beta", "Gamma"]);
 
     // Clicking the active column reverses it.
-    click_header(&h, "Identity");
+    click_header(&h, SortColumn::Recording.title());
     h.run();
     assert_eq!(listed_order(&h, &identities), ["Gamma", "beta", "Alpha"]);
 
     // Switching to Points sorts largest first.
-    click_header(&h, "Points");
+    click_header(&h, SortColumn::Points.title());
     h.run();
     assert_eq!(listed_order(&h, &identities), ["beta", "Gamma", "Alpha"]);
 }
@@ -1980,7 +2009,7 @@ fn only_the_active_column_shows_a_direction_caret() {
         h.run();
     }
 
-    // Default sort is Date descending: exactly one caret, pointing down.
+    // Default sort is Started descending: exactly one caret, pointing down.
     let carets = |h: &TestHarness<HistoryHarness>, caret: SortCaret| {
         h.inner.query_all_by_label(caret.glyph()).count()
     };
@@ -1988,7 +2017,7 @@ fn only_the_active_column_shows_a_direction_caret() {
     assert_eq!(carets(&h, SortCaret::Ascending), 0);
 
     // Reversing it flips the caret without adding a second one.
-    click_header(&h, "Date");
+    click_header(&h, SortColumn::Started.title());
     h.run();
     assert_eq!(carets(&h, SortCaret::Descending), 0);
     assert_eq!(carets(&h, SortCaret::Ascending), 1);
@@ -2026,7 +2055,7 @@ fn a_row_of_a_recording_with_no_time_range_reads_em_dashes() {
 /// A recording with no time range has no date and no duration to order on, and
 /// sorts before every recording that has them.
 #[rstest::rstest]
-#[case(SortColumn::Date)]
+#[case(SortColumn::Started)]
 #[case(SortColumn::Duration)]
 fn a_recording_with_no_time_range_sorts_first_ascending(#[case] column: SortColumn) {
     let mut entries = sortable_entries();
@@ -2037,7 +2066,9 @@ fn a_recording_with_no_time_range_sorts_first_ascending(#[case] column: SortColu
     };
 
     assert_eq!(
-        sorted_identities(sort, &entries).first().copied(),
+        sorted_identities(sort, &entries)
+            .first()
+            .map(String::as_str),
         Some("no_time_range")
     );
 }
@@ -2228,7 +2259,8 @@ fn cursor_icon(h: &TestHarness<HistoryHarness>) -> egui::CursorIcon {
 #[rstest::rstest]
 // Sortable headers act on click.
 #[case::points_header(point_at_header, "Points", egui::CursorIcon::PointingHand)]
-#[case::identity_header(point_at_header, "Identity", egui::CursorIcon::PointingHand)]
+#[case::recording_header(point_at_header, "Recording", egui::CursorIcon::PointingHand)]
+#[case::started_header(point_at_header, "Started UTC", egui::CursorIcon::PointingHand)]
 #[case::identity_cell(point_at_widget, "sensors.gtd", egui::CursorIcon::Default)]
 // The toolbar's "Identity" is a term with an explanation, not a control.
 #[case::term_label(point_at_widget, "Identity", egui::CursorIcon::Help)]
@@ -2350,16 +2382,20 @@ fn hovering_the_identity_cell_shows_metadata_and_the_breakdown() {
         h.run();
     }
 
-    hover_widget(&mut h, "sensors.gtd");
+    hover_widget(&mut h, "Morning ride");
 
+    assert!(
+        h.inner.query_all_by_label_contains("Morning ride").count() >= 2,
+        "Morning ride should appear in both the row and its tooltip",
+    );
     for expected in [
-        "Morning ride",
+        "auto:sensors.gtd (auto-generated)",
         "2 custom channels",
         DOUBLE_CLICK_TO_OPEN_HOVER,
     ] {
         assert!(
             h.inner.query_by_label_contains(expected).is_some(),
-            "the identity hover should mention {expected:?}",
+            "the recording hover should mention {expected:?}",
         );
     }
     assert!(
@@ -2391,7 +2427,7 @@ fn identity_tooltip_first_hover_matches_reopen_with_long_metadata(#[case] pixels
         style.interaction.show_tooltips_only_when_still = false;
     });
     h.run();
-    let target = topmost_labelled(&h, "sensors.gtd");
+    let target = topmost_labelled(&h, "A long recording title");
     h.inner.hover_at(target);
     let mut first_rect = None;
     let mut last_rect = None;
@@ -2564,23 +2600,6 @@ fn track_count_text_states_the_shelved_tracks(
     entry.shelved_tracks = shelved_tracks;
 
     assert_eq!(table::track_count_text(&entry), expected);
-}
-
-#[test]
-fn identity_display_keeps_full_manual_identity_visible() {
-    let identity = "/example.invalid/history/identity/with/slashes/";
-
-    assert_eq!(super::identity_display_parts(identity), (identity, false));
-}
-
-#[test]
-fn identity_display_marks_auto_identity_without_losing_original() {
-    let identity = "auto:recording-2026-07-09.gtd";
-
-    assert_eq!(
-        super::identity_display_parts(identity),
-        ("recording-2026-07-09.gtd", true)
-    );
 }
 
 /// A History window filled with more recordings than any screen shows at once,
@@ -3522,7 +3541,7 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         shelved_tracks: 222,
         gtd_size_bytes: 132_746_444,
     });
-    let date_id = table::breakdown_cell_id(&entry, SortColumn::Date);
+    let started_id = table::breakdown_cell_id(&entry, SortColumn::Started);
     let points_id = table::breakdown_cell_id(&entry, SortColumn::Points);
     let recording = entry.db_ref.clone();
     let mut harness = history_harness(vec![entry]);
@@ -3543,14 +3562,14 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         }
     });
     h.inner.run_steps(8);
-    let date = h
+    let started = h
         .inner
         .ctx
-        .read_response(date_id)
-        .expect("recording date cell")
+        .read_response(started_id)
+        .expect("recording started cell")
         .rect;
-    let identity_start = header_node(&h, "Identity").rect().left();
-    let minimum_identity = h
+    let recording_start = header_node(&h, SortColumn::Recording.title()).rect().left();
+    let minimum_recording = h
         .inner
         .ctx
         .style_of(h.inner.ctx.theme())
@@ -3559,7 +3578,7 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         .expect("body font")
         .size
         * 14.0;
-    assert!(date.left() - identity_start >= minimum_identity - 2.0);
+    assert!(started.left() - recording_start >= minimum_recording - 2.0);
     let points = h
         .inner
         .ctx
@@ -3572,9 +3591,9 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         .next()
         .expect("shelf count")
         .rect();
-    assert!((points.left() - shelf_points.left()).abs() < 2.0);
+    assert!((points.right() - shelf_points.right()).abs() < 2.0);
     let header_points = header_node(&h, "Points").rect();
-    assert!((header_points.left() - points.left()).abs() < 2.0);
+    assert!((header_points.right() - points.right()).abs() < 2.0);
     h.inner.get_by_label("Open");
     if size_visible {
         h.inner.get_by_label("Size");
@@ -3966,22 +3985,17 @@ fn listing_failure_shows_error_with_retry_without_retrying_automatically(
 fn stale_shelf_track_table_replies_from_earlier_opens_and_generations_are_ignored() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut db = Recordings::open_or_create(&dir.path().join("history.h5")).expect("open db");
-    let first_ref = recordings::insert_recording_as_one_whole_file_track(
-        &mut db,
-        "auto:first.gtd",
-        gt_test_utils::GOLD_BYTES,
-    );
+    let bytes = recordings::bytes_starting_at(1_700_000_000, 209);
+    let first_ref =
+        recordings::insert_recording_as_one_whole_file_track(&mut db, "auto:first.gtd", &bytes);
     db.set_tracks(
         &first_ref,
         &one_live_a_tombstone_and_two_shelved_tracks(),
         recordings::segmentation(),
     )
     .expect("seed first shelved tracks");
-    let second_ref = recordings::insert_recording_as_one_whole_file_track(
-        &mut db,
-        "auto:second.gtd",
-        gt_test_utils::GOLD_BYTES,
-    );
+    let second_ref =
+        recordings::insert_recording_as_one_whole_file_track(&mut db, "auto:second.gtd", &bytes);
     db.set_tracks(
         &second_ref,
         &one_live_track_and_shelved_tracks(1),
@@ -4633,7 +4647,7 @@ fn filtering_sorting_and_refreshing_cannot_retarget_open_delete_confirmation() {
 
     // Reorder the rows, filter alpha out of the visible listing, and refresh.
     h.state_mut().window.sort = HistorySort {
-        column: SortColumn::Identity,
+        column: SortColumn::Recording,
         direction: SortDirection::Descending,
     };
     h.state_mut().window.filter_text = "beta".to_owned();
