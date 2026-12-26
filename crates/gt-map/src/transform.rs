@@ -172,14 +172,20 @@ impl MercTransform {
         }
     }
 
+    #[inline]
+    pub(crate) fn screen_x(&self, merc_x: f64) -> f32 {
+        (self.clip_center_x + (merc_x - self.merc_center.x) * self.scale.px_per_merc()) as f32
+    }
+
+    #[inline]
+    pub(crate) fn screen_y(&self, merc_y: f64) -> f32 {
+        (self.clip_center_y + (merc_y - self.merc_center.y) * self.scale.px_per_merc()) as f32
+    }
+
     /// Project a pre-computed normalised Mercator coordinate to a screen position.
     #[inline]
     pub(crate) fn to_screen(&self, merc: MercPoint) -> egui::Pos2 {
-        let total_px = self.scale.px_per_merc();
-        egui::pos2(
-            (self.clip_center_x + (merc.x - self.merc_center.x) * total_px) as f32,
-            (self.clip_center_y + (merc.y - self.merc_center.y) * total_px) as f32,
-        )
+        egui::pos2(self.screen_x(merc.x), self.screen_y(merc.y))
     }
 
     /// Convert a screen-space x-coordinate to a normalised Mercator x value.

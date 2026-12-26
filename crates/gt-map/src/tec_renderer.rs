@@ -7,12 +7,11 @@
 //! bracketing the shown instant. Nothing is interpolated across the grid: a
 //! smooth field would draw structure the product does not carry.
 
-use egui::{Color32, Mesh, Pos2, Rect, Shape, Ui};
+use egui::{Mesh, Pos2, Rect, Shape, Ui};
 use gt_ionex::grid::{GridPoint, MapGrid};
 use gt_ionex::instant_selection::{TecEmptyReason, TecInstantSelection};
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_ionex::tec::TotalElectronContent;
-use gt_types::mercator::MercPoint;
 use gt_types::{Latitude, Longitude, mercator};
 use jiff::Timestamp;
 use walkers::{MapMemory, Plugin, Projector};
@@ -35,6 +34,16 @@ impl TecHeatmapSnapshot<'_> {
             .node_count()
             .saturating_mul(grid.longitudes.node_count())
     }
+
+    fn instant_in_archive(&self) -> bool {
+        let (Some(first), Some(last)) = (
+            self.maps.epoch_of_first_map(),
+            self.maps.epoch_of_last_map(),
+        ) else {
+            return false;
+        };
+        self.instant >= first && self.instant <= last
+    }
 }
 
 /// The heatmap's per-frame inputs: what it draws, where its instant stepper
@@ -49,105 +58,134 @@ pub struct TecLayer<'a> {
     pub empty_reason: Option<TecEmptyReason>,
 }
 
-/// One grid node projected to screen space, ready to paint and to hit-test.
-pub(crate) struct NodeCell {
-    pub(crate) rect: Rect,
-    pub(crate) fill: Color32,
-    /// The value behind the fill, for the hover.
-    pub(crate) content: TotalElectronContent,
-    pub(crate) latitude: Latitude,
-    pub(crate) longitude: Longitude,
-}
-
-/// A declared longitude as the projection takes it. A grid declared from 0 to
-/// 360 degrees states its western meridians above 180, while a value already
-/// inside the range is left alone so the 180 degree node stays at the eastern
-/// edge of the world.
-fn projected_longitude_degrees(declared: f64) -> f64 {
-    if (-180.0..=180.0).contains(&declared) {
-        declared
-    } else {
-        mercator::wrap_longitude_degrees(declared)
-    }
-}
-
-/// The area one node covers: half a grid step around it in each direction,
-/// held inside the world. `mercator::normalize` brings an area reaching past
-/// the projection's latitude limit back to the edge of the map.
-fn node_area(grid: MapGrid, point: GridPoint) -> Option<(MercPoint, MercPoint)> {
-    let latitude_degrees = grid.latitudes.degrees_at(point.latitude_index)?;
-    let longitude_degrees =
-        projected_longitude_degrees(grid.longitudes.degrees_at(point.longitude_index)?);
-    let half_latitude_step = grid.latitudes.axis().step_degrees().abs() / 2.0;
-    let half_longitude_step = grid.longitudes.axis().step_degrees().abs() / 2.0;
-
-    let latitude =
-        |degrees: f64| Latitude::new(degrees.clamp(-POLE_LATITUDE_DEGREES, POLE_LATITUDE_DEGREES));
-    let longitude = |degrees: f64| Longitude::new(degrees.clamp(-180.0, 180.0));
-
-    Some((
-        mercator::normalize(
-            latitude(latitude_degrees + half_latitude_step),
-            longitude(longitude_degrees - half_longitude_step),
-        ),
-        mercator::normalize(
-            latitude(latitude_degrees - half_latitude_step),
-            longitude(longitude_degrees + half_longitude_step),
-        ),
-    ))
-}
-
-/// The nodes of `snapshot` that fall inside `rect`, projected and coloured.
+/// Visible 1D screen-space intervals of a rectilinear [`MapGrid`].
 ///
-/// A node the producer left unpublished, or one whose value the shown instant
-/// falls outside the archived epochs of, draws nothing.
-pub(crate) fn visible_cells(
-    snapshot: &TecHeatmapSnapshot<'_>,
-    transform: &MercTransform,
-    rect: Rect,
-    dark_mode: bool,
-    opacity_percent: f32,
-) -> Vec<NodeCell> {
-    let grid = snapshot.maps.grid();
-    let alpha = gt_ui_theme::tec_fill_alpha(opacity_percent);
-    let mut cells = Vec::new();
-    for latitude_index in 0..grid.latitudes.node_count() {
-        for longitude_index in 0..grid.longitudes.node_count() {
-            let point = GridPoint {
-                latitude_index,
-                longitude_index,
-            };
-            let Some(content) = snapshot.maps.node_value_at(point, snapshot.instant) else {
+/// Scanning the axis arrays preserves ascending-index tie-breaking when
+/// longitudes wrap from 0..=360 or latitudes descend.
+pub(crate) struct ProjectedGrid {
+    rows: Vec<ProjectedLatitude>,
+    cols: Vec<ProjectedLongitude>,
+}
+
+impl ProjectedGrid {
+    pub(crate) fn project(grid: MapGrid, transform: &MercTransform, rect: Rect) -> Self {
+        let half_latitude_step = grid.latitudes.axis().step_degrees().abs() / 2.0;
+        let mut rows = Vec::with_capacity(grid.latitudes.node_count());
+        for index in 0..grid.latitudes.node_count() {
+            let Some(latitude_degrees) = grid.latitudes.degrees_at(index) else {
                 continue;
             };
-            let Some((north_west, south_east)) = node_area(grid, point) else {
-                continue;
-            };
-            let cell_rect = Rect::from_two_pos(
-                transform.to_screen(north_west),
-                transform.to_screen(south_east),
-            );
-            if !cell_rect.intersects(rect) {
+            let latitude = Latitude::new(latitude_degrees);
+            let (north_y, south_y) = latitude_merc_y_bounds(latitude, half_latitude_step);
+            let y0 = transform.screen_y(north_y);
+            let y1 = transform.screen_y(south_y);
+            let (min_y, max_y) = (y0.min(y1), y0.max(y1));
+            if max_y < rect.min.y || min_y > rect.max.y {
                 continue;
             }
-            let (Some(latitude_degrees), Some(longitude_degrees)) = (
-                grid.latitudes.degrees_at(latitude_index),
-                grid.longitudes.degrees_at(longitude_index),
-            ) else {
-                continue;
-            };
-            cells.push(NodeCell {
-                rect: cell_rect,
-                fill: gt_ui_theme::tec_color(content.tecu())
-                    .resolve(dark_mode)
-                    .gamma_multiply_u8(alpha),
-                content,
-                latitude: Latitude::new(latitude_degrees),
-                longitude: Longitude::new(projected_longitude_degrees(longitude_degrees)),
+            rows.push(ProjectedLatitude {
+                index,
+                latitude,
+                min_y,
+                max_y,
             });
         }
+
+        let half_longitude_step = grid.longitudes.axis().step_degrees().abs() / 2.0;
+        let mut cols = Vec::with_capacity(grid.longitudes.node_count());
+        for index in 0..grid.longitudes.node_count() {
+            let Some(declared_degrees) = grid.longitudes.degrees_at(index) else {
+                continue;
+            };
+            let longitude = Longitude::new(projected_longitude_degrees(declared_degrees));
+            let (west_x, east_x) = longitude_merc_x_bounds(longitude, half_longitude_step);
+            let x0 = transform.screen_x(west_x);
+            let x1 = transform.screen_x(east_x);
+            let (min_x, max_x) = (x0.min(x1), x0.max(x1));
+            if max_x < rect.min.x || min_x > rect.max.x {
+                continue;
+            }
+            cols.push(ProjectedLongitude {
+                index,
+                longitude,
+                min_x,
+                max_x,
+            });
+        }
+
+        Self { rows, cols }
     }
-    cells
+
+    pub(crate) fn mesh(
+        &self,
+        snapshot: &TecHeatmapSnapshot<'_>,
+        dark_mode: bool,
+        opacity_percent: f32,
+    ) -> Mesh {
+        let mut mesh = Mesh::default();
+        if self.rows.is_empty() || self.cols.is_empty() || !snapshot.instant_in_archive() {
+            return mesh;
+        }
+        let alpha = gt_ui_theme::tec_fill_alpha(opacity_percent);
+        let max_cells = self.rows.len().saturating_mul(self.cols.len());
+        mesh.vertices
+            .reserve(max_cells.saturating_mul(QUAD_VERTICES));
+        mesh.indices.reserve(max_cells.saturating_mul(QUAD_INDICES));
+        for row in &self.rows {
+            for col in &self.cols {
+                let point = GridPoint {
+                    latitude_index: row.index,
+                    longitude_index: col.index,
+                };
+                let Some(content) = snapshot.maps.node_value_at(point, snapshot.instant) else {
+                    continue;
+                };
+                let cell_rect = Rect::from_min_max(
+                    Pos2::new(col.min_x, row.min_y),
+                    Pos2::new(col.max_x, row.max_y),
+                );
+                let fill = gt_ui_theme::tec_color(content.tecu())
+                    .resolve(dark_mode)
+                    .gamma_multiply_u8(alpha);
+                mesh.add_colored_rect(cell_rect, fill);
+            }
+        }
+        mesh
+    }
+
+    pub(crate) fn node_at_pointer(
+        &self,
+        snapshot: &TecHeatmapSnapshot<'_>,
+        pointer: Pos2,
+    ) -> Option<TecNodeLabel> {
+        if !snapshot.instant_in_archive() {
+            return None;
+        }
+        for row in &self.rows {
+            if pointer.y < row.min_y || pointer.y > row.max_y {
+                continue;
+            }
+            for col in &self.cols {
+                if pointer.x < col.min_x || pointer.x > col.max_x {
+                    continue;
+                }
+                let point = GridPoint {
+                    latitude_index: row.index,
+                    longitude_index: col.index,
+                };
+                let Some(content) = snapshot.maps.node_value_at(point, snapshot.instant) else {
+                    continue;
+                };
+                return Some(TecNodeLabel {
+                    content,
+                    instant: snapshot.instant,
+                    latitude: row.latitude,
+                    longitude: col.longitude,
+                });
+            }
+        }
+        None
+    }
 }
 
 /// The overlay plugin. Registered before every other renderer, so the grid
@@ -174,24 +212,40 @@ impl<'a> TecHeatmapRenderer<'a> {
     }
 }
 
+impl Plugin for TecHeatmapRenderer<'_> {
+    fn run(
+        self: Box<Self>,
+        ui: &mut Ui,
+        response: &egui::Response,
+        projector: &Projector,
+        map_memory: &MapMemory,
+    ) {
+        let transform = MercTransform::new(projector, map_memory, ui.max_rect().center());
+        let projected =
+            ProjectedGrid::project(self.snapshot.maps.grid(), &transform, ui.max_rect());
+        let mesh = projected.mesh(&self.snapshot, ui.visuals().dark_mode, self.opacity_percent);
+        if !mesh.is_empty() {
+            ui.painter().add(Shape::mesh(mesh));
+        }
+
+        let Some(pointer) = response.hovered().then(|| response.hover_pos()).flatten() else {
+            return;
+        };
+        if let Some(label) = projected.node_at_pointer(&self.snapshot, pointer) {
+            self.hover_labels.push(HoverLabelEntry::TecNode(label));
+        }
+    }
+}
+
 /// The value the node under the pointer holds, as its label states it.
 pub(crate) struct TecNodeLabel {
-    content: TotalElectronContent,
+    pub(crate) content: TotalElectronContent,
     instant: Timestamp,
-    latitude: Latitude,
-    longitude: Longitude,
+    pub(crate) latitude: Latitude,
+    pub(crate) longitude: Longitude,
 }
 
 impl TecNodeLabel {
-    fn of(cell: &NodeCell, instant: Timestamp) -> Self {
-        Self {
-            content: cell.content,
-            instant,
-            latitude: cell.latitude,
-            longitude: cell.longitude,
-        }
-    }
-
     /// The node hover shows the value behind the fill. The display toggle's
     /// own hover describes the layer.
     pub(crate) fn show(&self, ui: &mut Ui) {
@@ -203,56 +257,55 @@ impl TecNodeLabel {
     }
 }
 
-impl Plugin for TecHeatmapRenderer<'_> {
-    fn run(
-        self: Box<Self>,
-        ui: &mut Ui,
-        response: &egui::Response,
-        projector: &Projector,
-        map_memory: &MapMemory,
-    ) {
-        let transform = MercTransform::new(projector, map_memory, ui.max_rect().center());
-        let cells = visible_cells(
-            &self.snapshot,
-            &transform,
-            ui.max_rect(),
-            ui.visuals().dark_mode,
-            self.opacity_percent,
-        );
-        draw_cells(ui, &cells);
+struct ProjectedLatitude {
+    index: usize,
+    latitude: Latitude,
+    min_y: f32,
+    max_y: f32,
+}
 
-        let Some(pointer) = response.hovered().then(|| response.hover_pos()).flatten() else {
-            return;
-        };
-        if let Some(cell) = cell_at_pointer(&cells, pointer) {
-            self.hover_labels
-                .push(HoverLabelEntry::TecNode(TecNodeLabel::of(
-                    cell,
-                    self.snapshot.instant,
-                )));
-        }
+struct ProjectedLongitude {
+    index: usize,
+    longitude: Longitude,
+    min_x: f32,
+    max_x: f32,
+}
+
+/// A declared longitude as the projection takes it. A grid declared from 0 to
+/// 360 degrees states its western meridians above 180, while a value already
+/// inside the range is left alone so the 180 degree node stays at the eastern
+/// edge of the world.
+fn projected_longitude_degrees(declared: f64) -> f64 {
+    if (-180.0..=180.0).contains(&declared) {
+        declared
+    } else {
+        mercator::wrap_longitude_degrees(declared)
     }
 }
 
-/// Paint the overlay beneath every other renderer, as one mesh so a whole
-/// grid costs a single shape.
-fn draw_cells(ui: &Ui, cells: &[NodeCell]) {
-    let mut mesh = Mesh::default();
-    for cell in cells {
-        mesh.add_colored_rect(cell.rect, cell.fill);
-    }
-    ui.painter().add(Shape::mesh(mesh));
+fn latitude_merc_y_bounds(latitude: Latitude, half_step: f64) -> (f64, f64) {
+    let degrees = latitude.as_degrees();
+    let clamp =
+        |value: f64| Latitude::new(value.clamp(-POLE_LATITUDE_DEGREES, POLE_LATITUDE_DEGREES));
+    let north = mercator::normalize(clamp(degrees + half_step), Longitude::new(0.0)).y;
+    let south = mercator::normalize(clamp(degrees - half_step), Longitude::new(0.0)).y;
+    (north, south)
 }
 
-/// The node under the pointer, if any. Nodes do not overlap, so the first
-/// containing one is returned.
-fn cell_at_pointer(cells: &[NodeCell], pointer: Pos2) -> Option<&NodeCell> {
-    cells.iter().find(|cell| cell.rect.contains(pointer))
+fn longitude_merc_x_bounds(longitude: Longitude, half_step: f64) -> (f64, f64) {
+    let degrees = longitude.as_degrees();
+    let clamp = |value: f64| Longitude::new(value.clamp(-180.0, 180.0));
+    let west = mercator::normalize(Latitude::new(0.0), clamp(degrees - half_step)).x;
+    let east = mercator::normalize(Latitude::new(0.0), clamp(degrees + half_step)).x;
+    (west, east)
 }
 
 /// Latitude of the poles, which a node's half step reaches past: the
 /// published grid's outermost nodes sit at 87.5 degrees.
 const POLE_LATITUDE_DEGREES: f64 = 90.0;
+
+const QUAD_VERTICES: usize = 4;
+const QUAD_INDICES: usize = 6;
 
 #[cfg(test)]
 mod tests {
@@ -331,8 +384,6 @@ mod tests {
         (transform, rect)
     }
 
-    /// Whether two degree or TEC-unit values agree within the rounding of the
-    /// projection round trip.
     fn nearly_equal(left: f64, right: f64) -> bool {
         (left - right).abs() < 1e-9
     }
@@ -344,8 +395,6 @@ mod tests {
         }
     }
 
-    /// Every node of the grid is drawn when the whole world is in view, minus
-    /// the one the producer left unpublished.
     #[test]
     fn a_world_view_draws_every_published_node() {
         let maps = maps_on(jpl_grid(), |latitude, longitude| {
@@ -354,17 +403,16 @@ mod tests {
         let (transform, rect) = world_view();
         let snapshot = snapshot_of(&maps, 0);
 
-        let cells = visible_cells(&snapshot, &transform, rect, true, 100.0);
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
+        let mesh = projected.mesh(&snapshot, true, 100.0);
         assert_eq!(snapshot.node_count(), 71 * 73);
         assert_eq!(
-            cells.len(),
+            mesh.vertices.len() / QUAD_VERTICES,
             snapshot.node_count() - 1,
             "the unpublished node draws nothing"
         );
     }
 
-    /// A node whose value the shown instant falls outside the archived epochs
-    /// of draws nothing at all.
     #[test]
     fn an_instant_outside_the_archived_epochs_draws_nothing() {
         let maps = maps_on(jpl_grid(), |_, _| 20.0);
@@ -374,17 +422,22 @@ mod tests {
             instant: epoch(0).checked_sub(SignedDuration::from_hours(1)).unwrap(),
         };
 
-        assert!(visible_cells(&snapshot, &transform, rect, true, 100.0).is_empty());
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
+        assert!(projected.mesh(&snapshot, true, 100.0).is_empty());
+        assert!(
+            projected
+                .node_at_pointer(&snapshot, rect.center())
+                .is_none()
+        );
     }
 
-    /// A view tight around one node keeps that node and drops the rest.
     #[test]
     fn only_the_nodes_in_the_window_are_drawn() {
         let maps = maps_on(jpl_grid(), |_, _| 20.0);
         let rect =
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(CANVAS_PX, CANVAS_PX));
         // A world 4 million pixels wide puts one 5-degree node well past the
-        // canvas, so only the node under the centre and its neighbours reach it.
+        // canvas, so only the node under the centre reaches it.
         let transform = MercTransform::for_test_view(
             4_000_000.0,
             Latitude::new(55.0),
@@ -393,12 +446,15 @@ mod tests {
         );
         let snapshot = snapshot_of(&maps, 0);
 
-        let cells = visible_cells(&snapshot, &transform, rect, true, 100.0);
-        assert_eq!(cells.len(), 1, "one node covers the whole canvas");
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
+        let mesh = projected.mesh(&snapshot, true, 100.0);
+        assert_eq!(
+            mesh.vertices.len() / QUAD_VERTICES,
+            1,
+            "one node covers the whole canvas"
+        );
     }
 
-    /// The node under the pointer is the one whose area contains it, and the
-    /// value reported is that node's own.
     #[test]
     fn the_pointer_picks_the_node_it_is_over() {
         let maps = maps_on(jpl_grid(), |latitude, longitude| {
@@ -406,9 +462,11 @@ mod tests {
         });
         let (transform, rect) = world_view();
         let snapshot = snapshot_of(&maps, 2);
-        let cells = visible_cells(&snapshot, &transform, rect, true, 100.0);
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
 
-        let hit = cell_at_pointer(&cells, rect.center()).expect("a node under the centre");
+        let hit = projected
+            .node_at_pointer(&snapshot, rect.center())
+            .expect("a node under the centre");
         assert!(nearly_equal(hit.latitude.as_degrees(), 0.0));
         assert!(nearly_equal(hit.longitude.as_degrees(), 0.0));
         // Node 35 of the latitude axis and 36 of the longitude axis.
@@ -417,59 +475,75 @@ mod tests {
             "{} TECU is not the centre node's value",
             hit.content.tecu()
         );
-        assert!(cell_at_pointer(&cells, egui::pos2(-9000.0, -9000.0)).is_none());
+        assert!(
+            projected
+                .node_at_pointer(&snapshot, egui::pos2(-9000.0, -9000.0))
+                .is_none()
+        );
     }
 
-    /// A node's rectangle covers half a grid step around it, so neighbouring
-    /// nodes tile without a gap between them.
+    #[test]
+    fn shared_edge_hover_prefers_ascending_index_and_skips_unpublished_nodes() {
+        let maps = maps_on(jpl_grid(), |latitude, longitude| {
+            (latitude * 100 + longitude) as f64
+        });
+        let (transform, rect) = world_view();
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
+
+        let shared_x = projected.cols[0].max_x;
+        let row_y = (projected.rows[0].min_y + projected.rows[0].max_y) * 0.5;
+        let edge_pos = Pos2::new(shared_x, row_y);
+
+        let published_hit = projected
+            .node_at_pointer(&snapshot_of(&maps, 2), edge_pos)
+            .expect("column 0 wins when published");
+        assert!(nearly_equal(published_hit.content.tecu(), 0.0));
+
+        let fallback_hit = projected
+            .node_at_pointer(&snapshot_of(&maps, 0), edge_pos)
+            .expect("column 1 wins when (0, 0) is unpublished");
+        assert!(nearly_equal(fallback_hit.content.tecu(), 1.0));
+    }
+
     #[test]
     fn neighbouring_nodes_share_an_edge() {
         let maps = maps_on(jpl_grid(), |_, _| 20.0);
         let (transform, rect) = world_view();
-        let cells = visible_cells(&snapshot_of(&maps, 0), &transform, rect, true, 100.0);
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
 
-        let equator = cells
-            .iter()
-            .filter(|cell| nearly_equal(cell.latitude.as_degrees(), 0.0))
-            .collect::<Vec<_>>();
-        for pair in equator.windows(2) {
+        for pair in projected.cols.windows(2) {
             let (Some(left), Some(right)) = (pair.first(), pair.get(1)) else {
                 continue;
             };
             assert!(
-                (left.rect.right() - right.rect.left()).abs() < 1e-3,
-                "{:?} and {:?} do not share an edge",
-                left.rect,
-                right.rect
+                (left.max_x - right.min_x).abs() < 1e-3,
+                "{}..{} and {}..{} do not share an edge",
+                left.min_x,
+                left.max_x,
+                right.min_x,
+                right.max_x
             );
         }
     }
 
-    /// The outermost declared nodes reach past the Mercator projection's
-    /// latitude cut-off, and their areas stop there.
     #[test]
     fn the_polar_nodes_stop_at_the_projections_limit() {
         let grid = jpl_grid();
-        let (north_west, _) = node_area(
-            grid,
-            GridPoint {
-                latitude_index: 0,
-                longitude_index: 0,
-            },
-        )
-        .expect("the northernmost node");
+        let half_lat = grid.latitudes.axis().step_degrees().abs() / 2.0;
+        let (north_y, _) = latitude_merc_y_bounds(
+            Latitude::new(grid.latitudes.degrees_at(0).unwrap()),
+            half_lat,
+        );
         let limit = mercator::normalize(
             Latitude::new(mercator::MAX_LATITUDE_DEGREES),
             Longitude::new(-180.0),
         );
-        assert!(north_west.y.is_finite());
-        assert!(nearly_equal(north_west.y, limit.y));
+        assert!(north_y.is_finite());
+        assert!(nearly_equal(north_y, limit.y));
     }
 
-    /// A grid declared in the 0 to 360 convention draws at the same meridians
-    /// as one declared from -180.
     #[test]
-    fn an_eastward_grid_draws_where_its_nodes_are() {
+    fn an_eastward_grid_draws_and_hovers_where_its_nodes_are() {
         let grid = MapGrid {
             latitudes: LatitudeAxis::new(axis(87.5, -87.5, -2.5)),
             longitudes: LongitudeAxis::new(axis(0.0, 355.0, 5.0)),
@@ -477,21 +551,34 @@ mod tests {
         };
         let maps = maps_on(grid, |_, longitude| longitude as f64);
         let (transform, rect) = world_view();
-        let cells = visible_cells(&snapshot_of(&maps, 2), &transform, rect, true, 100.0);
+        let snapshot = snapshot_of(&maps, 2);
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
 
-        let western = cells
+        let western_col = projected
+            .cols
             .iter()
-            .find(|cell| nearly_equal(cell.longitude.as_degrees(), -5.0))
+            .find(|col| nearly_equal(col.longitude.as_degrees(), -5.0))
             .expect("the node one step west of the prime meridian");
+        let equator_row = projected
+            .rows
+            .iter()
+            .find(|row| nearly_equal(row.latitude.as_degrees(), 0.0))
+            .expect("the equator row");
+        let pointer = Pos2::new(
+            (western_col.min_x + western_col.max_x) * 0.5,
+            (equator_row.min_y + equator_row.max_y) * 0.5,
+        );
+        let hit = projected
+            .node_at_pointer(&snapshot, pointer)
+            .expect("pointer hits the wrapped western meridian");
         // Declared at 355 degrees east, the last node of the axis.
         assert!(
-            nearly_equal(western.content.tecu(), 71.0),
+            nearly_equal(hit.content.tecu(), 71.0),
             "{} TECU is not the last node's value",
-            western.content.tecu()
+            hit.content.tecu()
         );
     }
 
-    /// The opacity control scales the fill and nothing else.
     #[rstest]
     #[case::transparent(0.0, 0)]
     #[case::half(50.0, 128)]
@@ -499,9 +586,10 @@ mod tests {
     fn the_opacity_percentage_scales_the_fill(#[case] percent: f32, #[case] expected_alpha: u8) {
         let maps = maps_on(jpl_grid(), |_, _| 20.0);
         let (transform, rect) = world_view();
-        let cells = visible_cells(&snapshot_of(&maps, 0), &transform, rect, true, percent);
+        let projected = ProjectedGrid::project(maps.grid(), &transform, rect);
+        let mesh = projected.mesh(&snapshot_of(&maps, 0), true, percent);
 
-        let fill = cells.first().expect("a node").fill;
+        let fill = mesh.vertices.first().expect("a node vertex").color;
         assert_eq!(fill.a(), expected_alpha);
     }
 
