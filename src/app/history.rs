@@ -23,7 +23,7 @@ use crate::app::history::details_dialog::{
 };
 use crate::app::history::filters::{ActiveFilterSummary, HistoryFilters};
 use crate::app::history::presentation::{ListingPresentationCache, PresentedRecording};
-use crate::app::history::prune_dialog::PruneDialog;
+use crate::app::history::prune_dialog::{PruneDialog, PruneDialogFrame};
 use crate::app::history::rename_identity_dialog::{
     RenameDialogOutcome, RenameIdentityDialog, RenameIdentityFrame,
 };
@@ -462,6 +462,7 @@ impl HistoryWindow {
         self.filters.dismiss_date_pickers();
         self.prune.close();
         self.delete_recording_prompt.close();
+        self.delete_shelved_prompt.close();
         self.details_dialog.close();
         self.rename_identity_dialog.close();
         self.return_focus_to_listing = false;
@@ -510,7 +511,14 @@ impl HistoryWindow {
         }
 
         // Show Prune dialog (a separate window).
-        self.prune.show(ctx, worker, keyboard_access);
+        self.prune.show(
+            ctx,
+            PruneDialogFrame {
+                worker,
+                write_access,
+                keyboard_access,
+            },
+        );
 
         let ready_entries: Option<&[RecordingEntry]> = match listing {
             RecordingListing::Ready { entries, .. } => Some(entries),
@@ -605,10 +613,12 @@ impl HistoryWindow {
             );
             toolbar_popover_open = toolbar_outcome.popover_open;
             match toolbar_outcome.action {
-                Some(ToolbarAction::OpenPrune) => self.prune.open(),
-                Some(ToolbarAction::OpenDeleteShelved) => self
-                    .delete_shelved_prompt
-                    .open(DeleteShelvedTracksScope::EveryRecording, entries),
+                Some(ToolbarAction::OpenPrune) => self.prune.open(write_access),
+                Some(ToolbarAction::OpenDeleteShelved) => self.delete_shelved_prompt.open(
+                    DeleteShelvedTracksScope::EveryRecording,
+                    entries,
+                    write_access,
+                ),
                 None => {}
             }
 
@@ -692,8 +702,11 @@ impl HistoryWindow {
                     action = Some(HistoryWindowAction::OpenRecording(recording));
                 }
                 if let Some(recording) = shelf_raised_the_delete {
-                    self.delete_shelved_prompt
-                        .open(DeleteShelvedTracksScope::OneRecording(recording), entries);
+                    self.delete_shelved_prompt.open(
+                        DeleteShelvedTracksScope::OneRecording(recording),
+                        entries,
+                        write_access,
+                    );
                 }
                 if let Some(target) = delete_recording_requested {
                     self.delete_recording_prompt.open(target, write_access);
@@ -778,7 +791,10 @@ impl HistoryWindow {
             action = Some(details_action);
         }
 
-        if let Some(scope) = self.delete_shelved_prompt.show(ctx, now, ready_entries) {
+        if let Some(scope) = self
+            .delete_shelved_prompt
+            .show(ctx, now, ready_entries, write_access)
+        {
             worker.delete_shelved_tracks(scope);
         }
         if let Some(target) = self

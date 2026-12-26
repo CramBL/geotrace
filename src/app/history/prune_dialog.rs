@@ -3,6 +3,7 @@ use std::mem;
 use std::ops::RangeInclusive;
 
 use egui::{Button, DragValue, Label, RichText, Window};
+use gt_pending_writes::WriteAccess;
 use gt_store::{DatabaseRef, DbError, PruneMode};
 
 use super::DESTRUCTIVE_DELETE_HOVER;
@@ -14,6 +15,13 @@ use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
 };
 use crate::app::modals::{self, DialogActionRow, DialogBody};
+use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
+
+pub(super) struct PruneDialogFrame<'a> {
+    pub(super) worker: &'a HistoryWorker,
+    pub(super) write_access: WriteAccess,
+    pub(super) keyboard_access: KeyboardAccess,
+}
 
 pub(super) struct PruneDialog {
     open: bool,
@@ -42,7 +50,10 @@ impl PruneDialog {
         }
     }
 
-    pub(super) fn open(&mut self) {
+    pub(super) fn open(&mut self, write_access: WriteAccess) {
+        if !write_access.allows_writing() {
+            return;
+        }
         self.open = true;
         self.generation = self.generation.next();
         self.preview = PrunePreviewState::Idle;
@@ -115,8 +126,11 @@ impl PruneDialog {
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
-        worker: &HistoryWorker,
-        keyboard_access: KeyboardAccess,
+        PruneDialogFrame {
+            worker,
+            write_access,
+            keyboard_access,
+        }: PruneDialogFrame<'_>,
     ) {
         if !self.open {
             self.keyboard_scope
@@ -138,11 +152,11 @@ impl PruneDialog {
                 modals::dialog_body_above_the_action_row(
                     ui,
                     DialogBody::new(|ui| {
-                        self.body_ui(ui);
+                        self.body_ui(ui, write_access);
                         // Criteria edits in `body_ui` clear the preview on the same frame.
                         action_row_state.set(self.action_row_state());
                     }),
-                    DialogActionRow::buttons(|ui| action_row_state.get().ui(ui)),
+                    DialogActionRow::buttons(|ui| action_row_state.get().ui(ui, write_access)),
                 )
             });
 
@@ -168,7 +182,7 @@ impl PruneDialog {
             Some(PruneDialogAction::RequestPreview) => {
                 self.request_preview(worker);
             }
-            Some(PruneDialogAction::Delete) => {
+            Some(PruneDialogAction::Delete) if write_access.allows_writing() => {
                 if let Some(candidates) = self.take_current_deletable_candidates() {
                     self.close();
                     worker.delete_recordings(candidates, DeleteReason::Prune);
@@ -177,7 +191,7 @@ impl PruneDialog {
             Some(PruneDialogAction::Cancel) => {
                 self.close();
             }
-            None => {}
+            Some(PruneDialogAction::Delete) | None => {}
         }
     }
 
@@ -194,7 +208,7 @@ impl PruneDialog {
             .then_some((pending.id, pending.criteria.to_prune_mode()))
     }
 
-    fn body_ui(&mut self, ui: &mut egui::Ui) {
+    fn body_ui(&mut self, ui: &mut egui::Ui, write_access: WriteAccess) {
         let criteria_before = self.current_criteria();
 
         ui.horizontal_wrapped(|ui| {
@@ -241,6 +255,17 @@ impl PruneDialog {
         ui.separator();
 
         self.preview_status_ui(ui);
+
+        if !write_access.allows_writing() {
+            ui.add_space(SECTION_SPACING);
+            ui.add(
+                Label::new(
+                    RichText::new(READ_ONLY_RECORDING_HISTORY_HOVER)
+                        .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+                )
+                .wrap(),
+            );
+        }
     }
 
     fn take_current_deletable_candidates(&mut self) -> Option<Vec<DatabaseRef>> {
@@ -442,21 +467,26 @@ enum PruneActionRowState {
 }
 
 impl PruneActionRowState {
-    fn ui(self, ui: &mut egui::Ui) -> Option<PruneDialogAction> {
+    fn ui(self, ui: &mut egui::Ui, write_access: WriteAccess) -> Option<PruneDialogAction> {
         let mut action = None;
+        let dismiss_label = if write_access.allows_writing() {
+            "Cancel"
+        } else {
+            "Close"
+        };
         match self {
             Self::Idle => {
                 if ui.button("Preview").clicked() {
                     action = Some(PruneDialogAction::RequestPreview);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(dismiss_label).clicked() {
                     action = Some(PruneDialogAction::Cancel);
                 }
             }
             Self::Loading => {
                 ui.add_enabled(false, Button::new("Preview"))
                     .on_disabled_hover_text(COMPUTING_PREVIEW_HOVER);
-                if ui.button("Cancel").clicked() {
+                if ui.button(dismiss_label).clicked() {
                     action = Some(PruneDialogAction::Cancel);
                 }
             }
@@ -466,17 +496,22 @@ impl PruneActionRowState {
                 }
             }
             Self::Deletable => {
-                if ui
-                    .button(
-                        RichText::new("Delete these recordings")
-                            .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-                    )
-                    .on_hover_text(DESTRUCTIVE_DELETE_HOVER)
-                    .clicked()
-                {
-                    action = Some(PruneDialogAction::Delete);
+                if write_access.allows_writing() {
+                    if ui
+                        .button(
+                            RichText::new(DELETE_PRUNE_CONFIRM_LABEL)
+                                .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+                        )
+                        .on_hover_text(DESTRUCTIVE_DELETE_HOVER)
+                        .clicked()
+                    {
+                        action = Some(PruneDialogAction::Delete);
+                    }
+                } else {
+                    ui.add_enabled(false, Button::new(DELETE_PRUNE_CONFIRM_LABEL))
+                        .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(dismiss_label).clicked() {
                     action = Some(PruneDialogAction::Cancel);
                 }
             }
@@ -484,7 +519,7 @@ impl PruneActionRowState {
                 if ui.button("Retry").clicked() {
                     action = Some(PruneDialogAction::RequestPreview);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(dismiss_label).clicked() {
                     action = Some(PruneDialogAction::Cancel);
                 }
             }
@@ -501,6 +536,8 @@ enum PruneDialogAction {
 }
 
 pub(super) const PRUNE_WINDOW_TITLE: &str = "Prune History…";
+
+pub(super) const DELETE_PRUNE_CONFIRM_LABEL: &str = "Delete these recordings";
 
 const DEFAULT_AGE_DAYS: u32 = 90;
 const DEFAULT_SIZE_LIMIT_MB: u32 = 500;

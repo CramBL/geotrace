@@ -31,7 +31,7 @@ use super::delete_recording_prompt::{
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
 use super::filters::RangeBound;
 use super::presentation::{PresentedRecording, RecordingPresentation};
-use super::prune_dialog::PRUNE_WINDOW_TITLE;
+use super::prune_dialog::{DELETE_PRUNE_CONFIRM_LABEL, PRUNE_WINDOW_TITLE};
 use super::rename_identity_dialog::{
     MERGE_IDENTITIES_CONFIRM_LABEL, NEW_IDENTITY_FIELD_LABEL, RENAME_IDENTITY_CONFIRM_LABEL,
     RENAME_IDENTITY_WINDOW_TITLE,
@@ -2739,7 +2739,7 @@ fn history_window_fits_every_viewport(
 fn crowded_prune_harness() -> HistoryHarness {
     let identity = gt_test_utils::oversized_text('r');
     let mut harness = history_harness(Vec::new());
-    harness.window.prune.open();
+    harness.window.prune.open(WriteAccess::Owner);
     harness.window.prune.request_preview(&harness.worker);
     let (request, mode) = harness
         .window
@@ -3138,7 +3138,7 @@ fn wait_for_prune_preview_response(
 fn prune_preview_with_unavailable_worker_fails_instead_of_spinning() {
     let mut harness = history_harness(Vec::new());
     harness.worker = HistoryWorker::disabled();
-    harness.window.prune.open();
+    harness.window.prune.open(WriteAccess::Owner);
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
         .ui_state(show_history, harness);
@@ -3273,7 +3273,7 @@ fn prune_dialog_keeps_action_row_reachable_in_every_state(
     #[case] dismiss_label: &str,
 ) {
     let mut harness = history_harness(Vec::new());
-    harness.window.prune.open();
+    harness.window.prune.open(WriteAccess::Owner);
     match state {
         PruneDialogAuditState::Idle => {}
         PruneDialogAuditState::Loading => {
@@ -3347,7 +3347,110 @@ fn open_the_delete_shelved_confirmation(
         | RecordingListing::RefreshFailed { entries, .. } => &**entries,
         RecordingListing::Failed { .. } | RecordingListing::Pending => &[],
     };
-    harness.window.delete_shelved_prompt.open(scope, listing);
+    harness
+        .window
+        .delete_shelved_prompt
+        .open(scope, listing, harness.write_access);
+}
+
+#[test]
+fn closing_and_reopening_history_clears_delete_shelved_confirmation() {
+    let mut harness = history_harness(vec![listing::entry_with_shelved_tracks(
+        "auto:ride.gtd",
+        TotalTracks(4),
+        ShelvedTracks(2),
+    )]);
+    open_the_delete_shelved_confirmation(&mut harness, DeleteShelvedTracksScope::EveryRecording);
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    h.inner.run_steps(3);
+    assert!(h.state().window.delete_shelved_prompt.is_up());
+    h.inner.get_by_label(DELETE_SHELVED_WINDOW_TITLE);
+
+    h.state_mut().window.open = false;
+    h.inner.run_steps(2);
+    assert!(!h.state().window.delete_shelved_prompt.is_up());
+    assert!(
+        h.inner
+            .query_by_label(DELETE_SHELVED_WINDOW_TITLE)
+            .is_none()
+    );
+
+    h.state_mut().window.open = true;
+    h.inner.run_steps(3);
+    assert!(!h.state().window.delete_shelved_prompt.is_up());
+    assert!(
+        h.inner
+            .query_by_label(DELETE_SHELVED_WINDOW_TITLE)
+            .is_none()
+    );
+}
+
+#[test]
+fn prune_dialog_blocks_read_only_open_and_disables_delete_when_write_access_drops() {
+    let mut blocked = history_harness(Vec::new());
+    blocked.window.prune.open(WriteAccess::ReadOnly);
+    assert!(!blocked.window.prune.is_open());
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(Vec::new()));
+    h.inner.run_steps(3);
+
+    open_prune_dialog(&mut h);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+    let (request, mode) = h
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request active");
+    h.state_mut().window.apply_prune_preview(
+        request,
+        mode,
+        Ok(vec![DatabaseRef {
+            identity: "auto:ride.gtd".to_owned(),
+            group_name: "rec0".to_owned(),
+        }]),
+    );
+    h.inner.run_steps(3);
+
+    h.state_mut().write_access = WriteAccess::ReadOnly;
+    h.inner.run_steps(3);
+
+    let delete_center = {
+        let prune_window = h
+            .inner
+            .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE);
+        let delete_button = prune_window.get_by_label(DELETE_PRUNE_CONFIRM_LABEL);
+        assert!(delete_button.accesskit_node().is_disabled());
+        assert_eq!(
+            prune_window
+                .query_all(By::new().label_contains(READ_ONLY_RECORDING_HISTORY_HOVER))
+                .count(),
+            1,
+            "read-only notice should appear in the Prune dialog body"
+        );
+        delete_button.rect().center()
+    };
+    h.inner.hover_at_and_settle(delete_center, 3);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    assert_eq!(
+        h.inner
+            .query_all(By::new().label_contains(READ_ONLY_RECORDING_HISTORY_HOVER))
+            .count(),
+        2,
+        "hovering the disabled prune button should also show the read-only tooltip"
+    );
+
+    h.inner
+        .get_by_role_and_label(Role::Window, PRUNE_WINDOW_TITLE)
+        .get_by_label("Close")
+        .click();
+    h.inner.run_steps(2);
+    assert!(!h.state().window.prune.is_open());
 }
 
 #[test]

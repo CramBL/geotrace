@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use gt_pending_writes::WriteAccess;
 use gt_store::{DatabaseRef, RecordingEntry};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use rstest::rstest;
@@ -9,6 +10,7 @@ use crate::app::history_db::DeleteShelvedTracksScope;
 use crate::app::modals::{
     COUNT_A_REPORTING_DIALOG_RUNS_BEFORE_IT_CLOSES, PointerOverTheDialog, TimeUntilTheClose,
 };
+use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::test_util;
 use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
 
@@ -36,7 +38,11 @@ fn first_recording() -> DeleteShelvedTracksScope {
 
 fn confirming_prompt() -> DeleteShelvedTracksPrompt {
     let mut prompt = DeleteShelvedTracksPrompt::default();
-    prompt.open(DeleteShelvedTracksScope::EveryRecording, &listing());
+    prompt.open(
+        DeleteShelvedTracksScope::EveryRecording,
+        &listing(),
+        WriteAccess::Owner,
+    );
     prompt
 }
 
@@ -95,7 +101,7 @@ fn the_confirmation_counts_the_shelved_tracks_the_recording_list_last_reported()
 #[test]
 fn a_confirmation_over_one_recording_counts_only_that_recordings_shelved_tracks() {
     let mut prompt = DeleteShelvedTracksPrompt::default();
-    prompt.open(first_recording(), &listing());
+    prompt.open(first_recording(), &listing(), WriteAccess::Owner);
 
     assert_eq!(
         prompt.contents_to_show(Instant::now(), Some(&listing())),
@@ -211,7 +217,7 @@ fn the_users_choice_closes_the_confirmation(
 ) {
     let mut prompt = confirming_prompt();
 
-    assert_eq!(prompt.record_choice(choice), expected);
+    assert_eq!(prompt.record_choice(choice, WriteAccess::Owner), expected);
     assert!(!prompt.is_up());
 }
 
@@ -219,6 +225,7 @@ struct PromptUnderTest {
     prompt: DeleteShelvedTracksPrompt,
     now: Instant,
     listing: Option<Vec<RecordingEntry>>,
+    write_access: WriteAccess,
     background_pressed: bool,
     delete_requested: bool,
 }
@@ -234,7 +241,12 @@ fn prompt_ui(ui: &mut egui::Ui, state: &mut PromptUnderTest) {
     }
     if state
         .prompt
-        .show(ui.ctx(), state.now, state.listing.as_deref())
+        .show(
+            ui.ctx(),
+            state.now,
+            state.listing.as_deref(),
+            state.write_access,
+        )
         .is_some()
     {
         state.delete_requested = true;
@@ -252,6 +264,7 @@ fn confirmation_once_every_track_is_live() -> (TestHarness<'static, PromptUnderT
             // however long the frames take.
             now: Instant::now(),
             listing: Some(listing()),
+            write_access: WriteAccess::Owner,
             background_pressed: false,
             delete_requested: false,
         },
@@ -295,6 +308,62 @@ fn the_confirmation_reporting_that_every_track_is_live_grays_its_delete_out() {
             .accesskit_node()
             .is_disabled()
     );
+}
+
+#[test]
+fn read_only_mode_blocks_opening_and_disables_delete_when_write_access_drops() {
+    let mut blocked = DeleteShelvedTracksPrompt::default();
+    blocked.open(
+        DeleteShelvedTracksScope::EveryRecording,
+        &listing(),
+        WriteAccess::ReadOnly,
+    );
+    assert!(!blocked.is_up());
+
+    let mut harness = TestHarness::builder().size(VIEWPORT).ui_state(
+        prompt_ui,
+        PromptUnderTest {
+            prompt: confirming_prompt(),
+            now: Instant::now(),
+            listing: Some(listing()),
+            write_access: WriteAccess::Owner,
+            background_pressed: false,
+            delete_requested: false,
+        },
+    );
+    harness.inner.run_steps(4);
+
+    harness.state_mut().write_access = WriteAccess::ReadOnly;
+    harness.inner.run_steps(3);
+
+    let confirm = harness.inner.get_by_label(DELETE_SHELVED_TRACKS_LABEL);
+    assert!(confirm.accesskit_node().is_disabled());
+    assert_eq!(
+        harness
+            .inner
+            .query_all(By::new().label_contains(READ_ONLY_RECORDING_HISTORY_HOVER))
+            .count(),
+        1,
+        "read-only notice should appear in the dialog body"
+    );
+    let confirm_center = confirm.rect().center();
+    harness.inner.hover_at_and_settle(confirm_center, 3);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    assert_eq!(
+        harness
+            .inner
+            .query_all(By::new().label_contains(READ_ONLY_RECORDING_HISTORY_HOVER))
+            .count(),
+        2,
+        "hovering the disabled delete button should also show the read-only tooltip"
+    );
+
+    harness.inner.get_by_label("Close").click();
+    harness.inner.run_steps(2);
+    assert!(!harness.state().prompt.is_up());
+    assert!(!harness.state().delete_requested);
 }
 
 const CANCEL_LABEL: &str = "Cancel";
