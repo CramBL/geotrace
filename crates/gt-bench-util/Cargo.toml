@@ -1,0 +1,19 @@
+[package]
+name = "gt-bench-util"
+description = "Shared allocator, entry point, and workload axis helpers for Criterion benchmarks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+criterion.workspace = true
+mimalloc.workspace = true
+
+[lints]
+workspace = true

@@ -23,3 +23,9 @@ linker = "aarch64-linux-gnu-gcc"
 
 [target.'cfg(all(target_arch = "arm", target_os = "linux"))']
 linker = "arm-linux-gnueabihf-gcc"
+
+# Benchmarks run on `mimalloc`, whose default purging returns freed pages to
+# the OS after a delay and adds timing variance across iterations. Each
+# benchmark asserts this setting before Criterion runs.
+[env]
+MIMALLOC_PURGE_DELAY = "-1"

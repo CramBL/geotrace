@@ -2559,6 +2559,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt-bench-util"
+version = "0.20.0"
+dependencies = [
+ "criterion",
+ "mimalloc",
+]
+
+[[package]]
 name = "gt-callout"
 version = "0.20.0"
 dependencies = [
