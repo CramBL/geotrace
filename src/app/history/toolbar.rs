@@ -28,7 +28,7 @@ use super::filters::{
     RangeBound, RangeFeedback, RangeFeedbackSeverity,
 };
 use super::presentation::{PresentedRecording, RecordingPresentation};
-use super::{HistorySort, SortColumn};
+use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState, HistorySort, SortColumn};
 use crate::app::history_db::HistoryWorker;
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls;
@@ -46,6 +46,7 @@ pub(super) struct HistoryToolbar<'data, 'state> {
     pub(super) storage: &'state mut StorageSettings,
     pub(super) worker: &'state HistoryWorker,
     pub(super) write_access: WriteAccess,
+    pub(super) child_modal: ChildModalState,
     pub(super) entries: &'data [RecordingEntry],
     pub(super) presentations: &'data [RecordingPresentation],
     pub(super) shelved_track_count: usize,
@@ -67,6 +68,7 @@ pub(super) fn history_toolbar<'data>(
         storage,
         worker,
         write_access,
+        child_modal,
         entries,
         presentations,
         shelved_track_count,
@@ -120,7 +122,14 @@ pub(super) fn history_toolbar<'data>(
             read_only_badge_ui(ui);
         }
 
-        let storage_menu = storage_menu_ui(ui, storage, worker, write_access, shelved_track_count);
+        let storage_menu = storage_menu_ui(
+            ui,
+            storage,
+            worker,
+            write_access,
+            child_modal,
+            shelved_track_count,
+        );
         popover_open |= storage_menu.popover_open;
         action = storage_menu.action;
     });
@@ -719,6 +728,7 @@ fn storage_menu_ui(
     storage: &mut StorageSettings,
     worker: &HistoryWorker,
     write_access: WriteAccess,
+    child_modal: ChildModalState,
     shelved_track_count: usize,
 ) -> StorageMenuOutcome {
     let mut action = None;
@@ -747,12 +757,18 @@ fn storage_menu_ui(
 
                     ui.separator();
                     let writes_recordings = write_access.allows_writing();
+                    let can_prune = writes_recordings && !child_modal.is_open();
+                    let prune_disabled_hover = if !writes_recordings {
+                        READ_ONLY_RECORDING_HISTORY_HOVER
+                    } else {
+                        CHILD_MODAL_OPEN_HOVER
+                    };
 
-                    let prune_text = destructive_button_text(ui, PRUNE_LABEL, writes_recordings);
+                    let prune_text = destructive_button_text(ui, PRUNE_LABEL, can_prune);
                     if ui
-                        .add_enabled(writes_recordings, Button::new(prune_text))
+                        .add_enabled(can_prune, Button::new(prune_text))
                         .on_hover_text(PRUNE_HOVER)
-                        .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
+                        .on_disabled_hover_text(prune_disabled_hover)
                         .clicked()
                     {
                         action = Some(ToolbarAction::OpenPrune);
@@ -764,16 +780,19 @@ fn storage_menu_ui(
                     } else {
                         "Delete shelved data…".to_owned()
                     };
-                    let can_delete_shelved = shelved_track_count > 0 && writes_recordings;
+                    let can_delete_shelved =
+                        shelved_track_count > 0 && writes_recordings && !child_modal.is_open();
                     let delete_shelved_text =
                         destructive_button_text(ui, &delete_shelved_label, can_delete_shelved);
                     if ui
                         .add_enabled(can_delete_shelved, Button::new(delete_shelved_text))
                         .on_hover_text(DELETE_SHELVED_HOVER)
-                        .on_disabled_hover_text(if writes_recordings {
-                            NO_SHELVED_TRACKS_HOVER
-                        } else {
+                        .on_disabled_hover_text(if !writes_recordings {
                             READ_ONLY_RECORDING_HISTORY_HOVER
+                        } else if child_modal.is_open() {
+                            CHILD_MODAL_OPEN_HOVER
+                        } else {
+                            NO_SHELVED_TRACKS_HOVER
                         })
                         .clicked()
                     {

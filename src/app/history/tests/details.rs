@@ -17,9 +17,10 @@ use gt_ui_components::ToolWindow;
 use gt_ui_theme::EM_DASH;
 use rstest::rstest;
 
+use super::super::CHILD_MODAL_OPEN_HOVER;
 use super::super::details_dialog::{
-    CLOSE_DETAILS_LABEL, COPY_IDENTITY_LABEL, RECORDING_DETAILS_WINDOW_TITLE,
-    RECORDING_UNAVAILABLE_NOTICE, RecordingDetailsDialog,
+    CLOSE_DETAILS_LABEL, COPY_IDENTITY_LABEL, DETAILS_CLOSE_MIN_GAP_PX,
+    RECORDING_DETAILS_WINDOW_TITLE, RECORDING_UNAVAILABLE_NOTICE, RecordingDetailsDialog,
 };
 use super::super::selection::HISTORY_TABLE_FOCUS_ID;
 use super::{
@@ -745,5 +746,145 @@ fn retargeting_open_details_from_row_menu_raises_details_in_front_of_history() {
             RecordingDetailsDialog::window_id()
         ),
         Some(true)
+    );
+}
+
+#[test]
+fn details_disables_recording_and_log_actions_while_a_child_modal_is_open() {
+    let entry = detailed_entry();
+    let mut harness = settled_details_harness(
+        vec![entry],
+        WriteAccess::Owner,
+        egui::vec2(1024.0, 760.0),
+        1.0,
+    );
+    open_details_via_route(
+        &mut harness,
+        "Harbor survey",
+        DetailsInvocationRoute::OverflowMenu,
+    );
+
+    let delete_label = format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}");
+    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}");
+    harness
+        .inner
+        .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE)
+        .get_by_label(delete_label.as_str())
+        .click();
+    harness.inner.run_steps(3);
+    harness
+        .inner
+        .get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE);
+
+    let (open_center, open_log_center) = {
+        let details = harness
+            .inner
+            .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE);
+        let open_btn = details.get_by_role_and_label(Role::Button, OPEN_RECORDING_LABEL);
+        assert!(open_btn.accesskit_node().is_disabled());
+        assert!(
+            details
+                .get_by_label(rename_label.as_str())
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            details
+                .get_by_label(delete_label.as_str())
+                .accesskit_node()
+                .is_disabled()
+        );
+        let open_logs: Vec<_> = details
+            .query_all(By::new().role(Role::Button).label(OPEN_LOG_LABEL))
+            .collect();
+        assert_eq!(open_logs.len(), 2);
+        assert!(
+            open_logs
+                .iter()
+                .all(|button| button.accesskit_node().is_disabled())
+        );
+        (open_btn.rect().center(), open_logs[0].rect().center())
+    };
+
+    harness.inner.hover_at_and_settle(open_center, 3);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    harness.inner.get_by_label(CHILD_MODAL_OPEN_HOVER);
+
+    harness.inner.hover_at_and_settle(open_log_center, 3);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    harness.inner.get_by_label(CHILD_MODAL_OPEN_HOVER);
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(3);
+    assert!(
+        harness
+            .inner
+            .query_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE)
+            .is_none()
+    );
+
+    let details = harness
+        .inner
+        .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE);
+    assert!(
+        !details
+            .get_by_role_and_label(Role::Button, OPEN_RECORDING_LABEL)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        !details
+            .get_by_label(rename_label.as_str())
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        !details
+            .get_by_label(delete_label.as_str())
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        details
+            .query_all(By::new().role(Role::Button).label(OPEN_LOG_LABEL))
+            .all(|button| !button.accesskit_node().is_disabled())
+    );
+}
+
+#[rstest]
+#[case::wide(egui::vec2(1024.0, 720.0))]
+#[case::cramped(CRAMPED_VIEWPORT)]
+fn details_visually_separates_delete_from_close(#[case] viewport: egui::Vec2) {
+    let mut harness =
+        settled_details_harness(vec![detailed_entry()], WriteAccess::Owner, viewport, 1.0);
+    let target = harness.state().entries().expect("entries")[0]
+        .db_ref
+        .clone();
+    harness
+        .state_mut()
+        .window
+        .details_dialog
+        .open(target, "Harbor survey".to_owned());
+    harness.inner.run_steps(4);
+
+    let details = harness
+        .inner
+        .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE);
+    let delete_rect = details
+        .get_by_label(format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}").as_str())
+        .rect();
+    let close_rect = details
+        .get_by_role_and_label(Role::Button, CLOSE_DETAILS_LABEL)
+        .rect();
+    let separated_horizontally =
+        close_rect.left() - delete_rect.right() >= DETAILS_CLOSE_MIN_GAP_PX;
+    let wrapped_to_separate_row = close_rect.top() >= delete_rect.bottom();
+    assert!(
+        separated_horizontally || wrapped_to_separate_row,
+        "Delete ({delete_rect:?}) and Close ({close_rect:?}) must not sit flush side by side"
     );
 }

@@ -35,6 +35,7 @@ fn make_harness(viewport: egui::Vec2, scale: f32) -> Harness<'static, State> {
                     layout_id: egui::Id::unique("held-layout"),
                     window_id: egui::Id::unique("window-area"),
                     title: "Anchored window".to_owned(),
+                    order: egui::Order::Middle,
                     sizing: WINDOW_SIZING,
                 };
                 let regions = window.regions();

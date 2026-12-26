@@ -39,7 +39,7 @@ use super::shelf_ui::{
     self, HIDE_SHELVED_TRACKS_LABEL, SHOW_SHELVED_TRACKS_LABEL, ShelfAction, ShelfGroupMetrics,
     ShelfListingRow, ShelfRowRender,
 };
-use super::{HistorySort, RETRY_LABEL, SortColumn};
+use super::{ChildModalState, HistorySort, RETRY_LABEL, SortColumn};
 use crate::app::history_db::HistoryWorker;
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
 
@@ -90,6 +90,7 @@ pub(super) fn history_table(
         open_requested,
         sort,
         write_access,
+        child_modal,
     }: HistoryTable<'_>,
 ) {
     shelf.request_if_needed(worker);
@@ -230,7 +231,8 @@ pub(super) fn history_table(
                     row.set_selected(is_selected);
                     row.set_hovered(!any_drag && pointer_on_row_layer);
 
-                    let secondary_menu = RecordingSecondaryMenu::for_entry(entry, write_access);
+                    let secondary_menu =
+                        RecordingSecondaryMenu::for_entry(entry, write_access, child_modal);
                     let row_controls = render_row(
                         &mut row,
                         RecordingRowRender {
@@ -290,6 +292,7 @@ pub(super) fn history_table(
                                 raised_the_delete: shelf_raised_the_delete,
                                 shelf_action: &mut shelf_action,
                                 write_access,
+                                child_modal,
                             },
                         );
                     }
@@ -1012,6 +1015,7 @@ pub(super) struct HistoryTable<'a> {
     pub open_requested: &'a mut Option<DatabaseRef>,
     pub sort: &'a mut HistorySort,
     pub write_access: WriteAccess,
+    pub child_modal: ChildModalState,
 }
 
 struct RecordingRowRender<'a> {

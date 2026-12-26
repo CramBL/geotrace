@@ -8,6 +8,7 @@ use gt_log_view::LogAttachmentRef;
 use gt_pending_writes::WriteAccess;
 use gt_store::RecordingEntry;
 
+use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,8 +43,16 @@ pub(super) struct RecordingSecondaryMenu<'a> {
 }
 
 impl<'a> RecordingSecondaryMenu<'a> {
-    pub(super) fn for_entry(entry: &'a RecordingEntry, write_access: WriteAccess) -> Self {
-        let write_availability = SecondaryActionAvailability::for_write_access(write_access);
+    pub(super) fn for_entry(
+        entry: &'a RecordingEntry,
+        write_access: WriteAccess,
+        child_modal: ChildModalState,
+    ) -> Self {
+        let write_availability = if child_modal.is_open() {
+            SecondaryActionAvailability::Disabled(CHILD_MODAL_OPEN_HOVER)
+        } else {
+            SecondaryActionAvailability::for_write_access(write_access)
+        };
         Self {
             entry,
             details: SecondaryActionSpec {

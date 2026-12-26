@@ -16,7 +16,7 @@ use super::shelf::{
     ShelfTracks, TrackUnshelveStatus, UnshelveTarget,
 };
 use super::table;
-use super::{REFRESHING_LABEL, RETRY_LABEL};
+use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState, REFRESHING_LABEL, RETRY_LABEL};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 pub(super) enum ShelfAction {
@@ -236,6 +236,7 @@ pub(super) struct ShelfRowRender<'a> {
     pub(super) raised_the_delete: &'a mut Option<DatabaseRef>,
     pub(super) shelf_action: &'a mut Option<ShelfAction>,
     pub(super) write_access: WriteAccess,
+    pub(super) child_modal: ChildModalState,
 }
 
 pub(super) fn render_shelf_row(
@@ -251,6 +252,7 @@ pub(super) fn render_shelf_row(
         raised_the_delete,
         shelf_action,
         write_access,
+        child_modal,
     }: ShelfRowRender<'_>,
 ) {
     for col_index in 0..column_count {
@@ -321,6 +323,7 @@ pub(super) fn render_shelf_row(
                     raised_the_delete,
                     shelf_action,
                     write_access,
+                    child_modal,
                 },
             );
         });
@@ -421,6 +424,7 @@ struct ShelfContentArgs<'a> {
     raised_the_delete: &'a mut Option<DatabaseRef>,
     shelf_action: &'a mut Option<ShelfAction>,
     write_access: WriteAccess,
+    child_modal: ChildModalState,
 }
 
 fn shelf_content_ui(
@@ -434,6 +438,7 @@ fn shelf_content_ui(
         raised_the_delete,
         shelf_action,
         write_access,
+        child_modal,
     }: ShelfContentArgs<'_>,
 ) {
     let row_height = ui.available_height();
@@ -507,6 +512,7 @@ fn shelf_content_ui(
                     row_height,
                     recording,
                     writes_recordings,
+                    child_modal,
                     raised_the_delete,
                     shelf_action,
                 },
@@ -616,6 +622,7 @@ struct ShelfFooterRowArgs<'a> {
     row_height: f32,
     recording: Option<&'a DatabaseRef>,
     writes_recordings: bool,
+    child_modal: ChildModalState,
     raised_the_delete: &'a mut Option<DatabaseRef>,
     shelf_action: &'a mut Option<ShelfAction>,
 }
@@ -631,6 +638,7 @@ fn shelf_footer_row_ui(
         row_height,
         recording,
         writes_recordings,
+        child_modal,
         raised_the_delete,
         shelf_action,
     }: ShelfFooterRowArgs<'_>,
@@ -701,9 +709,13 @@ fn shelf_footer_row_ui(
                 }
             }
 
-            let can_delete = writes_recordings && status == GroupUnshelveStatus::Available;
+            let can_delete = writes_recordings
+                && !child_modal.is_open()
+                && status == GroupUnshelveStatus::Available;
             let delete_hover = if !writes_recordings {
                 READ_ONLY_RECORDING_HISTORY_HOVER
+            } else if child_modal.is_open() {
+                CHILD_MODAL_OPEN_HOVER
             } else if status == GroupUnshelveStatus::CompletedAwaitingRefresh {
                 UNSHELVE_REFRESH_HOVER
             } else if status != GroupUnshelveStatus::Available {
