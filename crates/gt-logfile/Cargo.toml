@@ -24,10 +24,12 @@ thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-test-utils = { path = "../gt-test-utils" }
 proptest.workspace = true
 rstest.workspace = true
 
+# Measures journald log parsing throughput across single-chunk and multi-chunk sizes.
 [[bench]]
 name = "parse_log"
 harness = false

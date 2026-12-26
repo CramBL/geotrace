@@ -122,12 +122,59 @@ test-backends:
 test-snapshots *ARGS:
     cargo nextest run --workspace --features geotrace/self-update -E "test(snapshot)" {{ ARGS }}
 
-# Run only the map-policy performance baselines from issue #917.
-# Criterion timings are deliberately local-only.
-# CI only compiles and lints benches.
+# Run one Criterion benchmark target, forwarding any trailing Criterion flags.
 [group("native")]
-bench-map-policy *ARGS:
-    cargo bench -p gt-map --bench map_policy -- {{ ARGS }}
+bench PACKAGE TARGET *ARGS:
+    cargo bench -p {{ PACKAGE }} --bench {{ TARGET }} -- {{ ARGS }}
+
+# Run Criterion benchmark targets once with `--test` to verify their assertions without timing.
+[group("native")]
+bench-test *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ '{{ ARGS }}' =~ (^|[[:space:]])--bench([[:space:]]|=|$) ]]; then
+        cargo bench {{ ARGS }} -- --test
+        exit
+    fi
+    # Enumerate `[[bench]]` targets because Cargo also runs lib unit tests under `--benches`.
+    python3 -c '
+    import json, subprocess, sys
+    args = sys.argv[1:]
+    selected = []
+    extra = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-p", "--package") and i + 1 < len(args):
+            selected.append(args[i + 1])
+            i += 2
+        elif arg.startswith("--package="):
+            selected.append(arg.split("=", 1)[1])
+            i += 1
+        elif arg.startswith("-p="):
+            selected.append(arg.split("=", 1)[1])
+            i += 1
+        else:
+            extra.append(arg)
+            i += 1
+    meta = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"]))
+    by_pkg = {}
+    for pkg in meta["packages"]:
+        name = pkg["name"]
+        if selected and name not in selected:
+            continue
+        benches = [t["name"] for t in pkg["targets"] if "bench" in t["kind"]]
+        if benches:
+            by_pkg[name] = benches
+    if not by_pkg:
+        sys.exit("error: no [[bench]] targets matched")
+    for pkg, benches in sorted(by_pkg.items()):
+        cmd = ["cargo", "bench", "-p", pkg]
+        for bench in benches:
+            cmd += ["--bench", bench]
+        cmd += extra + ["--", "--test"]
+        subprocess.check_call(cmd)
+    ' {{ ARGS }}
 
 [group("native")]
 examples:

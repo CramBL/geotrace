@@ -63,7 +63,7 @@ pub use viewport::{
     ViewportBounds, query_match_bounds, query_match_has_geometry, track_range_bounds,
 };
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod benchmark_support;
 

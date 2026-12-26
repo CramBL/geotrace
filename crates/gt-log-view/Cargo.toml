@@ -32,11 +32,13 @@ uuid.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-test-utils = { path = "../gt-test-utils" }
 proptest.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 
+# Measures log filter scanning and live filter edits over parsed logs.
 [[bench]]
 name = "filter_log"
 harness = false
