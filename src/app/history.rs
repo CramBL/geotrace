@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
 use std::time::Instant;
 
-use egui::{Align, Button, FocusDirection, Key, Layout, Modifiers, Popup, RichText, ScrollArea};
+use egui::{
+    Align, Button, FocusDirection, Key, Layout, Modifiers, Popup, RichText, Role, ScrollArea,
+    WidgetInfo,
+};
 use egui_phosphor::regular::{
     FUNNEL as ICON_FUNNEL, FUNNEL_X as ICON_FUNNEL_X, MAGNIFYING_GLASS as ICON_MAGNIFYING_GLASS,
     SORT_ASCENDING as ICON_SORT_ASCENDING, SORT_DESCENDING as ICON_SORT_DESCENDING,
@@ -23,6 +26,9 @@ use crate::app::history::details_dialog::{
     DetailsAction, RecordingDetailsDialog, RecordingDetailsFrame,
 };
 use crate::app::history::filters::{ActiveFilterSummary, HistoryFilters};
+use crate::app::history::pending_deletes::{
+    DELETING_SHELVED_TRACKS_LABEL, PendingHistoryDeletes, RecordingDeleteState,
+};
 use crate::app::history::presentation::{ListingPresentationCache, PresentedRecording};
 use crate::app::history::prune_dialog::{PruneDialog, PruneDialogFrame};
 use crate::app::history::rename_identity_dialog::{
@@ -32,8 +38,9 @@ use crate::app::history::selection::{ListingFocusScope, RecordingSelection};
 use crate::app::history::shelf::ShelfState;
 use crate::app::history::toolbar::{HistoryToolbar, ToolbarAction};
 use crate::app::history_db::{
-    DeleteReason, DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets,
-    PrunePreviewRequestId, RenameIdentityRequestId, ShelfTrackTableRequestId, TrackShelveRequestId,
+    DeleteReason, DeleteRecordingsRequestId, DeleteShelvedTracksRequestId,
+    DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets, PrunePreviewRequestId,
+    RenameIdentityRequestId, ShelfTrackTableRequestId, TrackShelveRequestId,
     UNAVAILABLE_DATABASE_MESSAGE,
 };
 use crate::app::history_list::RecordingListing;
@@ -43,12 +50,24 @@ use crate::app::keyboard_scope::{
 };
 use crate::settings::StorageSettings;
 
+pub(super) use pending_deletes::DeleteOutcome;
 pub(super) use presentation::NamedRecording;
 
 #[cfg(test)]
-pub(super) use delete_recording_prompt::DELETE_RECORDING_WINDOW_TITLE;
+pub(super) use delete_recording_prompt::{
+    DELETE_RECORDING_CONFIRM_LABEL, DELETE_RECORDING_WINDOW_TITLE,
+};
+#[cfg(test)]
+pub(super) use delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
 #[cfg(test)]
 pub(super) use details_dialog::RECORDING_DETAILS_WINDOW_TITLE;
+#[cfg(test)]
+pub(super) use pending_deletes::{
+    DELETING_RECORDING_DISABLED_HOVER, DELETING_RECORDING_LABEL, DELETING_SHELVED_TRACKS_HOVER,
+    DELETING_SHELVED_TRACKS_LABEL as PENDING_DELETE_SHELVED_LABEL,
+};
+#[cfg(test)]
+pub(super) use prune_dialog::{DELETE_PRUNE_CONFIRM_LABEL, PRUNE_WINDOW_TITLE};
 #[cfg(test)]
 pub(super) use rename_identity_dialog::{NEW_IDENTITY_FIELD_LABEL, RENAME_IDENTITY_WINDOW_TITLE};
 #[cfg(test)]
@@ -57,6 +76,11 @@ pub(super) use row_actions::{
 };
 #[cfg(test)]
 pub(super) use selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
+#[cfg(test)]
+pub(super) use shelf_ui::{
+    DELETE_SHELVED_TRACKS_ACTION_LABEL, SHOW_SHELVED_TRACKS_LABEL, UNSHELVE_ALL_LABEL,
+    UNSHELVE_LABEL,
+};
 #[cfg(test)]
 pub(super) use table::{
     ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
@@ -74,6 +98,7 @@ mod delete_recording_prompt;
 mod delete_shelved_prompt;
 mod details_dialog;
 mod filters;
+mod pending_deletes;
 mod presentation;
 mod prune_dialog;
 mod rename_identity_dialog;
@@ -271,6 +296,7 @@ pub struct HistoryWindow {
     presentations: ListingPresentationCache,
     selection: RecordingSelection,
     shelf: ShelfState,
+    pending_deletes: PendingHistoryDeletes,
     /// Which column the list is ordered by, and which way.
     sort: HistorySort,
     /// Height the separator and the stats footer took below the listing on the
@@ -305,6 +331,7 @@ pub struct HistoryWindowFrame<'a> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum HistoryWindowAction {
+    DeleteFailed(String),
     OpenRecording(DatabaseRef),
     RetryListing,
 }
@@ -392,6 +419,7 @@ impl HistoryWindow {
             presentations: ListingPresentationCache::default(),
             selection: RecordingSelection::default(),
             shelf: ShelfState::default(),
+            pending_deletes: PendingHistoryDeletes::default(),
             sort: HistorySort::default(),
             footer_height_last_frame: None,
             listing_viewport_rect_last_frame: None,
@@ -420,9 +448,63 @@ impl HistoryWindow {
     pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
         self.selection.apply_identity_rename(targets);
         self.shelf.apply_identity_rename(targets);
+        self.pending_deletes.apply_identity_rename(targets);
         self.delete_shelved_prompt.apply_identity_rename(targets);
         self.details_dialog.apply_identity_rename(targets);
         self.prune.apply_identity_rename();
+    }
+
+    pub(super) fn start_recording_delete(
+        &mut self,
+        worker: &HistoryWorker,
+        refs: Vec<DatabaseRef>,
+        reason: DeleteReason,
+    ) -> Result<(), String> {
+        self.pending_deletes
+            .start_recordings_delete(worker, refs, reason)
+            .map(|_| ())
+    }
+
+    pub(super) fn finish_recording_delete(
+        &mut self,
+        request: DeleteRecordingsRequestId,
+        outcome: DeleteOutcome,
+    ) {
+        self.pending_deletes
+            .finish_recordings_delete(request, outcome);
+    }
+
+    pub(super) fn finish_shelved_tracks_delete(
+        &mut self,
+        request: DeleteShelvedTracksRequestId,
+        outcome: DeleteOutcome,
+    ) {
+        self.pending_deletes
+            .finish_shelved_tracks_delete(request, outcome);
+    }
+
+    pub(super) fn reset_pending_deletes(&mut self) {
+        self.pending_deletes.reset();
+    }
+
+    pub(super) fn fail_pending_deletes(&mut self) -> bool {
+        self.pending_deletes.fail_disconnected()
+    }
+
+    #[cfg(test)]
+    pub(super) fn track_recording_delete_for_test(
+        &mut self,
+        targets: Vec<DatabaseRef>,
+    ) -> DeleteRecordingsRequestId {
+        self.pending_deletes.track_recordings_for_test(targets)
+    }
+
+    #[cfg(test)]
+    pub(super) fn track_shelved_delete_for_test(
+        &mut self,
+        scope: DeleteShelvedTracksScope,
+    ) -> DeleteShelvedTracksRequestId {
+        self.pending_deletes.track_shelved_for_test(scope)
     }
 
     pub(super) fn finish_identity_rename(
@@ -459,6 +541,7 @@ impl HistoryWindow {
         if entries.is_empty() {
             self.filters.clear_all();
         }
+        self.pending_deletes.reconcile_listing();
         self.shelf.reconcile_with_listing(entries);
         self.delete_recording_prompt.reconcile_listing(entries);
         self.rename_identity_dialog.reconcile_listing(entries);
@@ -546,7 +629,9 @@ impl HistoryWindow {
         let listing_entries = listing_snapshot.map(|(_, entries)| entries);
         let listing_refreshing = listing.is_refreshing();
 
-        self.prune.show(
+        let mut action = None;
+
+        if let Some(candidates) = self.prune.show(
             ctx,
             PruneDialogFrame {
                 listing: listing_entries,
@@ -554,14 +639,20 @@ impl HistoryWindow {
                 write_access,
                 keyboard_access,
             },
-        );
+        ) {
+            if let Err(message) =
+                self.start_recording_delete(worker, candidates, DeleteReason::Prune)
+            {
+                action = Some(HistoryWindowAction::DeleteFailed(message));
+            }
+            ctx.request_repaint();
+        }
         let initial_child_modal = previous_child_modal.union(self.active_child_modal());
         let mut visible_affected_count = None;
         let mut details_visible_affected_count = None;
         let mut pending_modal_open = None;
 
         let mut open = self.open;
-        let mut action = None;
 
         let window = ToolWindow {
             id: Self::window_id(),
@@ -596,7 +687,9 @@ impl HistoryWindow {
                     return;
                 }
                 RecordingListing::Failed { message } => {
-                    action = ListingFailureKind::Initial.ui(ui, message);
+                    if let Some(retry) = ListingFailureKind::Initial.ui(ui, message) {
+                        action = Some(retry);
+                    }
                     return;
                 }
                 RecordingListing::Ready { revision, entries } => {
@@ -647,6 +740,7 @@ impl HistoryWindow {
                     entries,
                     presentations,
                     shelved_track_count,
+                    deleting_shelved_tracks: self.pending_deletes.has_any_shelved_delete(),
                     has_hidden_sortable_columns,
                     focus_search,
                 },
@@ -665,7 +759,9 @@ impl HistoryWindow {
             }
 
             if let ListingActivity::RefreshFailed(message) = activity {
-                action = ListingFailureKind::Refresh.ui(ui, message);
+                if let Some(retry) = ListingFailureKind::Refresh.ui(ui, message) {
+                    action = Some(retry);
+                }
                 ui.add_space(SECTION_SPACING);
             }
 
@@ -729,6 +825,7 @@ impl HistoryWindow {
                                 columns,
                                 loaded_metas,
                                 row_opens,
+                                pending_deletes: &self.pending_deletes,
                                 worker,
                                 selection: &mut self.selection,
                                 listing_viewport_rect_last_frame: &mut self
@@ -790,11 +887,17 @@ impl HistoryWindow {
             if let Some(source) = self.details_dialog.target_identity() {
                 details_visible_affected_count = Some(count_visible_for_identity(&visible, source));
             }
+            let show_footer_shelved_delete = self.pending_deletes.has_any_shelved_delete()
+                && !self
+                    .shelf
+                    .recording()
+                    .is_some_and(|rec| self.pending_deletes.is_shelved_deleting(rec));
             self.footer_height_last_frame = Some(history_footer_ui(
                 ui,
                 entries,
                 shelved_track_count,
                 activity,
+                show_footer_shelved_delete,
             ));
         });
 
@@ -844,13 +947,24 @@ impl HistoryWindow {
             .delete_shelved_prompt
             .show(ctx, now, ready_entries, write_access)
         {
-            worker.delete_shelved_tracks(scope);
+            if let Err(message) = self
+                .pending_deletes
+                .start_shelved_tracks_delete(worker, scope)
+            {
+                action = Some(HistoryWindowAction::DeleteFailed(message));
+            }
+            ctx.request_repaint();
         }
         if let Some(target) = self
             .delete_recording_prompt
             .show(ctx, ready_entries, write_access)
         {
-            worker.delete_recordings(vec![target], DeleteReason::Manual);
+            if let Err(message) =
+                self.start_recording_delete(worker, vec![target], DeleteReason::Manual)
+            {
+                action = Some(HistoryWindowAction::DeleteFailed(message));
+            }
+            ctx.request_repaint();
         }
         let rename_cancelled = self.rename_identity_dialog.show(
             ctx,
@@ -899,6 +1013,15 @@ impl HistoryWindow {
         action
     }
 
+    pub(super) fn is_recording_deleting(&self, db_ref: &DatabaseRef) -> bool {
+        self.pending_deletes.is_recording_deleting(db_ref)
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_any_shelved_delete(&self) -> bool {
+        self.pending_deletes.has_any_shelved_delete()
+    }
+
     #[cfg(test)]
     pub(super) fn selected_recording(&self) -> Option<&DatabaseRef> {
         self.selection.selected()
@@ -922,7 +1045,10 @@ impl HistoryWindow {
         entries: &[RecordingEntry],
         write_access: WriteAccess,
     ) {
-        if !write_access.allows_writing() || self.has_active_child_modal() {
+        if !write_access.allows_writing()
+            || self.has_active_child_modal()
+            || self.pending_deletes.blocks_shelved_delete_scope(&scope)
+        {
             return;
         }
         self.delete_shelved_prompt
@@ -934,7 +1060,10 @@ impl HistoryWindow {
         target: DeleteRecordingTarget,
         write_access: WriteAccess,
     ) {
-        if !write_access.allows_writing() || self.has_active_child_modal() {
+        if !write_access.allows_writing()
+            || self.has_active_child_modal()
+            || self.pending_deletes.is_recording_deleting(target.db_ref())
+        {
             return;
         }
         self.delete_recording_prompt.open(target, write_access);
@@ -947,7 +1076,10 @@ impl HistoryWindow {
         visible_for_source: usize,
         write_access: WriteAccess,
     ) {
-        if !write_access.allows_writing() || self.has_active_child_modal() {
+        if !write_access.allows_writing()
+            || self.has_active_child_modal()
+            || self.pending_deletes.is_recording_deleting(&recording)
+        {
             return;
         }
         self.selection.select(recording.clone());
@@ -980,6 +1112,12 @@ impl HistoryWindow {
             Some((revision, entries)) => self.presentations.for_revision(revision, entries),
             None => &[],
         };
+        let delete_state = self
+            .details_dialog
+            .target()
+            .map_or(RecordingDeleteState::Idle, |target| {
+                self.pending_deletes.recording_delete_state(target)
+            });
         let outcome = self.details_dialog.show(
             ctx,
             RecordingDetailsFrame {
@@ -991,6 +1129,7 @@ impl HistoryWindow {
                 write_access,
                 keyboard_access,
                 child_modal,
+                delete_state,
             },
         );
         let mut open_action = None;
@@ -1302,6 +1441,7 @@ fn history_footer_ui(
     entries: &[RecordingEntry],
     shelved_track_count: usize,
     activity: ListingActivity<'_>,
+    show_shelved_delete_progress: bool,
 ) -> f32 {
     let listing_bottom = ui.min_rect().bottom();
     ui.separator();
@@ -1316,6 +1456,12 @@ fn history_footer_ui(
         if matches!(activity, ListingActivity::Refreshing) {
             ui.spinner();
             ui.weak(REFRESHING_LABEL);
+        } else if show_shelved_delete_progress {
+            ui.spinner();
+            let label = ui.weak(DELETING_SHELVED_TRACKS_LABEL);
+            label.widget_info(|| {
+                WidgetInfo::labeled(Role::ProgressIndicator, true, DELETING_SHELVED_TRACKS_LABEL)
+            });
         }
     });
     ui.min_rect().bottom() - listing_bottom

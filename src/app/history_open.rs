@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use egui::{Button, Grid, Label, RichText, Sense};
 use gt_loaded_files::LoadedFileId;
-use gt_pending_writes::{PendingWriteGuard, WriteKind};
+use gt_pending_writes::{PendingWriteGuard, WriteKind, WriteRejection};
 use gt_session_bridge::ErrorCode;
 use gt_store::{
     DatabaseRef, DbError, HistoryEntries, IdentityRename, RecordingMeta, StoredFixPlacementRule,
@@ -15,10 +15,13 @@ use gt_ui_components::HeldBodyLines;
 use super::anchored_dialog::AnchoredDialogKind;
 use super::association_batches::RecordingOperationOrigin;
 use super::auto_prune::AutoPruneOutcome;
-use super::history::{self, HistoryWindowAction, HistoryWindowFrame, NamedRecording};
+use super::history::{
+    self, DeleteOutcome, HistoryWindowAction, HistoryWindowFrame, NamedRecording,
+};
 use super::history_db::{
-    HistoryOpenRequestId, IdentityRenameTargets, ListRequestId, OpenedRecording,
-    RecordingUiStateError, SessionRestoration, UNAVAILABLE_DATABASE_MESSAGE,
+    DeleteRecordingsRequestId, DeleteShelvedTracksRequestId, HistoryOpenRequestId,
+    IdentityRenameTargets, ListRequestId, OpenedRecording, RecordingUiStateError,
+    SessionRestoration, UNAVAILABLE_DATABASE_MESSAGE,
 };
 use super::history_row_opens::BeginRowOpen;
 use super::keyboard_scope::KeyboardAccess;
@@ -570,9 +573,26 @@ impl App {
                             self.history_window.finish_identity_rename(*request, Ok(()));
                         }
                     }
+                    history_db::DbOp::RecordingsDeleted {
+                        request: Some(request),
+                        ..
+                    } => {
+                        self.history_window
+                            .finish_recording_delete(*request, DeleteOutcome::Succeeded);
+                    }
+                    history_db::DbOp::TracksDeleted {
+                        shelved_delete_request: Some(request),
+                        ..
+                    } => {
+                        self.history_window
+                            .finish_shelved_tracks_delete(*request, DeleteOutcome::Succeeded);
+                    }
                     history_db::DbOp::TracksShelved { .. }
-                    | history_db::DbOp::TracksDeleted { .. }
-                    | history_db::DbOp::RecordingsDeleted { .. } => {}
+                    | history_db::DbOp::TracksDeleted {
+                        shelved_delete_request: None,
+                        ..
+                    }
+                    | history_db::DbOp::RecordingsDeleted { request: None, .. } => {}
                 }
                 self.toasts
                     .info(mutation_toast(op, loading_the_recording_again));
@@ -593,10 +613,23 @@ impl App {
                         self.history_window
                             .finish_shelf_unshelve(*request, Err(format!("{e:#}")));
                     }
+                    history_db::DbOp::RecordingsDeleted {
+                        request: Some(request),
+                        ..
+                    } => {
+                        self.history_window
+                            .finish_recording_delete(*request, DeleteOutcome::Failed);
+                    }
+                    history_db::DbOp::TracksDeleted {
+                        shelved_delete_request: Some(request),
+                        ..
+                    } => {
+                        self.history_window
+                            .finish_shelved_tracks_delete(*request, DeleteOutcome::Failed);
+                    }
                     _ => {}
                 }
-                log::error!("History update failed: {e}");
-                self.toasts.error(format!("History update failed: {e}"));
+                self.report_history_update_failure(&e.to_string());
             }
         }
         layouts_to_read
@@ -730,6 +763,12 @@ impl App {
             } => self
                 .open_the_recording_read_from_history(origin, db_ref, placement, settings, result),
             Response::Mutated { op, result } => self.apply_mutation_response(&op, &result),
+            Response::DeleteRecordingsRejected { request, rejection } => {
+                self.apply_delete_recordings_rejected(request, rejection);
+            }
+            Response::DeleteShelvedTracksRejected { request, rejection } => {
+                self.apply_delete_shelved_tracks_rejected(request, rejection);
+            }
             Response::IdentityRenameRejected { request, rejection } => {
                 log::debug!("Did not run identity rename: {rejection}");
                 self.history_window
@@ -846,6 +885,26 @@ impl App {
         }
     }
 
+    fn apply_delete_recordings_rejected(
+        &mut self,
+        request: DeleteRecordingsRequestId,
+        rejection: WriteRejection,
+    ) {
+        log::debug!("Did not delete recordings: {rejection}");
+        self.history_window
+            .finish_recording_delete(request, DeleteOutcome::Failed);
+    }
+
+    fn apply_delete_shelved_tracks_rejected(
+        &mut self,
+        request: DeleteShelvedTracksRequestId,
+        rejection: WriteRejection,
+    ) {
+        log::debug!("Did not delete shelved tracks: {rejection}");
+        self.history_window
+            .finish_shelved_tracks_delete(request, DeleteOutcome::Failed);
+    }
+
     fn apply_auto_prune_outcome(&mut self, outcome: Result<AutoPruneOutcome, DbError>) {
         match outcome {
             Ok(AutoPruneOutcome::NotNeeded) => {}
@@ -917,6 +976,7 @@ impl App {
     fn reset_history_listing(&mut self) {
         self.history_listing.reset();
         self.history_window.reset_shelf();
+        self.history_window.reset_pending_deletes();
     }
 
     pub(super) fn set_history_window_open(&mut self, open: bool) {
@@ -935,6 +995,11 @@ impl App {
             self.history_window.reconcile_listing(entries);
             self.history_opens.reconcile_listing(entries);
         }
+    }
+
+    pub(super) fn report_history_update_failure(&mut self, error: &str) {
+        log::error!("History update failed: {error}");
+        self.toasts.error(format!("History update failed: {error}"));
     }
 
     pub(super) fn fail_history_window_open(
@@ -970,7 +1035,9 @@ impl App {
     }
 
     pub(super) fn open_history_recording_from_window(&mut self, db_ref: DatabaseRef) {
-        if self.is_history_recording_loaded(&db_ref) {
+        if self.history_window.is_recording_deleting(&db_ref)
+            || self.is_history_recording_loaded(&db_ref)
+        {
             return;
         }
         if let BeginRowOpen::Unavailable(db_ref) = self.history_opens.begin(&self.history, db_ref) {
@@ -1023,6 +1090,9 @@ impl App {
                 keyboard_access,
             },
         ) {
+            Some(HistoryWindowAction::DeleteFailed(message)) => {
+                self.report_history_update_failure(&message);
+            }
             Some(HistoryWindowAction::OpenRecording(db_ref)) => {
                 self.open_history_recording_from_window(db_ref);
             }
@@ -1463,8 +1533,13 @@ impl App {
         match choice {
             Some(AutoPruneChoice::Delete) => {
                 let candidates = self.pending_auto_prune.take().unwrap_or_default();
-                self.history
-                    .delete_recordings(candidates, history_db::DeleteReason::AutoPrune);
+                if let Err(message) = self.history_window.start_recording_delete(
+                    &self.history,
+                    candidates,
+                    history_db::DeleteReason::AutoPrune,
+                ) {
+                    self.report_history_update_failure(&message);
+                }
             }
             Some(AutoPruneChoice::Cancel) => self.pending_auto_prune = None,
             None => {}
@@ -1507,7 +1582,7 @@ fn mutation_toast(op: &history_db::DbOp, loading_the_recording_again: bool) -> S
             let tracks = gt_fmt::pluralize(*count, "track", "tracks");
             format!("Permanently deleted {count} {tracks} from history")
         }
-        DbOp::RecordingsDeleted { count, reason } => {
+        DbOp::RecordingsDeleted { count, reason, .. } => {
             let rec = gt_fmt::pluralize(*count, "recording", "recordings");
             match reason {
                 DeleteReason::Manual => format!("Deleted {count} {rec} from history"),

@@ -12,6 +12,9 @@ use gt_ui_theme::EM_DASH;
 use rstest::rstest;
 
 use super::super::delete_shelved_prompt::DELETE_SHELVED_WINDOW_TITLE;
+use super::super::pending_deletes::{
+    DELETING_RECORDING_DISABLED_HOVER, DELETING_RECORDING_LABEL, DELETING_SHELVED_TRACKS_LABEL,
+};
 use super::super::shelf_ui::{
     DELETE_SHELVED_TRACKS_ACTION_LABEL, HIDE_SHELVED_TRACKS_LABEL, SHELF_TRACK_HOVER_FILL,
     SHOW_SHELVED_TRACKS_LABEL, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, UNSHELVED_ALL_ACCESSIBLE_LABEL,
@@ -21,7 +24,9 @@ use super::{
     HistoryHarness, HistorySort, HistoryWindow, OPEN_RECORDING_LABEL, RETRY_LABEL, SettledListing,
     ShelvedTracks, SortColumn, SortDirection, TotalTracks, listing,
 };
-use crate::app::history_db::{DbOp, HistoryWorker, IdentityRenameTargets, Response};
+use crate::app::history_db::{
+    DbOp, DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets, Response,
+};
 use crate::app::history_list::HistoryListCache;
 use crate::app::history_row_opens::HistoryRowOpens;
 use crate::app::keyboard_scope::KeyboardAccess;
@@ -880,4 +885,114 @@ fn hovering_shelved_track_row_highlights_band_and_respects_covering_dialogs() {
         !has_filled_rect_covering_y(&h, track3_pos.y, hover_fill),
         "a covering confirmation dialog must block shelved-track row hover beneath it"
     );
+}
+
+#[test]
+fn shelf_pending_delete_scopes_affect_only_covered_recordings_and_recording_delete_disables_open_shelf()
+ {
+    let alpha = entry_from_spec(EntrySpec {
+        identity: "auto:alpha.gtd",
+        start_secs: 1_715_351_520,
+        nav_points: 40,
+        total_tracks: TotalTracks(3),
+        shelved_tracks: ShelvedTracks(2),
+    });
+    let beta = entry_from_spec(EntrySpec {
+        identity: "auto:beta.gtd",
+        start_secs: 1_715_352_520,
+        nav_points: 40,
+        total_tracks: TotalTracks(3),
+        shelved_tracks: ShelvedTracks(2),
+    });
+    let alpha_ref = alpha.db_ref.clone();
+    let beta_ref = beta.db_ref.clone();
+    let alpha_summary = recordings::synthetic_track_table_summary(
+        &alpha_ref,
+        &super::one_live_a_tombstone_and_two_shelved_tracks(),
+        None,
+    );
+    let beta_summary = recordings::synthetic_track_table_summary(
+        &beta_ref,
+        &super::one_live_a_tombstone_and_two_shelved_tracks(),
+        None,
+    );
+
+    let mut harness = super::history_harness(vec![alpha, beta]);
+    harness
+        .window
+        .shelf
+        .set_loaded_for_test(beta_ref.clone(), beta_summary.clone());
+    let single_req = harness
+        .window
+        .track_shelved_delete_for_test(DeleteShelvedTracksScope::OneRecording(alpha_ref.clone()));
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1200.0, 600.0))
+        .ui_state(super::show_history, harness);
+    h.inner.run_steps(4);
+
+    assert!(
+        !h.inner
+            .get_by_role_and_label(Role::Button, UNSHELVE_ALL_LABEL)
+            .accesskit_node()
+            .is_disabled(),
+        "single-recording shelved delete on alpha must leave beta's shelf enabled"
+    );
+
+    h.state_mut()
+        .window
+        .track_shelved_delete_for_test(DeleteShelvedTracksScope::EveryRecording);
+    h.inner.run_steps(3);
+    assert!(
+        h.inner
+            .get_by_role_and_label(Role::Button, UNSHELVE_ALL_LABEL)
+            .accesskit_node()
+            .is_disabled(),
+        "global shelved delete must disable every recording's shelf"
+    );
+    assert!(
+        h.inner
+            .query_all(By::new().role(Role::Button).label(UNSHELVE_LABEL))
+            .all(|button| button.accesskit_node().is_disabled())
+    );
+    assert!(
+        h.inner
+            .get_by_role_and_label(Role::Button, DELETE_SHELVED_TRACKS_ACTION_LABEL)
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.inner
+        .get_by_role_and_label(Role::ProgressIndicator, DELETING_SHELVED_TRACKS_LABEL);
+
+    h.state_mut()
+        .window
+        .finish_shelved_tracks_delete(single_req, super::DeleteOutcome::Failed);
+    h.state_mut().window.reset_pending_deletes();
+    h.state_mut()
+        .window
+        .shelf
+        .set_loaded_for_test(alpha_ref.clone(), alpha_summary);
+    h.state_mut()
+        .window
+        .track_recording_delete_for_test(vec![alpha_ref]);
+    h.inner.run_steps(3);
+
+    assert_eq!(
+        h.inner
+            .query_all(
+                By::new()
+                    .role(Role::ProgressIndicator)
+                    .label(DELETING_RECORDING_LABEL)
+            )
+            .count(),
+        2,
+        "recording delete should show deleting progress on both the row and its open shelf"
+    );
+    let unshelve_all = h
+        .inner
+        .get_by_role_and_label(Role::Button, UNSHELVE_ALL_LABEL);
+    assert!(unshelve_all.accesskit_node().is_disabled());
+    let unshelve_all_center = unshelve_all.rect().center();
+    h.inner.hover_at_and_settle(unshelve_all_center, 4);
+    h.inner.get_by_label(DELETING_RECORDING_DISABLED_HOVER);
 }

@@ -251,6 +251,9 @@ impl App {
                 .fail_pending_identity_rename(UNAVAILABLE_DATABASE_MESSAGE.to_owned());
             self.history_window
                 .fail_pending_shelf_requests(UNAVAILABLE_DATABASE_MESSAGE);
+            if self.history_window.fail_pending_deletes() {
+                self.report_history_update_failure(UNAVAILABLE_DATABASE_MESSAGE);
+            }
         }
         self.expire_stale_history_settings();
         self.resolve_initial_log_associations();

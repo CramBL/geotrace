@@ -158,10 +158,12 @@ pub enum DbOp {
         outcome: Option<HistoryRenameOutcome>,
     },
     RecordingsDeleted {
+        request: Option<DeleteRecordingsRequestId>,
         count: usize,
         reason: DeleteReason,
     },
     TracksDeleted {
+        shelved_delete_request: Option<DeleteShelvedTracksRequestId>,
         count: usize,
         view_removal: Option<Box<RecordingTrackRemoval>>,
         snapshot_updates: Vec<StoredTrackSnapshotUpdate>,
@@ -271,12 +273,14 @@ enum WriteRequest {
         confirm: bool,
     },
     DeleteRecordings {
+        request: Option<DeleteRecordingsRequestId>,
         refs: Vec<DatabaseRef>,
         reason: DeleteReason,
     },
     /// Permanently remove the shelved tracks of every recording the scope
     /// covers (re-encode).
     DeleteShelvedTracks {
+        request: Option<DeleteShelvedTracksRequestId>,
         scope: DeleteShelvedTracksScope,
     },
     /// Permanently remove the nav points of the tracks in these stored table
@@ -416,6 +420,14 @@ fn with_ui_state_version_check<T>(
 impl WriteRequest {
     fn reject(self, rejection: WriteRejection) -> Response {
         match self {
+            Self::DeleteRecordings {
+                request: Some(request),
+                ..
+            } => Response::DeleteRecordingsRejected { request, rejection },
+            Self::DeleteShelvedTracks {
+                request: Some(request),
+                ..
+            } => Response::DeleteShelvedTracksRejected { request, rejection },
             Self::RenameIdentity {
                 request: Some(request),
                 ..
@@ -608,6 +620,55 @@ impl PrunePreviewRequestId {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HistoryDeleteGeneration(u64);
+
+impl HistoryDeleteGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeleteRecordingsRequestId {
+    generation: HistoryDeleteGeneration,
+    id: Uuid,
+}
+
+impl DeleteRecordingsRequestId {
+    #[cfg(test)]
+    pub(super) fn for_test(generation: HistoryDeleteGeneration) -> Self {
+        Self {
+            generation,
+            id: Uuid::new_v4(),
+        }
+    }
+
+    pub fn generation(self) -> HistoryDeleteGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeleteShelvedTracksRequestId {
+    generation: HistoryDeleteGeneration,
+    id: Uuid,
+}
+
+impl DeleteShelvedTracksRequestId {
+    #[cfg(test)]
+    pub(super) fn for_test(generation: HistoryDeleteGeneration) -> Self {
+        Self {
+            generation,
+            id: Uuid::new_v4(),
+        }
+    }
+
+    pub fn generation(self) -> HistoryDeleteGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RenameIdentityGeneration(u64);
 
 impl RenameIdentityGeneration {
@@ -722,6 +783,14 @@ pub enum Response {
         attachments: Result<Vec<RestoredLogAttachment>, DbError>,
     },
     AutoPruned(Result<AutoPruneOutcome, DbError>),
+    DeleteRecordingsRejected {
+        request: DeleteRecordingsRequestId,
+        rejection: WriteRejection,
+    },
+    DeleteShelvedTracksRejected {
+        request: DeleteShelvedTracksRequestId,
+        rejection: WriteRejection,
+    },
     /// What `recording` already holds the dialog's log as, if anything.
     DuplicateAttachmentFound {
         log: LoadedLogId,
@@ -1160,11 +1229,70 @@ impl HistoryWorker {
     /// Permanently delete the shelved tracks of every recording `scope`
     /// covers.
     pub fn delete_shelved_tracks(&self, scope: DeleteShelvedTracksScope) {
-        self.send_write(WriteRequest::DeleteShelvedTracks { scope });
+        self.send_write(WriteRequest::DeleteShelvedTracks {
+            request: None,
+            scope,
+        });
+    }
+
+    pub(super) fn request_delete_shelved_tracks(
+        &self,
+        generation: HistoryDeleteGeneration,
+        scope: DeleteShelvedTracksScope,
+    ) -> Result<DeleteShelvedTracksRequestId, String> {
+        let sender = self
+            .req_tx
+            .as_ref()
+            .ok_or_else(|| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        let request = DeleteShelvedTracksRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        sender
+            .send(Request::Write {
+                request: WriteRequest::DeleteShelvedTracks {
+                    request: Some(request),
+                    scope,
+                },
+                admission: None,
+            })
+            .map_err(|_send_error| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        Ok(request)
     }
 
     pub fn delete_recordings(&self, refs: Vec<DatabaseRef>, reason: DeleteReason) {
-        self.send_write(WriteRequest::DeleteRecordings { refs, reason });
+        self.send_write(WriteRequest::DeleteRecordings {
+            request: None,
+            refs,
+            reason,
+        });
+    }
+
+    pub(super) fn request_delete_recordings(
+        &self,
+        generation: HistoryDeleteGeneration,
+        refs: Vec<DatabaseRef>,
+        reason: DeleteReason,
+    ) -> Result<DeleteRecordingsRequestId, String> {
+        let sender = self
+            .req_tx
+            .as_ref()
+            .ok_or_else(|| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        let request = DeleteRecordingsRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        sender
+            .send(Request::Write {
+                request: WriteRequest::DeleteRecordings {
+                    request: Some(request),
+                    refs,
+                    reason,
+                },
+                admission: None,
+            })
+            .map_err(|_send_error| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        Ok(request)
     }
 
     pub(super) fn acknowledge_rename_epoch(&self, epoch: RenameEpoch) {
@@ -1911,18 +2039,26 @@ fn handle_write_request(
                     )
                 });
             let view_removal = result.is_ok().then_some(removal);
-            deleted.into_response(result, view_removal)
+            deleted.into_response(result, None, view_removal)
         }
-        WriteRequest::DeleteShelvedTracks { scope } => {
+        WriteRequest::DeleteShelvedTracks { request, scope } => {
             let mut deleted = DeletedTracks::default();
             let result = deleted.purge_shelved_tracks(db, &scope);
-            deleted.into_response(result, None)
+            deleted.into_response(result, request, None)
         }
-        WriteRequest::DeleteRecordings { refs, reason } => {
+        WriteRequest::DeleteRecordings {
+            request,
+            refs,
+            reason,
+        } => {
             let count = refs.len();
             let result = db.delete_batch(&refs);
             Response::Mutated {
-                op: DbOp::RecordingsDeleted { count, reason },
+                op: DbOp::RecordingsDeleted {
+                    request,
+                    count,
+                    reason,
+                },
                 result,
             }
         }
@@ -2026,10 +2162,12 @@ impl DeletedTracks {
     fn into_response(
         self,
         result: Result<(), DbError>,
+        shelved_delete_request: Option<DeleteShelvedTracksRequestId>,
         view_removal: Option<Box<RecordingTrackRemoval>>,
     ) -> Response {
         Response::Mutated {
             op: DbOp::TracksDeleted {
+                shelved_delete_request,
                 count: self.count,
                 view_removal,
                 snapshot_updates: self.snapshot_updates,
@@ -3284,12 +3422,14 @@ mod tests {
     )]
     #[case(
         WriteRequest::DeleteShelvedTracks {
+            request: None,
             scope: DeleteShelvedTracksScope::EveryRecording,
         },
         "Deleting shelved tracks from recording history"
     )]
     #[case(
         WriteRequest::DeleteRecordings {
+            request: None,
             refs: vec![db_ref()],
             reason: DeleteReason::Manual,
         },

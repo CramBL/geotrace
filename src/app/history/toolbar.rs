@@ -27,6 +27,7 @@ use super::filters::{
     ActiveFilterSummary, AppliedRangeFilters, FieldVisualStatus, HistoryFilters,
     PREVIOUS_RANGE_APPLIED_NOTE, RangeBound, RangeFeedback, RangeFeedbackSeverity,
 };
+use super::pending_deletes::DELETING_SHELVED_TRACKS_HOVER;
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState, HistorySort, SortColumn};
 use crate::app::history_db::HistoryWorker;
@@ -50,6 +51,7 @@ pub(super) struct HistoryToolbar<'data, 'state> {
     pub(super) entries: &'data [RecordingEntry],
     pub(super) presentations: &'data [RecordingPresentation],
     pub(super) shelved_track_count: usize,
+    pub(super) deleting_shelved_tracks: bool,
     pub(super) has_hidden_sortable_columns: bool,
     pub(super) focus_search: bool,
 }
@@ -77,6 +79,7 @@ pub(super) fn history_toolbar<'data>(
         entries,
         presentations,
         shelved_track_count,
+        deleting_shelved_tracks,
         has_hidden_sortable_columns,
         focus_search,
     }: HistoryToolbar<'data, '_>,
@@ -147,6 +150,7 @@ pub(super) fn history_toolbar<'data>(
             write_access,
             child_modal,
             shelved_track_count,
+            deleting_shelved_tracks,
         );
         popover_open |= storage_menu.popover_open;
         action = storage_menu.action;
@@ -779,6 +783,7 @@ fn storage_menu_ui(
     write_access: WriteAccess,
     child_modal: ChildModalState,
     shelved_track_count: usize,
+    deleting_shelved_tracks: bool,
 ) -> StorageMenuOutcome {
     let mut action = None;
     let (button, inner) = MenuButton::from_button(Button::new(ICON_GEAR))
@@ -829,8 +834,10 @@ fn storage_menu_ui(
                     } else {
                         "Delete shelved tracks…".to_owned()
                     };
-                    let can_delete_shelved =
-                        shelved_track_count > 0 && writes_recordings && !child_modal.is_open();
+                    let can_delete_shelved = shelved_track_count > 0
+                        && writes_recordings
+                        && !child_modal.is_open()
+                        && !deleting_shelved_tracks;
                     let delete_shelved_text =
                         destructive_button_text(ui, &delete_shelved_label, can_delete_shelved);
                     if ui
@@ -840,6 +847,8 @@ fn storage_menu_ui(
                             READ_ONLY_RECORDING_HISTORY_HOVER
                         } else if child_modal.is_open() {
                             CHILD_MODAL_OPEN_HOVER
+                        } else if deleting_shelved_tracks {
+                            DELETING_SHELVED_TRACKS_HOVER
                         } else {
                             NO_SHELVED_TRACKS_HOVER
                         })

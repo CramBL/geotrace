@@ -8,6 +8,7 @@ use gt_log_view::LogAttachmentRef;
 use gt_pending_writes::WriteAccess;
 use gt_store::RecordingEntry;
 
+use super::pending_deletes::{DELETING_RECORDING_DISABLED_HOVER, RecordingDeleteState};
 use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
@@ -37,6 +38,7 @@ pub(super) struct AttachedLogsMenuOutcome {
 
 pub(super) struct RecordingSecondaryMenu<'a> {
     entry: &'a RecordingEntry,
+    delete_state: RecordingDeleteState,
     details: SecondaryActionSpec,
     rename: SecondaryActionSpec,
     delete: SecondaryActionSpec,
@@ -47,14 +49,18 @@ impl<'a> RecordingSecondaryMenu<'a> {
         entry: &'a RecordingEntry,
         write_access: WriteAccess,
         child_modal: ChildModalState,
+        delete_state: RecordingDeleteState,
     ) -> Self {
-        let write_availability = if child_modal.is_open() {
+        let write_availability = if delete_state.is_deleting() {
+            SecondaryActionAvailability::Disabled(DELETING_RECORDING_DISABLED_HOVER)
+        } else if child_modal.is_open() {
             SecondaryActionAvailability::Disabled(CHILD_MODAL_OPEN_HOVER)
         } else {
             SecondaryActionAvailability::for_write_access(write_access)
         };
         Self {
             entry,
+            delete_state,
             details: SecondaryActionSpec {
                 icon: ICON_INFO,
                 label: DETAILS_LABEL,
@@ -98,7 +104,9 @@ impl<'a> RecordingSecondaryMenu<'a> {
                 "{ICON_PAPERCLIP} {ATTACHED_LOGS_LABEL} ({})",
                 self.entry.log_attachments.len()
             );
-            if let Some(open) = attached_logs_menu_ui(ui, self.entry, &label).open {
+            if let Some(open) =
+                attached_logs_menu_ui(ui, self.entry, &label, self.delete_state).open
+            {
                 action = Some(RecordingSecondaryAction::OpenAttachedLog(open));
                 ui.close();
             }
@@ -116,7 +124,17 @@ pub(super) fn attached_logs_menu_ui(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
     label: &str,
+    delete_state: RecordingDeleteState,
 ) -> AttachedLogsMenuOutcome {
+    if delete_state.is_deleting() {
+        let button_response = ui
+            .add_enabled(false, Button::new(label))
+            .on_disabled_hover_text(DELETING_RECORDING_DISABLED_HOVER);
+        return AttachedLogsMenuOutcome {
+            open: None,
+            button_response,
+        };
+    }
     let mut open = None;
     let button_response = ui
         .menu_button(label, |ui| {
