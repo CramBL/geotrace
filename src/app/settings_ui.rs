@@ -265,7 +265,7 @@ impl App {
             return false;
         }
         // The recording name preview uses the latest History entry when no recording is loaded.
-        self.history_listing.request_if_missing(&self.history);
+        self.history_listing.request_if_needed(&self.history);
         let mut open = self.settings_open;
         let mut apply = false;
         let mut reveal = self

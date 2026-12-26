@@ -17,9 +17,9 @@ use gt_session_bridge::{
 };
 use gt_side_panel::{CheckState, NodeKey};
 use gt_store::{
-    DatabaseRef, DbError, HistoryAccess, HistoryDatabase as _, LogAttachments as _, LogToAttach,
-    ReadOnlyHistoryDatabase as _, RecordingUiState, Recordings, RecordingsHandle, Store,
-    StoredLogSettings, StoredSegmentation, StoredYearResolution, TrackRange, TrackState,
+    DatabaseRef, DbError, HistoryAccess, HistoryDatabase as _, HistoryEntries, LogAttachments as _,
+    LogToAttach, ReadOnlyHistoryDatabase as _, RecordingUiState, Recordings, RecordingsHandle,
+    Store, StoredLogSettings, StoredSegmentation, StoredYearResolution, TrackRange, TrackState,
     UiStateVersionReporter,
 };
 use gt_test_utils::{By, HarnessInteraction as _, recording_fixtures};
@@ -1553,10 +1553,16 @@ fn history_discovery_distinguishes_opening_list_failure_and_an_empty_database() 
         harness.state_mut().history_window.open = true;
         harness.run_steps(3);
         harness.get_by_label_contains("Failed to load history");
+        harness.get_by_label("Retry");
+        assert!(harness.state().history_listing.active_request().is_none());
         harness.state_mut().history_window.open = false;
     }
 
-    let obsolete = recordings::next_response(&harness.state().history);
+    assert!(harness.state().history.poll().is_empty());
+    let obsolete = Response::Listed {
+        request,
+        entries: Ok(HistoryEntries::new(Vec::new())),
+    };
     harness.state_mut().invalidate_history_listing();
     let mut refreshed = {
         let _access = HistoryAccess::lock();
@@ -1568,10 +1574,6 @@ fn history_discovery_distinguishes_opening_list_failure_and_an_empty_database() 
             harness.state().history_listing.view(),
             RecordingListing::Pending
         ));
-        harness.state_mut().history_window.open = true;
-        harness.run_steps(3);
-        harness.get_by_label_contains("Failed to load history");
-        harness.state_mut().history_window.open = false;
         assert_eq!(refreshed.try_recv().unwrap(), None);
         refreshed
     };
@@ -1595,6 +1597,66 @@ fn history_discovery_distinguishes_opening_list_failure_and_an_empty_database() 
             .query_by_label_contains("Failed to load history")
             .is_none()
     );
+}
+
+#[test]
+fn a_refreshing_history_listing_waits_for_the_new_generation_and_reports_refresh_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in(dir.path());
+    recordings::insert_recording_as_one_whole_file_track(
+        &mut store.open_recordings().unwrap(),
+        "first",
+        &recordings::bytes_starting_at(1_000_000, 2),
+    );
+    let mut harness = self::owner_app(&store);
+    let initial = self::await_page(&mut harness, UNFILTERED);
+    assert_eq!(initial.recordings.len(), 1);
+    assert_eq!(initial.recordings[0].identity, "first");
+
+    recordings::insert_recording_as_one_whole_file_track(
+        &mut store.open_recordings().unwrap(),
+        "second",
+        &recordings::bytes_starting_at(2_000_000, 2),
+    );
+    harness.state_mut().invalidate_history_listing();
+    let mut waiting = {
+        let _access = HistoryAccess::lock();
+        let mut waiting = session::begin(&mut harness, Request::ListHistoryRecordings(UNFILTERED));
+        assert!(matches!(
+            harness.state().history_listing.view(),
+            RecordingListing::Refreshing { entries, .. } if entries.len() == 1
+        ));
+        assert_eq!(waiting.try_recv().unwrap(), None);
+        waiting
+    };
+
+    let Response::Listed { request, .. } = recordings::next_response(&harness.state().history)
+    else {
+        panic!("expected the refresh History list");
+    };
+    harness
+        .state_mut()
+        .handle_history_response(Response::Listed {
+            request,
+            entries: Err(DbError::Busy),
+        });
+    harness::step_minimized_logic(&mut harness);
+    assert_eq!(
+        waiting.try_recv().unwrap(),
+        Some(Reply::from(ErrorCode::HistoryListingFailed))
+    );
+    assert!(matches!(
+        harness.state().history_listing.view(),
+        RecordingListing::RefreshFailed { entries, .. } if entries.len() == 1
+    ));
+    assert_eq!(
+        session::execute(&mut harness, Request::ListHistoryRecordings(UNFILTERED)),
+        Reply::from(ErrorCode::HistoryListingFailed)
+    );
+
+    harness.state_mut().invalidate_history_listing();
+    let refreshed = self::await_page(&mut harness, UNFILTERED);
+    assert_eq!(refreshed.recordings.len(), 2);
 }
 
 #[rstest]

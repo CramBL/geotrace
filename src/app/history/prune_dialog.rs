@@ -8,6 +8,7 @@ use gt_store::{DatabaseRef, DbError, PruneMode};
 use super::DESTRUCTIVE_DELETE_HOVER;
 use crate::app::history_db::{
     DeleteReason, HistoryWorker, PruneDialogGeneration, PrunePreviewRequestId,
+    UNAVAILABLE_DATABASE_MESSAGE,
 };
 use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
@@ -517,4 +518,3 @@ const BYTES_PER_MB: u64 = gt_fmt::BYTES_PER_KB * gt_fmt::BYTES_PER_KB;
 
 const COMPUTING_PREVIEW_LABEL: &str = "Computing prune preview";
 const COMPUTING_PREVIEW_HOVER: &str = "Wait for the current preview to finish";
-const UNAVAILABLE_DATABASE_MESSAGE: &str = "History database is unavailable";

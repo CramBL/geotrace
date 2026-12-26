@@ -15,7 +15,7 @@ use gt_ui_components::HeldBodyLines;
 use super::anchored_dialog::AnchoredDialogKind;
 use super::association_batches::RecordingOperationOrigin;
 use super::auto_prune::AutoPruneOutcome;
-use super::history::{self, HistoryWindowFrame};
+use super::history::{self, HistoryWindowAction, HistoryWindowFrame};
 use super::history_db::{
     ListRequestId, OpenedRecording, RecordingUiStateError, SessionRestoration,
 };
@@ -146,7 +146,7 @@ impl App {
         let previous = std::mem::replace(&mut self.history, worker);
         previous.shutdown();
         self.sync_db_path();
-        self.invalidate_history_listing();
+        self.reset_history_listing();
         self.store_the_hidden_tracks_the_settings_file_lists();
     }
 
@@ -686,8 +686,13 @@ impl App {
                     "Shutdown barriers belong to the draining worker"
                 );
             }
-            Response::StoredTrackTableLoaded { db_ref, tracks } => {
-                self.history_window.set_shelf_track_table(&db_ref, tracks);
+            Response::StoredTrackTableLoaded {
+                request,
+                db_ref,
+                tracks,
+            } => {
+                self.history_window
+                    .set_shelf_track_table(request, &db_ref, tracks);
             }
             Response::SnapRunsLoaded { db_ref, blob } => match blob {
                 Ok(Some(bytes)) => self.restore_snap_runs(&db_ref, &bytes),
@@ -792,6 +797,11 @@ impl App {
         self.history_window.invalidate_shelf_track_table();
     }
 
+    fn reset_history_listing(&mut self) {
+        self.history_listing.reset();
+        self.history_window.reset_shelf();
+    }
+
     pub(super) fn set_history_window_open(&mut self, open: bool) {
         if open && !self.history_window.open {
             self.invalidate_history_listing();
@@ -804,8 +814,8 @@ impl App {
         request: ListRequestId,
         entries: Result<HistoryEntries, DbError>,
     ) {
-        if let Some(result) = self.history_listing.accept_response(request, entries) {
-            self.history_window.apply_listing_result(result);
+        if let Some(entries) = self.history_listing.accept_response(request, entries) {
+            self.history_window.reconcile_listing(entries);
         }
     }
 
@@ -814,7 +824,7 @@ impl App {
             self.history_window.reset_closed();
             return;
         }
-        self.history_listing.request_if_missing(&self.history);
+        self.history_listing.request_if_needed(&self.history);
         let storage_before_edit = self.storage_settings;
         let loaded_metas: Vec<RecordingMeta> = {
             let s = self.shared.borrow();
@@ -825,7 +835,7 @@ impl App {
         } else {
             KeyboardAccess::Permit
         };
-        self.history_window.show(
+        if self.history_window.show(
             ui.ctx(),
             HistoryWindowFrame {
                 now: Instant::now(),
@@ -837,7 +847,10 @@ impl App {
                 write_access: self.pending_writes.write_access(),
                 keyboard_access,
             },
-        );
+        ) == Some(HistoryWindowAction::RetryListing)
+        {
+            self.history_listing.retry(&self.history);
+        }
         self.sync_db_path_if_auto_store_changed(storage_before_edit);
     }
 

@@ -563,7 +563,7 @@ impl App {
             return Err(ErrorCode::HistoryNotReady);
         }
         let database = self.history.path().ok_or(ErrorCode::HistoryUnavailable)?;
-        self.history_listing.request_if_missing(&self.history);
+        self.history_listing.request_if_needed(&self.history);
         match self.history_listing.view() {
             RecordingListing::Ready { revision, entries } => Ok(HistoryListing {
                 database,
@@ -571,8 +571,12 @@ impl App {
                 revision,
                 session,
             }),
-            RecordingListing::Failed => Err(ErrorCode::HistoryListingFailed),
-            RecordingListing::Pending => Err(ErrorCode::HistoryNotReady),
+            RecordingListing::Failed { .. } | RecordingListing::RefreshFailed { .. } => {
+                Err(ErrorCode::HistoryListingFailed)
+            }
+            RecordingListing::Pending | RecordingListing::Refreshing { .. } => {
+                Err(ErrorCode::HistoryNotReady)
+            }
         }
     }
 }

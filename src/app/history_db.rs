@@ -216,8 +216,10 @@ enum ReadRequest {
     LoadRecordingUiState(DatabaseRef),
     /// Fetch a recording's stored snap runs, if any.
     LoadSnapRuns(DatabaseRef),
-    /// Read a recording's stored track table for the History window's shelf.
-    LoadStoredTrackTable(DatabaseRef),
+    LoadStoredTrackTable {
+        request: ShelfTrackTableRequestId,
+        db_ref: DatabaseRef,
+    },
     Open {
         origin: RecordingOperationOrigin,
         target: OpenTarget,
@@ -468,8 +470,47 @@ pub struct SessionRestoration {
     pub attachments: Result<Vec<RestoredLogAttachment>, DbError>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub struct ListRequestId(Uuid);
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ListGeneration(u64);
+
+impl ListGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ListRequestId {
+    generation: ListGeneration,
+    id: Uuid,
+}
+
+impl ListRequestId {
+    pub fn generation(self) -> ListGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ShelfGeneration(u64);
+
+impl ShelfGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShelfTrackTableRequestId {
+    generation: ShelfGeneration,
+    id: Uuid,
+}
+
+impl ShelfTrackTableRequestId {
+    pub fn generation(self) -> ShelfGeneration {
+        self.generation
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PruneDialogGeneration(u64);
@@ -568,6 +609,7 @@ pub enum Response {
     SnapRunsStored(Result<(), DbError>),
     /// Every row of a recording's stored track table, tombstones and all.
     StoredTrackTableLoaded {
+        request: ShelfTrackTableRequestId,
         db_ref: DatabaseRef,
         tracks: Result<StoredTrackSnapshot, DbError>,
     },
@@ -739,8 +781,11 @@ impl HistoryWorker {
         });
     }
 
-    pub fn list(&self) -> Option<ListRequestId> {
-        let request = ListRequestId(Uuid::new_v4());
+    pub fn list(&self, generation: ListGeneration) -> Option<ListRequestId> {
+        let request = ListRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
         self.req_tx
             .as_ref()?
             .send(Request::Read(ReadRequest::List(request)))
@@ -906,8 +951,23 @@ impl HistoryWorker {
 
     /// Read a recording's stored track table, which arrives as
     /// [`Response::StoredTrackTableLoaded`].
-    pub fn load_stored_track_table(&self, db_ref: DatabaseRef) {
-        self.send_read(ReadRequest::LoadStoredTrackTable(db_ref));
+    pub fn load_stored_track_table(
+        &self,
+        generation: ShelfGeneration,
+        db_ref: DatabaseRef,
+    ) -> Option<ShelfTrackTableRequestId> {
+        let request = ShelfTrackTableRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        self.req_tx
+            .as_ref()?
+            .send(Request::Read(ReadRequest::LoadStoredTrackTable {
+                request,
+                db_ref,
+            }))
+            .ok()?;
+        Some(request)
     }
 
     /// Read the UI state stored with a recording, which arrives as
@@ -1314,10 +1374,14 @@ fn handle_read_request(
             let blob = db.snap_blob(&db_ref);
             Response::SnapRunsLoaded { db_ref, blob }
         }
-        ReadRequest::LoadStoredTrackTable(db_ref) => {
+        ReadRequest::LoadStoredTrackTable { request, db_ref } => {
             let access = HistoryAccess::lock();
             let tracks = access.read_track_snapshot(db, &db_ref);
-            Response::StoredTrackTableLoaded { db_ref, tracks }
+            Response::StoredTrackTableLoaded {
+                request,
+                db_ref,
+                tracks,
+            }
         }
         ReadRequest::LoadRecordingUiState(db_ref) => {
             let access = HistoryAccess::lock();
@@ -1724,6 +1788,8 @@ fn purge_tracks_with_stored(
     access.replace_recording_after_track_purge(db, before, &meta, &new_tracks, settings, &new_bytes)
 }
 
+pub(super) const UNAVAILABLE_DATABASE_MESSAGE: &str = "History database is unavailable";
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::TryRecvError;
@@ -1761,7 +1827,11 @@ mod tests {
         recordings::seed_two_track_recording(&path);
         let worker = recordings::worker_on(&path);
         let recording = recordings::only_recording(&worker).db_ref;
-        worker.load_stored_track_table(recording.clone());
+        assert!(
+            worker
+                .load_stored_track_table(ShelfGeneration::default(), recording.clone())
+                .is_some()
+        );
         let Response::StoredTrackTableLoaded { tracks, .. } = recordings::next_response(&worker)
         else {
             panic!("expected a stored track table");
@@ -2522,7 +2592,18 @@ mod tests {
         let worker = HistoryWorker::disabled();
         assert!(!worker.available());
         assert!(worker.path().is_none());
-        assert!(worker.list().is_none());
+        assert!(worker.list(ListGeneration::default()).is_none());
+        assert!(
+            worker
+                .load_stored_track_table(
+                    ShelfGeneration::default(),
+                    DatabaseRef {
+                        identity: "auto:ride.gtd".to_owned(),
+                        group_name: "2025-01-01".to_owned(),
+                    }
+                )
+                .is_none()
+        );
         assert!(worker.poll().is_empty());
         worker.shutdown();
     }

@@ -11,8 +11,8 @@ use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
 use egui_phosphor::regular::TRASH as ICON_TRASH;
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
-    ChannelSummary, DatabaseRef, DbError, HistoryDatabase as _, HistoryEntries, NavPointTimeRange,
-    PruneMode, RecordingEntry, Recordings, RecordingsHandle, StoredLogSettings,
+    ChannelSummary, DatabaseRef, DbError, HistoryAccess, HistoryDatabase as _, HistoryEntries,
+    NavPointTimeRange, PruneMode, RecordingEntry, Recordings, RecordingsHandle, StoredLogSettings,
     StoredYearResolution, TrackRange, TrackState,
 };
 use gt_test_utils::window_fit::{
@@ -30,8 +30,8 @@ use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_W
 use super::prune_dialog::PRUNE_WINDOW_TITLE;
 use super::table::{self, MAX_HOVER_CHANNELS, OPEN_LOG_LABEL, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL};
 use super::{
-    HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowFrame, OpenShelf, ShelfTracks,
-    SortColumn, SortDirection,
+    HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame,
+    LOADING_HISTORY_LABEL, REFRESHING_LABEL, RETRY_LABEL, SortColumn, SortDirection,
 };
 use crate::app::history_db::{
     DeleteShelvedTracksScope, HistoryWorker, ListRequestId, PrunePreviewRequestId, Response,
@@ -66,7 +66,7 @@ struct HistoryHarness {
 
 impl HistoryHarness {
     fn load_recordings_before_first_frame(&mut self) {
-        self.listing.request_if_missing(&self.worker);
+        self.listing.request_if_needed(&self.worker);
         let Response::Listed { request, entries } = recordings::next_response(&self.worker) else {
             panic!("expected the recording list");
         };
@@ -78,20 +78,22 @@ impl HistoryHarness {
         request: ListRequestId,
         entries: Result<HistoryEntries, DbError>,
     ) {
-        if let Some(result) = self.listing.accept_response(request, entries) {
-            self.window.apply_listing_result(result);
+        if let Some(entries) = self.listing.accept_response(request, entries) {
+            self.window.reconcile_listing(entries);
         }
     }
 
     fn set_entries(&mut self, entries: Vec<RecordingEntry>) {
         let entries = self.listing.set_entries_for_test(entries);
-        self.window.apply_listing_result(Ok(entries));
+        self.window.reconcile_listing(entries);
     }
 
     fn entries(&self) -> Option<&[RecordingEntry]> {
         match self.listing.view() {
-            RecordingListing::Ready { entries, .. } => Some(entries),
-            RecordingListing::Failed | RecordingListing::Pending => None,
+            RecordingListing::Ready { entries, .. }
+            | RecordingListing::Refreshing { entries, .. }
+            | RecordingListing::RefreshFailed { entries, .. } => Some(entries),
+            RecordingListing::Failed { .. } | RecordingListing::Pending => None,
         }
     }
 }
@@ -126,9 +128,9 @@ fn history_harness(entries: Vec<RecordingEntry>) -> HistoryHarness {
 
 fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
     if s.window.open {
-        s.listing.request_if_missing(&s.worker);
+        s.listing.request_if_needed(&s.worker);
     }
-    s.window.show(
+    if s.window.show(
         ui.ctx(),
         HistoryWindowFrame {
             now: s.now,
@@ -140,7 +142,10 @@ fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             write_access: s.write_access,
             keyboard_access: KeyboardAccess::Permit,
         },
-    );
+    ) == Some(HistoryWindowAction::RetryListing)
+    {
+        s.listing.retry(&s.worker);
+    }
 }
 
 /// A harness backed by a real database holding one recording with `stored_logs`
@@ -217,8 +222,12 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             } => {
                 s.window.apply_prune_preview(request, mode, result);
             }
-            Response::StoredTrackTableLoaded { db_ref, tracks } => {
-                s.window.set_shelf_track_table(&db_ref, tracks);
+            Response::StoredTrackTableLoaded {
+                request,
+                db_ref,
+                tracks,
+            } => {
+                s.window.set_shelf_track_table(request, &db_ref, tracks);
             }
             _ => {}
         }
@@ -583,13 +592,8 @@ fn open_the_shelf_at_the_window_size_it_is_shown_at(h: &mut TestHarness<HistoryH
     }
     h.inner.get_by_label(ICON_CARET_RIGHT).click();
     assert!(
-        h.inner.step_until(|h| {
-            h.state()
-                .window
-                .shelf
-                .as_ref()
-                .is_some_and(|shelf| matches!(shelf.tracks, ShelfTracks::Read(_)))
-        }),
+        h.inner
+            .step_until(|h| h.state().window.shelf.has_loaded_tracks()),
         "the shelf should list the recording's shelved tracks"
     );
 }
@@ -723,11 +727,11 @@ fn unshelving_from_the_shelf_leaves_the_tracks_live(
     );
     match expected_shelf {
         ShelfAfterTheUnshelve::StaysOpen => assert!(
-            h.state().window.shelf.is_some(),
+            h.state().window.shelf.is_open(),
             "the shelf should stay open on a recording with a shelved track left"
         ),
         ShelfAfterTheUnshelve::Closes => assert!(
-            h.state().window.shelf.is_none(),
+            !h.state().window.shelf.is_open(),
             "the shelf should close once the recording has no shelved track to list"
         ),
     }
@@ -811,8 +815,11 @@ fn deleting_the_shelved_tracks_from_the_shelf_leaves_the_recording_its_live_trac
 
     // Wait for invalidation before checking the refreshed recording list.
     assert!(
-        h.inner.step_until(|h| h.state().entries().is_none()),
-        "expected the mutation to invalidate the recording list"
+        h.inner.step_until(|h| matches!(
+            h.state().listing.view(),
+            RecordingListing::Refreshing { entries, .. } if entries.len() == 1
+        )),
+        "expected the mutation to start refreshing while retaining the recording list"
     );
     assert!(
         h.inner.step_until(|h| {
@@ -824,7 +831,7 @@ fn deleting_the_shelved_tracks_from_the_shelf_leaves_the_recording_its_live_trac
         "the refreshed listing should report the one live track the recording keeps"
     );
     assert!(
-        h.state().window.shelf.is_none(),
+        !h.state().window.shelf.is_open(),
         "the shelf should close once the recording has no shelved track to list"
     );
 }
@@ -1148,13 +1155,8 @@ fn every_column_keeps_its_width_through_the_shelf_the_scroll_and_the_sort() {
         .topmost_matching(By::new().label(ICON_CARET_RIGHT))
         .click();
     assert!(
-        h.inner.step_until(|h| {
-            h.state()
-                .window
-                .shelf
-                .as_ref()
-                .is_some_and(|shelf| matches!(shelf.tracks, ShelfTracks::Read(_)))
-        }),
+        h.inner
+            .step_until(|h| h.state().window.shelf.has_loaded_tracks()),
         "the shelf should list the recording's shelved tracks"
     );
     for _ in 0..4 {
@@ -3161,8 +3163,10 @@ fn open_the_delete_shelved_confirmation(
     scope: DeleteShelvedTracksScope,
 ) {
     let listing = match harness.listing.view() {
-        RecordingListing::Ready { entries, .. } => &**entries,
-        RecordingListing::Failed | RecordingListing::Pending => &[],
+        RecordingListing::Ready { entries, .. }
+        | RecordingListing::Refreshing { entries, .. }
+        | RecordingListing::RefreshFailed { entries, .. } => &**entries,
+        RecordingListing::Failed { .. } | RecordingListing::Pending => &[],
     };
     harness.window.delete_shelved_prompt.open(scope, listing);
 }
@@ -3464,13 +3468,13 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
     let points_id = table::breakdown_cell_id(&entry, SortColumn::Points);
     let recording = entry.db_ref.clone();
     let mut harness = history_harness(vec![entry]);
-    harness.window.shelf = Some(OpenShelf {
-        tracks: ShelfTracks::Read(recordings::synthetic_track_snapshot(
+    harness.window.shelf.set_loaded_for_test(
+        recording.clone(),
+        recordings::synthetic_track_snapshot(
             &recording,
             &one_live_a_tombstone_and_two_shelved_tracks(),
-        )),
-        recording,
-    });
+        ),
+    );
     let mut h = TestHarness::builder()
         .size(egui::vec2(viewport_width, 700.0))
         .ui_state(show_history, harness);
@@ -3639,13 +3643,13 @@ fn compact_shelf_actions_preserve_read_only_recovery_and_delete_controls() {
     let recording = entry.db_ref.clone();
     let mut harness = history_harness(vec![entry]);
     harness.write_access = WriteAccess::ReadOnly;
-    harness.window.shelf = Some(OpenShelf {
-        tracks: ShelfTracks::Read(recordings::synthetic_track_snapshot(
+    harness.window.shelf.set_loaded_for_test(
+        recording.clone(),
+        recordings::synthetic_track_snapshot(
             &recording,
             &one_live_a_tombstone_and_two_shelved_tracks(),
-        )),
-        recording,
-    });
+        ),
+    );
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 700.0))
         .ui_state(show_history, harness);
@@ -3665,6 +3669,542 @@ fn compact_shelf_actions_preserve_read_only_recovery_and_delete_controls() {
     h.inner.hover_at_and_settle(center, 4);
     h.inner
         .get_by_label_contains(READ_ONLY_RECORDING_HISTORY_HOVER);
+}
+
+struct RetainedHistoryView {
+    sort: HistorySort,
+    focused: Option<egui::Id>,
+    visible_shelf_row: String,
+    visible_shelf_row_top: f32,
+}
+
+impl RetainedHistoryView {
+    fn assert_preserved(&self, h: &TestHarness<HistoryHarness>) {
+        assert_eq!(h.state().window.sort, self.sort);
+        assert_eq!(h.state().window.filter_text, "ride");
+        assert_eq!(h.inner.ctx.memory(|memory| memory.focused()), self.focused);
+        assert!(h.inner.query_by_label_contains(".gtd").is_none());
+        let row_top = h.inner.get_by_label(&self.visible_shelf_row).rect().top();
+        assert!((row_top - self.visible_shelf_row_top).abs() < 1.0);
+    }
+}
+
+#[test]
+fn invalidation_retains_content_expanded_shelf_scroll_sort_filter_and_focus_during_refresh() {
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1200.0, 500.0))
+        .ui_state(
+            pump_history,
+            history_harness_with_a_shelf_over_more_recordings(),
+        );
+    let first_listed = listed_identity(0);
+    assert!(
+        h.inner
+            .step_until(|h| h.query_by_label_contains(&first_listed).is_some())
+    );
+    h.inner.run_steps(4);
+
+    h.inner
+        .topmost_matching(By::new().label(ICON_CARET_RIGHT))
+        .click();
+    assert!(
+        h.inner
+            .step_until(|h| h.state().window.shelf.has_loaded_tracks())
+    );
+    h.inner.run_steps(2);
+
+    click_header(&h, SortColumn::Duration.title());
+    h.inner.run_steps(2);
+
+    assert!(scroll_the_listing_until(&mut h, |h| {
+        h.inner.query_by_label_contains(".gtd").is_none()
+    }));
+    h.inner.get_by_label("Filter recordings").focus();
+    h.inner.run_steps(2);
+    h.inner.event(egui::Event::Text("ride".to_owned()));
+    h.inner.run_steps(2);
+    let visible_shelf_row = (2..=SHELVED_TRACKS_OVER_A_WINDOW + 1)
+        .map(|track| format!("#{track}"))
+        .find(|label| h.inner.query_by_label(label).is_some())
+        .expect("a scrolled shelf row should be in view");
+    let visible_shelf_row_top = h.inner.get_by_label(&visible_shelf_row).rect().top();
+    let before = RetainedHistoryView {
+        sort: h.state().window.sort,
+        focused: h.inner.ctx.memory(|memory| memory.focused()),
+        visible_shelf_row,
+        visible_shelf_row_top,
+    };
+    assert!(before.focused.is_some());
+
+    {
+        let _access = HistoryAccess::lock();
+        h.state_mut().listing.invalidate();
+        h.state_mut().window.invalidate_shelf_track_table();
+        h.inner.run_steps(3);
+
+        assert!(matches!(
+            h.state().listing.view(),
+            RecordingListing::Refreshing { .. }
+        ));
+        assert!(h.inner.query_by_label(LOADING_HISTORY_LABEL).is_none());
+        h.inner.get_by_label("Prune…");
+        h.inner.get_by_label_contains("12 recordings");
+        h.inner.get_by_label(REFRESHING_LABEL);
+        before.assert_preserved(&h);
+    }
+
+    assert!(h.inner.step_until(|h| {
+        matches!(h.state().listing.view(), RecordingListing::Ready { .. })
+            && h.state().window.shelf.active_request().is_none()
+            && h.query_by_label(REFRESHING_LABEL).is_none()
+    }));
+    assert!(h.state().window.shelf.has_loaded_tracks());
+    before.assert_preserved(&h);
+}
+
+#[test]
+fn stale_listing_response_from_before_invalidation_is_ignored() {
+    let mut harness = history_harness_with_recording("auto:first.gtd", &[]);
+    harness.load_recordings_before_first_frame();
+    let db_path = harness
+        .worker
+        .path()
+        .expect("worker database path")
+        .to_owned();
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    h.inner.run_steps(2);
+    h.inner.get_by_label_contains("first.gtd");
+
+    h.state_mut().listing.invalidate();
+    h.inner.step();
+    let stale_response = recordings::next_response(&h.state().worker);
+    let Response::Listed {
+        request: stale_request,
+        entries: stale_entries,
+    } = stale_response
+    else {
+        panic!("expected a Listed response");
+    };
+    let stale_entries = stale_entries.expect("first listing");
+
+    {
+        let mut db = Recordings::open_or_create(&db_path).expect("open db");
+        recordings::insert_recording_as_one_whole_file_track(
+            &mut db,
+            "auto:second.gtd",
+            &recordings::bytes_starting_at(2_000_000, 2),
+        );
+    }
+
+    h.state_mut().listing.invalidate();
+    h.state_mut()
+        .accept_listing_response(stale_request, Ok(HistoryEntries::new(Vec::new())));
+    assert!(matches!(
+        h.state().listing.view(),
+        RecordingListing::Refreshing { entries, .. } if entries.len() == 1
+    ));
+
+    {
+        let _access = HistoryAccess::lock();
+        h.inner.step();
+        let fresh_request = h
+            .state()
+            .listing
+            .active_request()
+            .expect("refresh request sent");
+        assert_ne!(fresh_request, stale_request);
+        assert_ne!(fresh_request.generation(), stale_request.generation());
+
+        h.state_mut()
+            .accept_listing_response(stale_request, Ok(stale_entries));
+        assert!(matches!(
+            h.state().listing.view(),
+            RecordingListing::Refreshing { entries, .. } if entries.len() == 1
+        ));
+        assert_eq!(h.state().listing.active_request(), Some(fresh_request));
+    }
+
+    let Response::Listed { request, entries } = recordings::next_response(&h.state().worker) else {
+        panic!("expected the fresh Listed response");
+    };
+    h.state_mut().accept_listing_response(request, entries);
+    h.inner.run_steps(2);
+    assert!(matches!(
+        h.state().listing.view(),
+        RecordingListing::Ready { entries, .. } if entries.len() == 2
+    ));
+    h.inner.get_by_label_contains("first.gtd");
+    h.inner.get_by_label_contains("second.gtd");
+}
+
+#[rstest::rstest]
+#[case::initial(false)]
+#[case::refresh(true)]
+fn listing_failure_shows_error_with_retry_without_retrying_automatically(
+    #[case] had_cached_entries: bool,
+) {
+    let mut harness = history_harness_with_recording("auto:ride.gtd", &[]);
+    if had_cached_entries {
+        harness.load_recordings_before_first_frame();
+    }
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    if had_cached_entries {
+        h.inner.run_steps(2);
+        h.inner.get_by_label_contains("ride.gtd");
+        h.state_mut().listing.invalidate();
+    }
+
+    h.inner.step();
+    let Response::Listed { request, .. } = recordings::next_response(&h.state().worker) else {
+        panic!("expected a Listed response");
+    };
+    h.state_mut()
+        .accept_listing_response(request, Err(DbError::Busy));
+    h.inner.run_steps(4);
+
+    assert!(h.state().listing.active_request().is_none());
+    assert!(h.state().worker.poll().is_empty());
+    let expected_prefix = if had_cached_entries {
+        h.inner.get_by_label_contains("ride.gtd");
+        h.inner.get_by_label("Prune…");
+        h.inner.get_by_label_contains("1 recording");
+        "Failed to refresh history"
+    } else {
+        assert!(h.inner.query_by_label(LOADING_HISTORY_LABEL).is_none());
+        "Failed to load history"
+    };
+    h.inner.get_by_label_contains(expected_prefix);
+    h.inner.get_by_label(RETRY_LABEL).click();
+    h.inner.step();
+    assert!(h.state().listing.active_request().is_some());
+
+    let Response::Listed { request, entries } = recordings::next_response(&h.state().worker) else {
+        panic!("expected the retried Listed response");
+    };
+    h.state_mut().accept_listing_response(request, entries);
+    h.inner.run_steps(2);
+
+    assert!(matches!(
+        h.state().listing.view(),
+        RecordingListing::Ready { entries, .. } if entries.len() == 1
+    ));
+    h.inner.get_by_label_contains("ride.gtd");
+    assert!(h.inner.query_by_label_contains(expected_prefix).is_none());
+    assert!(h.inner.query_by_label(RETRY_LABEL).is_none());
+}
+
+#[test]
+fn stale_shelf_track_table_replies_from_earlier_opens_and_generations_are_ignored() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut db = Recordings::open_or_create(&dir.path().join("history.h5")).expect("open db");
+    let first_ref = recordings::insert_recording_as_one_whole_file_track(
+        &mut db,
+        "auto:first.gtd",
+        gt_test_utils::GOLD_BYTES,
+    );
+    db.set_tracks(
+        &first_ref,
+        &one_live_a_tombstone_and_two_shelved_tracks(),
+        recordings::segmentation(),
+    )
+    .expect("seed first shelved tracks");
+    let second_ref = recordings::insert_recording_as_one_whole_file_track(
+        &mut db,
+        "auto:second.gtd",
+        gt_test_utils::GOLD_BYTES,
+    );
+    db.set_tracks(
+        &second_ref,
+        &one_live_track_and_shelved_tracks(1),
+        recordings::segmentation(),
+    )
+    .expect("seed second shelved tracks");
+
+    let worker = HistoryWorker::spawn(
+        RecordingsHandle::Owner(db),
+        egui::Context::default(),
+        PendingWrites::default(),
+    );
+    let mut window = HistoryWindow::new();
+    window.open = true;
+    let mut harness = HistoryHarness {
+        window,
+        listing: HistoryListCache::default(),
+        now: Instant::now(),
+        worker,
+        storage: StorageSettings {
+            auto_prune_max_bytes: 0,
+            ..StorageSettings::default()
+        },
+        databases_opening: false,
+        write_access: WriteAccess::Owner,
+        opened_log: None,
+        _dir: dir,
+    };
+    harness.load_recordings_before_first_frame();
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+
+    h.state_mut().window.open_shelf(first_ref.clone());
+    h.inner.step();
+    let Response::StoredTrackTableLoaded {
+        request: first_open_req,
+        db_ref: first_open_ref,
+        tracks: first_open_tracks,
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the first shelf read");
+    };
+    let first_snapshot = first_open_tracks.expect("first shelf tracks");
+
+    h.state_mut().window.shelf.close();
+    h.state_mut().window.open_shelf(first_ref.clone());
+    h.inner.step();
+    let reopen_req = h
+        .state()
+        .window
+        .shelf
+        .active_request()
+        .expect("reopened shelf request");
+    assert_ne!(reopen_req.generation(), first_open_req.generation());
+
+    h.state_mut().window.set_shelf_track_table(
+        first_open_req,
+        &first_open_ref,
+        Ok(first_snapshot.clone()),
+    );
+    assert!(!h.state().window.shelf.has_loaded_tracks());
+    assert_eq!(h.state().window.shelf.active_request(), Some(reopen_req));
+    let Response::StoredTrackTableLoaded {
+        request: reopen_reply_req,
+        tracks: reopen_tracks,
+        ..
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the reopened shelf read");
+    };
+    assert_eq!(reopen_reply_req, reopen_req);
+    let _ = reopen_tracks.expect("reopened shelf tracks");
+
+    h.state_mut().window.open_shelf(second_ref.clone());
+    h.inner.step();
+    let second_req = h
+        .state()
+        .window
+        .shelf
+        .active_request()
+        .expect("second shelf request");
+    h.state_mut()
+        .window
+        .set_shelf_track_table(first_open_req, &first_open_ref, Ok(first_snapshot));
+    assert!(!h.state().window.shelf.has_loaded_tracks());
+
+    let Response::StoredTrackTableLoaded {
+        request,
+        db_ref,
+        tracks,
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the second shelf read");
+    };
+    assert_eq!(request, second_req);
+    h.state_mut()
+        .window
+        .set_shelf_track_table(request, &db_ref, tracks);
+    assert!(h.state().window.shelf.has_loaded_tracks());
+
+    h.state_mut().window.invalidate_shelf_track_table();
+    h.inner.step();
+    let Response::StoredTrackTableLoaded {
+        request: stale_refresh_req,
+        db_ref: stale_refresh_ref,
+        tracks: stale_refresh_tracks,
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the first refresh shelf read");
+    };
+    h.state_mut().window.invalidate_shelf_track_table();
+    h.inner.step();
+    let current_refresh_req = h
+        .state()
+        .window
+        .shelf
+        .active_request()
+        .expect("latest refresh request");
+    assert_ne!(
+        current_refresh_req.generation(),
+        stale_refresh_req.generation()
+    );
+    h.state_mut().window.set_shelf_track_table(
+        stale_refresh_req,
+        &stale_refresh_ref,
+        stale_refresh_tracks,
+    );
+    assert_eq!(
+        h.state().window.shelf.active_request(),
+        Some(current_refresh_req)
+    );
+
+    let Response::StoredTrackTableLoaded {
+        request,
+        db_ref,
+        tracks,
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the latest refresh shelf read");
+    };
+    assert_eq!(request, current_refresh_req);
+    h.state_mut()
+        .window
+        .set_shelf_track_table(request, &db_ref, tracks);
+    assert!(h.state().window.shelf.active_request().is_none());
+}
+
+#[rstest::rstest]
+#[case::initial(false)]
+#[case::refresh(true)]
+fn shelf_read_failure_stays_open_with_retry_without_retrying_automatically(
+    #[case] had_cached_tracks: bool,
+) {
+    let mut harness =
+        history_harness_with_stored_tracks(&one_live_a_tombstone_and_two_shelved_tracks());
+    harness.load_recordings_before_first_frame();
+    let db_ref = harness
+        .entries()
+        .and_then(<[_]>::first)
+        .expect("seeded recording")
+        .db_ref
+        .clone();
+    harness.window.open_shelf(db_ref);
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+
+    if had_cached_tracks {
+        h.inner.step();
+        let Response::StoredTrackTableLoaded {
+            request,
+            db_ref,
+            tracks,
+        } = recordings::next_response(&h.state().worker)
+        else {
+            panic!("expected the initial shelf read");
+        };
+        h.state_mut()
+            .window
+            .set_shelf_track_table(request, &db_ref, tracks);
+        h.inner.run_steps(2);
+        h.inner.get_by_label("#3");
+        h.inner.get_by_label("#4");
+        h.state_mut().window.invalidate_shelf_track_table();
+    }
+
+    h.inner.step();
+    if had_cached_tracks {
+        h.inner.get_by_label("#3");
+        h.inner.get_by_label(REFRESHING_LABEL);
+    }
+    let Response::StoredTrackTableLoaded {
+        request, db_ref, ..
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the shelf read");
+    };
+    h.state_mut()
+        .window
+        .set_shelf_track_table(request, &db_ref, Err(DbError::Busy));
+    h.inner.run_steps(4);
+
+    assert!(h.state().window.shelf.is_open());
+    assert!(h.state().window.shelf.active_request().is_none());
+    assert!(h.state().worker.poll().is_empty());
+    let expected_prefix = if had_cached_tracks {
+        h.inner.get_by_label("#3");
+        h.inner.get_by_label("#4");
+        "Failed to refresh shelved tracks"
+    } else {
+        "Failed to read shelved tracks"
+    };
+    h.inner.get_by_label_contains(expected_prefix);
+    h.inner.get_by_label(RETRY_LABEL).click();
+    h.inner.step();
+    assert!(h.state().window.shelf.active_request().is_some());
+
+    let Response::StoredTrackTableLoaded {
+        request,
+        db_ref,
+        tracks,
+    } = recordings::next_response(&h.state().worker)
+    else {
+        panic!("expected the retried shelf read");
+    };
+    h.state_mut()
+        .window
+        .set_shelf_track_table(request, &db_ref, tracks);
+    h.inner.run_steps(2);
+
+    assert!(h.state().window.shelf.has_loaded_tracks());
+    h.inner.get_by_label("#3");
+    h.inner.get_by_label("#4");
+    assert!(h.inner.query_by_label_contains(expected_prefix).is_none());
+    assert!(h.inner.query_by_label(RETRY_LABEL).is_none());
+}
+
+#[derive(Clone, Copy)]
+enum ShelfRefreshOutcome {
+    AllLive,
+    RecordingRemoved,
+    ShelvedRemain,
+}
+
+#[rstest::rstest]
+#[case::shelved_remain(ShelfRefreshOutcome::ShelvedRemain, true)]
+#[case::all_live(ShelfRefreshOutcome::AllLive, false)]
+#[case::recording_removed(ShelfRefreshOutcome::RecordingRemoved, false)]
+fn expanded_shelf_reconciles_with_refreshed_listing(
+    #[case] outcome: ShelfRefreshOutcome,
+    #[case] expected_open: bool,
+) {
+    let entry =
+        listing::entry_with_shelved_tracks("auto:ride.gtd", TotalTracks(3), ShelvedTracks(2));
+    let recording = entry.db_ref.clone();
+    let mut harness = history_harness(vec![entry]);
+    harness.window.shelf.set_loaded_for_test(
+        recording.clone(),
+        recordings::synthetic_track_snapshot(
+            &recording,
+            &one_live_a_tombstone_and_two_shelved_tracks(),
+        ),
+    );
+    harness.listing.invalidate();
+    harness.listing.request_if_needed(&harness.worker);
+    let request = harness
+        .listing
+        .active_request()
+        .expect("refresh request sent");
+
+    let refreshed_entries = match outcome {
+        ShelfRefreshOutcome::ShelvedRemain => vec![listing::entry_with_shelved_tracks(
+            "auto:ride.gtd",
+            TotalTracks(3),
+            ShelvedTracks(1),
+        )],
+        ShelfRefreshOutcome::AllLive => vec![listing::entry_with_shelved_tracks(
+            "auto:ride.gtd",
+            TotalTracks(3),
+            ShelvedTracks(0),
+        )],
+        ShelfRefreshOutcome::RecordingRemoved => Vec::new(),
+    };
+    harness.accept_listing_response(request, Ok(HistoryEntries::new(refreshed_entries)));
+
+    assert_eq!(harness.window.shelf.is_open(), expected_open);
 }
 
 /// How far the shelf tests drag the History window's bottom-right corner down:

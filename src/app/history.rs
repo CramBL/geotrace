@@ -19,7 +19,10 @@ use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
 use crate::app::history::prune_dialog::PruneDialog;
-use crate::app::history_db::{DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId};
+use crate::app::history::shelf::ShelfState;
+use crate::app::history_db::{
+    DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId, ShelfTrackTableRequestId,
+};
 use crate::app::history_list::RecordingListing;
 use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
@@ -30,6 +33,7 @@ use crate::settings::StorageSettings;
 
 mod delete_shelved_prompt;
 mod prune_dialog;
+mod shelf;
 mod table;
 
 /// The variants specify the table order before optional columns are omitted.
@@ -208,14 +212,11 @@ pub struct HistoryWindow {
     filter_date_from: String,
     /// Start-date upper bound in `YYYY-MM-DD`, inclusive (empty = no filter).
     filter_date_to: String,
-    /// Error from the last operation, if any.
-    error: Option<String>,
     prune: PruneDialog,
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
     /// In-progress inline identity rename, if any.
     rename: Option<RenameEdit>,
-    /// The recording whose shelf is open in the listing, if any.
-    shelf: Option<OpenShelf>,
+    shelf: ShelfState,
     /// Which column the list is ordered by, and which way.
     sort: HistorySort,
     /// Height the separator and the stats footer took below the listing on the
@@ -246,23 +247,49 @@ pub struct HistoryWindowFrame<'a> {
     pub(super) keyboard_access: KeyboardAccess,
 }
 
-/// The recording whose shelved tracks the listing shows under its row, and the
-/// stored track table the worker read for it.
-pub(super) struct OpenShelf {
-    pub(super) recording: DatabaseRef,
-    pub(super) tracks: ShelfTracks,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum HistoryWindowAction {
+    RetryListing,
 }
 
-/// How far the open shelf has got in reading its recording's stored track
-/// table.
-pub(super) enum ShelfTracks {
-    Read(StoredTrackSnapshot),
-    /// Set once the listing sends the read request, until the worker's reply
-    /// arrives.
-    Requested,
-    /// Where a freshly opened shelf starts, and where a mutation puts one that
-    /// had already read its table.
-    Unrequested,
+#[derive(Clone, Copy)]
+enum ListingActivity<'a> {
+    Idle,
+    RefreshFailed(&'a str),
+    Refreshing,
+}
+
+#[derive(Clone, Copy)]
+enum ListingFailureKind {
+    Initial,
+    Refresh,
+}
+
+impl ListingFailureKind {
+    fn ui(self, ui: &mut egui::Ui, message: &str) -> Option<HistoryWindowAction> {
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("{}: {message}", self.prefix()))
+                    .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+            );
+            if ui
+                .button(RETRY_LABEL)
+                .on_hover_text(RETRY_HISTORY_HOVER)
+                .clicked()
+            {
+                action = Some(HistoryWindowAction::RetryListing);
+            }
+        });
+        action
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Initial => "Failed to load history",
+            Self::Refresh => "Failed to refresh history",
+        }
+    }
 }
 
 /// State for the inline identity-rename editor on one History row.
@@ -286,11 +313,10 @@ impl HistoryWindow {
             filter_max_points: String::new(),
             filter_date_from: String::new(),
             filter_date_to: String::new(),
-            error: None,
             prune: PruneDialog::new(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
             rename: None,
-            shelf: None,
+            shelf: ShelfState::default(),
             sort: HistorySort::default(),
             footer_height_last_frame: None,
             was_open_last_frame: false,
@@ -307,9 +333,11 @@ impl HistoryWindow {
     }
 
     pub(super) fn invalidate_shelf_track_table(&mut self) {
-        if let Some(shelf) = &mut self.shelf {
-            shelf.tracks = ShelfTracks::Unrequested;
-        }
+        self.shelf.invalidate();
+    }
+
+    pub(super) fn reset_shelf(&mut self) {
+        self.shelf.close();
     }
 
     /// Clears the listing's filters to show the recording's row.
@@ -320,54 +348,27 @@ impl HistoryWindow {
         self.filter_date_from.clear();
         self.filter_date_to.clear();
         self.open = true;
-        self.shelf = Some(OpenShelf {
-            recording,
-            tracks: ShelfTracks::Unrequested,
-        });
+        self.shelf.open(recording);
     }
 
-    pub(super) fn apply_listing_result(&mut self, entries: Result<&[RecordingEntry], DbError>) {
-        match entries {
-            Ok(entries) => {
-                if let Some(shelf) = &self.shelf
-                    && !entries
-                        .iter()
-                        .any(|entry| entry.db_ref == shelf.recording && entry.shelved_tracks > 0)
-                {
-                    self.shelf = None;
-                }
-                self.error = None;
-            }
-            Err(error) => {
-                self.error = Some(format!("Failed to load history: {error}"));
-            }
+    pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {
+        self.shelf.reconcile_with_listing(entries);
+        if let Some(rename) = &self.rename
+            && !entries
+                .iter()
+                .any(|entry| entry.db_ref.identity == rename.identity)
+        {
+            self.rename = None;
         }
     }
 
-    /// Apply a stored track table that arrived from the worker.
-    ///
-    /// The shelf takes the table only for the recording it is open on: a reply
-    /// for another recording arrives after the user moved the shelf, and the
-    /// open shelf keeps the table it has. A failed read closes the shelf and
-    /// reports the failure above the listing.
     pub fn set_shelf_track_table(
         &mut self,
+        request: ShelfTrackTableRequestId,
         db_ref: &DatabaseRef,
         tracks: Result<StoredTrackSnapshot, DbError>,
     ) {
-        let Some(shelf) = &mut self.shelf else {
-            return;
-        };
-        if shelf.recording != *db_ref {
-            return;
-        }
-        match tracks {
-            Ok(tracks) => shelf.tracks = ShelfTracks::Read(tracks),
-            Err(e) => {
-                self.shelf = None;
-                self.error = Some(format!("Failed to read the recording's tracks: {e}"));
-            }
-        }
+        self.shelf.apply_track_table(request, db_ref, tracks);
     }
 
     pub fn apply_prune_preview(
@@ -385,6 +386,7 @@ impl HistoryWindow {
         self.prune.close();
     }
 
+    #[must_use]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -398,10 +400,10 @@ impl HistoryWindow {
             write_access,
             keyboard_access,
         }: HistoryWindowFrame<'_>,
-    ) {
+    ) -> Option<HistoryWindowAction> {
         if !self.open {
             self.reset_closed();
-            return;
+            return None;
         }
         let escape_guard = self
             .keyboard_scope
@@ -413,12 +415,16 @@ impl HistoryWindow {
         // Show Prune dialog (a separate window).
         self.prune.show(ctx, worker, keyboard_access);
 
-        let listing: Option<(&[RecordingEntry], u64)> = match listing {
-            RecordingListing::Ready { revision, entries } => Some((entries, revision)),
-            RecordingListing::Failed | RecordingListing::Pending => None,
+        let ready_entries: Option<&[RecordingEntry]> = match listing {
+            RecordingListing::Ready { entries, .. } => Some(entries),
+            RecordingListing::Failed { .. }
+            | RecordingListing::Pending
+            | RecordingListing::RefreshFailed { .. }
+            | RecordingListing::Refreshing { .. } => None,
         };
 
         let mut open = self.open;
+        let mut action = None;
 
         let window = ToolWindow {
             id: Self::window_id(),
@@ -444,16 +450,33 @@ impl HistoryWindow {
                 return;
             }
 
-            if let Some(err) = &self.error {
-                ui.label(
-                    RichText::new(err).color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-                );
-                ui.add_space(4.0);
-            }
-
-            let Some((entries, entries_revision)) = listing else {
-                ui.spinner();
-                return;
+            let (entries, entries_revision, activity) = match listing {
+                RecordingListing::Pending => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(LOADING_HISTORY_LABEL);
+                    });
+                    return;
+                }
+                RecordingListing::Failed { message } => {
+                    action = ListingFailureKind::Initial.ui(ui, message);
+                    return;
+                }
+                RecordingListing::Ready { revision, entries } => {
+                    (entries.as_ref(), revision, ListingActivity::Idle)
+                }
+                RecordingListing::Refreshing { revision, entries } => {
+                    (entries.as_ref(), revision, ListingActivity::Refreshing)
+                }
+                RecordingListing::RefreshFailed {
+                    revision,
+                    entries,
+                    message,
+                } => (
+                    entries.as_ref(),
+                    revision,
+                    ListingActivity::RefreshFailed(message),
+                ),
             };
             let shelved_track_count = entries.iter().map(|entry| entry.shelved_tracks).sum();
 
@@ -467,6 +490,11 @@ impl HistoryWindow {
                 shelved_track_count,
                 filter_active,
             );
+
+            if let ListingActivity::RefreshFailed(message) = activity {
+                action = ListingFailureKind::Refresh.ui(ui, message);
+                ui.add_space(SECTION_SPACING);
+            }
 
             let filter_identity = self.filter_text.to_lowercase();
             let filter_min_points: Option<u64> = self.filter_min_points.parse().ok();
@@ -507,6 +535,12 @@ impl HistoryWindow {
             self.sort.apply(&mut visible);
 
             if entries.is_empty() {
+                if matches!(activity, ListingActivity::Refreshing) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak(REFRESHING_LABEL);
+                    });
+                }
                 ui.centered_and_justified(|ui| {
                     ui.label("No recordings in history yet");
                 });
@@ -562,6 +596,10 @@ impl HistoryWindow {
                     let track_label = gt_fmt::pluralize(shelved_track_count, "track", "tracks");
                     ui.weak(format!("- {shelved_track_count} shelved {track_label}"));
                 }
+                if matches!(activity, ListingActivity::Refreshing) {
+                    ui.spinner();
+                    ui.weak(REFRESHING_LABEL);
+                }
             });
             if let Some(path) = worker.path() {
                 ui.add(
@@ -574,10 +612,7 @@ impl HistoryWindow {
             self.footer_height_last_frame = Some(ui.min_rect().bottom() - listing_bottom);
         });
 
-        if let Some(scope) =
-            self.delete_shelved_prompt
-                .show(ctx, now, listing.map(|(entries, _)| entries))
-        {
+        if let Some(scope) = self.delete_shelved_prompt.show(ctx, now, ready_entries) {
             worker.delete_shelved_tracks(scope);
         }
 
@@ -606,6 +641,7 @@ impl HistoryWindow {
         if !self.open {
             self.reset_closed();
         }
+        action
     }
 
     pub(super) fn has_open_dialog(&self) -> bool {
@@ -783,6 +819,13 @@ pub(in crate::app) const OPENING_RECORDINGS_DATABASE: &str = "Opening the record
 /// delete-shelved confirmation.
 pub(super) const DESTRUCTIVE_DELETE_HOVER: &str =
     "This cannot be undone. The original source files are unaffected.";
+
+pub(super) const REFRESHING_LABEL: &str = "Refreshing";
+pub(super) const RETRY_LABEL: &str = "Retry";
+
+pub(super) const LOADING_HISTORY_LABEL: &str = "Loading history";
+const RETRY_HISTORY_HOVER: &str = "Reload the recording list from history";
+const SECTION_SPACING: f32 = 4.0;
 
 const HISTORY_WINDOW_TITLE: &str = "History";
 const HISTORY_WINDOW_SIZING: ToolWindowSizing = ToolWindowSizing {

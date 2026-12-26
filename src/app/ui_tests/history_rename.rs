@@ -16,13 +16,14 @@ use rstest::rstest;
 
 use crate::app::association_batches::RecordingOperationOrigin;
 use crate::app::history_db::{
-    DbOp, HistoryWorker, LoadedTrackRemoval, RecordingTrackRemoval, Response, StoredTrackAction,
+    DbOp, HistoryWorker, ListGeneration, LoadedTrackRemoval, RecordingTrackRemoval, Response,
+    StoredTrackAction,
 };
 use crate::app::test_util::{harness, log_capture, recordings};
 use crate::app::{App, loader, ui_tests};
 
 fn replies_through_listing(worker: &HistoryWorker) -> Vec<Response> {
-    let barrier = worker.list().unwrap();
+    let barrier = worker.list(ListGeneration::default()).unwrap();
     let mut replies = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

@@ -24,7 +24,7 @@ use tempfile::TempDir;
 
 use crate::app::App;
 use crate::app::association_batches::AssociationSubmission;
-use crate::app::history_db::{HistoryWorker, OpenedRecording, Response};
+use crate::app::history_db::{HistoryWorker, ListGeneration, OpenedRecording, Response};
 use crate::app::loader::{self, LoadedRecordingPlacement, LoadedRecordingResult};
 use crate::app::test_util::harness;
 
@@ -378,7 +378,7 @@ pub fn next_visibility_response(harness: &mut Harness<'_, App>) -> Response {
 /// The recordings the worker's database holds, as the History window lists
 /// them.
 pub fn listed_recordings(worker: &HistoryWorker) -> Vec<RecordingEntry> {
-    let _ = worker.list();
+    let _ = worker.list(ListGeneration::default());
     let Response::Listed {
         entries: Ok(entries),
         ..
