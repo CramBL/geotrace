@@ -26,7 +26,7 @@ use crate::match_reveal::HaloStyle;
 use crate::polyline::{self, CULL_MARGIN_PX, VisiblePath};
 use crate::query_match_renderer;
 use crate::sat_labels::{self, LabelSelection, SatelliteLabelDisplay};
-use crate::sky_glyph_renderer::{self, GlyphSelection};
+use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
 use crate::tpv_renderer::{self, ChevronFix, QUALITY_LINE_WIDTH, TpvDrawStyle, TrackIconFade};
 use crate::track_endpoint_renderer::{
     self, DrawnTrackEnds, FlagStyle, PendingEndpointFlags, StandingFlag,
@@ -667,10 +667,13 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
                 &mut *self.sky_glyph_scratch,
                 std::iter::empty::<(usize, TrackRef, &LoadedTrack)>(),
                 geometries.len(),
-                viewport,
-                // No candidates are pushed, so the cell size is never read.
-                1.0,
-                variant,
+                GlyphSelectionQuery {
+                    viewport,
+                    time_window: self.filter.time_window(),
+                    // No candidates are pushed, so the cell size is never read.
+                    cell_merc: 1.0,
+                    variant,
+                },
                 |_, _, _| false,
             );
             return;
@@ -685,9 +688,12 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
                 .filter(|(_, geo)| geo.entry.sky_glyphs())
                 .map(|(i, geo)| (i, TrackRef::new(geo.fi, geo.ti), geo.track)),
             geometries.len(),
-            viewport,
-            cell_merc,
-            variant,
+            GlyphSelectionQuery {
+                viewport,
+                time_window: self.filter.time_window(),
+                cell_merc,
+                variant,
+            },
             move |track_ref, pi, _| plan.fix_is_semantically_present(track_ref, pi),
         );
     }

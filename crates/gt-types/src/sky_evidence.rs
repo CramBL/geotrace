@@ -157,21 +157,29 @@ impl<'a> SkyEvidence<'a> {
         }
     }
 
+    pub fn observed_satellites_into(&self, out: &mut Vec<SkySatellite>) {
+        out.clear();
+        out.extend(
+            self.observation
+                .into_iter()
+                .flat_map(|(_, report)| &report.satellites)
+                .map(|satellite| {
+                    let resolved = self.point.resolved_satellite_membership(satellite.identity);
+                    SkySatellite {
+                        identity: satellite.identity,
+                        membership: resolved.membership,
+                        usage_report_index: resolved.usage_report_index,
+                        measurements: satellite.measurements,
+                    }
+                }),
+        );
+        out.sort_by_key(|satellite| (satellite.identity.constellation, satellite.identity.prn));
+    }
+
     pub fn satellites(&self) -> Vec<SkySatellite> {
-        let mut satellites: Vec<_> = self
-            .observation
-            .into_iter()
-            .flat_map(|(_, report)| &report.satellites)
-            .map(|satellite| {
-                let resolved = self.point.resolved_satellite_membership(satellite.identity);
-                SkySatellite {
-                    identity: satellite.identity,
-                    membership: resolved.membership,
-                    usage_report_index: resolved.usage_report_index,
-                    measurements: satellite.measurements,
-                }
-            })
-            .collect();
+        let mut satellites = Vec::new();
+        self.observed_satellites_into(&mut satellites);
+        let observed_count = satellites.len();
         for satellite in self
             .point
             .satellite_evidence
@@ -197,8 +205,11 @@ impl<'a> SkyEvidence<'a> {
                 },
             });
         }
-        satellites
-            .sort_by_key(|satellite| (satellite.identity.constellation, satellite.identity.prn));
+        if satellites.len() != observed_count {
+            satellites.sort_by_key(|satellite| {
+                (satellite.identity.constellation, satellite.identity.prn)
+            });
+        }
         satellites
     }
 

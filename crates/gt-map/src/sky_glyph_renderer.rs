@@ -1,14 +1,15 @@
 //! Satellite geometry glyphs with independent navigation rims and membership marks.
 
 use std::cmp::Reverse;
+use std::ops::Range;
 
 use egui::{Pos2, Shape, Stroke, Vec2};
-
+use gt_filter::TimeWindow;
 #[cfg(test)]
 use gt_types::satellites::Satellites;
 use gt_types::{
-    LoadedTrack, MercBounds, NavPoint, PlacedPoints, SatelliteMembership, SatelliteQueryScope,
-    SkyGeometry, SkySatellite, SolutionState, TrackRef,
+    LoadedTrack, LodChunk, MercBounds, MercPoint, NavPoint, PlacedPoints, SatelliteMembership,
+    SatelliteQueryScope, SkyGeometry, SkySatellite, SolutionState, TrackRef,
 };
 use gt_ui_theme::SatelliteMembershipMark;
 use gt_ui_types::SkyGlyphVariant;
@@ -17,28 +18,34 @@ use smallvec::SmallVec;
 use crate::collision_grid;
 use crate::transform::MercTransform;
 
-struct GlyphView {
-    satellites: Vec<SkySatellite>,
+struct GlyphView<'a> {
+    satellites: &'a [SkySatellite],
     loss: bool,
 }
 
-impl GlyphView {
-    fn from_point(point: &NavPoint, geometry: SkyGeometry) -> Option<Self> {
-        Some(Self {
-            satellites: point.sky_evidence(geometry)?.satellites(),
-            loss: point.resolved_navigation_state().state == SolutionState::NoFix,
-        })
-    }
+fn load_glyph_view<'a>(
+    point: &NavPoint,
+    geometry: SkyGeometry,
+    scratch: &'a mut Vec<SkySatellite>,
+) -> Option<GlyphView<'a>> {
+    let evidence = point.sky_evidence(geometry)?;
+    evidence.observed_satellites_into(scratch);
+    Some(GlyphView {
+        satellites: scratch,
+        loss: point.resolved_navigation_state().state == SolutionState::NoFix,
+    })
+}
 
-    #[cfg(test)]
-    fn from_legacy(satellites: &Satellites) -> Self {
-        Self {
-            satellites: satellites
-                .satellites()
-                .map(SkySatellite::from_legacy)
-                .collect(),
-            loss: satellites.fix_count() == 0,
-        }
+#[cfg(test)]
+fn load_legacy_glyph_view<'a>(
+    satellites: &Satellites,
+    scratch: &'a mut Vec<SkySatellite>,
+) -> GlyphView<'a> {
+    scratch.clear();
+    scratch.extend(satellites.satellites().map(SkySatellite::from_legacy));
+    GlyphView {
+        satellites: scratch,
+        loss: satellites.fix_count() == 0,
     }
 }
 
@@ -67,52 +74,88 @@ pub(crate) struct Candidate {
     geometry_index: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GlyphSelectionQuery {
+    pub(crate) viewport: MercBounds,
+    pub(crate) time_window: TimeWindow,
+    pub(crate) cell_merc: f64,
+    pub(crate) variant: SkyGlyphVariant,
+}
+
 /// Resolve which report-bearing points get a sky ring this frame, decimated
 /// across all tracks at once. `tracks` yields each glyph-enabled track with
 /// its geometry index and stable ref. `point_passes` applies the caller's
-/// shared per-point semantic policy. Points
-/// outside `viewport` or without a satellite report are skipped.
+/// shared per-point semantic policy. Points outside `viewport` or without a
+/// satellite report are skipped.
 pub(crate) fn select_glyphs<'s, 'a>(
     scratch: &'s mut GlyphSelection,
     tracks: impl Iterator<Item = (usize, TrackRef, &'a LoadedTrack)>,
     geometry_count: usize,
-    viewport: MercBounds,
-    cell_merc: f64,
-    variant: SkyGlyphVariant,
-    mut point_passes: impl FnMut(TrackRef, usize, &gt_types::NavPoint) -> bool,
+    GlyphSelectionQuery {
+        viewport,
+        time_window,
+        cell_merc,
+        variant,
+    }: GlyphSelectionQuery,
+    mut point_passes: impl FnMut(TrackRef, usize, &NavPoint) -> bool,
 ) -> &'s [Vec<usize>] {
+    let required_geometry = variant.required_geometry();
     let candidates = scratch.candidates();
     for (geometry_index, track_ref, track) in tracks {
         // A track with no geometry is drawn nowhere, so it carries no glyph.
         let Some(placed) = track.placed_points() else {
             continue;
         };
-        for (point_index, point) in placed.iter().enumerate() {
-            if !point.fix.supports_sky_geometry(variant.required_geometry()) {
-                continue;
+        let mut collect_range = |range: Range<usize>| {
+            for point_index in range {
+                let Some(point) = placed.get(point_index) else {
+                    continue;
+                };
+                let (x, y) = (point.merc().x, point.merc().y);
+                if x < viewport.x_min
+                    || x > viewport.x_max
+                    || y < viewport.y_min
+                    || y > viewport.y_max
+                {
+                    continue;
+                }
+                if !point.fix.supports_sky_geometry(required_geometry) {
+                    continue;
+                }
+                if !point_passes(track_ref, point_index, point.fix) {
+                    continue;
+                }
+                candidates.push((
+                    (x, y),
+                    Candidate {
+                        fix_rank: Reverse(
+                            point
+                                .fix
+                                .resolved_used_count(SatelliteQueryScope::Global)
+                                .map_or(0, |count| count.count),
+                        ),
+                        track: track_ref,
+                        point_index,
+                        geometry_index,
+                    },
+                ));
             }
-            let (x, y) = (point.merc().x, point.merc().y);
-            if x < viewport.x_min || x > viewport.x_max || y < viewport.y_min || y > viewport.y_max
-            {
-                continue;
+        };
+
+        let chunks = track.lod.full_point_chunks();
+        if chunks
+            .last()
+            .is_some_and(|chunk| chunk.slots().end == placed.len())
+        {
+            for chunk in chunks {
+                let extent = chunk.extent();
+                if !time_window.overlaps(extent.time()) || !extent.merc().intersects(viewport) {
+                    continue;
+                }
+                collect_range(chunk.slots());
             }
-            if !point_passes(track_ref, point_index, point.fix) {
-                continue;
-            }
-            candidates.push((
-                (x, y),
-                Candidate {
-                    fix_rank: Reverse(
-                        point
-                            .fix
-                            .resolved_used_count(SatelliteQueryScope::Global)
-                            .map_or(0, |count| count.count),
-                    ),
-                    track: track_ref,
-                    point_index,
-                    geometry_index,
-                },
-            ));
+        } else {
+            collect_range(0..placed.len());
         }
     }
     scratch.resolve(cell_merc, geometry_count, |c| {
@@ -126,7 +169,8 @@ pub(crate) fn select_glyphs<'s, 'a>(
 /// own variant or whether the overlay is shown at all - it is a focus
 /// indicator for the one point the plot cursor is on.
 pub(crate) fn draw_hover_disc(ui: &egui::Ui, fix_pos: Pos2, point: &NavPoint, size_scale: f32) {
-    let Some(view) = GlyphView::from_point(point, SkyGeometry::Position) else {
+    let mut satellites = Vec::new();
+    let Some(view) = load_glyph_view(point, SkyGeometry::Position, &mut satellites) else {
         return;
     };
     draw_disc(
@@ -158,11 +202,14 @@ pub(crate) fn draw_glyphs(
     let Some(placed) = track.placed_points() else {
         return;
     };
+    let chunks = track.lod.full_point_chunks();
+    let mut satellites = Vec::new();
     for &pi in point_indices {
         let Some(point) = placed.get(pi) else {
             continue;
         };
-        let Some(view) = GlyphView::from_point(point.fix, variant.required_geometry()) else {
+        let Some(view) = load_glyph_view(point.fix, variant.required_geometry(), &mut satellites)
+        else {
             continue;
         };
         let fix_pos = transform.to_screen(point.merc());
@@ -171,7 +218,16 @@ pub(crate) fn draw_glyphs(
                 draw_ring(ui, fix_pos, &view, baseline_color, dark_mode, size_scale);
             }
             SkyGlyphVariant::Disc => {
-                let center = fix_pos + disc_offset(placed, pi, transform, fix_pos, size_scale);
+                let center = fix_pos
+                    + disc_offset(
+                        placed,
+                        chunks,
+                        pi,
+                        transform,
+                        point.merc(),
+                        fix_pos,
+                        size_scale,
+                    );
                 draw_disc(
                     ui,
                     fix_pos,
@@ -189,7 +245,7 @@ pub(crate) fn draw_glyphs(
 fn draw_ring(
     ui: &egui::Ui,
     center: Pos2,
-    view: &GlyphView,
+    view: &GlyphView<'_>,
     baseline_color: egui::Color32,
     dark_mode: bool,
     size_scale: f32,
@@ -258,26 +314,6 @@ fn bead_pos(center: Pos2, azimuth_deg: f32, radius: f32) -> Pos2 {
     center + Vec2::new(azimuth.sin(), -azimuth.cos()) * radius
 }
 
-/// Screen position of the first track point, scanning `indices` outward from
-/// the anchor, that lies at least [`TANGENT_SAMPLE_MIN_PX`] from `fix_pos` -
-/// the sample that defines the local tangent on that side. `None` when the
-/// track runs out first (a short or heavily-culled track near its end).
-fn tangent_sample(
-    points: PlacedPoints<'_>,
-    transform: &MercTransform,
-    fix_pos: Pos2,
-    indices: impl Iterator<Item = usize>,
-) -> Option<Pos2> {
-    for idx in indices {
-        let point = points.get(idx)?;
-        let pos = transform.to_screen(point.merc());
-        if (pos - fix_pos).length() >= TANGENT_SAMPLE_MIN_PX {
-            return Some(pos);
-        }
-    }
-    None
-}
-
 /// The offset from a fix to its sky-disc center.
 ///
 /// Placed perpendicular to the local track tangent, on the outer side of a
@@ -287,14 +323,115 @@ fn tangent_sample(
 /// either side it falls back to [`DISC_OFFSET_PX`].
 pub(crate) fn disc_offset(
     points: PlacedPoints<'_>,
+    chunks: &[LodChunk],
     pi: usize,
     transform: &MercTransform,
+    fix_merc: MercPoint,
     fix_pos: Pos2,
     size_scale: f32,
 ) -> Vec2 {
-    let prev = tangent_sample(points, transform, fix_pos, (0..pi).rev());
-    let next = tangent_sample(points, transform, fix_pos, pi + 1..points.len());
+    let anchor_chunk = chunks
+        .last()
+        .is_some_and(|chunk| chunk.slots().end == points.len())
+        .then(|| chunks.partition_point(|chunk| chunk.slots().end <= pi));
+    let search = TangentSearch {
+        points,
+        chunks,
+        anchor_index: pi,
+        anchor_chunk,
+        transform,
+        fix_merc,
+        fix_pos,
+    };
+    let prev = search.sample(TangentDirection::Backward);
+    let next = search.sample(TangentDirection::Forward);
     disc_offset_for_samples(prev, next, fix_pos, size_scale)
+}
+
+#[derive(Clone, Copy)]
+enum TangentDirection {
+    Backward,
+    Forward,
+}
+
+struct TangentSearch<'a> {
+    points: PlacedPoints<'a>,
+    chunks: &'a [LodChunk],
+    anchor_index: usize,
+    anchor_chunk: Option<usize>,
+    transform: &'a MercTransform,
+    fix_merc: MercPoint,
+    fix_pos: Pos2,
+}
+
+impl TangentSearch<'_> {
+    fn sample(&self, direction: TangentDirection) -> Option<Pos2> {
+        let bounds = match direction {
+            TangentDirection::Backward => 0..self.anchor_index,
+            TangentDirection::Forward => self.anchor_index.saturating_add(1)..self.points.len(),
+        };
+        if bounds.is_empty() {
+            return None;
+        }
+        let Some(anchor_chunk) = self.anchor_chunk else {
+            return self.scan_range(bounds, direction);
+        };
+        let chunk_slice = match direction {
+            TangentDirection::Backward => {
+                let end = anchor_chunk.saturating_add(1).min(self.chunks.len());
+                self.chunks.get(..end).unwrap_or_default()
+            }
+            TangentDirection::Forward => self.chunks.get(anchor_chunk..).unwrap_or_default(),
+        };
+        let px_per_merc = self.transform.px_per_merc();
+        let mut try_chunk = |chunk: &LodChunk| -> Option<Pos2> {
+            let slots = chunk.slots();
+            let range = slots.start.max(bounds.start)..slots.end.min(bounds.end);
+            if range.is_empty()
+                || chunk_stays_within_tangent_radius(
+                    chunk.extent().merc(),
+                    self.fix_merc,
+                    px_per_merc,
+                )
+            {
+                return None;
+            }
+            self.scan_range(range, direction)
+        };
+        match direction {
+            TangentDirection::Backward => chunk_slice.iter().rev().find_map(&mut try_chunk),
+            TangentDirection::Forward => chunk_slice.iter().find_map(&mut try_chunk),
+        }
+    }
+
+    fn scan_range(&self, range: Range<usize>, direction: TangentDirection) -> Option<Pos2> {
+        let mut check = |idx: usize| -> Option<Pos2> {
+            let point = self.points.get(idx)?;
+            let pos = self.transform.to_screen(point.merc());
+            ((pos - self.fix_pos).length() >= TANGENT_SAMPLE_MIN_PX).then_some(pos)
+        };
+        match direction {
+            TangentDirection::Backward => range.rev().find_map(&mut check),
+            TangentDirection::Forward => range.into_iter().find_map(&mut check),
+        }
+    }
+}
+
+fn chunk_stays_within_tangent_radius(
+    bounds: MercBounds,
+    anchor: MercPoint,
+    px_per_merc: f64,
+) -> bool {
+    if bounds.crosses_the_antimeridian() {
+        return false;
+    }
+    let dx = (anchor.x - bounds.x_min)
+        .abs()
+        .max((bounds.x_max - anchor.x).abs());
+    let dy = (anchor.y - bounds.y_min)
+        .abs()
+        .max((bounds.y_max - anchor.y).abs());
+    dx.hypot(dy) * px_per_merc < f64::from(TANGENT_SAMPLE_MIN_PX) - TANGENT_CHUNK_SLACK_PX
 }
 
 /// The disc offset given the neighbor samples already resolved on each side.
@@ -360,7 +497,7 @@ fn draw_disc(
     ui: &egui::Ui,
     fix_pos: Pos2,
     center: Pos2,
-    view: &GlyphView,
+    view: &GlyphView<'_>,
     rim_color: egui::Color32,
     dark_mode: bool,
     size_scale: f32,
@@ -472,6 +609,10 @@ const DISC_OFFSET_PX: Vec2 = Vec2::new(14.0, -36.0);
 /// don't yield a noisy direction.
 const TANGENT_SAMPLE_MIN_PX: f32 = 8.0;
 
+/// Keeps a chunk whose farthest corner sits within f32 rounding error of
+/// [`TANGENT_SAMPLE_MIN_PX`] from being skipped.
+const TANGENT_CHUNK_SLACK_PX: f64 = 1e-2;
+
 /// A bend sharper than this (perpendicular offset of the neighbor midpoint
 /// from the fix, in screen px) places the disc on the bend's outer side.
 /// Below it the track is treated as straight and the disc goes up.
@@ -489,13 +630,21 @@ const DISC_DOT_RADIUS_PX: f32 = 2.2;
 
 #[cfg(test)]
 mod tests {
-    use crate::test_util;
-    use gt_types::fixtures::MetricOffset;
+    use gt_filter::{GlobalFilter, TimeWindow};
+    use gt_types::fixtures::{self, FixKind, MetricOffset};
     use gt_types::satellites::{Constellation, Satellite, Satellites};
-    use gt_types::{SatelliteMembership, SolutionState};
+    use gt_types::{
+        Latitude, Longitude, MercBounds, NavPoint, SatelliteMembership, SolutionState, TrackLod,
+        mercator,
+    };
     use gt_ui_types::SkyGlyphVariant;
+    use jiff::{SignedDuration, Timestamp};
 
-    use super::{DISC_OFFSET_PX, DISC_RADIUS_PX, GlyphSelection, RING_RADIUS_PX};
+    use super::{
+        DISC_OFFSET_PX, DISC_RADIUS_PX, GlyphSelection, GlyphSelectionQuery, RING_RADIUS_PX,
+    };
+    use crate::test_util;
+    use crate::transform::MercTransform;
 
     fn sat(constellation: Constellation, azimuth: f32, in_fix: bool) -> Satellite {
         Satellite::new(
@@ -536,9 +685,12 @@ mod tests {
             &mut scratch,
             [(0, test_util::track0(), track)].into_iter(),
             1,
-            WORLD,
-            cell_merc,
-            SkyGlyphVariant::Ring,
+            GlyphSelectionQuery {
+                viewport: WORLD,
+                time_window: TimeWindow::All,
+                cell_merc,
+                variant: SkyGlyphVariant::Ring,
+            },
             |_, _, _| true,
         )
         .to_vec()
@@ -587,13 +739,21 @@ mod tests {
             &mut scratch,
             [(0, test_util::track0(), &track)].into_iter(),
             1,
-            WORLD,
-            1e-9,
-            variant,
+            GlyphSelectionQuery {
+                viewport: WORLD,
+                time_window: TimeWindow::All,
+                cell_merc: 1e-9,
+                variant,
+            },
             |_, _, _| true,
         );
         assert_eq!(!selected[0].is_empty(), expected);
-        let view = super::GlyphView::from_point(&track.points[0], variant.required_geometry());
+        let mut satellites = Vec::new();
+        let view = super::load_glyph_view(
+            &track.points[0],
+            variant.required_geometry(),
+            &mut satellites,
+        );
         assert_eq!(view.is_some(), expected);
         if let Some(view) = view {
             assert!(!view.loss);
@@ -617,8 +777,13 @@ mod tests {
         )]);
         track.points[0].navigation.state = Some(state);
         track.points[0].navigation.used_count = Some(count);
-        let view = super::GlyphView::from_point(&track.points[0], super::SkyGeometry::Position)
-            .expect("geometry");
+        let mut satellites = Vec::new();
+        let view = super::load_glyph_view(
+            &track.points[0],
+            super::SkyGeometry::Position,
+            &mut satellites,
+        )
+        .expect("geometry");
         assert_eq!(view.loss, loss);
     }
 
@@ -655,12 +820,22 @@ mod tests {
         track.points[0].navigation.used_count = Some(12);
         track.points[0].satellite_evidence.usage[0].satellites[2].membership =
             SatelliteMembership::Unknown;
-        let view = super::GlyphView::from_point(&track.points[0], super::SkyGeometry::Position)
-            .expect("geometry");
+        let mut sat_scratch = Vec::new();
+        let view_loss = super::load_glyph_view(
+            &track.points[0],
+            super::SkyGeometry::Position,
+            &mut sat_scratch,
+        )
+        .expect("geometry")
+        .loss;
         let mut harness = test_util::harness_builder()
             .theme(dark_mode)
             .size(egui::vec2(240.0, 150.0))
             .ui(move |ui| {
+                let view = super::GlyphView {
+                    satellites: &sat_scratch,
+                    loss: view_loss,
+                };
                 let rim = ui.visuals().weak_text_color();
                 super::draw_ring(
                     ui,
@@ -802,9 +977,12 @@ mod tests {
             &mut scratch,
             [(0, test_util::track0(), &track)].into_iter(),
             1,
-            nothing,
-            1e-9,
-            SkyGlyphVariant::Ring,
+            GlyphSelectionQuery {
+                viewport: nothing,
+                time_window: TimeWindow::All,
+                cell_merc: 1e-9,
+                variant: SkyGlyphVariant::Ring,
+            },
             |_, _, _| true,
         );
         assert_eq!(selected.to_vec(), vec![Vec::<usize>::new()]);
@@ -838,10 +1016,11 @@ mod tests {
                 let dark = ui.visuals().dark_mode;
                 let y = 60.0;
                 let gap = RING_RADIUS_PX * 4.0;
+                let mut scratch = Vec::new();
                 super::draw_ring(
                     ui,
                     egui::pos2(gap, y),
-                    &super::GlyphView::from_legacy(&spread(true)),
+                    &super::load_legacy_glyph_view(&spread(true), &mut scratch),
                     baseline,
                     dark,
                     1.0,
@@ -849,7 +1028,7 @@ mod tests {
                 super::draw_ring(
                     ui,
                     egui::pos2(gap * 2.0, y),
-                    &super::GlyphView::from_legacy(&gapped),
+                    &super::load_legacy_glyph_view(&gapped, &mut scratch),
                     baseline,
                     dark,
                     1.0,
@@ -857,7 +1036,7 @@ mod tests {
                 super::draw_ring(
                     ui,
                     egui::pos2(gap * 3.0, y),
-                    &super::GlyphView::from_legacy(&spread(false)),
+                    &super::load_legacy_glyph_view(&spread(false), &mut scratch),
                     baseline,
                     dark,
                     1.0,
@@ -902,11 +1081,12 @@ mod tests {
                 let y = 110.0;
                 let gap = DISC_RADIUS_PX * 3.0;
                 let disc = |ui: &egui::Ui, fix: egui::Pos2, sats: &Satellites| {
+                    let mut scratch = Vec::new();
                     super::draw_disc(
                         ui,
                         fix,
                         fix + DISC_OFFSET_PX,
-                        &super::GlyphView::from_legacy(sats),
+                        &super::load_legacy_glyph_view(sats, &mut scratch),
                         rim,
                         dark,
                         1.0,
@@ -1026,6 +1206,181 @@ mod tests {
             super::min_spacing_px(SkyGlyphVariant::Disc)
                 > super::min_spacing_px(SkyGlyphVariant::Ring)
         );
+    }
+
+    #[test]
+    fn chunk_culled_selection_matches_full_scan_across_viewport_time_and_antimeridian() {
+        let start = Timestamp::UNIX_EPOCH;
+        let report = report(vec![sat(Constellation::Gps, 45.0, true)]);
+        let build_track = |lon_at: &dyn Fn(usize) -> f64| {
+            let points: Vec<NavPoint> = (0..600)
+                .map(|index| {
+                    let point = fixtures::nav_point(
+                        start + SignedDuration::from_secs(index as i64),
+                        Latitude::new(0.0),
+                        Longitude::new(mercator::wrap_longitude_degrees(lon_at(index))),
+                        FixKind::Measured,
+                    );
+                    NavPoint::new(point.tpv, Some(report.clone()))
+                })
+                .collect();
+            let mut chunked = gt_test_utils::loaded_track_with_points(points);
+            let unchunked = chunked.clone();
+            chunked.lod = gt_track_builder::build_track_lod(chunked.placed_points().unwrap());
+            assert!(!chunked.lod.full_point_chunks().is_empty());
+            assert!(unchunked.lod.full_point_chunks().is_empty());
+            (chunked, unchunked)
+        };
+
+        let (mid_chunked, mid_unchunked) = build_track(&|i| 12.0 + i as f64 * 0.001);
+        let placed = mid_chunked.placed_points().unwrap();
+        let vp_left = placed.get(250).unwrap().merc();
+        let vp_right = placed.get(320).unwrap().merc();
+        let narrow_viewport = MercBounds {
+            x_min: vp_left.x,
+            x_max: vp_right.x,
+            y_min: vp_left.y - 0.01,
+            y_max: vp_right.y + 0.01,
+        };
+        let filter = GlobalFilter::default().with_time_bounds(
+            Some(start + SignedDuration::from_secs(260)),
+            Some(start + SignedDuration::from_secs(310)),
+        );
+        let narrow_query = GlyphSelectionQuery {
+            viewport: narrow_viewport,
+            time_window: filter.time_window(),
+            cell_merc: 1e-9,
+            variant: SkyGlyphVariant::Ring,
+        };
+        let mut chunked_visits = 0_usize;
+        let mut scratch = GlyphSelection::default();
+        let got = super::select_glyphs(
+            &mut scratch,
+            [(0, test_util::track0(), &mid_chunked)].into_iter(),
+            1,
+            narrow_query,
+            |_, _, point| {
+                chunked_visits += 1;
+                gt_filter::point_passes_time_filter(point.tpv.time().utc(), &filter)
+            },
+        )
+        .to_vec();
+        let expected = super::select_glyphs(
+            &mut scratch,
+            [(0, test_util::track0(), &mid_unchunked)].into_iter(),
+            1,
+            narrow_query,
+            |_, _, point| gt_filter::point_passes_time_filter(point.tpv.time().utc(), &filter),
+        )
+        .to_vec();
+        assert_eq!(got, expected);
+        assert_eq!(got[0].len(), 51);
+        assert!(chunked_visits < mid_chunked.points.len());
+
+        let (anti_chunked, anti_unchunked) = build_track(&|i| 179.7 + i as f64 * 0.001);
+        assert!(
+            anti_chunked
+                .lod
+                .full_point_chunks()
+                .iter()
+                .any(|chunk| chunk.extent().merc().crosses_the_antimeridian())
+        );
+        let east_edge = MercBounds {
+            x_min: 0.999,
+            x_max: 1.0,
+            y_min: 0.0,
+            y_max: 1.0,
+        };
+        let west_edge = MercBounds {
+            x_min: 0.0,
+            x_max: 0.001,
+            y_min: 0.0,
+            y_max: 1.0,
+        };
+        for viewport in [east_edge, west_edge] {
+            let query = GlyphSelectionQuery {
+                viewport,
+                time_window: TimeWindow::All,
+                cell_merc: 1e-9,
+                variant: SkyGlyphVariant::Ring,
+            };
+            let chunked_selected = super::select_glyphs(
+                &mut scratch,
+                [(0, test_util::track0(), &anti_chunked)].into_iter(),
+                1,
+                query,
+                |_, _, _| true,
+            )
+            .to_vec();
+            let unchunked_selected = super::select_glyphs(
+                &mut scratch,
+                [(0, test_util::track0(), &anti_unchunked)].into_iter(),
+                1,
+                query,
+                |_, _, _| true,
+            )
+            .to_vec();
+            assert_eq!(chunked_selected, unchunked_selected);
+            assert!(!chunked_selected[0].is_empty());
+        }
+    }
+
+    #[test]
+    fn chunk_skipped_disc_offset_matches_full_scan_across_stationary_pause() {
+        let start = Timestamp::UNIX_EPOCH;
+        let points: Vec<NavPoint> = (0..700)
+            .map(|index| {
+                let (lat, lon) = if index < 150 {
+                    (55.0, 12.0 + index as f64 * 0.000_05)
+                } else if index < 550 {
+                    (55.0, 12.0 + 150.0 * 0.000_05)
+                } else {
+                    (
+                        55.0 + (index - 550) as f64 * 0.000_05,
+                        12.0 + 150.0 * 0.000_05,
+                    )
+                };
+                fixtures::nav_point(
+                    start + SignedDuration::from_secs(index as i64),
+                    Latitude::new(lat),
+                    Longitude::new(lon),
+                    FixKind::Measured,
+                )
+            })
+            .collect();
+        let mut track = gt_test_utils::loaded_track_with_points(points);
+        let placed = track.placed_points().unwrap();
+        track.lod = gt_track_builder::build_track_lod(placed);
+        let placed = track.placed_points().unwrap();
+        let transform = MercTransform::for_test_view(
+            256.0 * 2_f64.powi(15),
+            Latitude::new(55.0),
+            Longitude::new(12.0 + 150.0 * 0.000_05),
+            egui::pos2(500.0, 500.0),
+        );
+        for index in [50, 150, 350, 549, 620] {
+            let point = placed.get(index).unwrap();
+            let fix_pos = transform.to_screen(point.merc());
+            let chunked = super::disc_offset(
+                placed,
+                track.lod.full_point_chunks(),
+                index,
+                &transform,
+                point.merc(),
+                fix_pos,
+                1.0,
+            );
+            let unchunked = super::disc_offset(
+                placed,
+                TrackLod::default().full_point_chunks(),
+                index,
+                &transform,
+                point.merc(),
+                fix_pos,
+                1.0,
+            );
+            assert_eq!(chunked, unchunked, "mismatch at anchor {index}");
+        }
     }
 
     const WORLD: gt_types::MercBounds = gt_types::MercBounds {

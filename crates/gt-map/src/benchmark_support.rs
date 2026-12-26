@@ -17,7 +17,7 @@ use crate::MapFiles;
 use crate::collision_grid;
 use crate::display_counts::{DisplayCounts, DisplayCountsCache, SuppliedCounts};
 use crate::log_match_renderer;
-use crate::sky_glyph_renderer::{self, GlyphSelection};
+use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
 use crate::transform::{MapScale, MercTransform};
 use crate::viewport::{self, MapFrameInputs, MapFramePlan};
@@ -187,9 +187,12 @@ impl SkyGlyphBench {
                 )
             }),
             tracks.len(),
-            viewport,
-            cell_merc,
-            variant,
+            GlyphSelectionQuery {
+                viewport,
+                time_window: filter.time_window(),
+                cell_merc,
+                variant,
+            },
             |_, _, point| gt_filter::point_passes_time_filter(point.tpv.time().utc(), filter),
         );
         selected.iter().map(Vec::len).sum()
@@ -203,8 +206,10 @@ pub fn sky_disc_offset(track: &LoadedTrack, point_index: usize, view: MapViewSpe
     let fix_pos = transform.to_screen(point.merc());
     Some(sky_glyph_renderer::disc_offset(
         placed,
+        track.lod.full_point_chunks(),
         point_index,
         &transform,
+        point.merc(),
         fix_pos,
         1.0,
     ))
