@@ -3340,6 +3340,7 @@ dependencies = [
 name = "gt-types"
 version = "0.20.0"
 dependencies = [
+ "allocation-counter",
  "bon",
  "criterion",
  "geo-types",

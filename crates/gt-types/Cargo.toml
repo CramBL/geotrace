@@ -27,6 +27,7 @@ thiserror.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 criterion.workspace = true
 gt-bench-util = { path = "../gt-bench-util" }
 proptest.workspace = true
