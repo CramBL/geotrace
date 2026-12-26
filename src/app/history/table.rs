@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use egui::scroll_area::ScrollAreaOutput;
 use egui::style::TableStyle;
 use egui::{
-    Button, Event, Frame, Grid, Label, Margin, PointerButton, Popup, RichText, Role, Sense,
+    Button, CursorIcon, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense,
     SetOpenCommand, Spinner, Stroke, StrokeKind, TextWrapMode, WidgetInfo,
 };
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
@@ -82,6 +82,7 @@ pub(super) fn history_table(
         selection,
         listing_viewport_rect_last_frame,
         listing_keyboard_enabled,
+        has_shelved_tracks,
         shelf,
         shelf_raised_the_delete,
         delete_recording_requested,
@@ -94,7 +95,11 @@ pub(super) fn history_table(
     }: HistoryTable<'_>,
 ) {
     shelf.request_if_needed(worker);
-    let caret_slot_width = shelf_caret_slot_width(ui);
+    let caret_slot_width = if has_shelved_tracks {
+        shelf_caret_slot_width(ui)
+    } else {
+        0.0
+    };
     let (listing, shelf_metrics) = listing_rows(ui, visible, shelf, caret_slot_width);
     let row_heights = RowHeightSpec::measure(ui);
     let listing_row_heights: Vec<f32> = listing
@@ -178,6 +183,9 @@ pub(super) fn history_table(
         for column in &plan.columns {
             header.col(|ui| {
                 if let HistoryColumn::Sortable(column) = column.key {
+                    if column == SortColumn::Recording && caret_slot_width > 0.0 {
+                        ui.add_space(caret_slot_width + ui.spacing().item_spacing.x);
+                    }
                     sort_header(ui, column, sort);
                 }
             });
@@ -286,6 +294,8 @@ pub(super) fn history_table(
                                 metrics,
                                 row_rect,
                                 clip_rect: geometry.clip_rect,
+                                layer_id: geometry.layer_id,
+                                any_drag,
                                 column_count: plan.columns.len(),
                                 recording: shelf.recording(),
                                 error_message: shelf.error_message(),
@@ -334,15 +344,18 @@ pub(super) fn history_table(
     let listing_focused =
         listing_keyboard_enabled && (focus_scope.has_focus(ui) || row_events.focus_requested);
     if listing_focused {
-        if let Some(row_rect) = selected_row_focus_rect {
+        if let Some(row_rect) =
+            selected_row_focus_rect.filter(|rect| rect.intersects(viewport_rect))
+        {
             ui.painter().with_clip_rect(viewport_rect).rect_stroke(
                 row_rect,
                 0,
                 ui.visuals().selection.stroke,
                 StrokeKind::Inside,
             );
+        } else {
+            focus_scope.draw_focus(ui, viewport_rect.intersect(ui.clip_rect()));
         }
-        focus_scope.draw_focus(ui, viewport_rect.intersect(ui.clip_rect()));
     }
 
     match shelf_action {
@@ -690,7 +703,7 @@ struct NestedControlInteraction {
 impl NestedControlInteraction {
     fn from_response(response: &egui::Response) -> Self {
         Self {
-            clicked: response.clicked(),
+            clicked: response.clicked() || response.double_clicked(),
             contains_pointer: response.contains_pointer(),
         }
     }
@@ -755,9 +768,9 @@ impl MetadataColumnFloors {
                 let role = match column {
                     SortColumn::Recording => ColumnRole::Primary,
                     SortColumn::Started | SortColumn::Points => ColumnRole::Required,
-                    SortColumn::Logs => ColumnRole::Optional { priority: 0 },
-                    SortColumn::Duration => ColumnRole::Optional { priority: 1 },
-                    SortColumn::Size => ColumnRole::Optional { priority: 2 },
+                    SortColumn::Duration => ColumnRole::Optional { priority: 0 },
+                    SortColumn::Size => ColumnRole::Optional { priority: 1 },
+                    SortColumn::Logs => ColumnRole::Optional { priority: 2 },
                 };
                 ColumnSpec {
                     key: HistoryColumn::Sortable(column),
@@ -1006,6 +1019,7 @@ pub(super) struct HistoryTable<'a> {
     pub selection: &'a mut RecordingSelection,
     pub listing_viewport_rect_last_frame: &'a mut Option<egui::Rect>,
     pub listing_keyboard_enabled: bool,
+    pub has_shelved_tracks: bool,
     pub shelf: &'a mut ShelfState,
     /// Set to the shelf's recording when the closing line's delete is pressed.
     pub shelf_raised_the_delete: &'a mut Option<DatabaseRef>,
@@ -1183,8 +1197,16 @@ fn render_row(
         match column.key {
             HistoryColumn::Sortable(SortColumn::Recording) => {
                 row.col(|ui| {
-                    controls.merge(shelf_caret(ui, entry, caret_slot_width, shelf));
-                    recording_cell(ui, presented, open_state, row_heights);
+                    if caret_slot_width > 0.0 {
+                        controls.merge(shelf_caret(ui, entry, caret_slot_width, shelf));
+                    }
+                    controls.merge(recording_cell(
+                        ui,
+                        presented,
+                        open_state,
+                        row_heights,
+                        shelf,
+                    ));
                 });
             }
             HistoryColumn::Sortable(SortColumn::Started) => {
@@ -1221,7 +1243,12 @@ fn render_row(
             }
             HistoryColumn::Sortable(SortColumn::Logs) => {
                 row.col(|ui| {
-                    controls.merge(attached_logs_cell(ui, entry, worker));
+                    let interaction = ui
+                        .with_layout(SortColumn::Logs.cell_layout(), |ui| {
+                            attached_logs_cell(ui, entry, worker)
+                        })
+                        .inner;
+                    controls.merge(interaction);
                 });
             }
             HistoryColumn::Actions => {
@@ -1335,7 +1362,7 @@ pub(super) fn duration_text(time_range: Option<NavPointTimeRange>) -> String {
     )
 }
 
-/// Both ends of the recording's time range, an em dash for one without.
+/// Both ends of the recording's time range in UTC, an em dash for one without.
 pub(super) fn time_range_text(time_range: Option<NavPointTimeRange>) -> String {
     time_range.map_or_else(
         || EM_DASH.to_owned(),
@@ -1343,7 +1370,7 @@ pub(super) fn time_range_text(time_range: Option<NavPointTimeRange>) -> String {
             let start =
                 Timestamp::from_microsecond(range.start_us()).unwrap_or(Timestamp::UNIX_EPOCH);
             let end = Timestamp::from_microsecond(range.end_us()).unwrap_or(Timestamp::UNIX_EPOCH);
-            gt_fmt::format_time_range(start, end)
+            format!("{} UTC", gt_fmt::format_time_range(start, end))
         },
     )
 }
@@ -1416,13 +1443,23 @@ pub(super) fn data_breakdown_ui(ui: &mut egui::Ui, entry: &RecordingEntry) {
         });
 
     if entry.shelved_tracks > 0 {
-        ui.label(
-            RichText::new(
-                "Shelved tracks came from 'shelve filtered data'. \
-                 Use 'Delete shelved data' to drop them permanently.",
-            )
-            .small()
-            .color(ui.visuals().weak_text_color()),
+        let note_max_width = ui.available_width().min(SHELVED_NOTE_MAX_WIDTH);
+        ui.allocate_ui_with_layout(
+            egui::vec2(note_max_width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Expand the row to unshelve tracks, or use Delete shelved tracks to \
+                             remove them permanently",
+                        )
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
+                    )
+                    .wrap(),
+                );
+            },
         );
     }
 
@@ -1529,12 +1566,18 @@ impl InlineIndicatorState {
     }
 }
 
+struct PrimaryLineOutcome {
+    indicator: InlineIndicatorState,
+    controls: NestedControlInteraction,
+}
+
 fn recording_cell(
     ui: &mut egui::Ui,
     presented: PresentedRecording<'_>,
     open_state: RowOpenState<'_>,
     row_heights: RowHeightSpec,
-) {
+    shelf: &mut ShelfState,
+) -> NestedControlInteraction {
     let presentation = presented.presentation;
     let avail_width = ui.available_width().max(0.0);
     let stack_height = row_heights.content_height(presented);
@@ -1544,11 +1587,11 @@ fn recording_cell(
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.spacing_mut().item_spacing.y = SECONDARY_LINE_GAP;
-            let indicator_state = ui
+            let primary = ui
                 .allocate_ui_with_layout(
                     egui::vec2(avail_width, row_heights.body_height),
                     egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| primary_line_ui(ui, presented),
+                    |ui| primary_line_ui(ui, presented, shelf),
                 )
                 .inner;
             if let Some(secondary) = presentation.secondary_line() {
@@ -1563,18 +1606,24 @@ fn recording_cell(
                     .sense(Sense::hover()),
                 );
             }
-            indicator_state
+            primary
         },
     );
 
-    if !cell.inner.tooltip_open && !cell.inner.hovered {
+    if !cell.inner.indicator.tooltip_open && !cell.inner.indicator.hovered {
         DetailsTooltip::new(&cell.response).show(|ui| {
             recording_details_tooltip_ui(ui, presented, open_state);
         });
     }
+
+    cell.inner.controls
 }
 
-fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> InlineIndicatorState {
+fn primary_line_ui(
+    ui: &mut egui::Ui,
+    presented: PresentedRecording<'_>,
+    shelf: &mut ShelfState,
+) -> PrimaryLineOutcome {
     let presentation = presented.presentation;
     let entry = presented.entry;
     let debug_tag = entry.meta.debug_tag;
@@ -1593,7 +1642,10 @@ fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> Inli
     let primary_text = presentation.primary_name();
 
     if shelved_slot > 0.0 || note_slot > 0.0 || debug_slot > 0.0 {
-        let primary_max = (ui.available_width() - shelved_slot - note_slot - debug_slot).max(0.0);
+        let avail_width = ui.available_width();
+        let primary_floor =
+            (ui.text_style_height(&egui::TextStyle::Body) * PRIMARY_NAME_MIN_EMS).min(avail_width);
+        let primary_max = (avail_width - shelved_slot - note_slot - debug_slot).max(primary_floor);
         let primary_width = (whole_pixels(ui, label_width(ui, primary_text))
             + PRIMARY_LABEL_WIDTH_SLACK)
             .min(primary_max);
@@ -1619,12 +1671,15 @@ fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> Inli
         );
     }
 
-    let mut indicator_state = InlineIndicatorState::default();
+    let mut indicator = InlineIndicatorState::default();
+    let mut controls = NestedControlInteraction::default();
     if entry.shelved_tracks > 0 {
-        indicator_state.merge(shelved_indicator_ui(ui, entry));
+        let badge = shelved_indicator_ui(ui, entry, shelf);
+        indicator.merge(badge.indicator);
+        controls.merge(badge.controls);
     }
     if let Some(notes) = presentation.notes() {
-        indicator_state.merge(notes_indicator_ui(ui, notes));
+        indicator.merge(notes_indicator_ui(ui, notes));
     }
 
     if let Some(debug_tag) = debug_tag {
@@ -1634,12 +1689,16 @@ fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> Inli
                     .small()
                     .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
             )
-            .wrap_mode(TextWrapMode::Extend)
+            .truncate()
+            .show_tooltip_when_elided(false)
             .sense(Sense::hover()),
         );
     }
 
-    indicator_state
+    PrimaryLineOutcome {
+        indicator,
+        controls,
+    }
 }
 
 fn shelved_indicator_width(ui: &egui::Ui, shelved_tracks: usize) -> f32 {
@@ -1652,40 +1711,52 @@ fn shelved_indicator_width(ui: &egui::Ui, shelved_tracks: usize) -> f32 {
     )
 }
 
-fn shelved_indicator_ui(ui: &mut egui::Ui, entry: &RecordingEntry) -> InlineIndicatorState {
+fn shelved_indicator_ui(
+    ui: &mut egui::Ui,
+    entry: &RecordingEntry,
+    shelf: &mut ShelfState,
+) -> PrimaryLineOutcome {
+    let open = shelf.is_open_on(&entry.db_ref);
     let text = format!("{ICON_TRAY} {}", entry.shelved_tracks);
     let fill = ui.visuals().faint_bg_color;
     let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let text_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    let response = Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(SHELVED_BADGE_STROKE_WIDTH, border_color))
-        .corner_radius(SHELVED_BADGE_CORNER_RADIUS_PX)
-        .inner_margin(Margin::symmetric(SHELVED_BADGE_PAD_X, 0))
-        .show(ui, |ui| {
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(f32::from(SHELVED_BADGE_PAD_X), 0.0);
+            let inactive = &mut ui.visuals_mut().widgets.inactive;
+            inactive.weak_bg_fill = fill;
+            inactive.bg_fill = fill;
+            inactive.bg_stroke = Stroke::new(SHELVED_BADGE_STROKE_WIDTH, border_color);
+            inactive.fg_stroke.color = text_color;
             ui.add(
-                Label::new(RichText::new(&text).small().color(text_color))
-                    .wrap_mode(TextWrapMode::Extend)
-                    .sense(Sense::hover()),
+                Button::new(RichText::new(&text).small())
+                    .small()
+                    .corner_radius(SHELVED_BADGE_CORNER_RADIUS_PX)
+                    .wrap_mode(TextWrapMode::Extend),
             )
         })
         .inner;
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            Role::Label,
-            true,
-            shelf_ui::shelved_tracks_count_label(entry.shelved_tracks),
-        )
-    });
+    if response.clicked() {
+        shelf.toggle(entry.db_ref.clone());
+    }
+    let count_label = shelf_ui::shelved_tracks_count_label(entry.shelved_tracks);
+    let toggle_action = if open { "hide" } else { "show" };
+    let pronoun = gt_fmt::pluralize(entry.shelved_tracks, "it", "them");
     let hover = format!(
-        "{} of {} stored",
-        shelf_ui::shelved_tracks_count_label(entry.shelved_tracks),
+        "{count_label} of {} stored. Click to {toggle_action} {pronoun}.",
         entry.total_tracks
     );
-    let response = response.on_hover_text(hover);
-    InlineIndicatorState {
-        hovered: response.hovered(),
-        tooltip_open: response.hovered(),
+    let response = response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hover);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, count_label.clone()));
+    PrimaryLineOutcome {
+        indicator: InlineIndicatorState {
+            hovered: response.hovered(),
+            tooltip_open: response.hovered(),
+        },
+        controls: NestedControlInteraction::from_response(&response),
     }
 }
 
@@ -1792,6 +1863,10 @@ const PRIMARY_LABEL_WIDTH_SLACK: f32 = 1.0;
 const ROW_VERTICAL_PADDING: f32 = 6.0;
 
 const SECONDARY_LINE_GAP: f32 = 2.0;
+
+const PRIMARY_NAME_MIN_EMS: f32 = 6.0;
+
+const SHELVED_NOTE_MAX_WIDTH: f32 = 260.0;
 
 const RECORDING_MIN_EMS: f32 = 14.0;
 const HISTORY_TABLE_ID: &str = "history_list";

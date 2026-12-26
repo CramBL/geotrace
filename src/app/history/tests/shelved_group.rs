@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use egui::Role;
+use egui::{Color32, CursorIcon, Role, Shape};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
@@ -11,9 +11,11 @@ use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use gt_ui_theme::EM_DASH;
 use rstest::rstest;
 
+use super::super::delete_shelved_prompt::DELETE_SHELVED_WINDOW_TITLE;
 use super::super::shelf_ui::{
-    DELETE_SHELVED_TRACKS_ACTION_LABEL, HIDE_SHELVED_TRACKS_LABEL, SHOW_SHELVED_TRACKS_LABEL,
-    UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, UNSHELVED_ALL_ACCESSIBLE_LABEL, UNSHELVING_ALL_LABEL,
+    DELETE_SHELVED_TRACKS_ACTION_LABEL, HIDE_SHELVED_TRACKS_LABEL, SHELF_TRACK_HOVER_FILL,
+    SHOW_SHELVED_TRACKS_LABEL, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, UNSHELVED_ALL_ACCESSIBLE_LABEL,
+    UNSHELVING_ALL_LABEL,
 };
 use super::{
     HistoryHarness, HistorySort, HistoryWindow, OPEN_RECORDING_LABEL, RETRY_LABEL, SettledListing,
@@ -636,4 +638,246 @@ fn ordinary_shelf_expansion_keeps_columns_and_viewport_scroll_stable() {
         "ordinary shelf expansion should not shift the parent row: before={row_top_before:.1}, after={row_top_after:.1}"
     );
     assert_eq!(h.state().window.selected_recording(), None);
+}
+
+#[test]
+fn shelved_badge_button_toggles_shelf_without_selecting_or_opening() {
+    let entry = entry_from_spec(EntrySpec {
+        identity: "auto:ride.gtd",
+        start_secs: 1_715_351_520,
+        nav_points: 40,
+        total_tracks: TotalTracks(3),
+        shelved_tracks: ShelvedTracks(2),
+    });
+    let recording = entry.db_ref.clone();
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1000.0, 500.0))
+        .ui_state(super::show_history, super::history_harness(vec![entry]));
+    h.inner.run_steps(6);
+
+    let badge = h
+        .inner
+        .get(By::new().role(Role::Button).label("2 shelved tracks"));
+    let badge_center = badge.rect().center();
+    h.inner.hover_at_and_settle(badge_center, 3);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    assert_eq!(
+        h.inner.output().platform_output.cursor_icon,
+        CursorIcon::PointingHand
+    );
+    h.inner
+        .get_by_label("2 shelved tracks of 3 stored. Click to show them.");
+
+    h.inner.click_at(badge_center);
+    h.inner.run_steps(3);
+    assert!(h.state().window.shelf.is_open_on(&recording));
+    assert_eq!(h.state().window.selected_recording(), None);
+    assert!(h.state().opened_recordings.is_empty());
+
+    h.inner.hover_at_and_settle(badge_center, 3);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    h.inner
+        .get_by_label("2 shelved tracks of 3 stored. Click to hide them.");
+
+    h.inner.click_at(badge_center);
+    h.inner.run_steps(3);
+    assert!(!h.state().window.shelf.is_open());
+    assert_eq!(h.state().window.selected_recording(), None);
+    assert!(h.state().opened_recordings.is_empty());
+
+    h.inner.double_click_at(badge_center);
+    h.inner.run_steps(3);
+    assert!(h.state().window.shelf.is_open_on(&recording));
+    assert_eq!(h.state().window.selected_recording(), None);
+    assert!(h.state().opened_recordings.is_empty());
+}
+
+fn shelf_open_harness(write_access: WriteAccess) -> TestHarness<'static, HistoryHarness> {
+    let mut entry = entry_from_spec(EntrySpec {
+        identity: "auto:ride.gtd",
+        start_secs: 1_715_351_520,
+        nav_points: 40,
+        total_tracks: TotalTracks(3),
+        shelved_tracks: ShelvedTracks(2),
+    });
+    entry.meta.gtd_size_bytes = 24_000;
+    let recording = entry.db_ref.clone();
+    let base_us = 1_715_351_520_000_000_i64;
+    let mut nav_times = vec![base_us; 40];
+    for (offset, slot) in nav_times[10..25].iter_mut().enumerate() {
+        *slot = base_us + (20 + offset as i64) * 1_000_000;
+    }
+    nav_times[10] = base_us + 90_000_000;
+    nav_times[17] = base_us + 5_000_000;
+    nav_times[24] = base_us + 30_000_000;
+
+    let mut harness = super::history_harness(vec![entry]);
+    harness.write_access = write_access;
+    harness.window.shelf.set_loaded_for_test(
+        recording.clone(),
+        recordings::synthetic_track_table_summary(
+            &recording,
+            &super::one_live_a_tombstone_and_two_shelved_tracks(),
+            Some(&nav_times),
+        ),
+    );
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1200.0, 520.0))
+        .ui_state(super::show_history, harness);
+    h.inner.run_steps(6);
+    h
+}
+
+fn has_filled_rect_covering_y(h: &TestHarness<'_, HistoryHarness>, y: f32, fill: Color32) -> bool {
+    h.inner.output().shapes.iter().any(|clipped| {
+        matches!(
+            &clipped.shape,
+            Shape::Rect(rect_shape)
+                if rect_shape.fill == fill
+                    && rect_shape.rect.top() <= y
+                    && rect_shape.rect.bottom() >= y
+        )
+    })
+}
+
+fn has_horizontal_connector_at(h: &TestHarness<'_, HistoryHarness>, origin: egui::Pos2) -> bool {
+    h.inner.output().shapes.iter().any(|clipped| {
+        matches!(
+            &clipped.shape,
+            Shape::LineSegment { points: [a, b], .. }
+                if (a.y - b.y).abs() < 0.5
+                    && (a.y - origin.y).abs() < 6.0
+                    && a.x.min(b.x) <= origin.x + 1.0
+                    && a.x.max(b.x) > origin.x + 4.0
+        )
+    })
+}
+
+fn trash_button_has_warning_amber(h: &TestHarness<'_, HistoryHarness>) -> bool {
+    let trash_rect = h
+        .inner
+        .get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL)
+        .rect();
+    let amber = gt_ui_theme::warning_amber(h.inner.ctx.global_style().visuals.dark_mode);
+    h.inner.output().shapes.iter().any(|clipped| {
+        let Shape::Text(text_shape) = &clipped.shape else {
+            return false;
+        };
+        if !trash_rect.expand(4.0).contains(text_shape.pos) {
+            return false;
+        }
+        text_shape.override_text_color == Some(amber)
+            || text_shape
+                .galley
+                .job
+                .sections
+                .iter()
+                .any(|section| section.format.color == amber)
+    })
+}
+
+#[test]
+fn shelf_connector_stops_at_last_track_divider_separates_trash_and_read_only_trash_is_neutral() {
+    let h_owner = shelf_open_harness(WriteAccess::Owner);
+    let caret_x = h_owner
+        .inner
+        .get_by_label(HIDE_SHELVED_TRACKS_LABEL)
+        .rect()
+        .center()
+        .x;
+    let track3_y = h_owner.inner.get_by_label("#3").rect().center().y;
+    let track4_y = h_owner.inner.get_by_label("#4").rect().center().y;
+    let footer_node = h_owner
+        .inner
+        .query_all(By::new().label_contains("2 shelved tracks"))
+        .find(|node| node.rect().top() > track4_y)
+        .expect("shelf footer count");
+    let footer_row_y = footer_node.rect().center().y;
+
+    assert!(has_horizontal_connector_at(
+        &h_owner,
+        egui::pos2(caret_x, track3_y)
+    ));
+    assert!(has_horizontal_connector_at(
+        &h_owner,
+        egui::pos2(caret_x, track4_y)
+    ));
+    assert!(
+        !has_horizontal_connector_at(&h_owner, egui::pos2(caret_x, footer_row_y)),
+        "tree connector must stop at the last ShelvedTrack row and not branch into the footer"
+    );
+
+    let unshelve_all_rect = h_owner.inner.get_by_label(UNSHELVE_ALL_LABEL).rect();
+    let trash_rect = h_owner
+        .inner
+        .get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL)
+        .rect();
+    assert!(
+        trash_rect.left() - unshelve_all_rect.right() > 14.0,
+        "Unshelve all and trash icon should have clear visual separation: gap={:.1}",
+        trash_rect.left() - unshelve_all_rect.right()
+    );
+    let has_vertical_divider = h_owner.inner.output().shapes.iter().any(|clipped| {
+        matches!(
+            &clipped.shape,
+            Shape::LineSegment { points: [a, b], .. }
+                if (a.x - b.x).abs() < 0.5
+                    && a.x > unshelve_all_rect.right()
+                    && a.x < trash_rect.left()
+                    && (b.y - a.y).abs() >= 6.0
+        )
+    });
+    assert!(
+        has_vertical_divider,
+        "expected a vertical divider between Unshelve all and the trash button"
+    );
+    assert!(trash_button_has_warning_amber(&h_owner));
+
+    let h_readonly = shelf_open_harness(WriteAccess::ReadOnly);
+    assert!(
+        !trash_button_has_warning_amber(&h_readonly),
+        "disabled shelf trash icon in read-only mode must render neutrally without warning_amber"
+    );
+}
+
+#[test]
+fn hovering_shelved_track_row_highlights_band_and_respects_covering_dialogs() {
+    let mut h = shelf_open_harness(WriteAccess::Owner);
+    let dark_mode = h.inner.ctx.global_style().visuals.dark_mode;
+    let hover_fill = SHELF_TRACK_HOVER_FILL.resolve(dark_mode);
+    let track3_pos = h.inner.get_by_label("#3").rect().center();
+    let track4_pos = h.inner.get_by_label("#4").rect().center();
+    let unshelve3_pos = h
+        .inner
+        .nth_matching(By::new().label(UNSHELVE_LABEL), 0)
+        .rect()
+        .center();
+
+    h.inner.hover_at_and_settle(track3_pos, 2);
+    assert!(has_filled_rect_covering_y(&h, track3_pos.y, hover_fill));
+    assert!(!has_filled_rect_covering_y(&h, track4_pos.y, hover_fill));
+
+    h.inner.hover_at_and_settle(unshelve3_pos, 2);
+    assert!(has_filled_rect_covering_y(&h, track3_pos.y, hover_fill));
+    assert!(!has_filled_rect_covering_y(&h, track4_pos.y, hover_fill));
+
+    h.inner
+        .get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL)
+        .click();
+    h.inner.run_steps(4);
+    let dialog_rect = h
+        .inner
+        .get_by_role_and_label(Role::Window, DELETE_SHELVED_WINDOW_TITLE)
+        .rect();
+    let covered_x = dialog_rect.left().max(track3_pos.x) + 8.0;
+    let covered_pos = egui::pos2(covered_x, track3_pos.y);
+    assert!(
+        dialog_rect.contains(covered_pos) && covered_x <= unshelve3_pos.x,
+        "probe {covered_pos:?} should lie inside both dialog {dialog_rect:?} and track #3 shelf band"
+    );
+    h.inner.hover_at_and_settle(covered_pos, 2);
+    assert!(
+        !has_filled_rect_covering_y(&h, track3_pos.y, hover_fill),
+        "a covering confirmation dialog must block shelved-track row hover beneath it"
+    );
 }

@@ -6,6 +6,7 @@ use gt_test_utils::window_fit::{CRAMPED_VIEWPORT, NARROW_VIEWPORT};
 use gt_test_utils::{
     AuditedWindow, By, HarnessInteraction as _, TestHarness, WindowFitAssertions as _,
 };
+use gt_ui_theme::MIDDLE_DOT;
 use rstest::rstest;
 use strum::IntoEnumIterator as _;
 
@@ -127,7 +128,9 @@ fn search_field_shows_inline_clear_button_when_non_empty_and_updates_matching_co
     assert!(h.inner.query_by_label("alpha.gtd").is_none());
     assert!(h.inner.query_by_label("gamma.gtd").is_none());
     assert!(h.inner.query_by_label_contains("shown").is_none());
-    h.inner.get_by_label("3 recordings - 6.0 KB");
+    h.inner.get_by_label(
+        format!("3 recordings {MIDDLE_DOT} 6.0 KB {MIDDLE_DOT} 1 shelved track").as_str(),
+    );
 
     h.inner.get_by_label(CLEAR_SEARCH_LABEL).click();
     h.inner.run_steps(2);
@@ -264,7 +267,7 @@ fn compact_sort_dropdown_selection_is_idempotent_while_direction_and_header_togg
         egui::vec2(850.0, 500.0),
         WriteAccess::Owner,
     );
-    assert!(h.inner.query_by_label("Size").is_none());
+    assert!(h.inner.query_by_label("Logs").is_none());
     assert_eq!(h.state().window.sort.column, SortColumn::Started);
     assert_eq!(h.state().window.sort.direction, SortDirection::Descending);
 
@@ -304,7 +307,7 @@ fn compact_sort_dropdown_reaches_all_six_columns() {
         egui::vec2(850.0, 500.0),
         WriteAccess::Owner,
     );
-    assert!(h.inner.query_by_label("Size").is_none());
+    assert!(h.inner.query_by_label("Logs").is_none());
 
     for column in SortColumn::iter() {
         select_sort_dropdown_option(&mut h, column);
@@ -335,8 +338,9 @@ fn storage_popover_exposes_settings_db_path_and_separated_destructive_actions() 
         .display()
         .to_string();
 
-    h.inner.get_by_label("3 recordings - 6.0 KB");
-    h.inner.get_by_label("- 1 shelved track");
+    h.inner.get_by_label(
+        format!("3 recordings {MIDDLE_DOT} 6.0 KB {MIDDLE_DOT} 1 shelved track").as_str(),
+    );
     assert!(h.inner.query_by_label(db_path.as_str()).is_none());
 
     super::open_storage_menu(&mut h);
@@ -349,7 +353,7 @@ fn storage_popover_exposes_settings_db_path_and_separated_destructive_actions() 
 
     let db_path_bottom = h.inner.get_by_label(db_path.as_str()).rect().bottom();
     let prune_rect = h.inner.get_by_label(PRUNE_LABEL).rect();
-    let delete_shelved_rect = h.inner.get_by_label("Delete shelved data (1)…").rect();
+    let delete_shelved_rect = h.inner.get_by_label("Delete shelved tracks (1)…").rect();
     assert!(prune_rect.top() > db_path_bottom);
     assert!(delete_shelved_rect.top() > prune_rect.bottom());
 
@@ -362,7 +366,7 @@ fn storage_popover_exposes_settings_db_path_and_separated_destructive_actions() 
     h.inner.run_steps(3);
 
     super::open_storage_menu(&mut h);
-    h.inner.get_by_label("Delete shelved data (1)…").click();
+    h.inner.get_by_label("Delete shelved tracks (1)…").click();
     h.inner.run_steps(3);
     assert!(!Popup::is_any_open(&h.inner.ctx));
     h.inner
@@ -373,8 +377,18 @@ fn storage_popover_exposes_settings_db_path_and_separated_destructive_actions() 
     h.state_mut()
         .set_entries(vec![listing::entry_with_identity("auto:plain.gtd")]);
     h.inner.run_steps(2);
+    assert!(
+        h.inner
+            .query_by_label_contains(&format!("1 recording {MIDDLE_DOT}"))
+            .is_none()
+    );
+    assert_eq!(
+        h.inner.query_all(By::new().label("1 recording")).count(),
+        2,
+        "both the toolbar count and footer should read '1 recording' when total size is zero"
+    );
     super::open_storage_menu(&mut h);
-    let disabled_delete = h.inner.get_by_label("Delete shelved data…");
+    let disabled_delete = h.inner.get_by_label("Delete shelved tracks…");
     assert!(disabled_delete.accesskit_node().is_disabled());
     let disabled_center = disabled_delete.rect().center();
     h.inner.hover_at_and_settle(disabled_center, 4);
@@ -414,7 +428,7 @@ fn read_only_history_shows_local_lock_indicator_and_disables_storage_writes() {
         "Auto-prune when over",
         "Confirm before pruning",
         PRUNE_LABEL,
-        "Delete shelved data (1)…",
+        "Delete shelved tracks (1)…",
     ] {
         let node = h.inner.get_by_label(control);
         assert!(

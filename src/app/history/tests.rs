@@ -23,8 +23,8 @@ use gt_test_utils::{
     AuditedWindow, By, ControlLabel, HarnessInteraction as _, TestHarness, WindowFitAssertions as _,
 };
 use gt_ui_components::ToolWindow;
-use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::SortCaret;
+use gt_ui_theme::{EM_DASH, MIDDLE_DOT};
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use super::delete_recording_prompt::{
@@ -2137,7 +2137,7 @@ fn a_row_reads_its_date_duration_and_time_range_from_the_earliest_and_latest_nav
     assert_eq!(table::duration_text(time_range), "1h 01m");
     assert_eq!(
         table::time_range_text(time_range),
-        "2023-11-14 22:13:20 – 23:14:20"
+        "2023-11-14 22:13:20 – 23:14:20 UTC"
     );
 }
 
@@ -3922,7 +3922,7 @@ fn reopening_open_prune_dialog_expands_and_raises_without_clearing_preview() {
     h.inner.run_steps(2);
     assert!(
         h.inner
-            .get_by_label("Delete shelved data (1)…")
+            .get_by_label("Delete shelved tracks (1)…")
             .accesskit_node()
             .is_disabled()
     );
@@ -4245,17 +4245,24 @@ fn snapshot_window_dragged_shorter_than_its_listing() {
     h.snapshot_with_color_tolerance("history_window_dragged_shorter");
 }
 
+#[derive(Clone, Copy)]
+enum ExpectedOptionalColumns {
+    All,
+    DurationAndSizeOnly,
+    WithoutSizeOrLogs,
+}
+
 #[rstest::rstest]
-#[case::wide(1400.0, 1.0, 1.0, true)]
-#[case::normal(850.0, 1.0, 1.0, false)]
-#[case::scaled(900.0, 1.5, 1.0, false)]
-#[case::narrow(500.0, 1.0, 1.0, false)]
-#[case::larger_font(1200.0, 1.0, 1.25, true)]
+#[case::wide(1400.0, 1.0, 1.0, ExpectedOptionalColumns::All)]
+#[case::normal(850.0, 1.0, 1.0, ExpectedOptionalColumns::DurationAndSizeOnly)]
+#[case::scaled(900.0, 1.5, 1.0, ExpectedOptionalColumns::WithoutSizeOrLogs)]
+#[case::narrow(500.0, 1.0, 1.0, ExpectedOptionalColumns::WithoutSizeOrLogs)]
+#[case::larger_font(1200.0, 1.0, 1.25, ExpectedOptionalColumns::All)]
 fn responsive_columns_preserve_identity_and_header_row_alignment(
     #[case] viewport_width: f32,
     #[case] scale: f32,
     #[case] font_scale: f32,
-    #[case] size_visible: bool,
+    #[case] optional_columns: ExpectedOptionalColumns,
 ) {
     let entry = row_filling_every_metadata_column(RowFigures {
         nav_points: 12_300_000,
@@ -4315,11 +4322,23 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         .next()
         .expect("shelf count");
     h.inner.get_by_label("Open");
-    if size_visible {
-        h.inner.get_by_label("Size");
-    } else {
-        assert!(h.inner.query_by_label("Size").is_none());
-        h.inner.get_by_label("Sort by");
+    match optional_columns {
+        ExpectedOptionalColumns::All => {
+            h.inner.get_by_label("Duration");
+            h.inner.get_by_label("Size");
+            h.inner.get_by_label("Logs");
+        }
+        ExpectedOptionalColumns::DurationAndSizeOnly => {
+            h.inner.get_by_label("Duration");
+            h.inner.get_by_label("Size");
+            assert!(h.inner.query_by_label("Logs").is_none());
+            h.inner.get_by_label("Sort by");
+        }
+        ExpectedOptionalColumns::WithoutSizeOrLogs => {
+            assert!(h.inner.query_by_label("Size").is_none());
+            assert!(h.inner.query_by_label("Logs").is_none());
+            h.inner.get_by_label("Sort by");
+        }
     }
     let logical_width = viewport_width / scale;
     if (800.0..1000.0).contains(&logical_width) {
@@ -4344,7 +4363,7 @@ fn resizing_restores_optional_columns_and_preserves_the_active_sort() {
         .size(egui::vec2(1400.0, 700.0))
         .ui_state(show_history, history_harness(vec![entry]));
     h.inner.run_steps(8);
-    header_node(&h, "Size").click();
+    header_node(&h, "Logs").click();
     h.inner.run_steps(2);
     let wide = window_rect(&h);
     h.inner.press_drag_release(
@@ -4353,15 +4372,16 @@ fn resizing_restores_optional_columns_and_preserves_the_active_sort() {
         8,
     );
     h.inner.run_steps(4);
-    assert!(h.inner.query_by_label("Size").is_none());
-    assert_eq!(h.state().window.sort.column, SortColumn::Size);
+    assert!(h.inner.query_by_label("Logs").is_none());
+    h.inner.get_by_label("Size");
+    assert_eq!(h.state().window.sort.column, SortColumn::Logs);
     assert_eq!(
         h.inner
             .get_by_label("Sort by")
             .accesskit_node()
             .value()
             .as_deref(),
-        Some("Size")
+        Some("Logs")
     );
     let narrow = window_rect(&h);
     assert!(narrow.width() < wide.width() - 300.0);
@@ -4371,9 +4391,9 @@ fn resizing_restores_optional_columns_and_preserves_the_active_sort() {
         8,
     );
     h.inner.run_steps(4);
-    header_node(&h, "Size");
+    header_node(&h, "Logs");
     assert!(h.inner.query_by_label("Sort by").is_none());
-    assert_eq!(h.state().window.sort.column, SortColumn::Size);
+    assert_eq!(h.state().window.sort.column, SortColumn::Logs);
     assert_eq!(h.state().window.sort.direction, SortDirection::Descending);
 }
 
@@ -4389,12 +4409,14 @@ fn hidden_sort_columns_remain_selectable_and_show_the_active_order() {
         .size(egui::vec2(850.0, 600.0))
         .ui_state(show_history, history_harness(vec![entry]));
     h.inner.run_steps(6);
-    assert!(h.inner.query_by_label("Size").is_none());
+    assert!(h.inner.query_by_label("Logs").is_none());
+    h.inner.get_by_label("Duration");
+    h.inner.get_by_label("Size");
     h.inner.get_by_label("Sort by").click();
     h.inner.run_steps(2);
-    h.inner.get_by_label("Size").click();
+    h.inner.get_by_label("Logs").click();
     h.inner.run_steps(2);
-    assert_eq!(h.state().window.sort.column, SortColumn::Size);
+    assert_eq!(h.state().window.sort.column, SortColumn::Logs);
     assert_eq!(h.state().window.sort.direction, SortDirection::Descending);
     assert_eq!(
         h.inner
@@ -4402,7 +4424,7 @@ fn hidden_sort_columns_remain_selectable_and_show_the_active_order() {
             .accesskit_node()
             .value()
             .as_deref(),
-        Some("Size")
+        Some("Logs")
     );
     assert_eq!(
         h.inner
@@ -4562,7 +4584,8 @@ fn invalidation_retains_content_expanded_shelf_scroll_sort_filter_and_focus_duri
         assert!(h.inner.query_by_label(LOADING_HISTORY_LABEL).is_none());
         h.inner.get_by_label(STORAGE_SETTINGS_LABEL);
         h.inner.get_by_label("12 of 12 recordings");
-        h.inner.get_by_label_contains("12 recordings - ");
+        h.inner
+            .get_by_label_contains(&format!("12 recordings {MIDDLE_DOT} "));
         h.inner.get_by_label(REFRESHING_LABEL);
         before.assert_preserved(&h);
     }
@@ -4686,7 +4709,8 @@ fn listing_failure_shows_error_with_retry_without_retrying_automatically(
         h.inner.get_by_label_contains("ride.gtd");
         h.inner.get_by_label(STORAGE_SETTINGS_LABEL);
         h.inner.get_by_label("1 recording");
-        h.inner.get_by_label_contains("1 recording - ");
+        h.inner
+            .get_by_label_contains(&format!("1 recording {MIDDLE_DOT} "));
         "Failed to refresh history"
     } else {
         assert!(h.inner.query_by_label(LOADING_HISTORY_LABEL).is_none());
@@ -5584,7 +5608,7 @@ fn child_modals_enforce_mutual_exclusion_across_toolbar_table_shelf_and_open_pat
     h.inner.run_steps(2);
     let prune_btn = h.inner.get_by_label(PRUNE_LABEL);
     assert!(prune_btn.accesskit_node().is_disabled());
-    let shelved_btn = h.inner.get_by_label("Delete shelved data (2)…");
+    let shelved_btn = h.inner.get_by_label("Delete shelved tracks (2)…");
     assert!(shelved_btn.accesskit_node().is_disabled());
 
     h.inner
@@ -5775,7 +5799,7 @@ const ACTION_COLUMN: &str = "action";
 const CROWDED_RECORDING_BYTES: u64 = 1024;
 
 /// The stats line the footer ends on for [`crowded_history_harness`].
-const CROWDED_FOOTER_STATS: &str = "200 recordings - 200.0 KB";
+const CROWDED_FOOTER_STATS: &str = "200 recordings · 200.0 KB";
 
 /// Screen the height audit runs against: taller than a handful of recordings
 /// need, shorter than [`OVERSIZED_ROW_COUNT`] of them.

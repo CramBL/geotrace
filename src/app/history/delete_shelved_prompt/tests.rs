@@ -404,12 +404,12 @@ fn confirmation_displays_human_names_and_preserves_raw_ref_on_hover() {
     harness.inner.run_steps(4);
 
     let scope_line = harness.inner.get_by_label(
-        "2 shelved tracks will be permanently removed from Harbor survey (2024-05-10 14:32 UTC).",
+        "2 shelved tracks will be permanently removed from Harbor survey (2024-05-10 14:32 UTC)",
     );
     let scope_center = scope_line.rect().center();
     harness.inner.get_by_label(
         "Harbor survey (2024-05-10 14:32 UTC) holds only shelved tracks, so this delete removes \
-         it entirely.",
+         it entirely",
     );
     assert!(harness.inner.query_by_label_contains(&raw_ref).is_none());
 

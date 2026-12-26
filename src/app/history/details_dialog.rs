@@ -10,7 +10,7 @@ use egui_phosphor::regular::{
 };
 use gt_log_view::LogAttachmentRef;
 use gt_pending_writes::WriteAccess;
-use gt_store::{ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, RecordingMeta};
+use gt_store::{ChannelSummary, DatabaseRef, RecordingEntry, RecordingMeta};
 use gt_ui_components::{DetailRow, DetailsLayout, ToolWindow, ToolWindowRaise, ToolWindowSizing};
 use gt_ui_theme::{EM_DASH, buttons, labels};
 
@@ -445,7 +445,7 @@ fn metadata_section_header_ui(ui: &mut egui::Ui, raw_identity: &str) {
 
 fn render_data_summary_ui(ui: &mut egui::Ui, entry: &RecordingEntry) {
     let meta = &entry.meta;
-    let time_range = utc_time_range_text(meta.time_range);
+    let time_range = table::time_range_text(meta.time_range);
     let duration = table::duration_text(meta.time_range);
     let size = gt_fmt::format_bytes(meta.gtd_size_bytes);
     let tracks = table::track_count_text(entry);
@@ -822,7 +822,9 @@ fn render_open_control_ui(
             let waiting = ui
                 .add_enabled(
                     false,
-                    Button::new(format!("{ICON_SLIDERS_HORIZONTAL} {OPEN_RECORDING_LABEL}")),
+                    Button::new(format!(
+                        "{ICON_SLIDERS_HORIZONTAL} {AWAITING_CHOICE_BUTTON_LABEL}"
+                    )),
                 )
                 .on_disabled_hover_text(AWAITING_CHOICE_HOVER);
             waiting.widget_info(|| WidgetInfo::labeled(Role::Button, false, AWAITING_CHOICE_LABEL));
@@ -843,14 +845,9 @@ fn render_open_control_ui(
     }
 }
 
-fn utc_time_range_text(time_range: Option<NavPointTimeRange>) -> String {
-    match time_range {
-        Some(_) => format!("{} UTC", table::time_range_text(time_range)),
-        None => EM_DASH.to_owned(),
-    }
-}
-
 pub(in crate::app) const RECORDING_DETAILS_WINDOW_TITLE: &str = "Recording details";
+
+pub(super) const AWAITING_CHOICE_BUTTON_LABEL: &str = "Waiting…";
 
 pub(super) const COPY_IDENTITY_LABEL: &str = "Copy identity";
 
