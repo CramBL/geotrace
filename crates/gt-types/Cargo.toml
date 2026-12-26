@@ -27,8 +27,15 @@ thiserror.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 proptest.workspace = true
 rstest.workspace = true
+
+# Measures satellite count resolution and nearest sky-evidence lookup.
+[[bench]]
+name = "satellite_evidence"
+harness = false
 
 [lints]
 workspace = true
