@@ -8,8 +8,8 @@ use egui_phosphor::regular::{
 };
 use gt_pending_writes::WriteAccess;
 use gt_store::{
-    DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingIdentityMove,
-    RecordingMeta, StoredTrackSnapshot,
+    DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingMeta,
+    StoredTrackSnapshot,
 };
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
 use gt_ui_theme::buttons::SortCaret;
@@ -25,8 +25,8 @@ use crate::app::history::selection::RecordingSelection;
 use crate::app::history::shelf::ShelfState;
 use crate::app::history::toolbar::{HistoryToolbar, ToolbarAction};
 use crate::app::history_db::{
-    DeleteReason, DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId,
-    ShelfTrackTableRequestId,
+    DeleteReason, DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets,
+    PrunePreviewRequestId, ShelfTrackTableRequestId,
 };
 use crate::app::history_list::RecordingListing;
 use crate::app::history_row_opens::HistoryRowOpens;
@@ -381,8 +381,10 @@ impl HistoryWindow {
         self.shelf.open(recording);
     }
 
-    pub(super) fn apply_identity_moves(&mut self, moves: &[RecordingIdentityMove]) {
-        self.selection.apply_identity_moves(moves);
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
+        self.selection.apply_identity_rename(targets);
+        self.shelf.apply_identity_rename(targets);
+        self.delete_shelved_prompt.apply_identity_rename(targets);
     }
 
     pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {

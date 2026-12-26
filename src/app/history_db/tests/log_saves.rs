@@ -345,12 +345,14 @@ fn save_operations_complete_after_live_worker_rejection_or_storage_failure(
         registry.become_read_only_for_the_rest_of_the_run();
     }
     let before = fs::read(&path).unwrap();
+    let mut rename_log = history_db::WorkerRenameLog::new();
     let Response::LogSaved(completion) = history_db::run_write_request(
         &mut db,
         WriteRequest::SaveLog(request),
         None,
         &registry,
         &UiStateVersionReporter::default(),
+        &mut rename_log,
     ) else {
         panic!("log save failure");
     };

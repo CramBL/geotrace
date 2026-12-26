@@ -26,6 +26,7 @@ use gt_types::{LoadedFile, TrackAggregates};
 use jiff::{SignedDuration, Timestamp};
 
 use super::association_batches::{LogArrival, RecordingOperationOrigin};
+use super::history_db::IdentityRenameTargets;
 use super::load_failures::{
     LoadFailure, LoadFailureCause, LoadReadRequest, LoadRetryAttempt, LoadSource, RecordingFileRead,
 };
@@ -171,8 +172,59 @@ pub struct StoredHistoryLoadSettings {
 }
 
 pub(super) struct StoredHistoryLoad {
-    pub layout: StoredLayoutRevision,
-    pub settings: StoredHistoryLoadSettings,
+    pub target_recording: DatabaseRef,
+    pub layout: Option<StoredLayoutRevision>,
+    pub settings: Option<StoredHistoryLoadSettings>,
+    rename_updates: Vec<(StoredTrackSnapshot, StoredTrackSnapshot)>,
+}
+
+impl StoredHistoryLoad {
+    fn apply_to_completion(&mut self, completion: &mut LoadCompletion) {
+        let LoadCompletion::Recording { result, .. } = completion else {
+            return;
+        };
+        match result {
+            Ok(loaded) => {
+                let FileHistory::Recording {
+                    identity,
+                    db_ref,
+                    track_snapshot,
+                    ..
+                } = &mut loaded.history
+                else {
+                    return;
+                };
+                if let Some(snapshot) = track_snapshot.as_deref_mut() {
+                    let mut adopted = false;
+                    for (before, after) in &self.rename_updates {
+                        if snapshot.recording() == before.recording()
+                            && snapshot.same_layout_and_payload(before)
+                            && snapshot.rows() == after.rows()
+                        {
+                            *snapshot = after.clone();
+                            adopted = true;
+                        }
+                    }
+                    if adopted {
+                        let recording = snapshot.recording();
+                        identity.clone_from(&recording.identity);
+                        *db_ref = Some(recording.clone());
+                        self.layout = Some(snapshot.layout().clone());
+                    }
+                } else if db_ref.as_ref() != Some(&self.target_recording) {
+                    identity.clone_from(&self.target_recording.identity);
+                    *db_ref = Some(self.target_recording.clone());
+                }
+            }
+            Err(failure) => {
+                if let Some(LoadReadRequest::OpenStoredRecording { recording, .. }) =
+                    failure.original_read_mut()
+                {
+                    *recording = self.target_recording.clone();
+                }
+            }
+        }
+    }
 }
 
 /// The result of a single completed background load, returned by `LoadJobs::drain`.
@@ -595,22 +647,31 @@ impl LoadJobs {
         if let RecordingOperationOrigin::Retry(attempt) = &origin {
             self.retries.insert(id, *attempt);
         }
-        if let Some(HistoryOpen::ApplyShelved {
-            track_table: OpenTrackTable::Stored(snapshot),
-            applied_current_marker_settings,
-            ..
-        }) = &open
+        if let Some(history_open) = &open
             && origin.session_history().is_none()
         {
-            self.stored_history_loads.insert(
-                id,
-                StoredHistoryLoad {
-                    layout: snapshot.layout().clone(),
-                    settings: StoredHistoryLoadSettings {
+            let (layout, settings) = match history_open {
+                HistoryOpen::ApplyShelved {
+                    track_table: OpenTrackTable::Stored(snapshot),
+                    applied_current_marker_settings,
+                    ..
+                } => (
+                    Some(snapshot.layout().clone()),
+                    Some(StoredHistoryLoadSettings {
                         config,
                         mode,
                         applied_current_marker_settings: *applied_current_marker_settings,
-                    },
+                    }),
+                ),
+                HistoryOpen::ApplyShelved { .. } | HistoryOpen::Recalculate { .. } => (None, None),
+            };
+            self.stored_history_loads.insert(
+                id,
+                StoredHistoryLoad {
+                    target_recording: history_open.db_ref().clone(),
+                    layout,
+                    settings,
+                    rename_updates: Vec::new(),
                 },
             );
         }
@@ -918,6 +979,25 @@ impl LoadJobs {
         debug_assert!(previous.is_none());
     }
 
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
+        for (&job_id, load) in &mut self.stored_history_loads {
+            let before_ref = load.target_recording.clone();
+            for update in targets.snapshot_updates() {
+                if update.before().recording() == &before_ref {
+                    load.rename_updates
+                        .push((update.before().clone(), update.after().clone()));
+                }
+            }
+            if targets.retarget_ref_in_place(&mut load.target_recording)
+                && let Some(job) = self.loading_jobs.iter_mut().find(|job| job.id == job_id)
+            {
+                job.filename = gt_loaded_files::display_identity(&load.target_recording.identity)
+                    .0
+                    .to_owned();
+            }
+        }
+    }
+
     /// Drain all pending channel messages. Updates `loading_jobs` for progress
     /// messages, returns one `CompletedLoad` per finished job.
     pub fn drain(&mut self) -> Vec<CompletedLoad> {
@@ -935,18 +1015,22 @@ impl LoadJobs {
                         job.stage = stage;
                     }
                 }
-                LoadMessage::Completed { id, completion } => {
+                LoadMessage::Completed { id, mut completion } => {
                     let Some(index) = self.loading_jobs.iter().position(|job| job.id == id) else {
                         log::warn!("Completed load {id} has no registered job");
                         continue;
                     };
                     let job = self.loading_jobs.remove(index);
+                    let mut stored_history = self.stored_history_loads.remove(&id);
+                    if let Some(stored) = stored_history.as_mut() {
+                        stored.apply_to_completion(&mut completion);
+                    }
                     completed.push(CompletedLoad {
                         filename: job.filename,
                         elapsed_secs: (frame_time - job.started_at) as f32,
                         completion,
                         retry: self.retries.remove(&id),
-                        stored_history: self.stored_history_loads.remove(&id),
+                        stored_history,
                     });
                 }
             }

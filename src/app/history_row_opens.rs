@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
-use gt_store::{DatabaseRef, RecordingEntry, RecordingIdentityMove, RecordingMeta};
+use gt_store::{DatabaseRef, RecordingEntry, RecordingMeta};
 
 use super::history_db::{
-    HistoryOpenGeneration, HistoryOpenRequestId, HistoryWorker, UNAVAILABLE_DATABASE_MESSAGE,
+    HistoryOpenGeneration, HistoryOpenRequestId, HistoryWorker, IdentityRenameTargets,
+    UNAVAILABLE_DATABASE_MESSAGE,
 };
 
 #[derive(Default)]
@@ -107,11 +108,14 @@ impl HistoryRowOpens {
         self.operations.clear();
     }
 
-    pub(super) fn apply_identity_moves(&mut self, moves: &[RecordingIdentityMove]) {
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
         let mut relocated = Vec::new();
-        for movement in moves {
-            if let Some(state) = self.operations.remove(movement.before()) {
-                relocated.push((movement.after().clone(), state));
+        let keys: Vec<DatabaseRef> = self.operations.keys().cloned().collect();
+        for before in keys {
+            if let Some(after) = targets.retarget_ref(&before)
+                && let Some(state) = self.operations.remove(&before)
+            {
+                relocated.push((after, state));
             }
         }
         for (after, state) in relocated {

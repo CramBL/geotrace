@@ -1,7 +1,8 @@
 use gt_store::{DatabaseRef, DbError, RecordingEntry, StoredTrackSnapshot};
 
 use crate::app::history_db::{
-    HistoryWorker, ShelfGeneration, ShelfTrackTableRequestId, UNAVAILABLE_DATABASE_MESSAGE,
+    HistoryWorker, IdentityRenameTargets, ShelfGeneration, ShelfTrackTableRequestId,
+    UNAVAILABLE_DATABASE_MESSAGE,
 };
 
 #[derive(Default)]
@@ -44,6 +45,29 @@ impl ShelfState {
         self.generation = self.generation.next();
         if let Some(shelf) = &mut self.open {
             shelf.tracks.mark_needs_refresh();
+        }
+    }
+
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
+        let Some(shelf) = &mut self.open else {
+            return;
+        };
+        if !targets.retarget_ref_in_place(&mut shelf.recording) {
+            return;
+        }
+        self.generation = self.generation.next();
+        match &mut shelf.tracks {
+            ShelfTracks::Loaded { snapshot, refresh } => {
+                if let Some(updated) = targets.retarget_snapshot(snapshot) {
+                    *snapshot = updated;
+                    *refresh = ShelfRefreshState::NeedsRefresh;
+                } else {
+                    shelf.tracks = ShelfTracks::Initial(InitialShelfTracks::Unrequested);
+                }
+            }
+            ShelfTracks::Initial(_) => {
+                shelf.tracks = ShelfTracks::Initial(InitialShelfTracks::Unrequested);
+            }
         }
     }
 

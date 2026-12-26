@@ -840,6 +840,7 @@ fn resegment_prompt_for(
     };
     crate::app::ResegmentPrompt {
         origin: RecordingOperationOrigin::Independent,
+        recording: db_ref.clone(),
         filename: "ride.gtd".to_owned(),
         bytes: std::sync::Arc::from(recording_fixtures::minimal_gtd_bytes()),
         stored: stored_segmentation_from_app_with_rules(app, track_split_rule, fix_placement_rule),

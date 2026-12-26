@@ -17,8 +17,8 @@ use super::association_batches::RecordingOperationOrigin;
 use super::auto_prune::AutoPruneOutcome;
 use super::history::{self, HistoryWindowAction, HistoryWindowFrame};
 use super::history_db::{
-    ListRequestId, OpenedRecording, RecordingUiStateError, SessionRestoration,
-    UNAVAILABLE_DATABASE_MESSAGE,
+    IdentityRenameTargets, ListRequestId, OpenedRecording, RecordingUiStateError,
+    SessionRestoration, UNAVAILABLE_DATABASE_MESSAGE,
 };
 use super::keyboard_scope::KeyboardAccess;
 use super::load_failures::{LoadFailure, LoadFailureCause, LoadReadRequest, LoadSource};
@@ -368,6 +368,7 @@ impl App {
                 }
                 let prompt = ResegmentPrompt {
                     origin,
+                    recording: track_snapshot.recording().clone(),
                     filename,
                     bytes: stored.bytes.into(),
                     stored: stored_settings,
@@ -432,17 +433,23 @@ impl App {
                         result: Ok(result),
                     },
                 ..
-            } if !previous.layout.is_current() => {
+            } if previous
+                .layout
+                .as_ref()
+                .is_some_and(|layout| !layout.is_current())
+                && previous.settings.is_some() =>
+            {
                 let history_request = origin.history_window();
                 if history_request.is_some_and(|request| !self.history_opens.is_active(request)) {
                     return None;
                 }
-                let recording = previous.layout.recording().clone();
+                let recording = previous.target_recording;
+                let settings = previous.settings?;
                 let sent = self.history.refresh_stored_open(
                     recording.clone(),
                     origin,
                     result.placement,
-                    previous.settings,
+                    settings,
                 );
                 if let Some(request) = history_request {
                     if sent {
@@ -520,18 +527,34 @@ impl App {
                             && self.reload_the_recording_if_it_is_loaded(db_ref);
                     }
                     history_db::DbOp::IdentityRenamed {
-                        outcome: Some(outcome),
+                        old,
+                        new,
+                        rename_epoch,
+                        outcome,
                         ..
                     } => {
-                        if let Some(moves) = outcome.moves() {
-                            self.history_opens.apply_identity_moves(moves);
-                            self.history_window.apply_identity_moves(moves);
+                        if let Some(epoch) = rename_epoch {
+                            self.history.acknowledge_rename_epoch(*epoch);
+                        }
+                        let targets = IdentityRenameTargets::new(old, new, outcome.as_ref());
+                        self.history_opens.apply_identity_rename(targets);
+                        self.history_window.apply_identity_rename(targets);
+                        self.loader.apply_identity_rename(targets);
+                        if let Some(prompt) = &mut self.pending_resegment {
+                            prompt.apply_identity_rename(targets);
+                        }
+                        for prompt in &mut self.queued_resegments {
+                            prompt.apply_identity_rename(targets);
+                        }
+                        if let Some(candidates) = &mut self.pending_auto_prune {
+                            for candidate in candidates {
+                                targets.retarget_ref_in_place(candidate);
+                            }
                         }
                     }
                     history_db::DbOp::TracksShelved { .. }
                     | history_db::DbOp::TracksDeleted { .. }
-                    | history_db::DbOp::RecordingsDeleted { .. }
-                    | history_db::DbOp::IdentityRenamed { outcome: None, .. } => {}
+                    | history_db::DbOp::RecordingsDeleted { .. } => {}
                 }
                 self.toasts
                     .info(mutation_toast(op, loading_the_recording_again));
@@ -658,9 +681,7 @@ impl App {
     /// Apply a result delivered by the history worker thread.
     pub(super) fn handle_history_response(&mut self, resp: history_db::Response) {
         use history_db::Response;
-        if resp.invalidates_recording_list() {
-            self.invalidate_history_listing();
-        }
+        let invalidates_listing = resp.invalidates_recording_list();
         match resp {
             Response::Listed { request, entries } => {
                 self.apply_history_listing_response(request, entries);
@@ -786,6 +807,9 @@ impl App {
             Response::WriteRejected { label, rejection } => {
                 log::debug!("Did not run {label:?}: {rejection}");
             }
+        }
+        if invalidates_listing {
+            self.invalidate_history_listing();
         }
     }
 
@@ -1244,18 +1268,46 @@ impl App {
             Some(ResegmentChoice::UseStoredTracks) => {
                 let config =
                     loader::config_from_stored_segmentation(&stored, self.processing_config);
-                self.loader.spawn_gtd_bytes(
-                    prompt.bytes,
-                    prompt.filename,
-                    config,
-                    prompt.mode,
-                    Some(loader::HistoryOpen::ApplyShelved {
-                        track_table: loader::OpenTrackTable::Stored(prompt.track_snapshot),
-                        applied_current_marker_settings: prompt.marker_settings_changed,
-                        placement: prompt.placement,
-                    }),
-                    prompt.origin,
-                );
+                if prompt.recording != *prompt.track_snapshot.recording()
+                    && !prompt.track_snapshot.is_current()
+                {
+                    let history_request = prompt.origin.history_window();
+                    let sent = self.history.refresh_stored_open(
+                        prompt.recording.clone(),
+                        prompt.origin,
+                        prompt.placement,
+                        StoredHistoryLoadSettings {
+                            config,
+                            mode: prompt.mode,
+                            applied_current_marker_settings: prompt.marker_settings_changed,
+                        },
+                    );
+                    if let Some(request) = history_request {
+                        if sent {
+                            self.history_opens.mark_reading(request);
+                        } else {
+                            log::error!(
+                                "Failed to refresh recording {} from history: history database is unavailable",
+                                prompt.recording
+                            );
+                            self.history_opens
+                                .fail(request, UNAVAILABLE_DATABASE_MESSAGE.to_owned());
+                        }
+                    }
+                } else {
+                    self.loader.spawn_gtd_bytes(
+                        prompt.bytes,
+                        prompt.filename,
+                        config,
+                        prompt.mode,
+                        Some(loader::HistoryOpen::ApplyShelved {
+                            track_table: loader::OpenTrackTable::Stored(prompt.track_snapshot),
+                            applied_current_marker_settings: prompt.marker_settings_changed,
+                            placement: prompt.placement,
+                        }),
+                        prompt.origin,
+                    );
+                }
             }
             Some(ResegmentChoice::Cancel) => {
                 if let RecordingOperationOrigin::Retry(attempt) = prompt.origin {

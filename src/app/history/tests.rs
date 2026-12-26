@@ -54,8 +54,8 @@ use super::{
     SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL, SortColumn, SortDirection,
 };
 use crate::app::history_db::{
-    DbOp, DeleteReason, DeleteShelvedTracksScope, HistoryWorker, ListRequestId,
-    PrunePreviewRequestId, Response,
+    DbOp, DeleteReason, DeleteShelvedTracksScope, HistoryWorker, IdentityRenameTargets,
+    ListRequestId, PrunePreviewRequestId, Response,
 };
 use crate::app::history_list::{HistoryListCache, RecordingListing};
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenTestState};
@@ -252,10 +252,7 @@ fn stored_log_text(name: &str) -> String {
 
 fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
     for resp in s.worker.poll() {
-        if resp.invalidates_recording_list() {
-            s.listing.invalidate();
-            s.window.invalidate_shelf_track_table();
-        }
+        let invalidates_listing = resp.invalidates_recording_list();
         match resp {
             Response::Listed { request, entries } => {
                 s.accept_listing_response(request, entries);
@@ -263,15 +260,20 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             Response::Mutated {
                 op:
                     DbOp::IdentityRenamed {
-                        outcome: Some(outcome),
+                        old,
+                        new,
+                        rename_epoch,
+                        outcome,
                         ..
                     },
                 result: Ok(()),
             } => {
-                if let Some(moves) = outcome.moves() {
-                    s.row_opens.apply_identity_moves(moves);
-                    s.window.apply_identity_moves(moves);
+                if let Some(epoch) = rename_epoch {
+                    s.worker.acknowledge_rename_epoch(epoch);
                 }
+                let targets = IdentityRenameTargets::new(&old, &new, outcome.as_ref());
+                s.row_opens.apply_identity_rename(targets);
+                s.window.apply_identity_rename(targets);
             }
             Response::AttachedLogLoaded { log: Ok(log), .. } => s.opened_log = Some(log),
             Response::PrunePreview {
@@ -289,6 +291,10 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
                 s.window.set_shelf_track_table(request, &db_ref, tracks);
             }
             _ => {}
+        }
+        if invalidates_listing {
+            s.listing.invalidate();
+            s.window.invalidate_shelf_track_table();
         }
     }
     show_history(ui, s);

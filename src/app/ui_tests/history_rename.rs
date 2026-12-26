@@ -1,3 +1,4 @@
+use std::thread;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -1151,5 +1152,239 @@ fn history_merge_preserves_incumbent_visibility_and_excludes_an_expired_payload(
             (moved_recording, &[CheckState::On, CheckState::On]),
             (destination, &[CheckState::Off, CheckState::Off]),
         ],
+    );
+}
+
+#[test]
+fn identity_rename_retargets_pending_and_queued_resegment_prompts() {
+    let mut stored_seg = recordings::segmentation();
+    stored_seg.track_split_gap_us = 120_000_000;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in(dir.path());
+    let (alpha_ref, beta_ref) = {
+        let mut db = store.open_recordings().unwrap();
+        let bytes_alpha = recordings::bytes_starting_at(1_748_000_000, 60);
+        let bytes_beta = recordings::bytes_starting_at(1_748_010_000, 60);
+        let meta_alpha = gt_store::extract_meta(&bytes_alpha).unwrap();
+        let meta_beta = gt_store::extract_meta(&bytes_beta).unwrap();
+        let rows = [TrackRange {
+            start: 0,
+            end: 60,
+            state: TrackState::Live,
+        }];
+        let alpha = db
+            .insert(
+                "auto:alpha.gtd",
+                &meta_alpha,
+                &rows,
+                stored_seg,
+                &bytes_alpha,
+            )
+            .unwrap();
+        let beta = db
+            .insert("auto:beta.gtd", &meta_beta, &rows, stored_seg, &bytes_beta)
+            .unwrap();
+        (alpha, beta)
+    };
+    let (mut harness, databases) = harness::app_with_the_databases_still_opening(&[]);
+    harness.step();
+    harness::send_open_storage_and_step(&mut harness, &databases, &store);
+
+    harness
+        .state_mut()
+        .open_history_recording_from_window(alpha_ref.clone());
+    harness
+        .state_mut()
+        .open_history_recording_from_window(beta_ref.clone());
+    assert!(harness.step_until(|harness| {
+        harness.state().pending_resegment.is_some() && harness.state().queued_resegments.len() == 1
+    }));
+
+    harness
+        .state()
+        .history
+        .rename_identity(alpha_ref.identity.clone(), "renamed_alpha".to_owned());
+    harness
+        .state()
+        .history
+        .rename_identity(beta_ref.identity.clone(), "renamed_beta".to_owned());
+    let expected_alpha = DatabaseRef {
+        identity: "renamed_alpha".to_owned(),
+        group_name: alpha_ref.group_name.clone(),
+    };
+    let expected_beta = DatabaseRef {
+        identity: "renamed_beta".to_owned(),
+        group_name: beta_ref.group_name.clone(),
+    };
+    assert!(harness.step_until(|harness| {
+        harness
+            .state()
+            .pending_resegment
+            .as_ref()
+            .is_some_and(|prompt| prompt.recording == expected_alpha)
+            && harness
+                .state()
+                .queued_resegments
+                .front()
+                .is_some_and(|prompt| prompt.recording == expected_beta)
+    }));
+
+    harness.get_by_label("Use stored tracks").click();
+    assert!(harness.step_until(|harness| harness.state().shared.borrow().loaded_files.len() == 1));
+    harness.run_steps(3);
+    harness
+        .get_by_label("Recalculate with current settings")
+        .click();
+    assert!(harness.step_until(|harness| harness.state().shared.borrow().loaded_files.len() == 2));
+
+    let shared = harness.state().shared.borrow();
+    let view = shared.loaded_files.view();
+    let first = view.get(0).unwrap();
+    let second = view.get(1).unwrap();
+    assert_eq!(first.history().db_ref(), Some(&expected_alpha));
+    assert_eq!(second.history().db_ref(), Some(&expected_beta));
+    assert!(
+        first
+            .history()
+            .track_snapshot()
+            .is_some_and(StoredTrackSnapshot::is_current)
+    );
+    assert!(
+        second
+            .history()
+            .track_snapshot()
+            .is_some_and(StoredTrackSnapshot::is_current)
+    );
+}
+
+#[test]
+fn identity_rename_retargets_in_flight_loader_open_and_worker_reload() {
+    let mut rows = ui_tests::two_live_track_ranges();
+    rows[1].state = TrackState::Shelved;
+    let (mut harness, _dir, recording) = recordings::app_with_stored_tracks(&rows);
+    let expected_first = DatabaseRef {
+        identity: "renamed_once".to_owned(),
+        group_name: recording.group_name.clone(),
+    };
+
+    harness
+        .state_mut()
+        .open_history_recording_from_window(recording.clone());
+    let opened = loop {
+        let replies = harness.state().history.poll();
+        if let Some(reply) = replies
+            .into_iter()
+            .find(|reply| matches!(reply, Response::Opened { .. }))
+        {
+            break reply;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    harness.state_mut().handle_history_response(opened);
+    assert_eq!(harness.state().loader.loading_jobs.len(), 1);
+
+    harness
+        .state()
+        .history
+        .rename_identity(recording.identity.clone(), "renamed_once".to_owned());
+    let rename_replies = self::replies_through_listing(&harness.state().history);
+    for reply in rename_replies {
+        harness.state_mut().handle_history_response(reply);
+    }
+
+    assert!(harness.step_until(|harness| harness.state().shared.borrow().loaded_files.len() == 1));
+    {
+        let shared = harness.state().shared.borrow();
+        let entry = shared.loaded_files.view().get(0).unwrap();
+        assert_eq!(entry.history().db_ref(), Some(&expected_first));
+        assert_eq!(entry.file().tracks.len(), 1);
+        assert!(
+            entry
+                .history()
+                .track_snapshot()
+                .is_some_and(StoredTrackSnapshot::is_current)
+        );
+    }
+
+    let expected_second = DatabaseRef {
+        identity: "renamed_twice".to_owned(),
+        group_name: recording.group_name.clone(),
+    };
+    let snapshot = harness
+        .state()
+        .shared
+        .borrow()
+        .loaded_files
+        .view()
+        .get(0)
+        .unwrap()
+        .history()
+        .track_snapshot()
+        .unwrap()
+        .clone();
+    harness
+        .state()
+        .history
+        .set_tracks_shelved(snapshot, vec![1], false);
+    let unshelve_replies = self::replies_through_listing(&harness.state().history);
+    assert!(unshelve_replies.iter().any(|reply| matches!(
+        reply,
+        Response::Mutated {
+            op: DbOp::TracksUnshelved { count: 1, .. },
+            result: Ok(()),
+        }
+    )));
+    harness
+        .state()
+        .history
+        .rename_identity("renamed_once".to_owned(), "renamed_twice".to_owned());
+    harness
+        .state()
+        .history
+        .open_over_the_loaded_entry(expected_first);
+
+    assert!(harness.step_until(|harness| {
+        let shared = harness.state().shared.borrow();
+        shared.loaded_files.len() == 1
+            && shared.loaded_files.view().get(0).is_some_and(|entry| {
+                entry.history().db_ref() == Some(&expected_second) && entry.file().tracks.len() == 2
+            })
+    }));
+}
+
+#[test]
+fn identity_rename_keeps_open_shelf_on_renamed_recording() {
+    let mut rows = ui_tests::two_live_track_ranges();
+    rows[1].state = TrackState::Shelved;
+    let (mut harness, _dir, recording) = recordings::app_with_stored_tracks(&rows);
+    harness
+        .state_mut()
+        .history_window
+        .open_shelf(recording.clone());
+    assert!(harness.step_until(|harness| harness.query_by_label("Unshelve").is_some()));
+
+    let renamed = DatabaseRef {
+        identity: "renamed_shelf".to_owned(),
+        group_name: recording.group_name.clone(),
+    };
+    harness
+        .state()
+        .history
+        .rename_identity(recording.identity.clone(), "renamed_shelf".to_owned());
+    assert!(harness.step_until(|harness| {
+        harness.query_by_label("renamed_shelf").is_some()
+            && harness.query_by_label("Unshelve").is_some()
+    }));
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Unshelve").is_some());
+    harness.get_by_label("Unshelve").click();
+    assert!(harness.step_until(|harness| harness.query_by_label("Unshelve").is_none()));
+    assert_eq!(
+        recordings::worker_track_snapshot(&harness.state().history, &renamed)
+            .rows()
+            .iter()
+            .filter(|track| track.state == TrackState::Shelved)
+            .count(),
+        0
     );
 }
