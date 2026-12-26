@@ -20,7 +20,7 @@ use gt_types::track::{
     FileMetadata, FileSource, FixStats, LoadedFile, LoadedTrack, MeasuredTrackGeometry, MercBounds,
     SegmentLengthRange, TimeRange, TrackAggregates, TrackGeometry, TrackMetadata, TravelMode,
 };
-use gt_types::{PositionProvenance, SkyGeometry, SolutionState};
+use gt_types::{PositionProvenance, SkyEvidenceTimeBounds, SkyGeometry, SolutionState};
 use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
@@ -556,6 +556,7 @@ pub fn compute_track_metadata(
         generated_marker_count: generated_markers.len(),
         event_marker_count: 0, // filled in by `build_loaded_file` after event marker assignment
         fix_stats: compute_fix_stats(points),
+        sky_evidence_bounds: SkyEvidenceTimeBounds::from_points(points),
     }
 }
 

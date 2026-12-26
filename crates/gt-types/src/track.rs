@@ -20,6 +20,7 @@ use crate::nav_point::{NavPoint, ResolvedPosition};
 use crate::placed_point::PlacedPoints;
 use crate::sat_label::SatLabelAnchor;
 use crate::satellites::Satellites;
+use crate::sky_evidence::SkyEvidenceTimeBounds;
 use crate::time_types::GpsTime;
 
 /// Normalised Web Mercator bounding box, with all values in `[0.0, 1.0]`.
@@ -544,6 +545,8 @@ pub struct TrackMetadata {
     pub event_marker_count: usize,
     /// Absent when every chronological run has zero duration.
     pub fix_stats: Option<FixStats>,
+    /// Absent when fix timestamps step backwards or bounds were not computed.
+    pub sky_evidence_bounds: Option<SkyEvidenceTimeBounds>,
 }
 
 impl TrackMetadata {
@@ -1195,6 +1198,7 @@ mod tests {
             generated_marker_count: 0,
             event_marker_count: 0,
             fix_stats: None,
+            sky_evidence_bounds: None,
         }
     }
 
