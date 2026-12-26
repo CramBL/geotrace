@@ -68,6 +68,7 @@ pub(super) enum ListingKeyCommand {
     Navigate(NavigationStep),
     OpenSelected,
     RenameSelectedIdentity,
+    ShowSelectedDetails,
 }
 
 #[derive(Clone, Copy)]
@@ -126,6 +127,10 @@ impl RecordingSelection {
 
     pub(super) fn clear_pending_scroll(&mut self) {
         self.pending_scroll_to = None;
+    }
+
+    pub(super) fn request_scroll_to_selected(&mut self) {
+        self.pending_scroll_to = self.selected.clone();
     }
 
     pub(super) fn take_pending_scroll_to(&mut self) -> Option<DatabaseRef> {
@@ -274,6 +279,12 @@ impl ListingFocusScope {
                         }
                         ListingKeyCommand::RenameSelectedIdentity
                     }
+                    Key::I => {
+                        if repeat {
+                            return false;
+                        }
+                        ListingKeyCommand::ShowSelectedDetails
+                    }
                     _ => return true,
                 };
                 commands.push(command);
@@ -339,4 +350,4 @@ fn retarget_ref(target: &mut Option<DatabaseRef>, targets: IdentityRenameTargets
 
 pub(in crate::app) const HISTORY_TABLE_LABEL: &str = "History table";
 pub(in crate::app) const HISTORY_TABLE_FOCUS_ID: &str = "history_table_focus";
-const HISTORY_TABLE_KEYBOARD_HELP: &str = "Use Up and Down for recordings, Page Up and Page Down for pages, Home and End for the first and last recordings, Enter to open, and F2 to rename identity";
+const HISTORY_TABLE_KEYBOARD_HELP: &str = "Use Up and Down for recordings, Page Up and Page Down for pages, Home and End for the first and last recordings, Enter to open, I for details, and F2 to rename identity";

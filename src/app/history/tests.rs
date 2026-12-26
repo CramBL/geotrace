@@ -40,8 +40,8 @@ use super::rename_identity_dialog::{
     RENAME_IDENTITY_WINDOW_TITLE,
 };
 use super::row_actions::{
-    ATTACHED_LOGS_LABEL, DELETE_RECORDING_LABEL, OPEN_LOG_LABEL, RECORDING_ACTIONS_LABEL,
-    RENAME_IDENTITY_LABEL,
+    ATTACHED_LOGS_LABEL, DELETE_RECORDING_LABEL, DETAILS_LABEL, OPEN_LOG_LABEL,
+    RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL,
 };
 use super::selection::ResolvedSelection;
 use super::table::{
@@ -72,6 +72,7 @@ use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
 use crate::app::test_util::recordings;
 use crate::settings::StorageSettings;
 
+mod details;
 mod filters;
 mod name_hierarchy;
 mod selection_and_keyboard;

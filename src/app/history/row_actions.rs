@@ -1,9 +1,9 @@
 use egui::containers::menu::MenuButton;
 use egui::{Button, Label, RichText, Role, WidgetInfo};
-use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
-use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
-use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
-use egui_phosphor::regular::TRASH as ICON_TRASH;
+use egui_phosphor::regular::{
+    DOTS_THREE as ICON_MORE, INFO as ICON_INFO, PAPERCLIP as ICON_PAPERCLIP,
+    PENCIL_SIMPLE as ICON_PENCIL_SIMPLE, TRASH as ICON_TRASH,
+};
 use gt_log_view::LogAttachmentRef;
 use gt_pending_writes::WriteAccess;
 use gt_store::RecordingEntry;
@@ -19,6 +19,7 @@ pub(super) struct OpenAttachedLog {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum RecordingSecondaryAction {
     Delete,
+    Details,
     OpenAttachedLog(OpenAttachedLog),
     RenameIdentity,
 }
@@ -35,34 +36,25 @@ pub(super) struct AttachedLogsMenuOutcome {
 
 pub(super) struct RecordingSecondaryMenu<'a> {
     entry: &'a RecordingEntry,
+    details: SecondaryActionSpec,
     rename: SecondaryActionSpec,
     delete: SecondaryActionSpec,
 }
 
 impl<'a> RecordingSecondaryMenu<'a> {
     pub(super) fn for_entry(entry: &'a RecordingEntry, write_access: WriteAccess) -> Self {
-        let write_availability = match write_access {
-            WriteAccess::Owner => SecondaryActionAvailability::Enabled,
-            WriteAccess::ReadOnly => {
-                SecondaryActionAvailability::Disabled(READ_ONLY_RECORDING_HISTORY_HOVER)
-            }
-        };
+        let write_availability = SecondaryActionAvailability::for_write_access(write_access);
         Self {
             entry,
-            rename: SecondaryActionSpec {
-                icon: ICON_PENCIL_SIMPLE,
-                label: RENAME_IDENTITY_LABEL,
-                hover: RENAME_IDENTITY_HOVER,
-                availability: write_availability,
+            details: SecondaryActionSpec {
+                icon: ICON_INFO,
+                label: DETAILS_LABEL,
+                hover: DETAILS_HOVER,
+                availability: SecondaryActionAvailability::Enabled,
                 tone: SecondaryActionTone::Standard,
             },
-            delete: SecondaryActionSpec {
-                icon: ICON_TRASH,
-                label: DELETE_RECORDING_LABEL,
-                hover: DELETE_RECORDING_HOVER,
-                availability: write_availability,
-                tone: SecondaryActionTone::Destructive,
-            },
+            rename: rename_action_spec(write_availability),
+            delete: delete_action_spec(write_availability),
         }
     }
 
@@ -83,6 +75,10 @@ impl<'a> RecordingSecondaryMenu<'a> {
 
     pub(super) fn menu_ui(&self, ui: &mut egui::Ui) -> Option<RecordingSecondaryAction> {
         let mut action = None;
+        if self.details.ui(ui) {
+            action = Some(RecordingSecondaryAction::Details);
+            ui.close();
+        }
         if self.rename.ui(ui) {
             action = Some(RecordingSecondaryAction::RenameIdentity);
             ui.close();
@@ -143,13 +139,40 @@ pub(super) fn attached_logs_menu_ui(
     }
 }
 
+pub(super) fn rename_action_spec(availability: SecondaryActionAvailability) -> SecondaryActionSpec {
+    SecondaryActionSpec {
+        icon: ICON_PENCIL_SIMPLE,
+        label: RENAME_IDENTITY_LABEL,
+        hover: RENAME_IDENTITY_HOVER,
+        availability,
+        tone: SecondaryActionTone::Standard,
+    }
+}
+
+pub(super) fn delete_action_spec(availability: SecondaryActionAvailability) -> SecondaryActionSpec {
+    SecondaryActionSpec {
+        icon: ICON_TRASH,
+        label: DELETE_RECORDING_LABEL,
+        hover: DELETE_RECORDING_HOVER,
+        availability,
+        tone: SecondaryActionTone::Destructive,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SecondaryActionAvailability {
+pub(super) enum SecondaryActionAvailability {
     Disabled(&'static str),
     Enabled,
 }
 
 impl SecondaryActionAvailability {
+    pub(super) fn for_write_access(write_access: WriteAccess) -> Self {
+        match write_access {
+            WriteAccess::Owner => Self::Enabled,
+            WriteAccess::ReadOnly => Self::Disabled(READ_ONLY_RECORDING_HISTORY_HOVER),
+        }
+    }
+
     fn is_enabled(self) -> bool {
         matches!(self, Self::Enabled)
     }
@@ -168,7 +191,7 @@ enum SecondaryActionTone {
     Standard,
 }
 
-struct SecondaryActionSpec {
+pub(super) struct SecondaryActionSpec {
     icon: &'static str,
     label: &'static str,
     hover: &'static str,
@@ -177,7 +200,7 @@ struct SecondaryActionSpec {
 }
 
 impl SecondaryActionSpec {
-    fn ui(&self, ui: &mut egui::Ui) -> bool {
+    pub(super) fn ui(&self, ui: &mut egui::Ui) -> bool {
         let enabled = self.availability.is_enabled();
         let text = format!("{} {}", self.icon, self.label);
         let rich = match (self.tone, enabled) {
@@ -200,6 +223,8 @@ impl SecondaryActionSpec {
 
 pub(in crate::app) const RECORDING_ACTIONS_LABEL: &str = "Recording actions";
 
+pub(in crate::app) const DETAILS_LABEL: &str = "Details";
+
 pub(in crate::app) const RENAME_IDENTITY_LABEL: &str = "Rename identity…";
 
 pub(in crate::app) const DELETE_RECORDING_LABEL: &str = "Delete…";
@@ -208,10 +233,12 @@ pub(in crate::app) const ATTACHED_LOGS_LABEL: &str = "Attached logs";
 
 pub(in crate::app) const OPEN_LOG_LABEL: &str = "Open log";
 
+pub(super) const OPEN_LOG_HOVER: &str = "Load this log into the log viewer";
+
+const DETAILS_HOVER: &str = "Inspect complete metadata and custom channels";
+
 const RENAME_IDENTITY_HOVER: &str = "Rename this identity across all recordings stored under it";
 
 const DELETE_RECORDING_HOVER: &str = "Permanently delete this recording from history";
-
-const OPEN_LOG_HOVER: &str = "Load this log into the log viewer";
 
 const ATTACHED_LOGS_HOVER: &str = "The logs stored with this recording";

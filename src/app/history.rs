@@ -18,6 +18,9 @@ use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
+use crate::app::history::details_dialog::{
+    DetailsAction, RecordingDetailsDialog, RecordingDetailsFrame,
+};
 use crate::app::history::filters::{ActiveFilterSummary, HistoryFilters};
 use crate::app::history::presentation::{ListingPresentationCache, PresentedRecording};
 use crate::app::history::prune_dialog::PruneDialog;
@@ -34,17 +37,19 @@ use crate::app::history_db::{
 use crate::app::history_list::RecordingListing;
 use crate::app::history_row_opens::HistoryRowOpens;
 use crate::app::keyboard_scope::{
-    KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
+    EscapeDismissalGuard, KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
 };
 use crate::settings::StorageSettings;
 
 #[cfg(test)]
 pub(super) use delete_recording_prompt::DELETE_RECORDING_WINDOW_TITLE;
 #[cfg(test)]
+pub(super) use details_dialog::RECORDING_DETAILS_WINDOW_TITLE;
+#[cfg(test)]
 pub(super) use rename_identity_dialog::{NEW_IDENTITY_FIELD_LABEL, RENAME_IDENTITY_WINDOW_TITLE};
 #[cfg(test)]
 pub(super) use row_actions::{
-    DELETE_RECORDING_LABEL, RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL,
+    DELETE_RECORDING_LABEL, DETAILS_LABEL, RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL,
 };
 #[cfg(test)]
 pub(super) use selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
@@ -63,6 +68,7 @@ pub(super) use toolbar::{
 
 mod delete_recording_prompt;
 mod delete_shelved_prompt;
+mod details_dialog;
 mod filters;
 mod presentation;
 mod prune_dialog;
@@ -256,6 +262,7 @@ pub struct HistoryWindow {
     prune: PruneDialog,
     delete_recording_prompt: DeleteRecordingPrompt,
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
+    details_dialog: RecordingDetailsDialog,
     rename_identity_dialog: RenameIdentityDialog,
     return_focus_to_listing: bool,
     presentations: ListingPresentationCache,
@@ -351,6 +358,7 @@ impl HistoryWindow {
             prune: PruneDialog::new(),
             delete_recording_prompt: DeleteRecordingPrompt::default(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
+            details_dialog: RecordingDetailsDialog::default(),
             rename_identity_dialog: RenameIdentityDialog::default(),
             return_focus_to_listing: false,
             presentations: ListingPresentationCache::default(),
@@ -384,6 +392,7 @@ impl HistoryWindow {
         self.selection.apply_identity_rename(targets);
         self.shelf.apply_identity_rename(targets);
         self.delete_shelved_prompt.apply_identity_rename(targets);
+        self.details_dialog.apply_identity_rename(targets);
     }
 
     pub(super) fn finish_identity_rename(
@@ -392,7 +401,11 @@ impl HistoryWindow {
         result: Result<(), String>,
     ) {
         if self.rename_identity_dialog.finish_request(request, result) {
-            self.return_focus_to_listing = true;
+            if self.details_dialog.is_open() {
+                self.details_dialog.reactivate_keyboard();
+            } else {
+                self.return_focus_to_listing = true;
+            }
         }
     }
 
@@ -404,6 +417,7 @@ impl HistoryWindow {
         self.shelf.reconcile_with_listing(entries);
         self.delete_recording_prompt.reconcile_listing(entries);
         self.rename_identity_dialog.reconcile_listing(entries);
+        self.details_dialog.reconcile_listing(entries);
         self.selection.reconcile_listing(entries);
     }
 
@@ -434,6 +448,7 @@ impl HistoryWindow {
         self.filters.dismiss_date_pickers();
         self.prune.close();
         self.delete_recording_prompt.close();
+        self.details_dialog.close();
         self.rename_identity_dialog.close();
         self.return_focus_to_listing = false;
     }
@@ -466,6 +481,11 @@ impl HistoryWindow {
         let prune_was_open = self.prune.is_open();
         let delete_recording_was_open = self.delete_recording_prompt.is_up();
         let delete_shelved_was_open = self.delete_shelved_prompt.is_up();
+        let details_was_open = self.details_dialog.is_open();
+        let other_child_dialog_was_open = prune_was_open
+            || delete_recording_was_open
+            || delete_shelved_was_open
+            || rename_was_open;
         let toolbar_popover_was_open = self.toolbar_popover_open_last_frame;
         let mut toolbar_popover_open = false;
 
@@ -485,13 +505,12 @@ impl HistoryWindow {
             | RecordingListing::RefreshFailed { .. }
             | RecordingListing::Refreshing { .. } => None,
         };
-        let listing_entries: Option<&[RecordingEntry]> = match listing {
-            RecordingListing::Ready { entries, .. }
-            | RecordingListing::Refreshing { entries, .. }
-            | RecordingListing::RefreshFailed { entries, .. } => Some(entries),
-            RecordingListing::Failed { .. } | RecordingListing::Pending => None,
-        };
+        let listing_snapshot = listing.snapshot();
+        let listing_entries = listing_snapshot.map(|(_, entries)| entries);
+        let listing_refreshing = listing.is_refreshing();
         let mut visible_affected_count = None;
+        let mut details_visible_affected_count = None;
+        let mut pending_rename_from_table = None;
 
         let mut open = self.open;
         let mut action = None;
@@ -614,18 +633,18 @@ impl HistoryWindow {
             } else {
                 let listing_keyboard_enabled = keyboard_access.available(ctx)
                     && !popup_was_open
-                    && !prune_was_open
-                    && !delete_recording_was_open
-                    && !delete_shelved_was_open
-                    && !rename_was_open
+                    && !other_child_dialog_was_open
+                    && !details_was_open
                     && !self.prune.is_open()
                     && !self.delete_recording_prompt.is_up()
                     && !self.delete_shelved_prompt.is_up()
                     && !self.rename_identity_dialog.is_up()
+                    && !self.details_dialog.is_open()
                     && !ctx.text_edit_focused();
 
                 let mut shelf_raised_the_delete = None;
                 let mut delete_recording_requested = None;
+                let mut details_requested = None;
                 let mut rename_identity_requested = None;
                 let mut open_requested = None;
                 ScrollArea::horizontal()
@@ -647,6 +666,7 @@ impl HistoryWindow {
                                 shelf: &mut self.shelf,
                                 shelf_raised_the_delete: &mut shelf_raised_the_delete,
                                 delete_recording_requested: &mut delete_recording_requested,
+                                details_requested: &mut details_requested,
                                 rename_identity_requested: &mut rename_identity_requested,
                                 open_requested: &mut open_requested,
                                 sort: &mut self.sort,
@@ -664,30 +684,34 @@ impl HistoryWindow {
                 if let Some(target) = delete_recording_requested {
                     self.delete_recording_prompt.open(target, write_access);
                 }
-                if let Some(recording) = rename_identity_requested
-                    && write_access.allows_writing()
-                    && !self.rename_identity_dialog.is_up()
-                {
-                    let visible_for_source = visible
+                if let Some(recording) = details_requested {
+                    let display_name = entries
                         .iter()
-                        .filter(|presented| presented.entry.db_ref.identity == recording.identity)
-                        .count();
+                        .zip(presentations)
+                        .find(|(entry, _)| entry.db_ref == recording)
+                        .map_or_else(
+                            || {
+                                gt_loaded_files::display_identity(&recording.identity)
+                                    .0
+                                    .to_owned()
+                            },
+                            |(_, presentation)| presentation.primary_name().to_owned(),
+                        );
                     self.selection.select(recording.clone());
-                    self.rename_identity_dialog.open(
-                        recording,
-                        entries,
-                        visible_for_source,
-                        write_access,
-                    );
+                    self.details_dialog.open(recording, display_name);
+                    ui.ctx().request_repaint();
+                }
+                if let Some(recording) = rename_identity_requested {
+                    let visible_for_source =
+                        count_visible_for_identity(&visible, &recording.identity);
+                    pending_rename_from_table = Some((recording, visible_for_source));
                 }
             }
             if let Some(source) = self.rename_identity_dialog.source_identity() {
-                visible_affected_count = Some(
-                    visible
-                        .iter()
-                        .filter(|presented| presented.entry.db_ref.identity == source)
-                        .count(),
-                );
+                visible_affected_count = Some(count_visible_for_identity(&visible, source));
+            }
+            if let Some(source) = self.details_dialog.target_identity() {
+                details_visible_affected_count = Some(count_visible_for_identity(&visible, source));
             }
             let listing_bottom = ui.min_rect().bottom();
 
@@ -716,6 +740,30 @@ impl HistoryWindow {
 
         self.toolbar_popover_open_last_frame = toolbar_popover_open;
 
+        if let Some((recording, visible_for_source)) = pending_rename_from_table
+            && let Some(entries) = listing_entries
+        {
+            self.open_rename_dialog(recording, entries, visible_for_source, write_access);
+            visible_affected_count = Some(visible_for_source);
+        }
+
+        if let Some(details_action) = self.show_details_dialog(
+            ctx,
+            DetailsDialogContext {
+                listing_snapshot,
+                listing_refreshing,
+                details_visible_affected_count,
+                loaded_metas,
+                row_opens,
+                worker,
+                write_access,
+                keyboard_access,
+                other_child_dialog_was_open,
+            },
+        ) {
+            action = Some(details_action);
+        }
+
         if let Some(scope) = self.delete_shelved_prompt.show(ctx, now, ready_entries) {
             worker.delete_shelved_tracks(scope);
         }
@@ -735,36 +783,39 @@ impl HistoryWindow {
             },
         ) == RenameDialogOutcome::Cancelled
         {
-            self.return_focus_to_listing = true;
-            ListingFocusScope::new().request_focus(ctx);
+            if self.details_dialog.is_open() {
+                self.details_dialog.reactivate_keyboard();
+            } else {
+                self.return_focus_to_listing = true;
+                ListingFocusScope::new().request_focus(ctx);
+            }
             ctx.request_repaint();
         }
 
-        let child_dialog_closed = (prune_was_open && !self.prune.is_open())
-            || (delete_recording_was_open && !self.delete_recording_prompt.is_up())
-            || (delete_shelved_was_open && !self.delete_shelved_prompt.is_up())
-            || (rename_was_open && !self.rename_identity_dialog.is_up());
-        let popover_dismissed_locally = toolbar_popover_was_open
-            && !toolbar_popover_open
-            && !ctx.input(|input| input.pointer.any_pressed());
-        if child_dialog_closed || popover_dismissed_locally {
-            self.keyboard_scope.activate();
-        }
+        self.reconcile_child_dialog_focus(
+            ctx,
+            ChildDialogSnapshot {
+                prune_was_open,
+                delete_recording_was_open,
+                delete_shelved_was_open,
+                rename_was_open,
+                details_was_open,
+                toolbar_popover_was_open,
+                toolbar_popover_open,
+            },
+        );
 
         if let Some(window) = &window
-            && self.keyboard_scope.finish_window_escape(
+            && self.handle_history_escape(
                 ctx,
-                window.response.layer_id,
-                keyboard_access,
-                escape_guard,
-                LocalEscapeClaim {
-                    child_dialog: prune_was_open
-                        || delete_recording_was_open
-                        || delete_shelved_was_open
-                        || rename_was_open,
-                    local_editor: false,
+                HistoryEscapeContext {
+                    layer: window.response.layer_id,
+                    keyboard_access,
+                    escape_guard,
+                    other_child_dialog_was_open,
+                    details_was_open,
                 },
-            ) == WindowEscapeAction::CloseWindow
+            )
         {
             open = false;
         }
@@ -786,8 +837,198 @@ impl HistoryWindow {
             && (self.prune.is_open()
                 || self.delete_recording_prompt.is_up()
                 || self.delete_shelved_prompt.is_up()
-                || self.rename_identity_dialog.is_up())
+                || self.rename_identity_dialog.is_up()
+                || self.details_dialog.is_open())
     }
+
+    fn open_rename_dialog(
+        &mut self,
+        recording: DatabaseRef,
+        entries: &[RecordingEntry],
+        visible_for_source: usize,
+        write_access: WriteAccess,
+    ) {
+        if !write_access.allows_writing() || self.rename_identity_dialog.is_up() {
+            return;
+        }
+        self.selection.select(recording.clone());
+        self.rename_identity_dialog
+            .open(recording, entries, visible_for_source, write_access);
+    }
+
+    fn show_details_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        DetailsDialogContext {
+            listing_snapshot,
+            listing_refreshing,
+            details_visible_affected_count,
+            loaded_metas,
+            row_opens,
+            worker,
+            write_access,
+            keyboard_access,
+            other_child_dialog_was_open,
+        }: DetailsDialogContext<'_>,
+    ) -> Option<HistoryWindowAction> {
+        if !self.details_dialog.is_open() {
+            return None;
+        }
+        let listing_entries = listing_snapshot.map(|(_, entries)| entries);
+        let details_presentations = match listing_snapshot {
+            Some((revision, entries)) => self.presentations.for_revision(revision, entries),
+            None => &[],
+        };
+        let outcome = self.details_dialog.show(
+            ctx,
+            RecordingDetailsFrame {
+                complete_entries: listing_entries,
+                presentations: details_presentations,
+                listing_refreshing,
+                loaded_metas,
+                row_opens,
+                write_access,
+                keyboard_access,
+                child_modal_open: other_child_dialog_was_open,
+                rename_dialog_open: self.rename_identity_dialog.is_up(),
+            },
+        );
+        let mut open_action = None;
+        match outcome.action {
+            Some(DetailsAction::DeleteRecording(target)) => {
+                self.delete_recording_prompt.open(target, write_access);
+            }
+            Some(DetailsAction::OpenAttachedLog(open_log)) => {
+                worker.load_attached_log(open_log.attachment, open_log.name);
+            }
+            Some(DetailsAction::OpenRecording(recording)) => {
+                open_action = Some(HistoryWindowAction::OpenRecording(recording));
+            }
+            Some(DetailsAction::RenameIdentity(recording)) => {
+                if let Some(entries) = listing_entries {
+                    let visible_for_source = details_visible_affected_count.unwrap_or(0);
+                    self.open_rename_dialog(recording, entries, visible_for_source, write_access);
+                }
+            }
+            None => {}
+        }
+        if outcome.closed {
+            self.return_focus_to_listing_after_details_close(ctx);
+        }
+        open_action
+    }
+
+    fn reconcile_child_dialog_focus(
+        &mut self,
+        ctx: &egui::Context,
+        ChildDialogSnapshot {
+            prune_was_open,
+            delete_recording_was_open,
+            delete_shelved_was_open,
+            rename_was_open,
+            details_was_open,
+            toolbar_popover_was_open,
+            toolbar_popover_open,
+        }: ChildDialogSnapshot,
+    ) {
+        let modal_closed = (prune_was_open && !self.prune.is_open())
+            || (delete_recording_was_open && !self.delete_recording_prompt.is_up())
+            || (delete_shelved_was_open && !self.delete_shelved_prompt.is_up())
+            || (rename_was_open && !self.rename_identity_dialog.is_up());
+        let details_closed = details_was_open && !self.details_dialog.is_open();
+        let popover_dismissed_locally = toolbar_popover_was_open
+            && !toolbar_popover_open
+            && !ctx.input(|input| input.pointer.any_pressed());
+        if modal_closed && self.details_dialog.is_open() {
+            self.details_dialog.reactivate_keyboard();
+        } else if modal_closed || details_closed || popover_dismissed_locally {
+            self.keyboard_scope.activate();
+        }
+    }
+
+    fn handle_history_escape(
+        &mut self,
+        ctx: &egui::Context,
+        HistoryEscapeContext {
+            layer,
+            keyboard_access,
+            escape_guard,
+            other_child_dialog_was_open,
+            details_was_open,
+        }: HistoryEscapeContext,
+    ) -> bool {
+        if details_was_open && self.details_dialog.is_open() && !other_child_dialog_was_open {
+            if self.keyboard_scope.finish_window_escape(
+                ctx,
+                layer,
+                keyboard_access,
+                escape_guard,
+                LocalEscapeClaim::default(),
+            ) == WindowEscapeAction::CloseWindow
+            {
+                self.details_dialog.close();
+                self.return_focus_to_listing_after_details_close(ctx);
+            }
+            return false;
+        }
+        self.keyboard_scope.finish_window_escape(
+            ctx,
+            layer,
+            keyboard_access,
+            escape_guard,
+            LocalEscapeClaim {
+                child_dialog: other_child_dialog_was_open || details_was_open,
+                local_editor: false,
+            },
+        ) == WindowEscapeAction::CloseWindow
+    }
+
+    fn return_focus_to_listing_after_details_close(&mut self, ctx: &egui::Context) {
+        self.selection.request_scroll_to_selected();
+        self.return_focus_to_listing = true;
+        self.keyboard_scope.activate();
+        if !self.has_open_dialog() {
+            ListingFocusScope::new().request_focus(ctx);
+        }
+        ctx.request_repaint();
+    }
+}
+
+struct DetailsDialogContext<'a> {
+    listing_snapshot: Option<(u64, &'a [RecordingEntry])>,
+    listing_refreshing: bool,
+    details_visible_affected_count: Option<usize>,
+    loaded_metas: &'a [RecordingMeta],
+    row_opens: &'a HistoryRowOpens,
+    worker: &'a HistoryWorker,
+    write_access: WriteAccess,
+    keyboard_access: KeyboardAccess,
+    other_child_dialog_was_open: bool,
+}
+
+struct ChildDialogSnapshot {
+    prune_was_open: bool,
+    delete_recording_was_open: bool,
+    delete_shelved_was_open: bool,
+    rename_was_open: bool,
+    details_was_open: bool,
+    toolbar_popover_was_open: bool,
+    toolbar_popover_open: bool,
+}
+
+struct HistoryEscapeContext {
+    layer: egui::LayerId,
+    keyboard_access: KeyboardAccess,
+    escape_guard: EscapeDismissalGuard,
+    other_child_dialog_was_open: bool,
+    details_was_open: bool,
+}
+
+fn count_visible_for_identity(visible: &[PresentedRecording<'_>], identity: &str) -> usize {
+    visible
+        .iter()
+        .filter(|presented| presented.entry.db_ref.identity == identity)
+        .count()
 }
 
 fn no_matches_empty_state_ui(
