@@ -65,25 +65,39 @@ pub(super) enum NavigationStep {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ListingKeyCommand {
+    CollapseSelectedShelf,
+    DeleteSelectedRecording,
+    ExpandSelectedShelf,
     Navigate(NavigationStep),
     OpenSelected,
     RenameSelectedIdentity,
     ShowSelectedDetails,
+    ToggleSelectedShelf,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct SelectedRecording<'a> {
-    entry: &'a RecordingEntry,
+    presented: PresentedRecording<'a>,
     visible_index: usize,
 }
 
 impl<'a> SelectedRecording<'a> {
     pub(super) fn entry(self) -> &'a RecordingEntry {
-        self.entry
+        self.presented.entry
+    }
+
+    pub(super) fn presented(self) -> PresentedRecording<'a> {
+        self.presented
+    }
+
+    pub(super) fn visible_index(self) -> usize {
+        self.visible_index
     }
 
     pub(super) fn open_command(self, open_state: RowOpenState<'_>) -> Option<DatabaseRef> {
-        open_state.allows_open().then(|| self.entry.db_ref.clone())
+        open_state
+            .allows_open()
+            .then(|| self.presented.entry.db_ref.clone())
     }
 }
 
@@ -145,6 +159,12 @@ impl RecordingSelection {
             recording,
             align: PendingScrollAlign::Reveal,
         });
+    }
+
+    pub(super) fn select_without_scroll(&mut self, recording: DatabaseRef) {
+        self.selected = Some(recording);
+        self.pending_scroll = None;
+        self.last_primary_click = None;
     }
 
     pub(super) fn record_primary_click(&mut self, recording: DatabaseRef) {
@@ -250,13 +270,13 @@ impl RecordingSelection {
         let Some(selected) = self.selected.as_ref() else {
             return ResolvedSelection::None;
         };
-        if let Some((visible_index, presented)) = visible
+        if let Some((visible_index, &presented)) = visible
             .iter()
             .enumerate()
             .find(|(_, presented)| presented.entry.db_ref == *selected)
         {
             ResolvedSelection::Visible(SelectedRecording {
-                entry: presented.entry,
+                presented,
                 visible_index,
             })
         } else {
@@ -284,7 +304,7 @@ pub(super) struct ListingFocusScope(egui::Id);
 impl ListingFocusScope {
     pub(super) fn consume_commands(ctx: &egui::Context) -> Vec<ListingKeyCommand> {
         let mut commands = Vec::new();
-        let mut consumed_vertical_arrow = false;
+        let mut consumed_arrow = false;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
                 let Event::Key {
@@ -302,17 +322,37 @@ impl ListingFocusScope {
                 }
                 let command = match key {
                     Key::ArrowUp => {
-                        consumed_vertical_arrow = true;
+                        consumed_arrow = true;
                         ListingKeyCommand::Navigate(NavigationStep::Previous)
                     }
                     Key::ArrowDown => {
-                        consumed_vertical_arrow = true;
+                        consumed_arrow = true;
                         ListingKeyCommand::Navigate(NavigationStep::Next)
+                    }
+                    Key::ArrowLeft => {
+                        consumed_arrow = true;
+                        if repeat {
+                            return false;
+                        }
+                        ListingKeyCommand::CollapseSelectedShelf
+                    }
+                    Key::ArrowRight => {
+                        consumed_arrow = true;
+                        if repeat {
+                            return false;
+                        }
+                        ListingKeyCommand::ExpandSelectedShelf
                     }
                     Key::PageUp => ListingKeyCommand::Navigate(NavigationStep::PageUp),
                     Key::PageDown => ListingKeyCommand::Navigate(NavigationStep::PageDown),
                     Key::Home => ListingKeyCommand::Navigate(NavigationStep::First),
                     Key::End => ListingKeyCommand::Navigate(NavigationStep::Last),
+                    Key::Space => {
+                        if repeat {
+                            return false;
+                        }
+                        ListingKeyCommand::ToggleSelectedShelf
+                    }
                     Key::Enter => {
                         if repeat {
                             return false;
@@ -331,13 +371,19 @@ impl ListingFocusScope {
                         }
                         ListingKeyCommand::ShowSelectedDetails
                     }
+                    Key::Delete => {
+                        if repeat {
+                            return false;
+                        }
+                        ListingKeyCommand::DeleteSelectedRecording
+                    }
                     _ => return true,
                 };
                 commands.push(command);
                 false
             });
         });
-        if consumed_vertical_arrow {
+        if consumed_arrow {
             // Cancel any spatial focus move egui scheduled before the focus lock applied.
             ctx.memory_mut(|memory| memory.move_focus(FocusDirection::None));
         }
@@ -360,6 +406,13 @@ impl ListingFocusScope {
         response
     }
 
+    pub(super) fn set_selection_summary(&self, ctx: &egui::Context, summary: Option<&str>) {
+        ctx.accesskit_node_builder(self.0, |node| match summary {
+            Some(summary) => node.set_value(summary),
+            None => node.clear_value(),
+        });
+    }
+
     pub(super) fn has_focus(&self, ui: &egui::Ui) -> bool {
         ui.input(|input| input.focused) && ui.memory(|memory| memory.has_focus(self.0))
     }
@@ -368,11 +421,12 @@ impl ListingFocusScope {
         ctx.memory_mut(|memory| memory.request_focus(self.0));
     }
 
-    pub(super) fn lock_vertical_arrows(&self, ui: &egui::Ui) {
+    pub(super) fn lock_arrow_keys(&self, ui: &egui::Ui) {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 self.0,
                 EventFilter {
+                    horizontal_arrows: true,
                     vertical_arrows: true,
                     ..EventFilter::default()
                 },
@@ -396,4 +450,4 @@ fn retarget_ref(target: &mut Option<DatabaseRef>, targets: IdentityRenameTargets
 
 pub(in crate::app) const HISTORY_TABLE_LABEL: &str = "History table";
 pub(in crate::app) const HISTORY_TABLE_FOCUS_ID: &str = "history_table_focus";
-const HISTORY_TABLE_KEYBOARD_HELP: &str = "Use Up and Down for recordings, Page Up and Page Down for pages, Home and End for the first and last recordings, Enter to open, I for details, and F2 to rename identity";
+const HISTORY_TABLE_KEYBOARD_HELP: &str = "Use Up and Down for recordings, Page Up and Page Down for pages, Home and End for the first and last recordings, Right, Left, or Space for shelved tracks, Enter to open, I for details, F2 to rename identity, and Delete to delete";

@@ -365,7 +365,7 @@ enum HistoryBlockingSurface {
 #[case::storage_popover_docked(HistoryBlockingSurface::StoragePopover, false)]
 #[case::prune_dialog_docked(HistoryBlockingSurface::PruneDialog, false)]
 #[case::delete_shelved_dialog_docked(HistoryBlockingSurface::DeleteShelvedDialog, false)]
-fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
+fn history_surfaces_block_workspace_delete_and_route_clicked_row_delete_to_history(
     #[case] surface: HistoryBlockingSurface,
     #[case] detached: bool,
 ) {
@@ -430,7 +430,14 @@ fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
     }
 
     let still_unconsumed = press_delete_and_step(&mut harness, Modifiers::NONE);
-    assert!(still_unconsumed);
+    if matches!(surface, HistoryBlockingSurface::ClickedRow) {
+        assert!(!still_unconsumed);
+        assert!(harness.state().history_window.has_open_dialog());
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Window, history::DELETE_RECORDING_WINDOW_TITLE);
+    } else {
+        assert!(still_unconsumed);
+    }
     assert_eq!(harness.state().shared.borrow().loaded_files.len(), 1);
     assert!(
         harness
@@ -446,6 +453,11 @@ fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
         surface,
         HistoryBlockingSurface::FocusedButton | HistoryBlockingSurface::ClickedRow
     ) {
+        if matches!(surface, HistoryBlockingSurface::ClickedRow) {
+            harness.key_press(Key::Escape);
+            harness.run_steps(2);
+            assert!(!harness.state().history_window.has_open_dialog());
+        }
         select_file_row_in_track_data(&mut harness, file);
         let after_refocus_delete = press_delete_and_step(&mut harness, Modifiers::NONE);
         assert!(!after_refocus_delete);

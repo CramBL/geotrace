@@ -19,9 +19,9 @@ use tempfile::TempDir;
 use super::App;
 use crate::app::association_batches::RecordingOperationOrigin;
 use crate::app::history::{
-    ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL,
-    LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
-    RENAME_IDENTITY_LABEL, RETRY_LABEL,
+    ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, DELETE_RECORDING_WINDOW_TITLE,
+    HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
+    OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL, RENAME_IDENTITY_LABEL, RETRY_LABEL,
 };
 use crate::app::history_db::{HistoryWorker, Response, UNAVAILABLE_DATABASE_MESSAGE};
 use crate::app::load_failures::{LoadFailure, LoadFailureCause, LoadSource};
@@ -655,6 +655,13 @@ fn history_double_click_enter_rename_retarget_and_delete_scope_work_in_app() {
     app.key_press(Key::Delete);
     app.run_steps(2);
     assert_eq!(app.state().shared.borrow().loaded_files.len(), 2);
+    assert!(app.state().history_window.has_open_dialog());
+    app.get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE);
+
+    app.key_press(Key::Escape);
+    app.run_steps(2);
+    assert!(!app.state().history_window.has_open_dialog());
+    assert!(app.state().history_window.open);
 
     app.key_press(Key::Escape);
     app.run_steps(2);

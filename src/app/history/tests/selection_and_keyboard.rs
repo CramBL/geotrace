@@ -9,6 +9,9 @@ use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use rstest::rstest;
 
 use super::super::presentation::{PresentedRecording, RecordingPresentation};
+use super::super::row_actions::{
+    DELETE_RECORDING_SHORTCUT, DETAILS_SHORTCUT, RENAME_IDENTITY_SHORTCUT,
+};
 use super::super::selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 use super::{
     DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, DETAILS_LABEL, FILTERS_LABEL,
@@ -467,13 +470,19 @@ fn right_clicking_metadata_cell_opens_row_context_menu() {
 
 #[test]
 fn covered_rows_behind_menu_or_dialog_do_not_respond_to_hover_or_clicks() {
-    let mut harness = settled_harness(three_recordings(), egui::vec2(960.0, 500.0));
+    let entries = three_recordings();
+    let gamma_ref = entries[2].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 500.0));
     let gamma_pos = harness.inner.get_by_label("gamma.gtd").rect().center();
     let beta_y = harness.inner.get_by_label("beta.gtd").rect().center().y;
     let alpha_y = harness.inner.get_by_label("alpha.gtd").rect().center().y;
 
     harness.inner.get_by_label("gamma.gtd").click_secondary();
     harness.inner.run_steps(2);
+    assert_eq!(
+        harness.state().window.selection.selected(),
+        Some(&gamma_ref)
+    );
     let rename_rect = harness
         .inner
         .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
@@ -505,7 +514,7 @@ fn covered_rows_behind_menu_or_dialog_do_not_respond_to_hover_or_clicks() {
         .inner
         .get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE)
         .rect();
-    let covered_row_point = [gamma_pos.y, beta_y, alpha_y]
+    let covered_row_point = [beta_y, alpha_y, gamma_pos.y]
         .into_iter()
         .map(|y| egui::pos2(dialog_rect.center().x, y))
         .find(|point| dialog_rect.contains(*point))
@@ -518,7 +527,10 @@ fn covered_rows_behind_menu_or_dialog_do_not_respond_to_hover_or_clicks() {
     harness.inner.double_click_at(covered_row_point);
     harness.inner.run_steps(2);
     assert!(harness.state().opened_recordings.is_empty());
-    assert_eq!(harness.state().window.selection.selected(), None);
+    assert_eq!(
+        harness.state().window.selection.selected(),
+        Some(&gamma_ref)
+    );
 }
 
 #[test]
@@ -1005,4 +1017,265 @@ fn f2_opens_rename_dialog_for_selected_row_and_escape_returns_focus_to_listing()
     harness.inner.key_press(Key::F2);
     harness.inner.run_steps(2);
     assert!(!harness.state().window.has_open_dialog());
+}
+
+fn text_shape_rect_within(
+    harness: &TestHarness<'_, HistoryHarness>,
+    bounds: egui::Rect,
+    exact_text: &str,
+) -> Option<egui::Rect> {
+    harness.inner.output().shapes.iter().find_map(|clipped| {
+        let Shape::Text(text_shape) = &clipped.shape else {
+            return None;
+        };
+        if text_shape.galley.text() != exact_text {
+            return None;
+        }
+        let rect = egui::Rect::from_min_size(text_shape.pos, text_shape.galley.size());
+        bounds.expand(2.0).contains_rect(rect).then_some(rect)
+    })
+}
+
+#[test]
+fn row_actions_menu_displays_right_aligned_keyboard_shortcut_hints() {
+    let mut harness = settled_harness(three_recordings(), egui::vec2(960.0, 500.0));
+    harness.inner.get_by_label("gamma.gtd").click_secondary();
+    harness.inner.run_steps(2);
+
+    let items = [
+        (format!("{ICON_INFO} {DETAILS_LABEL}"), DETAILS_SHORTCUT),
+        (
+            format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}"),
+            RENAME_IDENTITY_SHORTCUT,
+        ),
+        (
+            format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}"),
+            DELETE_RECORDING_SHORTCUT,
+        ),
+    ];
+
+    let mut shortcut_right_edges = Vec::new();
+    for (label, shortcut) in &items {
+        let node = harness.inner.get_by_label(label.as_str());
+        assert_eq!(
+            node.accesskit_node().data().keyboard_shortcut(),
+            Some(*shortcut),
+            "menu item {label:?} should expose keyboard shortcut {shortcut:?}"
+        );
+        let button_rect = node.rect();
+        let label_rect = text_shape_rect_within(&harness, button_rect, label)
+            .expect("painted label text inside menu item");
+        let shortcut_rect = text_shape_rect_within(&harness, button_rect, shortcut)
+            .expect("painted shortcut hint inside menu item");
+        assert!(
+            shortcut_rect.left() > label_rect.right(),
+            "shortcut {shortcut:?} should appear to the right of {label:?}"
+        );
+        shortcut_right_edges.push(shortcut_rect.right());
+    }
+
+    let min_right = shortcut_right_edges
+        .iter()
+        .copied()
+        .fold(f32::INFINITY, f32::min);
+    let max_right = shortcut_right_edges
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        (max_right - min_right) <= 2.0,
+        "shortcut hints should share one right edge: {shortcut_right_edges:?}"
+    );
+}
+
+#[test]
+fn keyboard_shelf_controls_expand_collapse_and_toggle_selected_row_with_shelved_tracks() {
+    let entries = three_recordings();
+    let alpha_ref = entries[0].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 500.0));
+
+    harness.inner.get_by_label("alpha.gtd").click();
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.shelf.is_open());
+
+    harness.inner.key_press(Key::ArrowRight);
+    harness.inner.run_steps(2);
+    assert!(harness.state().window.shelf.is_open_on(&alpha_ref));
+    assert!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    harness.inner.key_press(Key::ArrowLeft);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.shelf.is_open());
+
+    harness.inner.key_press(Key::Space);
+    harness.inner.run_steps(2);
+    assert!(harness.state().window.shelf.is_open_on(&alpha_ref));
+
+    harness.inner.key_press(Key::Space);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.shelf.is_open());
+
+    harness.inner.get_by_label("gamma.gtd").click();
+    harness.inner.run_steps(2);
+    for key in [Key::ArrowRight, Key::Space, Key::ArrowLeft] {
+        harness.inner.key_press(key);
+        harness.inner.run_steps(2);
+        assert!(!harness.state().window.shelf.is_open());
+    }
+}
+
+#[test]
+fn delete_key_opens_delete_prompt_when_writable_and_backspace_never_deletes() {
+    let entries = three_recordings();
+    let gamma_ref = entries[2].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 500.0));
+
+    harness.inner.get_by_label("gamma.gtd").click();
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness.state().window.selection.selected(),
+        Some(&gamma_ref)
+    );
+
+    harness.inner.key_press(Key::Backspace);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.has_open_dialog());
+
+    harness.inner.key_press(Key::Delete);
+    harness.inner.run_steps(3);
+    assert!(harness.state().window.has_open_dialog());
+    harness
+        .inner
+        .get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE);
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(3);
+    assert!(!harness.state().window.has_open_dialog());
+
+    harness.state_mut().write_access = WriteAccess::ReadOnly;
+    harness.inner.ctx.memory_mut(|memory| {
+        memory.request_focus(egui::Id::unique(HISTORY_TABLE_FOCUS_ID));
+    });
+    harness.inner.run_steps(2);
+    harness.inner.key_press(Key::Delete);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.has_open_dialog());
+}
+
+#[test]
+fn history_table_accesskit_value_tracks_selected_row_and_shelf_state() {
+    let mut harness = settled_harness(three_recordings(), egui::vec2(960.0, 500.0));
+    assert_eq!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .value(),
+        None
+    );
+
+    harness.inner.get_by_label("gamma.gtd").click();
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("gamma.gtd, 2023-11-15 03:46 UTC, row 1 of 3")
+    );
+
+    harness.inner.key_press(Key::ArrowDown);
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("beta.gtd, 2023-11-15 01:00 UTC, row 2 of 3")
+    );
+
+    harness.inner.key_press(Key::ArrowDown);
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("alpha.gtd, 2023-11-14 22:13 UTC, row 3 of 3, 1 shelved track, collapsed")
+    );
+
+    harness.inner.key_press(Key::ArrowRight);
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("alpha.gtd, 2023-11-14 22:13 UTC, row 3 of 3, 1 shelved track, expanded")
+    );
+
+    harness.state_mut().window.filters.set_search("gamma");
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .value(),
+        None
+    );
+}
+
+#[test]
+fn right_clicking_unselected_row_selects_it_without_scrolling_or_priming_double_click() {
+    let entries: Vec<RecordingEntry> = (0_u32..30)
+        .map(|index| {
+            dated_entry(DatedEntrySpec {
+                identity: &format!("auto:rec_{index:02}.gtd"),
+                start_us: 1_700_000_000_000_000 + i64::from(index) * 60_000_000,
+                nav_points: 100 + u64::from(index),
+                size_bytes: 1024,
+            })
+        })
+        .collect();
+    let target_ref = entries[27].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 260.0));
+
+    let top_before = harness.inner.get_by_label("rec_29.gtd").rect().top();
+    let target_pos = harness.inner.get_by_label("rec_27.gtd").rect().center();
+    harness.inner.get_by_label("rec_27.gtd").click_secondary();
+    harness.inner.run_steps(2);
+
+    assert_eq!(
+        harness.state().window.selection.selected(),
+        Some(&target_ref)
+    );
+    harness
+        .inner
+        .get_by_label(format!("{ICON_INFO} {DETAILS_LABEL}").as_str());
+    let top_after = harness.inner.get_by_label("rec_29.gtd").rect().top();
+    assert!(
+        (top_after - top_before).abs() <= 1.0,
+        "right-clicking a row should not scroll the listing (before={top_before}, after={top_after})"
+    );
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(2);
+    harness.inner.click_at(target_pos);
+    harness.inner.run_steps(2);
+    assert!(harness.state().opened_recordings.is_empty());
 }
