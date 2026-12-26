@@ -236,21 +236,15 @@ pub fn tec_heatmap_frame(
 ) -> TecFrameOutput {
     let rect = view.rect();
     let transform = view.transform();
-    let cells = tec_renderer::visible_cells(snapshot, &transform, rect, dark_mode, opacity_percent);
-    let mut mesh = Mesh::default();
-    for cell in &cells {
-        mesh.add_colored_rect(cell.rect, cell.fill);
-    }
-    let hover = pointer.and_then(|pos| {
-        cells
-            .iter()
-            .find(|cell| cell.rect.contains(pos))
-            .map(|cell| TecHoverHit {
-                latitude_deg: cell.latitude.as_degrees(),
-                longitude_deg: cell.longitude.as_degrees(),
-                tecu: cell.content.tecu(),
-            })
-    });
+    let projected = tec_renderer::ProjectedGrid::project(snapshot.maps.grid(), &transform, rect);
+    let mesh = projected.mesh(snapshot, dark_mode, opacity_percent);
+    let hover = pointer
+        .and_then(|pos| projected.node_at_pointer(snapshot, pos))
+        .map(|label| TecHoverHit {
+            latitude_deg: label.latitude.as_degrees(),
+            longitude_deg: label.longitude.as_degrees(),
+            tecu: label.content.tecu(),
+        });
     TecFrameOutput { mesh, hover }
 }
 

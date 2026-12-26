@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use egui::{Mesh, Rect, Shape, Stroke};
+use egui::{Rect, Shape, Stroke};
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_jam::dataset::JamDataset;
 use gt_jam::wire::{self, ParseWarningReporter};
@@ -55,17 +55,8 @@ fn draw_world_heatmap(ui: &egui::Ui, maps: &GlobalIonosphereMaps) {
         maps,
         instant: storm_peak_instant(),
     };
-    let cells = tec_renderer::visible_cells(
-        &snapshot,
-        &transform,
-        rect,
-        ui.visuals().dark_mode,
-        OPACITY_PERCENT,
-    );
-    let mut mesh = Mesh::default();
-    for cell in &cells {
-        mesh.add_colored_rect(cell.rect, cell.fill);
-    }
+    let projected = tec_renderer::ProjectedGrid::project(maps.grid(), &transform, rect);
+    let mesh = projected.mesh(&snapshot, ui.visuals().dark_mode, OPACITY_PERCENT);
     ui.painter().add(Shape::mesh(mesh));
 }
 
