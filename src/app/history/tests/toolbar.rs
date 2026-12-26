@@ -10,6 +10,7 @@ use rstest::rstest;
 use strum::IntoEnumIterator as _;
 
 use super::super::delete_shelved_prompt::DELETE_SHELVED_WINDOW_TITLE;
+use super::super::filters::RangeBound;
 use super::super::prune_dialog::PRUNE_WINDOW_TITLE;
 use super::{
     AUTO_STORE_LABEL, CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, FILTERS_LABEL,
@@ -131,7 +132,7 @@ fn search_field_shows_inline_clear_button_when_non_empty_and_updates_matching_co
     h.inner.get_by_label(CLEAR_SEARCH_LABEL).click();
     h.inner.run_steps(2);
 
-    assert!(h.state().window.filters.search.is_empty());
+    assert!(h.state().window.filters.search().is_empty());
     assert!(h.inner.query_by_label(CLEAR_SEARCH_LABEL).is_none());
     h.inner.get_by_label("3 recordings");
     h.inner.get_by_label("alpha.gtd");
@@ -147,7 +148,7 @@ fn filter_popover_counts_only_applied_filters_and_clears_range_filters() {
         WriteAccess::Owner,
     );
 
-    h.state_mut().window.filters.search = "gtd".to_owned();
+    h.state_mut().window.filters.set_search("gtd");
     h.inner.run_steps(2);
 
     h.inner.get_by_label(FILTERS_LABEL).click();
@@ -183,9 +184,23 @@ fn filter_popover_counts_only_applied_filters_and_clears_range_filters() {
 
     h.inner.get_by_label(CLEAR_FILTERS_LABEL).click();
     h.inner.run_steps(2);
-    assert!(h.state().window.filters.min_points.is_empty());
-    assert!(h.state().window.filters.date_from.is_empty());
-    assert_eq!(h.state().window.filters.search, "gtd");
+    assert!(
+        h.state()
+            .window
+            .filters
+            .points()
+            .draft(RangeBound::Lower)
+            .is_empty()
+    );
+    assert!(
+        h.state()
+            .window
+            .filters
+            .dates()
+            .draft(RangeBound::Lower)
+            .is_empty()
+    );
+    assert_eq!(h.state().window.filters.search(), "gtd");
 
     h.inner.get_by_label(MIN_POINTS_LABEL).click();
     h.inner.run_steps(2);
@@ -213,7 +228,7 @@ fn filter_popover_counts_only_applied_filters_and_clears_range_filters() {
 
     h.inner.get_by_label(FILTERS_LABEL);
     h.inner.get_by_label("3 of 3 recordings");
-    assert_eq!(h.state().window.filters.search, "gtd");
+    assert_eq!(h.state().window.filters.search(), "gtd");
 }
 
 fn select_sort_dropdown_option(h: &mut TestHarness<HistoryHarness>, column: SortColumn) {

@@ -197,7 +197,7 @@ fn presentation_cache_rebuilds_only_when_listing_revision_changes() {
     }
     assert_eq!(h.state().window.presentations.rebuild_count(), 1);
 
-    h.state_mut().window.filters.search = "harbor".to_owned();
+    h.state_mut().window.filters.set_search("harbor");
     h.inner.run_steps(3);
     super::click_header(&h, SortColumn::Recording.title());
     h.inner.run_steps(3);
@@ -336,7 +336,7 @@ fn text_filter_matches_primary_name_title_raw_identity_and_device(#[case] case: 
         }
         .build(),
     ]);
-    harness.window.filters.search = case.query.to_owned();
+    harness.window.filters.set_search(case.query);
     let mut h = TestHarness::builder()
         .size(egui::vec2(960.0, 500.0))
         .ui_state(super::show_history, harness);

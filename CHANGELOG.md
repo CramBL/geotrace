@@ -25,6 +25,7 @@
 - **Recordings:** History highlights full rows on hover, selects a recording on click, opens a recording on double-click, and supports keyboard navigation with Up, Down, Page Up, Page Down, Home, End, and Enter.
 - **Recordings:** History lists recordings under a Recording column showing titles with secondary identity and device metadata, searches and sorts by the displayed name, right-aligns numeric columns, and labels start times as Started UTC.
 - **Recordings:** History uses a compact wrapping toolbar with recording search, a Filters popover with an active-filter count, a compact sort control when columns hide, a Read-only indicator in read-only sessions, a Storage and settings menu with the database path and maintenance actions, and matching counts beside the search bar.
+- **Recordings:** History validates point count and UTC start-date filter ranges with synchronized calendar pickers, keeps the previous applied range while a draft is incomplete or invalid, and shows a no-matches state with a Clear filters action when active filters match no recordings.
 
 ### Fixed
 
@@ -33,6 +34,7 @@
 - **Recordings:** Fixed History rows loading the same recording multiple times when Open is clicked repeatedly, showing no progress, prompt, or retry state while opening, and hiding the "Already loaded" hover text on loaded recordings.
 - **Recordings:** Fixed the History window blanking to a spinner during refreshes, looping without a Retry action when loading failed, and closing an open shelf when reading shelved tracks failed.
 - **Recordings:** Fixed the Prune History dialog applying outdated previews after changing criteria or reopening, and showing no error or Retry action when a preview failed.
+- **Recordings:** Fixed History end-date filters excluding recordings that started in the final second of the chosen UTC day.
 - **Recordings:** Fixed a memory corruption that a crafted `.gtd` file could cause when added to the history (RUSTSEC-2026-0719).
 
 ## 0.20.0 - 2026-11-28

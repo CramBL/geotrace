@@ -1,72 +1,38 @@
+use std::ops::RangeInclusive;
+
 use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::text::LayoutJob;
 use egui::{
-    Button, ComboBox, Grid, Label, PopupCloseBehavior, RichText, Role, ScrollArea, Sense, Stroke,
-    TextEdit, TextWrapMode,
+    Button, Color32, ComboBox, FontSelection, Grid, Key, Label, LayerId, Modifiers, Order,
+    PopupCloseBehavior, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextFormat, TextWrapMode,
 };
+use egui_extras::DatePickerButton;
 use egui_phosphor::regular::{
-    ARROWS_DOWN_UP as ICON_ARROWS_DOWN_UP, FUNNEL as ICON_FUNNEL, GEAR as ICON_GEAR,
-    LOCK as ICON_LOCK, MAGNIFYING_GLASS as ICON_MAGNIFYING_GLASS, X as ICON_X,
+    ARROWS_DOWN_UP as ICON_ARROWS_DOWN_UP, CALENDAR_DOTS as ICON_CALENDAR_DOTS,
+    FUNNEL as ICON_FUNNEL, GEAR as ICON_GEAR, LOCK as ICON_LOCK,
+    MAGNIFYING_GLASS as ICON_MAGNIFYING_GLASS, WARNING as ICON_WARNING,
+    WARNING_CIRCLE as ICON_WARNING_CIRCLE, X as ICON_X,
 };
 use gt_fmt::EN_DASH;
 use gt_pending_writes::WriteAccess;
 use gt_store::{NavPointTimeRange, RecordingEntry};
 use gt_ui_theme::buttons;
+use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use strum::IntoEnumIterator as _;
 
+use super::filters::{
+    ActiveFilterSummary, FieldVisualStatus, HistoryFilters, PREVIOUS_RANGE_APPLIED_NOTE,
+    RangeBound, RangeFeedback, RangeFeedbackSeverity,
+};
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::{HistorySort, SortColumn};
 use crate::app::history_db::HistoryWorker;
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls;
 use crate::settings::StorageSettings;
-
-#[derive(Default)]
-pub(super) struct HistoryFilterDrafts {
-    pub(super) search: String,
-    pub(super) min_points: String,
-    pub(super) max_points: String,
-    pub(super) date_from: String,
-    pub(super) date_to: String,
-}
-
-impl HistoryFilterDrafts {
-    pub(super) fn clear_all(&mut self) {
-        self.search.clear();
-        self.clear_ranges();
-    }
-
-    fn clear_ranges(&mut self) {
-        self.min_points.clear();
-        self.max_points.clear();
-        self.date_from.clear();
-        self.date_to.clear();
-    }
-
-    fn has_range_drafts(&self) -> bool {
-        !self.min_points.is_empty()
-            || !self.max_points.is_empty()
-            || !self.date_from.is_empty()
-            || !self.date_to.is_empty()
-    }
-
-    fn applied(&self) -> AppliedFilters {
-        AppliedFilters {
-            search_query: (!self.search.is_empty()).then(|| self.search.to_lowercase()),
-            range: self.applied_range(),
-        }
-    }
-
-    fn applied_range(&self) -> AppliedRangeFilters {
-        AppliedRangeFilters {
-            min_points: self.min_points.trim().parse().ok(),
-            max_points: self.max_points.trim().parse().ok(),
-            date_from_us: date_to_start_us(self.date_from.trim()),
-            date_to_us: date_to_end_us(self.date_to.trim()),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ToolbarAction {
@@ -75,7 +41,7 @@ pub(super) enum ToolbarAction {
 }
 
 pub(super) struct HistoryToolbar<'data, 'state> {
-    pub(super) filters: &'state mut HistoryFilterDrafts,
+    pub(super) filters: &'state mut HistoryFilters,
     pub(super) sort: &'state mut HistorySort,
     pub(super) storage: &'state mut StorageSettings,
     pub(super) worker: &'state HistoryWorker,
@@ -88,6 +54,7 @@ pub(super) struct HistoryToolbar<'data, 'state> {
 
 pub(super) struct HistoryToolbarOutcome<'data> {
     pub(super) action: Option<ToolbarAction>,
+    pub(super) active_filters: ActiveFilterSummary,
     pub(super) popover_open: bool,
     pub(super) visible: Vec<PresentedRecording<'data>>,
 }
@@ -110,12 +77,17 @@ pub(super) fn history_toolbar<'data>(
     let mut action = None;
     let mut popover_open = false;
     let mut visible = Vec::new();
+    let mut active_filters = ActiveFilterSummary::default();
 
     ui.horizontal_wrapped(|ui| {
-        search_field_ui(ui, &mut filters.search, available_width);
-        popover_open |= filter_popover_ui(ui, filters);
+        search_field_ui(ui, filters.search_mut(), available_width);
+        popover_open |= filter_popover_ui(ui, filters, entries);
 
         let applied = filters.applied();
+        active_filters = ActiveFilterSummary {
+            search_active: applied.search_query.is_some(),
+            ranges_active: applied.range.is_active(),
+        };
         visible = entries
             .iter()
             .zip(presentations.iter())
@@ -156,79 +128,9 @@ pub(super) fn history_toolbar<'data>(
 
     HistoryToolbarOutcome {
         action,
+        active_filters,
         popover_open,
         visible,
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct AppliedRangeFilters {
-    min_points: Option<u64>,
-    max_points: Option<u64>,
-    date_from_us: Option<i64>,
-    date_to_us: Option<i64>,
-}
-
-impl AppliedRangeFilters {
-    fn active_count(self) -> usize {
-        usize::from(self.min_points.is_some())
-            + usize::from(self.max_points.is_some())
-            + usize::from(self.date_from_us.is_some())
-            + usize::from(self.date_to_us.is_some())
-    }
-
-    fn is_active(self) -> bool {
-        self.active_count() > 0
-    }
-
-    fn matches(self, entry: &RecordingEntry) -> bool {
-        if self
-            .min_points
-            .is_some_and(|min| entry.meta.nav_point_count < min)
-        {
-            return false;
-        }
-        if self
-            .max_points
-            .is_some_and(|max| entry.meta.nav_point_count > max)
-        {
-            return false;
-        }
-        let started_at = entry.meta.time_range.map(NavPointTimeRange::start_us);
-        if self
-            .date_from_us
-            .is_some_and(|from| started_at.is_none_or(|start| start < from))
-        {
-            return false;
-        }
-        if self
-            .date_to_us
-            .is_some_and(|to| started_at.is_none_or(|start| start > to))
-        {
-            return false;
-        }
-        true
-    }
-}
-
-#[derive(Debug, Default, Eq, PartialEq)]
-struct AppliedFilters {
-    search_query: Option<String>,
-    range: AppliedRangeFilters,
-}
-
-impl AppliedFilters {
-    fn is_active(&self) -> bool {
-        self.search_query.is_some() || self.range.is_active()
-    }
-
-    fn matches(&self, presented: PresentedRecording<'_>) -> bool {
-        if let Some(query) = self.search_query.as_deref()
-            && !presented.presentation.matches_text_filter(query)
-        {
-            return false;
-        }
-        self.range.matches(presented.entry)
     }
 }
 
@@ -263,95 +165,484 @@ fn search_field_ui(ui: &mut egui::Ui, search: &mut String, available_width: f32)
     }
 }
 
-fn filter_popover_ui(ui: &mut egui::Ui, filters: &mut HistoryFilterDrafts) -> bool {
+fn filter_popover_ui(
+    ui: &mut egui::Ui,
+    filters: &mut HistoryFilters,
+    entries: &[RecordingEntry],
+) -> bool {
     let active_before = filters.applied_range().active_count();
-    let (button_text, accessible_name, hover_text) = if active_before > 0 {
-        let unit = gt_fmt::pluralize(active_before, "filter", "filters");
-        (
-            format!("{ICON_FUNNEL} {FILTERS_LABEL} ({active_before})"),
-            format!("{FILTERS_LABEL} ({active_before})"),
-            format!(
-                "{active_before} active {unit}. Click to adjust point count or start date filters."
-            ),
-        )
+    let attention_before = filters.draft_attention();
+    let accessible_name = if active_before > 0 {
+        format!("{FILTERS_LABEL} ({active_before})")
     } else {
-        (
-            format!("{ICON_FUNNEL} {FILTERS_LABEL}"),
-            FILTERS_LABEL.to_owned(),
-            FILTERS_HOVER.to_owned(),
-        )
+        FILTERS_LABEL.to_owned()
+    };
+    let hover_text = filters_button_hover(active_before, attention_before);
+    let button_widget = filters_toolbar_button(ui, active_before, attention_before);
+    let close_behavior = if filters.date_picker_open_last_frame() {
+        PopupCloseBehavior::IgnoreClicks
+    } else {
+        PopupCloseBehavior::CloseOnClickOutside
     };
 
-    let (button, inner) =
-        MenuButton::from_button(Button::new(button_text).selected(active_before > 0))
-            .config(MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
-            .ui(ui, |ui| {
-                let max_width = bounded_popover_width(ui, FILTER_POPOVER_MAX_WIDTH_PX);
-                ui.set_max_width(max_width);
-                ScrollArea::vertical()
-                    .max_height(POPOVER_MAX_HEIGHT_PX)
-                    .show(ui, |ui| {
-                        Grid::new(FILTER_GRID_ID)
-                            .num_columns(2)
-                            .spacing(FILTER_GRID_SPACING_PX)
-                            .show(ui, |ui| {
-                                ui.label("Points");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        TextEdit::singleline(&mut filters.min_points)
-                                            .desired_width(POINTS_FIELD_WIDTH_PX)
-                                            .hint_text("Min"),
-                                    )
-                                    .accessible_name(MIN_POINTS_LABEL);
-                                    ui.label(EN_DASH);
-                                    ui.add(
-                                        TextEdit::singleline(&mut filters.max_points)
-                                            .desired_width(POINTS_FIELD_WIDTH_PX)
-                                            .hint_text("Max"),
-                                    )
-                                    .accessible_name(MAX_POINTS_LABEL);
-                                });
-                                ui.end_row();
+    let (button, inner) = MenuButton::from_button(button_widget)
+        .config(MenuConfig::new().close_behavior(close_behavior))
+        .ui(ui, |ui| {
+            let max_width = bounded_popover_width(ui, FILTER_POPOVER_MAX_WIDTH_PX);
+            let max_height = bounded_popover_height(ui, POPOVER_MAX_HEIGHT_PX);
+            ui.set_max_width(max_width);
+            ScrollArea::vertical()
+                .auto_shrink([true, true])
+                .max_height(max_height)
+                .min_scrolled_height(max_height)
+                .show(ui, |ui| {
+                    filter_popover_body_ui(ui, filters, entries);
+                });
+        });
 
-                                ui.label("Started UTC");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        TextEdit::singleline(&mut filters.date_from)
-                                            .desired_width(DATE_FIELD_WIDTH_PX)
-                                            .hint_text(DATE_HINT),
-                                    )
-                                    .accessible_name(DATE_FROM_LABEL);
-                                    ui.label(EN_DASH);
-                                    ui.add(
-                                        TextEdit::singleline(&mut filters.date_to)
-                                            .desired_width(DATE_FIELD_WIDTH_PX)
-                                            .hint_text(DATE_HINT),
-                                    )
-                                    .accessible_name(DATE_TO_LABEL);
-                                });
-                                ui.end_row();
-                            });
+    if inner.is_none() {
+        filters.dismiss_date_pickers();
+    }
 
-                        ui.separator();
-                        let has_drafts = filters.has_range_drafts();
-                        if ui
-                            .add_enabled(has_drafts, Button::new(CLEAR_FILTERS_LABEL))
-                            .on_hover_text(CLEAR_FILTERS_HOVER)
-                            .on_disabled_hover_text(CLEAR_FILTERS_DISABLED_HOVER)
-                            .clicked()
-                        {
-                            filters.clear_ranges();
-                        }
-                    });
-            });
-    button
-        .on_hover_text(hover_text)
+    let button = button
+        .on_hover_text(&hover_text)
         .accessible_name(accessible_name);
+    if attention_before.is_some() {
+        button.ctx.accesskit_node_builder(button.id, |node| {
+            node.set_description(hover_text.as_str());
+        });
+    }
 
-    if filters.applied_range().active_count() != active_before {
+    if filters.applied_range().active_count() != active_before
+        || filters.draft_attention() != attention_before
+    {
         ui.ctx().request_repaint();
     }
     inner.is_some()
+}
+
+fn filters_toolbar_button(
+    ui: &egui::Ui,
+    active_count: usize,
+    attention: Option<RangeFeedbackSeverity>,
+) -> Button<'static> {
+    let base_text = if active_count > 0 {
+        format!("{ICON_FUNNEL} {FILTERS_LABEL} ({active_count})")
+    } else {
+        format!("{ICON_FUNNEL} {FILTERS_LABEL}")
+    };
+    let status_badge =
+        attention.map(|severity| feedback_icon_and_color(ui.visuals().dark_mode, severity));
+    let button = match status_badge {
+        None => Button::new(base_text),
+        Some((icon, color)) => {
+            let font_id = FontSelection::Default.resolve(ui.style());
+            let text_color = ui.visuals().text_color();
+            let mut job = LayoutJob::default();
+            job.append(
+                &base_text,
+                0.0,
+                TextFormat::simple(font_id.clone(), text_color),
+            );
+            job.append(&format!(" {icon}"), 0.0, TextFormat::simple(font_id, color));
+            Button::new(job).stroke(Stroke::new(FIELD_STATUS_STROKE_WIDTH_PX, color))
+        }
+    };
+    button.selected(active_count > 0)
+}
+
+fn filters_button_hover(active_count: usize, attention: Option<RangeFeedbackSeverity>) -> String {
+    let unit = gt_fmt::pluralize(active_count, "filter", "filters");
+    match (active_count, attention) {
+        (0, None) => FILTERS_HOVER.to_owned(),
+        (count, None) => {
+            format!("{count} active {unit}. Click to adjust point count or start date filters.")
+        }
+        (0, Some(RangeFeedbackSeverity::Editing)) => {
+            "Finish entering the start date filter or clear it".to_owned()
+        }
+        (0, Some(RangeFeedbackSeverity::Invalid)) => {
+            "A filter input is invalid. Click to fix or clear it.".to_owned()
+        }
+        (count, Some(RangeFeedbackSeverity::Editing)) => format!(
+            "{count} active {unit}. A date draft is incomplete and the previous range stays applied."
+        ),
+        (count, Some(RangeFeedbackSeverity::Invalid)) => format!(
+            "{count} active {unit}. A filter input is invalid and the previous range stays applied."
+        ),
+    }
+}
+
+fn filter_popover_body_ui(
+    ui: &mut egui::Ui,
+    filters: &mut HistoryFilters,
+    entries: &[RecordingEntry],
+) {
+    let picker_was_open_last_frame = filters.date_picker_open_last_frame();
+    let calendar_context = CalendarPickerContext::from_entries(entries);
+    let mut from_row = None;
+    let mut to_row = None;
+
+    Grid::new(FILTER_POINTS_GRID_ID)
+        .num_columns(2)
+        .spacing(FILTER_GRID_SPACING_PX)
+        .show(ui, |ui| {
+            ui.label("Points");
+            ui.horizontal(|ui| {
+                let min_response =
+                    filters
+                        .points_mut()
+                        .edit_draft(RangeBound::Lower, ui, |ui, draft| {
+                            ui.add(
+                                TextEdit::singleline(draft)
+                                    .desired_width(POINTS_FIELD_WIDTH_PX)
+                                    .hint_text("Min"),
+                            )
+                            .accessible_name(MIN_POINTS_LABEL)
+                        });
+
+                ui.label(EN_DASH);
+
+                let max_response =
+                    filters
+                        .points_mut()
+                        .edit_draft(RangeBound::Upper, ui, |ui, draft| {
+                            ui.add(
+                                TextEdit::singleline(draft)
+                                    .desired_width(POINTS_FIELD_WIDTH_PX)
+                                    .hint_text("Max"),
+                            )
+                            .accessible_name(MAX_POINTS_LABEL)
+                        });
+
+                paint_field_status_outline(
+                    ui,
+                    min_response.rect,
+                    filters.points().visual(RangeBound::Lower),
+                );
+                paint_field_status_outline(
+                    ui,
+                    max_response.rect,
+                    filters.points().visual(RangeBound::Upper),
+                );
+            });
+            ui.end_row();
+        });
+
+    if let Some(feedback) = filters.points().feedback() {
+        range_feedback_ui(ui, feedback);
+    }
+
+    ui.add_space(FILTER_SECTION_SPACING_PX);
+    ui.label(format!("{ICON_CALENDAR_DOTS} {STARTED_UTC_LABEL}"))
+        .on_hover_text(STARTED_UTC_HOVER);
+
+    Grid::new(FILTER_DATES_GRID_ID)
+        .num_columns(2)
+        .spacing(FILTER_GRID_SPACING_PX)
+        .show(ui, |ui| {
+            from_row = Some(date_bound_row_ui(
+                ui,
+                filters,
+                &calendar_context,
+                RangeBound::Lower,
+            ));
+            to_row = Some(date_bound_row_ui(
+                ui,
+                filters,
+                &calendar_context,
+                RangeBound::Upper,
+            ));
+        });
+
+    if let Some(row) = from_row {
+        paint_field_status_outline(
+            ui,
+            row.input_rect,
+            filters.dates().visual(RangeBound::Lower),
+        );
+    }
+    if let Some(row) = to_row {
+        paint_field_status_outline(
+            ui,
+            row.input_rect,
+            filters.dates().visual(RangeBound::Upper),
+        );
+    }
+
+    if let Some(feedback) = filters.dates().feedback() {
+        range_feedback_ui(ui, feedback);
+    }
+
+    let from_picker_interaction = from_row.map_or_default(|row| row.picker);
+    let to_picker_interaction = to_row.map_or_default(|row| row.picker);
+
+    let mut date_picker_open = from_picker_interaction.open || to_picker_interaction.open;
+    let picker_button_clicked = from_picker_interaction.clicked || to_picker_interaction.clicked;
+    let picker_just_saved = from_picker_interaction.saved || to_picker_interaction.saved;
+
+    if picker_was_open_last_frame && date_picker_open {
+        // The first Escape press closes only the calendar picker. Consume Escape before the
+        // Filters popover reads it.
+        if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            filters.dates_mut().reset_pickers();
+            date_picker_open = false;
+            ui.ctx().request_repaint();
+        } else if !picker_button_clicked
+            && !picker_just_saved
+            && ui.input(|input| input.pointer.any_click())
+        {
+            let popover_layer = ui.layer_id();
+            let hit_layer = ui
+                .input(|input| input.pointer.interact_pos())
+                .and_then(|pos| ui.ctx().layer_id_at(pos));
+            if hit_layer == Some(popover_layer) {
+                filters.dates_mut().reset_pickers();
+                date_picker_open = false;
+                ui.ctx().request_repaint();
+            } else if hit_layer.is_none_or(|layer| layer.order != Order::Foreground) {
+                filters.dates_mut().reset_pickers();
+                date_picker_open = false;
+                ui.close();
+            }
+        }
+    }
+    filters.set_date_picker_open(date_picker_open);
+    if picker_was_open_last_frame != date_picker_open {
+        ui.ctx().request_repaint();
+    }
+
+    ui.separator();
+    let has_range_state = filters.has_range_state();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(has_range_state, Button::new(CLEAR_FILTERS_LABEL))
+            .on_hover_text(CLEAR_FILTERS_HOVER)
+            .on_disabled_hover_text(CLEAR_FILTERS_DISABLED_HOVER)
+            .clicked()
+        {
+            filters.clear_ranges();
+        }
+    });
+}
+
+struct CalendarPickerContext {
+    fallback_date: Date,
+    min_year: i16,
+    max_year: i16,
+}
+
+impl CalendarPickerContext {
+    fn from_entries(entries: &[RecordingEntry]) -> Self {
+        let today = Offset::UTC.to_datetime(Timestamp::now()).date();
+        let mut newest_start_us: Option<i64> = None;
+        let mut min_year = EARLIEST_PICKABLE_YEAR;
+        let mut max_year = today.year().saturating_add(FUTURE_PICKABLE_YEARS);
+
+        for entry in entries {
+            let Some(start_us) = entry.meta.time_range.map(NavPointTimeRange::start_us) else {
+                continue;
+            };
+            newest_start_us = Some(newest_start_us.map_or(start_us, |newest| newest.max(start_us)));
+            if let Ok(timestamp) = Timestamp::from_microsecond(start_us) {
+                let year = Offset::UTC.to_datetime(timestamp).date().year();
+                min_year = min_year.min(year);
+                max_year = max_year.max(year);
+            }
+        }
+
+        let fallback_date = newest_start_us
+            .and_then(|start_us| Timestamp::from_microsecond(start_us).ok())
+            .map_or(today, |timestamp| Offset::UTC.to_datetime(timestamp).date());
+
+        Self {
+            fallback_date,
+            min_year,
+            max_year: max_year.min(Date::MAX.year()),
+        }
+    }
+
+    fn years_covering(&self, date: Date) -> RangeInclusive<i16> {
+        let start = self.min_year.min(date.year());
+        let end = self.max_year.max(date.year()).min(Date::MAX.year());
+        start..=end
+    }
+}
+
+struct DatePickerField<'a> {
+    date: &'a mut Date,
+    salt: &'a str,
+    years: RangeInclusive<i16>,
+    accessible_name: &'static str,
+    hover_text: String,
+    synced_date: Option<Date>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DatePickerInteraction {
+    clicked: bool,
+    open: bool,
+    saved: bool,
+}
+
+#[derive(Clone, Copy)]
+struct DateBoundRowOutcome {
+    input_rect: egui::Rect,
+    picker: DatePickerInteraction,
+}
+
+fn date_bound_row_ui(
+    ui: &mut egui::Ui,
+    filters: &mut HistoryFilters,
+    calendar_context: &CalendarPickerContext,
+    bound: RangeBound,
+) -> DateBoundRowOutcome {
+    let (row_label, input_label, picker_label, hover_role, salt_prefix, other_bound) = match bound {
+        RangeBound::Lower => (
+            "From",
+            DATE_FROM_LABEL,
+            DATE_FROM_PICKER_LABEL,
+            "earliest",
+            DATE_FROM_PICKER_ID_PREFIX,
+            RangeBound::Upper,
+        ),
+        RangeBound::Upper => (
+            "To",
+            DATE_TO_LABEL,
+            DATE_TO_PICKER_LABEL,
+            "latest",
+            DATE_TO_PICKER_ID_PREFIX,
+            RangeBound::Lower,
+        ),
+    };
+    let mut input_rect = egui::Rect::NOTHING;
+    let mut interaction = DatePickerInteraction::default();
+    ui.weak(row_label);
+    ui.horizontal(|ui| {
+        let response = filters.dates_mut().edit_draft(bound, ui, |ui, draft| {
+            ui.add(
+                TextEdit::singleline(draft)
+                    .desired_width(DATE_FIELD_WIDTH_PX)
+                    .hint_text(DATE_HINT),
+            )
+            .accessible_name(input_label)
+        });
+        input_rect = response.rect;
+
+        let mut picker_date = filters
+            .dates()
+            .picker_date(bound, calendar_context.fallback_date);
+        let years = calendar_context.years_covering(picker_date);
+        let salt = format!("{salt_prefix}{}", filters.dates().picker_generation(bound));
+        let synced_date = filters.dates().synced_date(bound);
+        interaction = date_picker_button_ui(
+            ui,
+            DatePickerField {
+                date: &mut picker_date,
+                salt: &salt,
+                years,
+                accessible_name: picker_label,
+                hover_text: date_picker_hover(hover_role, synced_date),
+                synced_date,
+            },
+        );
+        if interaction.saved {
+            filters.dates_mut().apply_picked(bound, picker_date);
+        }
+        if interaction.clicked {
+            filters.dates_mut().reset_picker(other_bound);
+        }
+    });
+    ui.end_row();
+    DateBoundRowOutcome {
+        input_rect,
+        picker: interaction,
+    }
+}
+
+fn date_picker_button_ui(
+    ui: &mut egui::Ui,
+    DatePickerField {
+        date,
+        salt,
+        years,
+        accessible_name,
+        hover_text,
+        synced_date,
+    }: DatePickerField<'_>,
+) -> DatePickerInteraction {
+    // DatePickerButton passes `self.id_salt: Option<&str>` to `make_persistent_id`.
+    let picker_area_id = ui.make_persistent_id(Some(salt));
+    let picker_layer = LayerId::new(Order::Foreground, picker_area_id);
+    let response = ui
+        .add(
+            DatePickerButton::new(date)
+                .id_salt(salt)
+                .show_icon(false)
+                .format(ICON_CALENDAR_DOTS)
+                .start_end_years(years)
+                .highlight_weekends(false),
+        )
+        .on_hover_text(&hover_text)
+        .accessible_name(accessible_name);
+    if let Some(synced) = synced_date {
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            node.set_value(synced.to_string());
+        });
+    }
+    let saved = response.changed();
+    let clicked = response.clicked();
+    let open = !saved && ui.ctx().memory(|mem| mem.areas().is_visible(&picker_layer));
+    DatePickerInteraction {
+        clicked,
+        open,
+        saved,
+    }
+}
+
+fn date_picker_hover(bound_label: &str, synced_date: Option<Date>) -> String {
+    match synced_date {
+        Some(date) => format!("Pick {bound_label} start date in UTC ({date})"),
+        None => format!("Pick {bound_label} start date in UTC"),
+    }
+}
+
+fn paint_field_status_outline(ui: &egui::Ui, rect: egui::Rect, status: FieldVisualStatus) {
+    let color = match status {
+        FieldVisualStatus::Editing => gt_ui_theme::warning_amber(ui.visuals().dark_mode),
+        FieldVisualStatus::Invalid => gt_ui_theme::error_indicator(ui.visuals().dark_mode),
+        FieldVisualStatus::Normal => return,
+    };
+    ui.painter().rect_stroke(
+        rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        Stroke::new(FIELD_STATUS_STROKE_WIDTH_PX, color),
+        StrokeKind::Inside,
+    );
+}
+
+fn range_feedback_ui(ui: &mut egui::Ui, feedback: RangeFeedback) {
+    let (icon, color) = feedback_icon_and_color(ui.visuals().dark_mode, feedback.severity);
+    ui.label(
+        RichText::new(format!("{icon} {}", feedback.message))
+            .small()
+            .color(color),
+    );
+    if feedback.retaining_previous {
+        ui.label(RichText::new(PREVIOUS_RANGE_APPLIED_NOTE).small().weak());
+    }
+}
+
+fn feedback_icon_and_color(
+    dark_mode: bool,
+    severity: RangeFeedbackSeverity,
+) -> (&'static str, Color32) {
+    match severity {
+        RangeFeedbackSeverity::Editing => (ICON_WARNING, gt_ui_theme::warning_amber(dark_mode)),
+        RangeFeedbackSeverity::Invalid => {
+            (ICON_WARNING_CIRCLE, gt_ui_theme::error_indicator(dark_mode))
+        }
+    }
 }
 
 fn compact_sort_ui(ui: &mut egui::Ui, sort: &mut HistorySort) {
@@ -514,6 +805,12 @@ fn bounded_popover_width(ui: &egui::Ui, preferred_max: f32) -> f32 {
     preferred_max.min(viewport_budget)
 }
 
+fn bounded_popover_height(ui: &egui::Ui, preferred_max: f32) -> f32 {
+    let viewport_budget =
+        (ui.ctx().content_rect().height() - POPOVER_VIEWPORT_MARGIN_PX).max(POPOVER_MIN_HEIGHT_PX);
+    preferred_max.min(viewport_budget)
+}
+
 #[derive(Clone, Copy)]
 struct ListingCount {
     visible: usize,
@@ -532,41 +829,31 @@ impl ListingCount {
     }
 }
 
-fn date_to_start_us(s: &str) -> Option<i64> {
-    if s.is_empty() {
-        return None;
-    }
-    let date = Date::strptime("%Y-%m-%d", s).ok()?;
-    let ts = Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok()?;
-    Some(ts.as_microsecond())
-}
-
-fn date_to_end_us(s: &str) -> Option<i64> {
-    if s.is_empty() {
-        return None;
-    }
-    let date = Date::strptime("%Y-%m-%d", s).ok()?;
-    let ts = Offset::UTC.to_timestamp(date.at(23, 59, 59, 0)).ok()?;
-    Some(ts.as_microsecond())
-}
-
 pub(in crate::app) const SEARCH_RECORDINGS_LABEL: &str = "Search recordings";
 pub(in crate::app) const CLEAR_SEARCH_LABEL: &str = "Clear search";
 pub(in crate::app) const FILTERS_LABEL: &str = "Filters";
 pub(in crate::app) const CLEAR_FILTERS_LABEL: &str = "Clear filters";
 pub(in crate::app) const MIN_POINTS_LABEL: &str = "Minimum point count";
+pub(in crate::app) const MAX_POINTS_LABEL: &str = "Maximum point count";
 pub(in crate::app) const DATE_FROM_LABEL: &str = "Start date from";
+pub(in crate::app) const DATE_TO_LABEL: &str = "Start date to";
+pub(in crate::app) const DATE_FROM_PICKER_LABEL: &str = "Pick start date from";
+pub(in crate::app) const DATE_TO_PICKER_LABEL: &str = "Pick start date to";
 pub(in crate::app) const SORT_BY_LABEL: &str = "Sort by";
 pub(in crate::app) const SORT_DIRECTION_LABEL: &str = "Sort direction";
 pub(in crate::app) const READ_ONLY_STATUS_LABEL: &str = "Read-only";
 pub(in crate::app) const STORAGE_SETTINGS_LABEL: &str = "Storage and settings";
 pub(in crate::app) const PRUNE_LABEL: &str = "Prune…";
 
-const MAX_POINTS_LABEL: &str = "Maximum point count";
-const DATE_TO_LABEL: &str = "Start date to";
+const STARTED_UTC_LABEL: &str = "Started UTC";
+const STARTED_UTC_HOVER: &str =
+    "Filter by earliest navigation timestamp in UTC. Both chosen dates are included.";
 
 const SEARCH_FIELD_ID: &str = "history_search_recordings";
-const FILTER_GRID_ID: &str = "history_filter_grid";
+const FILTER_POINTS_GRID_ID: &str = "history_filter_points_grid";
+const FILTER_DATES_GRID_ID: &str = "history_filter_dates_grid";
+const DATE_FROM_PICKER_ID_PREFIX: &str = "history_date_from_picker_";
+const DATE_TO_PICKER_ID_PREFIX: &str = "history_date_to_picker_";
 const TOOLBAR_SORT_ID: &str = "history_toolbar_sort";
 
 const SEARCH_RECORDINGS_HOVER: &str = "Match recording titles, identities, or devices";
@@ -583,7 +870,12 @@ const NO_SHELVED_TRACKS_HOVER: &str = "No shelved tracks to delete";
 
 const DATE_HINT: &str = "YYYY-MM-DD";
 
+const EARLIEST_PICKABLE_YEAR: i16 = 1970;
+const FUTURE_PICKABLE_YEARS: i16 = 10;
+
 const FILTER_GRID_SPACING_PX: [f32; 2] = [8.0, 6.0];
+const FILTER_SECTION_SPACING_PX: f32 = 6.0;
+const FIELD_STATUS_STROKE_WIDTH_PX: f32 = 1.5;
 const READ_ONLY_BADGE_FILL_ALPHA: f32 = 0.14;
 const READ_ONLY_BADGE_STROKE_WIDTH_PX: f32 = 1.0;
 const READ_ONLY_BADGE_STROKE_ALPHA: f32 = 0.45;
@@ -594,10 +886,11 @@ const SEARCH_MIN_WIDTH_PX: f32 = 160.0;
 const SEARCH_MAX_WIDTH_PX: f32 = 260.0;
 const SEARCH_FIELD_FLOOR_PX: f32 = 80.0;
 const POINTS_FIELD_WIDTH_PX: f32 = 68.0;
-const DATE_FIELD_WIDTH_PX: f32 = 92.0;
+const DATE_FIELD_WIDTH_PX: f32 = 96.0;
 const FILTER_POPOVER_MAX_WIDTH_PX: f32 = 320.0;
 const STORAGE_POPOVER_MAX_WIDTH_PX: f32 = 340.0;
 const POPOVER_MIN_WIDTH_PX: f32 = 200.0;
-const POPOVER_MAX_HEIGHT_PX: f32 = 340.0;
+const POPOVER_MIN_HEIGHT_PX: f32 = 120.0;
+const POPOVER_MAX_HEIGHT_PX: f32 = 380.0;
 const POPOVER_VIEWPORT_MARGIN_PX: f32 = 24.0;
 const TOOLBAR_BOTTOM_SPACING_PX: f32 = 4.0;
