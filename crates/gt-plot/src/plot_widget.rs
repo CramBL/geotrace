@@ -2,8 +2,9 @@
 //! ([`show_track_plot`]), and the submodules it orchestrates.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use egui::{Align2, Color32, PointerButton, RichText, Stroke, TextStyle};
 use egui_plot::{AxisHints, LineStyle, PlotTransform, Span, VLine};
@@ -14,7 +15,10 @@ use gt_filter::{GlobalFilter, TimeWindow};
 use gt_flare::MarkedFlare;
 use gt_loaded_files::RecordingNames;
 use gt_types::satellites::ConstellationSet;
-use gt_types::{FileIdx, FixRef, GpsTime, LoadedFile, MetricKind, PointIdx, TrackIdx, TrackRef};
+use gt_types::{
+    FileIdx, FixRef, GpsTime, LoadedFile, LoadedTrack, LodChunk, MetricKind, NavPoint, PointIdx,
+    TrackIdx, TrackRef,
+};
 use gt_ui_types::{
     CalloutId, CalloutPane, CalloutStore, ContextLines, GeomagneticSeries, HighlightScope,
     JammingSeries, SeriesValue, SnapErrorSeries, TecSeries, TrackDataVisibility,
@@ -1616,26 +1620,158 @@ where
             let Some(mut accepts_point) = prepare_track(TrackRef::new(fi, ti)) else {
                 continue;
             };
-            let nearest = track
-                .points
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| accepts_point(PointIdx::new(*index)))
-                .map(|(index, point)| {
-                    (
-                        PointIdx::new(index),
-                        (point.tpv.time().as_secs_f64() - target_secs).abs(),
-                    )
-                })
-                .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            if let Some((point, distance)) = nearest
+            let global_best_distance = best.map(|(_, _, _, distance)| distance);
+            if let Some((point, distance)) =
+                ClosestTrackSearch::new(target_secs, global_best_distance)
+                    .search_track(track, &mut accepts_point)
                 && best.is_none_or(|(_, _, _, previous)| distance < previous)
             {
                 best = Some((fi, ti, point, distance));
+                if distance == 0.0 {
+                    return Some((fi, ti, point));
+                }
             }
         }
     }
     best.map(|(fi, ti, point, _)| (fi, ti, point))
+}
+
+struct ClosestTrackSearch {
+    target_secs: f64,
+    global_best_distance: Option<f64>,
+    best_in_track: Option<(PointIdx, f64)>,
+}
+
+impl ClosestTrackSearch {
+    fn new(target_secs: f64, global_best_distance: Option<f64>) -> Self {
+        Self {
+            target_secs,
+            global_best_distance,
+            best_in_track: None,
+        }
+    }
+
+    fn search_track(
+        mut self,
+        track: &LoadedTrack,
+        accepts_point: &mut impl FnMut(PointIdx) -> bool,
+    ) -> Option<(PointIdx, f64)> {
+        let chunks = track.lod.full_point_chunks();
+        if chunks.is_empty() {
+            self.scan_range(&track.points, 0..track.points.len(), accepts_point);
+            return self.best_in_track;
+        }
+        let mut seed: Option<(usize, f64)> = None;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let min_distance = chunk_min_time_distance(chunk, self.target_secs);
+            if self
+                .global_best_distance
+                .is_some_and(|best| min_distance >= best)
+            {
+                continue;
+            }
+            if seed.is_none_or(|(_, best_min)| min_distance < best_min) {
+                seed = Some((idx, min_distance));
+                if min_distance == 0.0 {
+                    break;
+                }
+            }
+        }
+        let (seed_idx, seed_min_distance) = seed?;
+        if let Some(seed_chunk) = chunks.get(seed_idx) {
+            self.scan_range(&track.points, seed_chunk.slots(), accepts_point);
+        }
+        if seed_min_distance == 0.0
+            && self
+                .best_in_track
+                .is_some_and(|(_, distance)| distance == 0.0)
+        {
+            return self.best_in_track;
+        }
+        let mut candidates: Vec<(f64, usize)> = Vec::new();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            if idx == seed_idx {
+                continue;
+            }
+            let min_distance = chunk_min_time_distance(chunk, self.target_secs);
+            if self.chunk_can_improve(min_distance, chunk.slots().start) {
+                candidates.push((min_distance, idx));
+            }
+        }
+        candidates.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        for (min_distance, idx) in candidates {
+            let Some(chunk) = chunks.get(idx) else {
+                continue;
+            };
+            if !self.chunk_can_improve(min_distance, chunk.slots().start) {
+                break;
+            }
+            self.scan_range(&track.points, chunk.slots(), accepts_point);
+        }
+        self.best_in_track
+    }
+
+    fn scan_range(
+        &mut self,
+        points: &[NavPoint],
+        range: Range<usize>,
+        accepts_point: &mut impl FnMut(PointIdx) -> bool,
+    ) {
+        let Some(slice) = points.get(range.clone()) else {
+            return;
+        };
+        for (offset, point) in slice.iter().enumerate() {
+            let index = PointIdx::new(range.start + offset);
+            if !accepts_point(index) {
+                continue;
+            }
+            let distance = (point.tpv.time().as_secs_f64() - self.target_secs).abs();
+            let improves = match self.best_in_track {
+                None => true,
+                Some((best_point, best_distance)) => match distance.total_cmp(&best_distance) {
+                    Ordering::Less => true,
+                    Ordering::Equal => index < best_point,
+                    Ordering::Greater => false,
+                },
+            };
+            if improves {
+                self.best_in_track = Some((index, distance));
+                if distance == 0.0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn chunk_can_improve(&self, min_distance: f64, chunk_start: usize) -> bool {
+        if self
+            .global_best_distance
+            .is_some_and(|best| min_distance >= best)
+        {
+            return false;
+        }
+        match self.best_in_track {
+            None => true,
+            Some((best_point, best_distance)) => match min_distance.total_cmp(&best_distance) {
+                Ordering::Less => true,
+                Ordering::Equal => chunk_start < best_point.as_usize(),
+                Ordering::Greater => false,
+            },
+        }
+    }
+}
+
+fn chunk_min_time_distance(chunk: &LodChunk, target_secs: f64) -> f64 {
+    let range = chunk.extent().time();
+    let start_secs = gt_types::floored_unix_second(range.start) as f64;
+    let end_secs = gt_types::floored_unix_second(range.end) as f64;
+    if target_secs < start_secs {
+        start_secs - target_secs
+    } else if target_secs > end_secs {
+        target_secs - end_secs
+    } else {
+        0.0
+    }
 }
 
 /// Draw the marker at the point a view request points at.
@@ -1700,6 +1836,7 @@ mod tests {
     use std::cell::Cell;
 
     use egui_plot::PlotPoint;
+    use gt_test_utils::FileParts;
     use jiff::{SignedDuration, Timestamp};
 
     use super::{AnalysisConfig, FileIdx, LoadedFile, PointIdx, TrackIdx};
@@ -1810,6 +1947,66 @@ mod tests {
             closest,
             Some((FileIdx::new(0), TrackIdx::new(0), PointIdx::new(0)))
         );
+    }
+
+    #[test]
+    fn find_closest_tpv_matching_prefers_lower_point_index_across_chunk_boundary_tie() {
+        let start = Timestamp::from_second(T as i64).expect("valid timestamp");
+        let points = gt_test_utils::fixtures::nav_points_from(start, 320, 1);
+        let file = gt_test_utils::build_file("chunked.gtd", &points, FileParts::default());
+        assert!(file.tracks[0].lod.full_point_chunks().len() >= 3);
+        let boundary = file.tracks[0].lod.full_point_chunks()[1].slots().start;
+        // Target sits inside chunk 1 at `boundary + 1`. Rejecting `boundary`,
+        // `boundary + 1`, and `boundary + 2` leaves `boundary - 1` (chunk 0)
+        // and `boundary + 3` (chunk 1) both 2 seconds away. Chunk 1 is searched
+        // first as the seed chunk, and chunk 0 still wins at the lower index.
+        let target = start + SignedDuration::from_secs((boundary + 1) as i64);
+        let files = [file];
+
+        let closest = super::find_closest_tpv_matching(&files, target, |_| {
+            Some(move |point: PointIdx| {
+                let idx = point.as_usize();
+                idx != boundary && idx != boundary + 1 && idx != boundary + 2
+            })
+        });
+
+        assert_eq!(
+            closest,
+            Some((
+                FileIdx::new(0),
+                TrackIdx::new(0),
+                PointIdx::new(boundary - 1)
+            ))
+        );
+    }
+
+    #[test]
+    fn find_closest_tpv_matching_handles_backward_time_steps_and_track_ties() {
+        let start = Timestamp::from_second(T as i64).expect("valid timestamp");
+        let mut points =
+            gt_test_utils::fixtures::nav_points_from(start + SignedDuration::from_secs(50), 160, 1);
+        points.extend(gt_test_utils::fixtures::nav_points_from(start, 160, 1));
+        let non_monotonic =
+            gt_test_utils::build_file("backward.gtd", &points, FileParts::default());
+        assert_eq!(non_monotonic.tracks.len(), 1);
+        assert!(non_monotonic.tracks[0].lod.full_point_chunks().len() >= 3);
+        let target = start + SignedDuration::from_secs(10);
+
+        let second_file = gt_test_utils::build_file(
+            "later.gtd",
+            &gt_test_utils::fixtures::nav_points_from(start, 160, 1),
+            FileParts::default(),
+        );
+        let files = [non_monotonic, second_file];
+
+        let closest = super::find_closest_tpv_matching(&files, target, |_| Some(|_| true));
+        assert_eq!(
+            closest,
+            Some((FileIdx::new(0), TrackIdx::new(0), PointIdx::new(170)))
+        );
+
+        let rejected = super::find_closest_tpv_matching(&files, target, |_| Some(|_| false));
+        assert_eq!(rejected, None);
     }
 
     /// 2024-01-15 12:00:00 UTC.
