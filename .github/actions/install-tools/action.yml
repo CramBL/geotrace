@@ -16,7 +16,6 @@ runs:
         TOOLS_INPUT: ${{ inputs.tools }}
         TOOL_VERSIONS: |
           cargo-fuzz@0.13.2
-          cargo-msrv@0.19.6
           # Keep in sync with `nextest-version` in `.config/nextest.toml`.
           cargo-nextest@0.9.154
           cargo-shear@1.14.1
