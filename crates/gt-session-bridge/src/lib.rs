@@ -1,5 +1,7 @@
+use std::future;
 use std::io::{self, ErrorKind};
 use std::sync::mpsc as startup;
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -7,6 +9,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task;
 use uuid::Uuid;
 
 use crate::endpoint::{BoundListener, Connection, Endpoint};
@@ -283,7 +286,10 @@ async fn accept_connections(
                     continue;
                 };
                 if exchanges.len() == MAX_ACTIVE_CONNECTIONS {
-                    continue;
+                    self::reap_finished_exchanges(&mut exchanges).await;
+                    if exchanges.len() == MAX_ACTIVE_CONNECTIONS {
+                        continue;
+                    }
                 }
                 exchanges.push(self::serve_connection(
                     connection, pending, wake, traffic_capture.start_exchange(),
@@ -291,6 +297,16 @@ async fn accept_connections(
             }
         }
     }
+}
+
+async fn reap_finished_exchanges(exchanges: &mut FuturesUnordered<impl Future<Output = ()>>) {
+    // Yield once to poll the current-thread I/O and timer drivers for peer closes and timeouts.
+    task::yield_now().await;
+    future::poll_fn(|cx| {
+        while exchanges.poll_next_unpin(cx) == Poll::Ready(Some(())) {}
+        Poll::Ready(())
+    })
+    .await;
 }
 
 async fn serve_connection(
