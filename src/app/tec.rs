@@ -32,7 +32,7 @@ use gt_store::{
     TecMapArchive, WritableArchive,
 };
 use gt_types::{Generation, LoadedFile, LoadedTrack, TimeRange, TrackRef};
-use gt_ui_types::{ArcIdentity, TecContextSample, TecPoint, TecSeries};
+use gt_ui_types::{ArcIdentity, TecContextSample, TecPoint, TecSeries, TrackTecSeries};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::Offset;
@@ -113,7 +113,7 @@ pub struct TecMapScheduler {
     /// query. Assumes this process is the archive's only writer.
     archived_days: BTreeSet<Date>,
     day_index_read: DayIndexReadRetry,
-    plot_points: TrackValuesByArchivedDays<Option<Arc<Vec<TecPoint>>>>,
+    plot_points: TrackValuesByArchivedDays<Option<TrackTecSeries>>,
     /// The line drawn across the plot's whole span, one sample per archived
     /// map epoch.
     context: ContextSampleCache<TecContextSample>,
@@ -476,18 +476,17 @@ impl TecMapScheduler {
 
                 let archived_days = self.archived_days_spanned_by(track);
                 let points = self.plot_points.resolve(track_ref, archived_days, || {
-                    let points = Self::resolve_points(
+                    let track_series = TrackTecSeries::new(Self::resolve_points(
                         self.store.as_ref().map(TecMapArchive::read),
                         &mut archived,
                         track,
-                    );
-                    points
-                        .iter()
-                        .any(|point| point.tecu.is_some())
-                        .then(|| Arc::new(points))
+                    ));
+                    track_series.has_samples().then_some(track_series)
                 });
-                if let Some(points) = points {
-                    series.points_by_track.insert(track_ref, Arc::clone(points));
+                if let Some(track_series) = points {
+                    series
+                        .points_by_track
+                        .insert(track_ref, track_series.clone());
                 }
             }
         }
@@ -1715,7 +1714,8 @@ mod tests {
             .points_by_track
             .values()
             .next()
-            .expect("the track has values");
+            .expect("the track has values")
+            .points();
 
         assert_eq!(
             points.iter().map(|point| point.tecu).collect::<Vec<_>>(),
@@ -2546,7 +2546,7 @@ mod tests {
             scheduler.tx.send(message).unwrap();
             scheduler.poll();
             let series = scheduler.plot_series(files.view());
-            let points = series.points_by_track.values().next().unwrap();
+            let points = series.points_by_track.values().next().unwrap().points();
             assert_eq!(points.first().map(|point| point.tecu), Some(Some(tecu)));
             assert_ne!(scheduler.track_values_generation(), generation);
         }

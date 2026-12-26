@@ -361,7 +361,10 @@ mod tests {
 
     use gt_query::{AggregateColumn, TableColumn};
     use gt_types::{FileIdx, TrackIdx, TrackRef};
-    use gt_ui_types::{GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries};
+    use gt_ui_types::{
+        GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries, TrackGeomagneticSeries,
+        TrackTecSeries,
+    };
     use rstest::rstest;
 
     use super::*;
@@ -431,7 +434,7 @@ mod tests {
         let mut geomagnetic = GeomagneticSeries::default();
         geomagnetic.points_by_track.insert(
             track,
-            Arc::new(vec![GeomagneticPoint {
+            TrackGeomagneticSeries::new(vec![GeomagneticPoint {
                 x_secs: 0.0,
                 kp: None,
                 hp30: Some(2.0),
@@ -440,7 +443,7 @@ mod tests {
         let mut tec = TecSeries::default();
         tec.points_by_track.insert(
             track,
-            Arc::new(vec![TecPoint {
+            TrackTecSeries::new(vec![TecPoint {
                 x_secs: 0.0,
                 tecu: Some(2.0),
             }]),
@@ -497,7 +500,7 @@ mod tests {
             hp30: Some(2.0),
             kp: Some(3.0),
         };
-        let pair = |index| Arc::new(vec![index; 2]);
+        let pair = |index| TrackGeomagneticSeries::new(vec![index; 2]);
         geomagnetic.points_by_track.insert(track, pair(original));
         let mut session = QuerySession::new();
         session.set_text("points | table velocity\n\npoints | window 2 | table avg(kp)".to_owned());

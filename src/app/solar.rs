@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Instant;
 
 use egui::Context;
@@ -28,6 +28,7 @@ use gt_store::{
 use gt_types::{Generation, LoadedTrack, TimeRange, TrackRef};
 use gt_ui_types::{
     GeomagneticContextLines, GeomagneticPoint, GeomagneticSeries, IndexContextSample,
+    TrackGeomagneticSeries,
 };
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -98,7 +99,7 @@ pub struct GeomagneticIndexScheduler {
     /// query. Assumes this process is the archive's only writer.
     archived_days: BTreeSet<Date>,
     day_index_read: DayIndexReadRetry,
-    plot_points: TrackValuesByArchivedDays<Option<Arc<Vec<GeomagneticPoint>>>>,
+    plot_points: TrackValuesByArchivedDays<Option<TrackGeomagneticSeries>>,
     /// The Hp30 line drawn across the plot's whole span, one sample per
     /// archived period.
     hp30_context: ContextSampleCache<IndexContextSample>,
@@ -374,18 +375,17 @@ impl GeomagneticIndexScheduler {
 
                 let archived_days = self.archived_days_spanned_by(track);
                 let points = self.plot_points.resolve(track_ref, archived_days, || {
-                    let points = Self::resolve_points(
+                    let track_series = TrackGeomagneticSeries::new(Self::resolve_points(
                         self.store.as_ref().map(GeomagneticIndexArchive::read),
                         &mut archived,
                         track,
-                    );
-                    points
-                        .iter()
-                        .any(|point| point.hp30.is_some() || point.kp.is_some())
-                        .then(|| Arc::new(points))
+                    ));
+                    track_series.has_any().then_some(track_series)
                 });
-                if let Some(points) = points {
-                    series.points_by_track.insert(track_ref, Arc::clone(points));
+                if let Some(track_series) = points {
+                    series
+                        .points_by_track
+                        .insert(track_ref, track_series.clone());
                 }
             }
         }
@@ -1783,7 +1783,8 @@ mod tests {
             .points_by_track
             .values()
             .next()
-            .expect("the track has values");
+            .expect("the track has values")
+            .points();
 
         let hp30: Vec<Option<f64>> = points.iter().map(|point| point.hp30).collect();
         assert_eq!(
@@ -1834,7 +1835,8 @@ mod tests {
             .points_by_track
             .values()
             .next()
-            .expect("the track has values");
+            .expect("the track has values")
+            .points();
         assert!(points.iter().all(|point| point.hp30.is_none()));
         assert!(points.iter().all(|point| point.kp == Some(2.667)));
     }
@@ -1863,7 +1865,7 @@ mod tests {
         let files = loaded_files_of(track_over(fixtures::utc_instant(2026, 7, 20, 0, 0), 4, 30));
         let kp_values = |scheduler: &mut GeomagneticIndexScheduler| {
             let series = scheduler.plot_series(files.view());
-            let points = series.points_by_track.values().next().unwrap();
+            let points = series.points_by_track.values().next().unwrap().points();
             points.iter().map(|point| point.kp).collect::<Vec<_>>()
         };
         let nowcast = KpSample {

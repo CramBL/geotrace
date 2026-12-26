@@ -4,7 +4,8 @@ use gt_filter::GlobalFilter;
 use gt_loaded_files::{LoadedFilesView, RecordingData};
 use gt_types::{FileIdx, Generation, TrackIdx, TrackRef};
 use gt_ui_types::{
-    GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries, TrackDataVisibility, WeakArcIdentity,
+    GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries, TrackDataVisibility,
+    TrackGeomagneticSeries, TrackTecSeries, WeakArcIdentity,
 };
 use rustc_hash::FxHashMap;
 
@@ -71,11 +72,21 @@ impl<'a> RunInputs<'a> {
                 .flatten(),
             geomagnetic: dependencies
                 .uses_geomagnetic()
-                .then(|| self.geomagnetic.points_by_track.get(&track))
+                .then(|| {
+                    self.geomagnetic
+                        .points_by_track
+                        .get(&track)
+                        .map(TrackGeomagneticSeries::points)
+                })
                 .flatten(),
             tec: dependencies
                 .uses_tec()
-                .then(|| self.tec.points_by_track.get(&track))
+                .then(|| {
+                    self.tec
+                        .points_by_track
+                        .get(&track)
+                        .map(TrackTecSeries::points)
+                })
                 .flatten(),
         }
     }

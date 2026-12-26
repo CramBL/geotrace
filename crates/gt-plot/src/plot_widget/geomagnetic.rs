@@ -26,15 +26,13 @@ pub(super) fn geomagnetic_availability(
         kp: false,
     };
     for track in visible_tracks {
-        let Some(points) = series.points_by_track.get(&track) else {
+        let Some(track_series) = series.points_by_track.get(&track) else {
             continue;
         };
-        for point in points.iter() {
-            availability.hp30 |= point.hp30.is_some();
-            availability.kp |= point.kp.is_some();
-            if availability.hp30 && availability.kp {
-                return availability;
-            }
+        availability.hp30 |= track_series.has_hp30();
+        availability.kp |= track_series.has_kp();
+        if availability.hp30 && availability.kp {
+            return availability;
         }
     }
     availability
@@ -68,33 +66,40 @@ impl GeomagneticHover {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use gt_types::{FileIdx, TrackIdx};
-    use gt_ui_types::GeomagneticPoint;
+    use gt_ui_types::{GeomagneticPoint, TrackGeomagneticSeries};
 
     use super::*;
 
     fn series_of(points: Vec<GeomagneticPoint>) -> (TrackRef, GeomagneticSeries) {
         let track = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
         let mut series = GeomagneticSeries::default();
-        series.points_by_track.insert(track, Arc::new(points));
+        series
+            .points_by_track
+            .insert(track, TrackGeomagneticSeries::new(points));
         (track, series)
     }
 
-    /// A track whose day archived Kp alone still offers the Kp chip, and
-    /// leaves the Hp30 chip disabled.
-    #[test]
-    fn availability_is_reported_per_index() {
+    #[rstest::rstest]
+    #[case::kp_only(None, Some(2.667), false, true)]
+    #[case::hp30_only(Some(3.0), None, true, false)]
+    #[case::both(Some(3.0), Some(2.667), true, true)]
+    #[case::neither(None, None, false, false)]
+    fn availability_is_reported_per_index(
+        #[case] hp30: Option<f64>,
+        #[case] kp: Option<f64>,
+        #[case] expect_hp30: bool,
+        #[case] expect_kp: bool,
+    ) {
         let (track, series) = series_of(vec![GeomagneticPoint {
             x_secs: 0.0,
-            hp30: None,
-            kp: Some(2.667),
+            hp30,
+            kp,
         }]);
 
         let availability = geomagnetic_availability([track].into_iter(), &series);
-        assert!(availability.kp);
-        assert!(!availability.hp30);
+        assert_eq!(availability.hp30, expect_hp30);
+        assert_eq!(availability.kp, expect_kp);
     }
 
     /// A track left out of the visible set enables neither chip.

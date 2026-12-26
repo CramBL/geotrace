@@ -17,6 +17,32 @@ pub struct TecPoint {
     pub tecu: Option<f64>,
 }
 
+/// One track's TEC values together with availability computed once on
+/// construction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackTecSeries {
+    points: Arc<Vec<TecPoint>>,
+    has_samples: bool,
+}
+
+impl TrackTecSeries {
+    pub fn new(points: Vec<TecPoint>) -> Self {
+        let has_samples = points.iter().any(|point| point.tecu.is_some());
+        Self {
+            points: Arc::new(points),
+            has_samples,
+        }
+    }
+
+    pub fn points(&self) -> &Arc<Vec<TecPoint>> {
+        &self.points
+    }
+
+    pub fn has_samples(&self) -> bool {
+        self.has_samples
+    }
+}
+
 /// TEC values for the plot: one entry per track, one point per fix,
 /// pre-resolved by the app from the archive.
 ///
@@ -24,7 +50,7 @@ pub struct TecPoint {
 /// identity drives the plot's cache invalidation.
 #[derive(Debug, Clone, Default)]
 pub struct TecSeries {
-    pub points_by_track: FxHashMap<TrackRef, Arc<Vec<TecPoint>>>,
+    pub points_by_track: FxHashMap<TrackRef, TrackTecSeries>,
 }
 
 impl TecSeries {

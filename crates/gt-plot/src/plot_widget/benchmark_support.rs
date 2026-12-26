@@ -10,6 +10,7 @@ use gt_filter::GlobalFilter;
 use gt_types::{LoadedFile, MetricKind, TrackRef};
 use gt_ui_types::{
     GeomagneticPoint, GeomagneticSeries, SnapErrorKind, SnapErrorPoint, SnapErrorSeries,
+    TrackGeomagneticSeries,
 };
 use rustc_hash::FxHashMap;
 
@@ -258,7 +259,9 @@ pub fn hp30_only_geomagnetic_series(track: TrackRef, count: usize) -> Geomagneti
         })
         .collect();
     let mut series = GeomagneticSeries::default();
-    series.points_by_track.insert(track, Arc::new(points));
+    series
+        .points_by_track
+        .insert(track, TrackGeomagneticSeries::new(points));
     series
 }
 

@@ -20,6 +20,32 @@ pub struct JammingPoint {
     pub bad: u32,
 }
 
+/// One track's interference values together with availability computed once on
+/// construction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackJammingSeries {
+    points: Arc<Vec<JammingPoint>>,
+    has_samples: bool,
+}
+
+impl TrackJammingSeries {
+    pub fn new(points: Vec<JammingPoint>) -> Self {
+        let has_samples = points.iter().any(|point| point.percent.is_some());
+        Self {
+            points: Arc::new(points),
+            has_samples,
+        }
+    }
+
+    pub fn points(&self) -> &Arc<Vec<JammingPoint>> {
+        &self.points
+    }
+
+    pub fn has_samples(&self) -> bool {
+        self.has_samples
+    }
+}
+
 /// Interference values for the plot: one entry per track, one point per
 /// fix, pre-resolved by the app from the archive.
 ///
@@ -27,7 +53,7 @@ pub struct JammingPoint {
 /// identity drives the plot's cache invalidation.
 #[derive(Debug, Clone, Default)]
 pub struct JammingSeries {
-    pub points_by_track: FxHashMap<TrackRef, Arc<Vec<JammingPoint>>>,
+    pub points_by_track: FxHashMap<TrackRef, TrackJammingSeries>,
 }
 
 impl JammingSeries {

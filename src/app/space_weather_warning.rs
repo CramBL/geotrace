@@ -22,7 +22,8 @@ use gt_solar::activity::{GeomagneticActivity, GeomagneticStormClass};
 use gt_types::{SunlitSide, TimeRange, TrackRef};
 use gt_ui_types::{
     ArcIdentity, GeomagneticPoint, GeomagneticSeries, JammingPoint, JammingSeries, TecPoint,
-    TecSeries, TrackSpaceWeatherWarning, WarningLevelExplanation, WeakArcIdentity,
+    TecSeries, TrackGeomagneticSeries, TrackJammingSeries, TrackSpaceWeatherWarning,
+    TrackTecSeries, WarningLevelExplanation, WeakArcIdentity,
 };
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp};
@@ -503,9 +504,15 @@ impl<'a> TrackSeries<'a> {
         tec_deviations: &FxHashMap<TrackRef, TecDeviationEvidence>,
     ) -> Self {
         Self {
-            interference: jamming.points_by_track.get(&track),
-            geomagnetic: geomagnetic.points_by_track.get(&track),
-            tec: tec.points_by_track.get(&track),
+            interference: jamming
+                .points_by_track
+                .get(&track)
+                .map(TrackJammingSeries::points),
+            geomagnetic: geomagnetic
+                .points_by_track
+                .get(&track)
+                .map(TrackGeomagneticSeries::points),
+            tec: tec.points_by_track.get(&track).map(TrackTecSeries::points),
             tec_deviation: tec_deviations.get(&track).copied(),
         }
     }
