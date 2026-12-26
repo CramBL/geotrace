@@ -808,7 +808,13 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
         }
     }
 
-    for key in [Key::ArrowDown, Key::PageDown, Key::End, Key::Enter] {
+    let keys: &[Key] = match owner {
+        BlockedInputOwner::FilterTextEdit => {
+            &[Key::PageDown, Key::End, Key::I, Key::F2, Key::Delete]
+        }
+        _ => &[Key::ArrowDown, Key::PageDown, Key::End, Key::Enter],
+    };
+    for &key in keys {
         harness.inner.input_mut().events.push(Event::Key {
             key,
             physical_key: None,
@@ -824,6 +830,9 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
         Some(&gamma_ref)
     );
     assert!(harness.state().opened_recordings.is_empty());
+    if matches!(owner, BlockedInputOwner::FilterTextEdit) {
+        assert!(!harness.state().window.has_open_dialog());
+    }
 }
 
 #[test]
@@ -1277,5 +1286,244 @@ fn right_clicking_unselected_row_selects_it_without_scrolling_or_priming_double_
     harness.inner.run_steps(2);
     harness.inner.click_at(target_pos);
     harness.inner.run_steps(2);
+    assert!(harness.state().opened_recordings.is_empty());
+}
+
+#[derive(Clone, Copy)]
+enum FocusRestoringChildDialog {
+    DeleteRecording,
+    DeleteShelved,
+    Prune,
+}
+
+#[derive(Clone, Copy)]
+enum DialogDismissMethod {
+    CancelButton,
+    Escape,
+}
+
+#[rstest]
+#[case::delete_recording_escape(
+    FocusRestoringChildDialog::DeleteRecording,
+    DialogDismissMethod::Escape
+)]
+#[case::delete_recording_cancel(
+    FocusRestoringChildDialog::DeleteRecording,
+    DialogDismissMethod::CancelButton
+)]
+#[case::delete_shelved_escape(
+    FocusRestoringChildDialog::DeleteShelved,
+    DialogDismissMethod::Escape
+)]
+#[case::delete_shelved_cancel(
+    FocusRestoringChildDialog::DeleteShelved,
+    DialogDismissMethod::CancelButton
+)]
+#[case::prune_escape(FocusRestoringChildDialog::Prune, DialogDismissMethod::Escape)]
+#[case::prune_cancel(FocusRestoringChildDialog::Prune, DialogDismissMethod::CancelButton)]
+fn closing_child_dialog_restores_focus_to_history_listing(
+    #[case] dialog: FocusRestoringChildDialog,
+    #[case] dismiss: DialogDismissMethod,
+) {
+    let entries = three_recordings();
+    let beta_ref = entries[1].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 500.0));
+    harness.inner.get_by_label("gamma.gtd").click();
+    harness.inner.run_steps(2);
+
+    match dialog {
+        FocusRestoringChildDialog::DeleteRecording => {
+            harness.inner.key_press(Key::Delete);
+            harness.inner.run_steps(3);
+        }
+        FocusRestoringChildDialog::DeleteShelved => {
+            harness.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
+            harness.inner.run_steps(2);
+            harness
+                .inner
+                .get_by_label("Delete shelved tracks (1)…")
+                .click();
+            harness.inner.run_steps(3);
+        }
+        FocusRestoringChildDialog::Prune => {
+            harness.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
+            harness.inner.run_steps(2);
+            harness.inner.get_by_label(PRUNE_LABEL).click();
+            harness.inner.run_steps(3);
+        }
+    }
+    assert!(harness.state().window.has_open_dialog());
+
+    match dismiss {
+        DialogDismissMethod::Escape => {
+            harness.inner.key_press(Key::Escape);
+            harness.inner.run_steps(3);
+        }
+        DialogDismissMethod::CancelButton => {
+            harness.inner.get_by_label("Cancel").click();
+            harness.inner.run_steps(3);
+        }
+    }
+
+    assert!(!harness.state().window.has_open_dialog());
+    assert!(harness.state().window.open);
+    assert!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    harness.inner.key_press(Key::ArrowDown);
+    harness.inner.run_steps(2);
+    assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
+}
+
+#[test]
+fn command_f_focuses_search_and_escape_returns_focus_to_listing() {
+    let mut harness = settled_harness(three_recordings(), egui::vec2(960.0, 500.0));
+
+    harness
+        .inner
+        .key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.inner.run_steps(2);
+    assert!(
+        harness
+            .inner
+            .get_by_label(SEARCH_RECORDINGS_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(2);
+    assert!(harness.state().window.open);
+    assert!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    harness
+        .inner
+        .key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.inner.run_steps(2);
+    assert!(
+        harness
+            .inner
+            .get_by_label(SEARCH_RECORDINGS_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(2);
+    assert!(harness.state().window.open);
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.open);
+}
+
+#[test]
+fn command_f_does_not_focus_search_when_child_dialog_open_or_history_empty() {
+    let mut harness = settled_harness(three_recordings(), egui::vec2(960.0, 500.0));
+    harness.inner.get_by_label("gamma.gtd").click();
+    harness.inner.run_steps(2);
+    harness.inner.key_press(Key::I);
+    harness.inner.run_steps(3);
+    assert!(harness.state().window.has_open_dialog());
+
+    harness
+        .inner
+        .key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.inner.run_steps(2);
+    assert!(
+        !harness
+            .inner
+            .get_by_label(SEARCH_RECORDINGS_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+
+    let mut empty = settled_harness(Vec::new(), egui::vec2(960.0, 500.0));
+    empty.inner.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    empty.inner.run_steps(2);
+    assert!(
+        !empty
+            .inner
+            .get_by_label(SEARCH_RECORDINGS_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+}
+
+#[rstest]
+#[case::enter(Key::Enter)]
+#[case::arrow_down(Key::ArrowDown)]
+fn search_handoff_keys_focus_listing_select_first_visible_and_preserve_existing_selection(
+    #[case] key: Key,
+) {
+    let entries = three_recordings();
+    let gamma_ref = entries[2].db_ref.clone();
+    let beta_ref = entries[1].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 500.0));
+
+    harness.inner.get_by_label(SEARCH_RECORDINGS_LABEL).click();
+    harness.inner.run_steps(2);
+    assert_eq!(harness.state().window.selection.selected(), None);
+
+    harness.inner.key_press(key);
+    harness.inner.run_steps(2);
+    assert!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+    assert_eq!(
+        harness.state().window.selection.selected(),
+        Some(&gamma_ref)
+    );
+    assert!(harness.state().opened_recordings.is_empty());
+
+    harness.inner.key_press(Key::ArrowDown);
+    harness.inner.run_steps(2);
+    assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
+
+    harness
+        .inner
+        .key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.inner.run_steps(2);
+    harness.inner.key_press(key);
+    harness.inner.run_steps(2);
+    assert!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+    assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
+    assert!(harness.state().opened_recordings.is_empty());
+
+    harness
+        .inner
+        .key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.inner.run_steps(2);
+    harness.inner.event(Event::Text("no-match".to_owned()));
+    harness.inner.run_steps(2);
+    harness.inner.key_press(key);
+    harness.inner.run_steps(2);
+    assert!(
+        harness
+            .inner
+            .get_by_label(SEARCH_RECORDINGS_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
     assert!(harness.state().opened_recordings.is_empty());
 }

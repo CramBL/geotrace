@@ -14,10 +14,11 @@ use super::super::delete_shelved_prompt::DELETE_SHELVED_WINDOW_TITLE;
 use super::super::filters::RangeBound;
 use super::super::prune_dialog::PRUNE_WINDOW_TITLE;
 use super::{
-    AUTO_STORE_LABEL, CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, FILTERS_LABEL,
-    HistoryHarness, MIN_POINTS_LABEL, OPEN_RECORDING_LABEL, PRUNE_LABEL, READ_ONLY_STATUS_LABEL,
-    SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL, SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
-    ShelvedTracks, SortColumn, SortDirection, TotalTracks, listing,
+    AUTO_STORE_LABEL, CLEAR_RANGE_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL,
+    FILTERS_LABEL, HistoryHarness, MIN_POINTS_LABEL, NO_RECORDINGS_TO_FILTER_HOVER,
+    OPEN_RECORDING_LABEL, PRUNE_LABEL, READ_ONLY_STATUS_LABEL, SEARCH_RECORDINGS_LABEL,
+    SORT_BY_LABEL, SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL, ShelvedTracks, SortColumn,
+    SortDirection, TotalTracks, listing,
 };
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
@@ -160,7 +161,7 @@ fn filter_popover_counts_only_applied_filters_and_clears_range_filters() {
 
     assert!(
         h.inner
-            .get_by_label(CLEAR_FILTERS_LABEL)
+            .get_by_label(CLEAR_RANGE_FILTERS_LABEL)
             .accesskit_node()
             .is_disabled()
     );
@@ -179,13 +180,13 @@ fn filter_popover_counts_only_applied_filters_and_clears_range_filters() {
     assert!(h.inner.query_by_label("Filters (2)").is_none());
     assert!(
         !h.inner
-            .get_by_label(CLEAR_FILTERS_LABEL)
+            .get_by_label(CLEAR_RANGE_FILTERS_LABEL)
             .accesskit_node()
             .is_disabled()
     );
     h.inner.get_by_label("3 of 3 recordings");
 
-    h.inner.get_by_label(CLEAR_FILTERS_LABEL).click();
+    h.inner.get_by_label(CLEAR_RANGE_FILTERS_LABEL).click();
     h.inner.run_steps(2);
     assert!(
         h.state()
@@ -226,7 +227,7 @@ fn filter_popover_counts_only_applied_filters_and_clears_range_filters() {
 
     h.inner.get_by_label("Filters (2)").click();
     h.inner.run_steps(2);
-    h.inner.get_by_label(CLEAR_FILTERS_LABEL).click();
+    h.inner.get_by_label(CLEAR_RANGE_FILTERS_LABEL).click();
     h.inner.run_steps(2);
 
     h.inner.get_by_label(FILTERS_LABEL);
@@ -440,4 +441,161 @@ fn read_only_history_shows_local_lock_indicator_and_disables_storage_writes() {
         h.inner
             .get_by_label_contains(READ_ONLY_RECORDING_HISTORY_HOVER);
     }
+}
+
+#[test]
+fn search_trims_whitespace_and_keeps_clear_button_visible_for_whitespace_input() {
+    let mut h = settled_toolbar_harness(
+        toolbar_test_entries(),
+        egui::vec2(960.0, 500.0),
+        WriteAccess::Owner,
+    );
+
+    h.state_mut().window.filters.set_search("   ");
+    h.inner.run_steps(2);
+    assert!(!h.state().window.filters.applied().is_active());
+    h.inner.get_by_label("3 recordings");
+    h.inner.get_by_label(CLEAR_SEARCH_LABEL);
+    h.inner.get_by_label("alpha.gtd");
+    h.inner.get_by_label("beta.gtd");
+    h.inner.get_by_label("gamma.gtd");
+
+    h.state_mut().window.filters.set_search("  beta  ");
+    h.inner.run_steps(2);
+    assert_eq!(
+        h.state().window.filters.applied().search_query.as_deref(),
+        Some("beta")
+    );
+    h.inner.get_by_label("1 of 3 recordings");
+    h.inner.get_by_label("beta.gtd");
+    assert!(h.inner.query_by_label("alpha.gtd").is_none());
+
+    h.inner.get_by_label(CLEAR_SEARCH_LABEL).click();
+    h.inner.run_steps(2);
+    assert!(h.state().window.filters.search().is_empty());
+    assert!(h.inner.query_by_label(CLEAR_SEARCH_LABEL).is_none());
+}
+
+#[rstest]
+#[case::min_points_only(Some("100"), None, None, None, "Filters (1)", "Points: ≥100")]
+#[case::max_points_only(None, Some("300"), None, None, "Filters (1)", "Points: ≤300")]
+#[case::equal_points(Some("200"), Some("200"), None, None, "Filters (2)", "Points: 200")]
+#[case::points_range(Some("100"), Some("300"), None, None, "Filters (2)", "Points: 100–300")]
+#[case::date_from_only(
+    None,
+    None,
+    Some("2023-11-15"),
+    None,
+    "Filters (1)",
+    "Started UTC: from 2023-11-15"
+)]
+#[case::date_to_only(
+    None,
+    None,
+    None,
+    Some("2023-11-16"),
+    "Filters (1)",
+    "Started UTC: through 2023-11-16"
+)]
+#[case::single_day(
+    None,
+    None,
+    Some("2023-11-15"),
+    Some("2023-11-15"),
+    "Filters (2)",
+    "Started UTC: 2023-11-15"
+)]
+#[case::combined_points_and_dates(
+    Some("100"),
+    Some("300"),
+    Some("2023-11-14"),
+    Some("2023-11-16"),
+    "Filters (4)",
+    "Points: 100–300\nStarted UTC: 2023-11-14 to 2023-11-16"
+)]
+fn filters_button_hover_summarizes_active_range_bounds(
+    #[case] min_points: Option<&str>,
+    #[case] max_points: Option<&str>,
+    #[case] date_from: Option<&str>,
+    #[case] date_to: Option<&str>,
+    #[case] expected_button_label: &str,
+    #[case] expected_summary: &str,
+) {
+    let mut h = settled_toolbar_harness(
+        toolbar_test_entries(),
+        egui::vec2(960.0, 500.0),
+        WriteAccess::Owner,
+    );
+    {
+        let filters = &mut h.state_mut().window.filters;
+        if let Some(min) = min_points {
+            filters.points_mut().set_draft(RangeBound::Lower, min);
+        }
+        if let Some(max) = max_points {
+            filters.points_mut().set_draft(RangeBound::Upper, max);
+        }
+        if let Some(from) = date_from {
+            filters.dates_mut().set_draft(RangeBound::Lower, from);
+        }
+        if let Some(to) = date_to {
+            filters.dates_mut().set_draft(RangeBound::Upper, to);
+        }
+    }
+    h.inner.run_steps(2);
+
+    let button = h.inner.get_by_label(expected_button_label);
+    assert_eq!(
+        button.accesskit_node().description().as_deref(),
+        Some(expected_summary)
+    );
+    let center = button.rect().center();
+    h.inner.hover_at_and_settle(center, 4);
+    h.inner.get_by_label(expected_summary);
+}
+
+#[test]
+fn empty_history_disables_search_and_filters_keeps_storage_enabled_and_clears_trapped_filters() {
+    let mut h = settled_toolbar_harness(
+        toolbar_test_entries(),
+        egui::vec2(960.0, 500.0),
+        WriteAccess::Owner,
+    );
+    h.state_mut().window.filters.set_search("beta");
+    h.state_mut()
+        .window
+        .filters
+        .points_mut()
+        .set_draft(RangeBound::Lower, "150");
+    h.inner.run_steps(2);
+
+    h.state_mut().set_entries(Vec::new());
+    h.inner.run_steps(2);
+
+    assert!(h.state().window.filters.search().is_empty());
+    assert!(!h.state().window.filters.has_range_state());
+
+    for label in [SEARCH_RECORDINGS_LABEL, FILTERS_LABEL] {
+        let node = h.inner.get_by_label(label);
+        assert!(
+            node.accesskit_node().is_disabled(),
+            "{label:?} should be disabled when history has zero recordings"
+        );
+        let center = node.rect().center();
+        h.inner.hover_at_and_settle(center, 4);
+        h.inner.get_by_label(NO_RECORDINGS_TO_FILTER_HOVER);
+    }
+
+    assert!(
+        !h.inner
+            .get_by_label(STORAGE_SETTINGS_LABEL)
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    h.state_mut().set_entries(toolbar_test_entries());
+    h.inner.run_steps(2);
+    h.inner.get_by_label("3 recordings");
+    h.inner.get_by_label("alpha.gtd");
+    h.inner.get_by_label("beta.gtd");
+    h.inner.get_by_label("gamma.gtd");
 }

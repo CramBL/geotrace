@@ -3,9 +3,9 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use egui_phosphor::regular::CLOCK_COUNTER_CLOCKWISE as ICON_CLOCK_COUNTER_CLOCKWISE;
 use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime};
 use gt_loaded_files::FileHistory;
 use gt_pending_writes::WriteAccess;
@@ -1978,7 +1978,18 @@ fn reopening_history_expires_the_cursor(#[case] reopen_from_session: bool) {
     }
     let mut harness = self::owner_app(&store);
     harness.step();
-    harness.get_by_label(ICON_CLOCK_COUNTER_CLOCKWISE).click();
+    let history_button_center = harness
+        .get_by_role_and_label(Role::Button, "History")
+        .rect()
+        .center();
+    harness.hover_at_and_settle(history_button_center, 4);
+    harness.get_by_role_and_label(
+        Role::Label,
+        "Browse and reopen stored recordings in History",
+    );
+    harness
+        .get_by_role_and_label(Role::Button, "History")
+        .click();
     harness.run_steps(2);
     assert!(harness.state().history_window.open);
 
@@ -2006,7 +2017,9 @@ fn reopening_history_expires_the_cursor(#[case] reopen_from_session: bool) {
         }
     );
 
-    harness.get_by_label(ICON_CLOCK_COUNTER_CLOCKWISE).click();
+    harness
+        .get_by_role_and_label(Role::Button, "History")
+        .click();
     harness.run_steps(2);
     assert!(!harness.state().history_window.open);
     assert_eq!(
@@ -2017,7 +2030,9 @@ fn reopening_history_expires_the_cursor(#[case] reopen_from_session: bool) {
     if reopen_from_session {
         assert_eq!(session::execute(&mut harness, open_history), opened);
     } else {
-        harness.get_by_label(ICON_CLOCK_COUNTER_CLOCKWISE).click();
+        harness
+            .get_by_role_and_label(Role::Button, "History")
+            .click();
         harness.run_steps(2);
     }
     assert!(harness.state().history_window.open);

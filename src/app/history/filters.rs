@@ -1,11 +1,13 @@
 use std::ops::Range;
 use std::str::{self, FromStr};
 
+use gt_fmt::EN_DASH;
 use gt_store::{NavPointTimeRange, RecordingEntry};
 use jiff::civil::Date;
 use jiff::tz::Offset;
 
 use super::presentation::PresentedRecording;
+use super::table;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RangeBound {
@@ -63,6 +65,22 @@ impl PointCountRange {
     pub(super) fn matches(self, nav_point_count: u64) -> bool {
         self.min.is_none_or(|min| nav_point_count >= min)
             && self.max.is_none_or(|max| nav_point_count <= max)
+    }
+
+    pub(super) fn summary(self) -> Option<String> {
+        match (self.min, self.max) {
+            (Some(min), Some(max)) if min == max => {
+                Some(format!("Points: {}", table::format_stored_count(min)))
+            }
+            (Some(min), Some(max)) => Some(format!(
+                "Points: {}{EN_DASH}{}",
+                table::format_stored_count(min),
+                table::format_stored_count(max)
+            )),
+            (Some(min), None) => Some(format!("Points: ≥{}", table::format_stored_count(min))),
+            (None, Some(max)) => Some(format!("Points: ≤{}", table::format_stored_count(max))),
+            (None, None) => None,
+        }
     }
 }
 
@@ -201,6 +219,20 @@ impl UtcDateRange {
         self.from
             .is_none_or(|from| start_us >= from.start_inclusive_us())
             && self.to.is_none_or(|to| start_us < to.end_exclusive_us())
+    }
+
+    pub(super) fn summary(self) -> Option<String> {
+        match (self.from, self.to) {
+            (Some(from), Some(to)) if from.date() == to.date() => {
+                Some(format!("Started UTC: {}", from.date()))
+            }
+            (Some(from), Some(to)) => {
+                Some(format!("Started UTC: {} to {}", from.date(), to.date()))
+            }
+            (Some(from), None) => Some(format!("Started UTC: from {}", from.date())),
+            (None, Some(to)) => Some(format!("Started UTC: through {}", to.date())),
+            (None, None) => None,
+        }
     }
 }
 
@@ -611,6 +643,14 @@ impl AppliedRangeFilters {
     pub(super) fn matches(self, entry: &RecordingEntry) -> bool {
         self.points.matches(entry.meta.nav_point_count) && self.dates.matches(entry.meta.time_range)
     }
+
+    pub(super) fn summary(self) -> Option<String> {
+        match (self.points.summary(), self.dates.summary()) {
+            (Some(points), Some(dates)) => Some(format!("{points}\n{dates}")),
+            (Some(summary), None) | (None, Some(summary)) => Some(summary),
+            (None, None) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -672,6 +712,10 @@ impl HistoryFilters {
         }
     }
 
+    pub(super) fn clear_search(&mut self) {
+        self.search.clear();
+    }
+
     pub(super) fn clear_ranges(&mut self) {
         self.points.clear();
         self.dates.clear();
@@ -679,7 +723,7 @@ impl HistoryFilters {
     }
 
     pub(super) fn clear_all(&mut self) {
-        self.search.clear();
+        self.clear_search();
         self.clear_ranges();
     }
 
@@ -717,8 +761,9 @@ impl HistoryFilters {
     }
 
     pub(super) fn applied(&self) -> AppliedFilters {
+        let trimmed = self.search.trim();
         AppliedFilters {
-            search_query: (!self.search.is_empty()).then(|| self.search.to_lowercase()),
+            search_query: (!trimmed.is_empty()).then(|| trimmed.to_lowercase()),
             range: self.applied_range(),
         }
     }

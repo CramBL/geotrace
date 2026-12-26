@@ -15,10 +15,10 @@ use super::super::filters::{
     UtcStartBound,
 };
 use super::{
-    CLEAR_FILTERS_LABEL, DATE_FROM_LABEL, DATE_FROM_PICKER_LABEL, DATE_TO_LABEL,
-    DATE_TO_PICKER_LABEL, EMPTY_HISTORY_LABEL, FILTERS_LABEL, HistoryHarness, HistorySort,
-    MAX_POINTS_LABEL, MIN_POINTS_LABEL, NO_MATCHING_RECORDINGS_LABEL, SEARCH_RECORDINGS_LABEL,
-    SortColumn, SortDirection, listing,
+    CLEAR_RANGE_FILTERS_LABEL, CLEAR_SEARCH_AND_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL,
+    DATE_FROM_PICKER_LABEL, DATE_TO_LABEL, DATE_TO_PICKER_LABEL, EMPTY_HISTORY_LABEL,
+    FILTERS_LABEL, HistoryHarness, HistorySort, MAX_POINTS_LABEL, MIN_POINTS_LABEL,
+    NO_MATCHING_RECORDINGS_LABEL, SEARCH_RECORDINGS_LABEL, SortColumn, SortDirection, listing,
 };
 
 #[derive(Clone, Copy)]
@@ -224,7 +224,7 @@ fn point_count_filter_handles_zero_equal_reversed_overflow_and_deliberate_clear(
     ));
     assert_eq!(
         filters_button.accesskit_node().description().as_deref(),
-        Some("2 active filters. A filter input is invalid and the previous range stays applied.")
+        Some("Points: 100–300\nA filter input is invalid and the previous range stays applied.")
     );
     h.inner.get_by_label("2 of 4 recordings");
     h.inner.get_by_label("Morning harbor");
@@ -510,12 +510,13 @@ fn escape_dismisses_date_picker_before_filters_popover_and_history_window() {
 }
 
 #[rstest]
-#[case::search_only(Some("no-such-recording"), None)]
-#[case::range_only(None, Some("99999"))]
-#[case::combined_search_and_range(Some("harbor"), Some("99999"))]
-fn no_matches_empty_state_is_distinct_clears_all_filters_and_preserves_columns_and_sort(
+#[case::search_only(Some("no-such-recording"), None, CLEAR_SEARCH_LABEL)]
+#[case::range_only(None, Some("99999"), CLEAR_RANGE_FILTERS_LABEL)]
+#[case::combined_search_and_range(Some("harbor"), Some("99999"), CLEAR_SEARCH_AND_FILTERS_LABEL)]
+fn no_matches_empty_state_is_distinct_clears_active_filters_and_preserves_columns_and_sort(
     #[case] search: Option<&str>,
     #[case] min_points: Option<&str>,
+    #[case] expected_clear_label: &str,
 ) {
     let mut h = settled_filter_harness(filter_test_entries());
 
@@ -573,13 +574,19 @@ fn no_matches_empty_state_is_distinct_clears_all_filters_and_preserves_columns_a
     }
 
     h.inner.get_by_label("0 of 4 recordings");
-    h.inner.get_by_label_contains(NO_MATCHING_RECORDINGS_LABEL);
+    let heading_bottom = h
+        .inner
+        .get_by_label_contains(NO_MATCHING_RECORDINGS_LABEL)
+        .rect()
+        .bottom();
     assert!(h.inner.query_by_label(EMPTY_HISTORY_LABEL).is_none());
     h.inner
         .get_by_label(format!("4 recordings {MIDDLE_DOT} 7.5 KB").as_str());
 
     h.inner
-        .get(By::new().role(Role::Button).label(CLEAR_FILTERS_LABEL))
+        .query_all(By::new().role(Role::Button).label(expected_clear_label))
+        .find(|node| node.rect().top() > heading_bottom)
+        .expect("empty-state clear button with scope-specific label")
         .click();
     h.inner.run_steps(4);
 
@@ -648,5 +655,11 @@ fn genuinely_empty_history_stays_separate_from_no_matches_state() {
             .query_by_label_contains(NO_MATCHING_RECORDINGS_LABEL)
             .is_none()
     );
-    assert!(h.inner.query_by_label(CLEAR_FILTERS_LABEL).is_none());
+    for clear_label in [
+        CLEAR_SEARCH_LABEL,
+        CLEAR_RANGE_FILTERS_LABEL,
+        CLEAR_SEARCH_AND_FILTERS_LABEL,
+    ] {
+        assert!(h.inner.query_by_label(clear_label).is_none());
+    }
 }
