@@ -1,8 +1,9 @@
+use std::mem;
 use std::num::NonZeroUsize;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egui::Role;
+use egui::{Event, Key, Modifiers, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::CARET_RIGHT as ICON_CARET_RIGHT;
 use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
@@ -13,8 +14,8 @@ use egui_phosphor::regular::TRASH as ICON_TRASH;
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
     ChannelSummary, DatabaseRef, DbError, HistoryAccess, HistoryDatabase as _, HistoryEntries,
-    NavPointTimeRange, PruneMode, RecordingEntry, RecordingMeta, Recordings, RecordingsHandle,
-    StoredLogSettings, StoredYearResolution, TrackRange, TrackState,
+    IdentityRename, NavPointTimeRange, PruneMode, RecordingEntry, RecordingMeta, Recordings,
+    RecordingsHandle, StoredLogSettings, StoredYearResolution, TrackRange, TrackState,
 };
 use gt_test_utils::window_fit::{
     CRAMPED_VIEWPORT, NARROW_VIEWPORT, OVERSIZED_ROW_COUNT, SHORT_VIEWPORT,
@@ -34,9 +35,13 @@ use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_W
 use super::filters::RangeBound;
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::prune_dialog::PRUNE_WINDOW_TITLE;
+use super::rename_identity_dialog::{
+    MERGE_IDENTITIES_CONFIRM_LABEL, NEW_IDENTITY_FIELD_LABEL, RENAME_IDENTITY_CONFIRM_LABEL,
+    RENAME_IDENTITY_WINDOW_TITLE,
+};
 use super::row_actions::{
     ATTACHED_LOGS_LABEL, DELETE_RECORDING_LABEL, OPEN_LOG_LABEL, RECORDING_ACTIONS_LABEL,
-    RENAME_RECORDING_LABEL,
+    RENAME_IDENTITY_LABEL,
 };
 use super::selection::ResolvedSelection;
 use super::table::{
@@ -260,20 +265,41 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             Response::Mutated {
                 op:
                     DbOp::IdentityRenamed {
+                        request,
                         old,
                         new,
                         rename_epoch,
                         outcome,
-                        ..
                     },
-                result: Ok(()),
-            } => {
-                if let Some(epoch) = rename_epoch {
-                    s.worker.acknowledge_rename_epoch(epoch);
+                result,
+            } => match result {
+                Ok(()) => {
+                    if let Some(epoch) = rename_epoch {
+                        s.worker.acknowledge_rename_epoch(epoch);
+                    }
+                    let targets = IdentityRenameTargets::new(
+                        IdentityRename {
+                            source: &old,
+                            destination: &new,
+                        },
+                        outcome.as_ref(),
+                    );
+                    s.row_opens.apply_identity_rename(targets);
+                    s.window.apply_identity_rename(targets);
+                    if let Some(request) = request {
+                        s.window.finish_identity_rename(request, Ok(()));
+                    }
                 }
-                let targets = IdentityRenameTargets::new(&old, &new, outcome.as_ref());
-                s.row_opens.apply_identity_rename(targets);
-                s.window.apply_identity_rename(targets);
+                Err(error) => {
+                    if let Some(request) = request {
+                        s.window
+                            .finish_identity_rename(request, Err(format!("{error:#}")));
+                    }
+                }
+            },
+            Response::IdentityRenameRejected { request, rejection } => {
+                s.window
+                    .finish_identity_rename(request, Err(rejection.to_string()));
             }
             Response::AttachedLogLoaded { log: Ok(log), .. } => s.opened_log = Some(log),
             Response::PrunePreview {
@@ -302,49 +328,114 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
 
 #[test]
 fn rename_workflow_updates_the_listed_identity_end_to_end() {
-    // Full workflow against a real worker + database: the row lists, the user
-    // edits the identity inline, and after the worker's rename the list shows
-    // the new name.
     let harness = history_harness_with_recording("auto:ride.gtd", &[]);
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
         .ui_state(pump_history, harness);
 
-    // The recording lists under its stripped identity.
     assert!(
         h.inner
             .step_until(|h| h.query_by_label_contains("ride.gtd").is_some()),
         "recording should appear in the History list"
     );
 
-    // Open the inline editor through the identity's context menu.
-    // `request_focus` applies the frame after the editor first renders,
-    // so settle a couple of frames before typing.
     h.inner.run_steps(2);
     h.inner.get_by_label_contains("ride.gtd").click_secondary();
     h.inner.run_steps(2);
     h.inner
-        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
         .click_accesskit();
-    h.step();
-    h.step();
-    assert!(
-        h.inner.query_all_by_value("ride.gtd").next().is_some(),
-        "probe: editor not open after Rename click"
+    h.inner.run_steps(3);
+    assert!(h.state().window.has_open_dialog());
+    let dialog = h
+        .inner
+        .get_by_role_and_label(Role::Window, RENAME_IDENTITY_WINDOW_TITLE);
+    dialog.get_by_label("auto:ride.gtd");
+    dialog.get_by_label("1 recording in history");
+    assert_eq!(
+        dialog
+            .get_by_label(NEW_IDENTITY_FIELD_LABEL)
+            .accesskit_node()
+            .value(),
+        Some("ride.gtd".to_owned())
     );
 
-    // Append to the seeded name and commit with Enter.
-    h.inner.event(egui::Event::Text(" v2".to_owned()));
-    h.step();
-    h.inner.key_press(egui::Key::Enter);
+    h.inner.event(Event::Text(" v2".to_owned()));
+    h.inner.run_steps(2);
+    h.inner.key_press(Key::Enter);
     h.step();
 
-    // After the worker renames and the window re-lists, the new identity shows.
     assert!(
         h.inner
-            .step_until(|h| h.query_by_label_contains("ride.gtd v2").is_some()),
-        "the renamed identity should appear in the refreshed list"
+            .step_until(|h| h.query_by_label_contains("ride.gtd v2").is_some()
+                && !h.state().window.has_open_dialog()),
+        "the renamed identity should appear in the refreshed list and close the dialog"
     );
+}
+
+#[test]
+fn rename_dialog_keeps_draft_on_worker_failure_and_allows_retry() {
+    let (mut harness, refs) = history_harness_with_recordings(&[
+        ("auto:alpha.gtd", 1_748_000_000),
+        ("beta", 1_748_005_000),
+    ]);
+    harness.load_recordings_before_first_frame();
+    assert_eq!(refs.len(), 2);
+    harness.worker.disconnect_requests_for_test();
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(pump_history, harness);
+    h.inner.run_steps(4);
+
+    h.inner.get_by_label_contains("alpha.gtd").click_secondary();
+    h.inner.run_steps(2);
+    h.inner
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
+        .click_accesskit();
+    h.inner.run_steps(3);
+    h.inner.event(Event::Text(" v2".to_owned()));
+    h.inner.run_steps(2);
+    h.inner
+        .get_by_role_and_label(Role::Button, RENAME_IDENTITY_CONFIRM_LABEL)
+        .click();
+    h.inner.run_steps(3);
+
+    assert!(h.state().window.has_open_dialog());
+    h.inner.get_by_label_contains("Rename failed:");
+    assert_eq!(
+        h.inner
+            .get_by_label(NEW_IDENTITY_FIELD_LABEL)
+            .accesskit_node()
+            .value(),
+        Some("alpha.gtd v2".to_owned())
+    );
+
+    h.inner.get_by_label(NEW_IDENTITY_FIELD_LABEL).click();
+    h.inner.run_steps(2);
+    h.inner.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.inner.event(Event::Text("beta".to_owned()));
+    h.inner.run_steps(2);
+    assert!(h.inner.query_by_label_contains("Rename failed:").is_none());
+    h.inner.get_by_label(MERGE_IDENTITIES_CONFIRM_LABEL);
+
+    let db_path = h.state().worker.path().unwrap().to_owned();
+    let previous = mem::replace(&mut h.state_mut().worker, HistoryWorker::disabled());
+    previous.shutdown();
+    let reopened = Recordings::open_or_create(&db_path).expect("reopen history");
+    h.state_mut().worker = HistoryWorker::spawn(
+        RecordingsHandle::Owner(reopened),
+        h.inner.ctx.clone(),
+        PendingWrites::default(),
+    );
+    h.inner
+        .get_by_role_and_label(Role::Button, MERGE_IDENTITIES_CONFIRM_LABEL)
+        .click();
+    assert!(h.inner.step_until(|h| {
+        !h.state().window.has_open_dialog()
+            && h.state().entries().is_some_and(|entries| {
+                entries.len() == 2 && entries.iter().all(|entry| entry.db_ref.identity == "beta")
+            })
+    }));
 }
 
 /// The Logs column over a real database: the count the row shows, the names
@@ -436,7 +527,7 @@ fn the_row_actions_that_write_are_grayed_in_a_read_only_session() {
     h.inner.get_by_label(RECORDING_ACTIONS_LABEL).click();
     h.inner.run_steps(2);
 
-    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}");
+    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}");
     let delete_label = format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}");
     assert!(
         h.inner
@@ -481,7 +572,7 @@ fn no_rename_editor_opens_in_a_read_only_session() {
     h.inner.run_steps(2);
     assert!(
         h.inner
-            .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+            .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
             .accesskit_node()
             .is_disabled(),
         "the read-only session offers a rename that would be rejected"
@@ -533,30 +624,51 @@ fn snapshot_history_window_table() {
 }
 
 #[test]
-fn rename_menu_item_opens_inline_editor() {
-    let harness = history_harness(vec![listing::entry_with_identity("auto:ride.gtd")]);
+fn rename_menu_item_opens_scoped_dialog() {
+    let mut first = listing::entry_with_identity("auto:ride.gtd");
+    first.db_ref.group_name = "rec_1".to_owned();
+    let mut second = listing::entry_with_identity("auto:ride.gtd");
+    second.db_ref.group_name = "rec_2".to_owned();
+    let harness = history_harness(vec![first, second]);
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
         .ui_state(show_history, harness);
     h.run();
-    h.inner.get_by_label(RECORDING_ACTIONS_LABEL).click();
+    h.inner
+        .nth_matching(By::new().label(RECORDING_ACTIONS_LABEL), 0)
+        .click();
     h.inner.run_steps(2);
     h.inner
-        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
         .click_accesskit();
-    h.step();
-    h.step();
-    assert!(
-        h.inner.query_all_by_value("ride.gtd").next().is_some(),
-        "inline editor should show the stripped identity as its value"
+    h.inner.run_steps(3);
+    assert!(h.state().window.has_open_dialog());
+    let dialog = h
+        .inner
+        .get_by_role_and_label(Role::Window, RENAME_IDENTITY_WINDOW_TITLE);
+    dialog.get_by_label("auto:ride.gtd");
+    dialog.get_by_label("2 recordings in history");
+    assert_eq!(
+        dialog
+            .get_by_label(NEW_IDENTITY_FIELD_LABEL)
+            .accesskit_node()
+            .value(),
+        Some("ride.gtd".to_owned())
     );
-    h.step();
-    h.inner.event(egui::Event::Text(" v2".to_owned()));
-    h.step();
-    h.step();
-    assert!(
-        h.inner.query_all_by_value("ride.gtd v2").next().is_some(),
-        "typed text should reach the freshly opened editor"
+    assert_eq!(
+        h.inner
+            .query_all(By::new().role(Role::TextInput).value("ride.gtd"))
+            .count(),
+        1
+    );
+    h.inner.event(Event::Text(" v2".to_owned()));
+    h.inner.run_steps(2);
+    assert_eq!(
+        h.inner
+            .get_by_label(NEW_IDENTITY_FIELD_LABEL)
+            .accesskit_node()
+            .value(),
+        Some("ride.gtd v2".to_owned())
     );
 }
 
@@ -4559,7 +4671,7 @@ fn overflow_and_context_menus_expose_identical_secondary_actions(
     h.inner.get_by_label(OPEN_RECORDING_LABEL);
     h.inner.get_by_label(RECORDING_ACTIONS_LABEL);
 
-    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}");
+    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}");
     let delete_label = format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}");
     let logs_label = format!("{ICON_PAPERCLIP} {ATTACHED_LOGS_LABEL} ({attached_logs})");
 

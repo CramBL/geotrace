@@ -101,14 +101,15 @@ fn open_history_storage_menu(harness: &mut Harness<'_, App>) {
     harness.run_steps(2);
 }
 
-fn open_inline_rename_for_dev(harness: &mut Harness<'_, App>) {
+fn open_rename_dialog_for_dev(harness: &mut Harness<'_, App>) {
     let history_window = harness.get_by_role_and_label(Role::Window, "History");
     history_window.get_by_label("dev").click_secondary();
     harness.run_steps(2);
     harness
-        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {}", history::RENAME_RECORDING_LABEL).as_str())
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {}", history::RENAME_IDENTITY_LABEL).as_str())
         .click();
     harness.run_steps(3);
+    assert!(harness.state().history_window.has_open_dialog());
 }
 
 fn open_recording_delete_confirmation(harness: &mut Harness<'_, App>) {
@@ -217,14 +218,14 @@ fn track_data_delete_requires_ownership_and_unloads_when_active(#[case] detached
 enum TextFieldOwner {
     HistoryFilter,
     HistoryFilterPopoverMinPoints,
-    HistoryInlineRename,
+    HistoryRenameDialog,
     TrackDataMinDistance,
 }
 
 #[rstest]
 #[case::history_filter(TextFieldOwner::HistoryFilter)]
 #[case::history_filter_popover_min_points(TextFieldOwner::HistoryFilterPopoverMinPoints)]
-#[case::history_inline_rename(TextFieldOwner::HistoryInlineRename)]
+#[case::history_rename_dialog(TextFieldOwner::HistoryRenameDialog)]
 #[case::track_data_min_distance(TextFieldOwner::TrackDataMinDistance)]
 fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
     #[case] owner: TextFieldOwner,
@@ -264,9 +265,9 @@ fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
             harness.step();
             "2"
         }
-        TextFieldOwner::HistoryInlineRename => {
+        TextFieldOwner::HistoryRenameDialog => {
             open_history_and_wait_for_listing(&mut harness);
-            open_inline_rename_for_dev(&mut harness);
+            open_rename_dialog_for_dev(&mut harness);
             harness.key_press(Key::Home);
             harness.step();
             "ev"
@@ -319,14 +320,16 @@ fn delete_in_text_fields_forward_deletes_without_unloading_track_data(
                 Some(expected_after_delete.to_owned())
             );
         }
-        TextFieldOwner::HistoryInlineRename => {
-            let history_window = harness.get_by_role_and_label(Role::Window, "History");
-            assert!(
-                history_window
-                    .query_all_by_value(expected_after_delete)
-                    .next()
-                    .is_some(),
-                "inline rename editor must forward-delete to {expected_after_delete:?}"
+        TextFieldOwner::HistoryRenameDialog => {
+            let dialog =
+                harness.get_by_role_and_label(Role::Window, history::RENAME_IDENTITY_WINDOW_TITLE);
+            assert_eq!(
+                dialog
+                    .get_by_label(history::NEW_IDENTITY_FIELD_LABEL)
+                    .accesskit_node()
+                    .value(),
+                Some(expected_after_delete.to_owned()),
+                "rename dialog input must forward-delete to {expected_after_delete:?}"
             );
         }
         TextFieldOwner::TrackDataMinDistance => {
@@ -591,8 +594,8 @@ enum HistoryLocalEscapeLayer {
     DeleteShelvedDialog,
     FilterField,
     FilterPopover,
-    InlineRename,
     PruneDialog,
+    RenameIdentityDialog,
     StoragePopover,
 }
 
@@ -600,7 +603,7 @@ enum HistoryLocalEscapeLayer {
 #[case::filter_field(HistoryLocalEscapeLayer::FilterField)]
 #[case::filter_popover(HistoryLocalEscapeLayer::FilterPopover)]
 #[case::storage_popover(HistoryLocalEscapeLayer::StoragePopover)]
-#[case::inline_rename(HistoryLocalEscapeLayer::InlineRename)]
+#[case::rename_identity_dialog(HistoryLocalEscapeLayer::RenameIdentityDialog)]
 #[case::context_menu(HistoryLocalEscapeLayer::ContextMenu)]
 #[case::prune_dialog(HistoryLocalEscapeLayer::PruneDialog)]
 #[case::delete_recording_dialog(HistoryLocalEscapeLayer::DeleteRecordingDialog)]
@@ -634,7 +637,9 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
             harness.run_steps(2);
             assert!(Popup::is_any_open(&harness.ctx));
         }
-        HistoryLocalEscapeLayer::InlineRename => open_inline_rename_for_dev(&mut harness),
+        HistoryLocalEscapeLayer::RenameIdentityDialog => {
+            open_rename_dialog_for_dev(&mut harness);
+        }
         HistoryLocalEscapeLayer::ContextMenu => {
             let history_window = harness.get_by_role_and_label(Role::Window, "History");
             history_window.get_by_label("dev").click_secondary();
@@ -669,10 +674,20 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
         | HistoryLocalEscapeLayer::StoragePopover => assert!(!Popup::is_any_open(&harness.ctx)),
         HistoryLocalEscapeLayer::PruneDialog
         | HistoryLocalEscapeLayer::DeleteRecordingDialog
-        | HistoryLocalEscapeLayer::DeleteShelvedDialog => {
+        | HistoryLocalEscapeLayer::DeleteShelvedDialog
+        | HistoryLocalEscapeLayer::RenameIdentityDialog => {
             assert!(!harness.state().history_window.has_open_dialog());
+            if matches!(layer, HistoryLocalEscapeLayer::RenameIdentityDialog) {
+                assert!(
+                    harness
+                        .get_by_role_and_label(Role::Window, "History")
+                        .get_by_label(history::HISTORY_TABLE_LABEL)
+                        .accesskit_node()
+                        .is_focused()
+                );
+            }
         }
-        HistoryLocalEscapeLayer::FilterField | HistoryLocalEscapeLayer::InlineRename => {}
+        HistoryLocalEscapeLayer::FilterField => {}
     }
 
     harness.key_press(Key::Escape);

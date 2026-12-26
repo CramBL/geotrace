@@ -21,7 +21,7 @@ use crate::app::association_batches::RecordingOperationOrigin;
 use crate::app::history::{
     ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL,
     LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
-    RENAME_RECORDING_LABEL, RETRY_LABEL,
+    RENAME_IDENTITY_LABEL, RETRY_LABEL,
 };
 use crate::app::history_db::{HistoryWorker, Response, UNAVAILABLE_DATABASE_MESSAGE};
 use crate::app::load_failures::{LoadFailure, LoadFailureCause, LoadSource};
@@ -617,15 +617,17 @@ fn history_double_click_enter_rename_retarget_and_delete_scope_work_in_app() {
         .get_by_label("alpha.gtd")
         .click_secondary();
     app.run_steps(2);
-    app.get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+    app.get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
         .click_accesskit();
-    app.run_steps(2);
+    app.run_steps(3);
     app.event(Event::Text(" renamed".to_owned()));
     app.run_steps(2);
     app.key_press(Key::Enter);
     assert!(app.step_until(|app| {
-        app.query_by_role_and_label(Role::Window, "History")
-            .is_some_and(|window| window.query_by_label("alpha.gtd renamed").is_some())
+        !app.state().history_window.has_open_dialog()
+            && app
+                .query_by_role_and_label(Role::Window, "History")
+                .is_some_and(|window| window.query_by_label("alpha.gtd renamed").is_some())
     }));
     app.run_steps(3);
     assert_eq!(

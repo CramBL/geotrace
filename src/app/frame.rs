@@ -27,6 +27,7 @@ use rustc_hash::FxHashMap;
 
 use super::context_line::ContextSpan;
 use super::fix_positions::FixPositionTimeline;
+use super::history_db::UNAVAILABLE_DATABASE_MESSAGE;
 use super::loader::{
     CompletedLoad, FINISHED_JOB_EXPIRE_SECS, FINISHED_JOB_FADE_START_SECS, GtdLoadMode,
 };
@@ -245,6 +246,8 @@ impl App {
         }
         if history_responses.disconnected && self.history.available() {
             self.history_opens.fail_pending_reads();
+            self.history_window
+                .fail_pending_identity_rename(UNAVAILABLE_DATABASE_MESSAGE.to_owned());
         }
         self.expire_stale_history_settings();
         self.resolve_initial_log_associations();

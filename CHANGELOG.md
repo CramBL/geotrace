@@ -21,11 +21,12 @@
 - **MCP:** The `open_point` tool marks the point whose card it opens with a square box on the map, and a contracting ping arrives on the box.
 - **Plots:** The view of the plot animates as it follows the range of the map while the map moves, and settles on the range once the map stops.
 - **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
-- **Recordings:** History rows expose Rename, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
+- **Recordings:** History rows expose Rename identity…, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
 - **Recordings:** History highlights full rows on hover, selects a recording on click, opens a recording on double-click, and supports keyboard navigation with Up, Down, Page Up, Page Down, Home, End, and Enter.
 - **Recordings:** History lists recordings under a Recording column showing titles with secondary identity and device metadata, searches and sorts by the displayed name, right-aligns numeric columns, and labels start times as Started UTC.
 - **Recordings:** History uses a compact wrapping toolbar with recording search, a Filters popover with an active-filter count, a compact sort control when columns hide, a Read-only indicator in read-only sessions, a Storage and settings menu with the database path and maintenance actions, and matching counts beside the search bar.
 - **Recordings:** History validates point count and UTC start-date filter ranges with synchronized calendar pickers, keeps the previous applied range while a draft is incomplete or invalid, and shows a no-matches state with a Clear filters action when active filters match no recordings.
+- **Recordings:** History renames identities through a scoped dialog opened from row menus or F2, showing the stored identity, affected recording count across history, exact-identity merge cues, pending progress, and error feedback while keeping the draft open.
 
 ### Fixed
 

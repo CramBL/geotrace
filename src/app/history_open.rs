@@ -7,7 +7,7 @@ use gt_loaded_files::LoadedFileId;
 use gt_pending_writes::{PendingWriteGuard, WriteKind};
 use gt_session_bridge::ErrorCode;
 use gt_store::{
-    DatabaseRef, DbError, HistoryEntries, RecordingMeta, StoredFixPlacementRule,
+    DatabaseRef, DbError, HistoryEntries, IdentityRename, RecordingMeta, StoredFixPlacementRule,
     StoredLayoutRevision, StoredTrackSplitRule, TrackState,
 };
 use gt_ui_components::HeldBodyLines;
@@ -141,6 +141,10 @@ impl App {
     pub(super) fn install_history_worker(&mut self, worker: history_db::HistoryWorker) {
         self.session_history.expire();
         self.history_opens.reset_for_worker_replacement();
+        self.history_window.fail_pending_identity_rename(
+            "History database was replaced before the rename finished. Retry to apply it."
+                .to_owned(),
+        );
         let drop_prompt = |prompt: &ResegmentPrompt| {
             prompt.origin.session_history().is_some() || prompt.origin.history_window().is_some()
         };
@@ -527,16 +531,22 @@ impl App {
                             && self.reload_the_recording_if_it_is_loaded(db_ref);
                     }
                     history_db::DbOp::IdentityRenamed {
+                        request,
                         old,
                         new,
                         rename_epoch,
                         outcome,
-                        ..
                     } => {
                         if let Some(epoch) = rename_epoch {
                             self.history.acknowledge_rename_epoch(*epoch);
                         }
-                        let targets = IdentityRenameTargets::new(old, new, outcome.as_ref());
+                        let targets = IdentityRenameTargets::new(
+                            IdentityRename {
+                                source: old,
+                                destination: new,
+                            },
+                            outcome.as_ref(),
+                        );
                         self.history_opens.apply_identity_rename(targets);
                         self.history_window.apply_identity_rename(targets);
                         self.loader.apply_identity_rename(targets);
@@ -551,6 +561,9 @@ impl App {
                                 targets.retarget_ref_in_place(candidate);
                             }
                         }
+                        if let Some(request) = request {
+                            self.history_window.finish_identity_rename(*request, Ok(()));
+                        }
                     }
                     history_db::DbOp::TracksShelved { .. }
                     | history_db::DbOp::TracksDeleted { .. }
@@ -560,6 +573,14 @@ impl App {
                     .info(mutation_toast(op, loading_the_recording_again));
             }
             Err(e) => {
+                if let history_db::DbOp::IdentityRenamed {
+                    request: Some(request),
+                    ..
+                } = op
+                {
+                    self.history_window
+                        .finish_identity_rename(*request, Err(format!("{e:#}")));
+                }
                 log::error!("History update failed: {e}");
                 self.toasts.error(format!("History update failed: {e}"));
             }
@@ -695,6 +716,11 @@ impl App {
             } => self
                 .open_the_recording_read_from_history(origin, db_ref, placement, settings, result),
             Response::Mutated { op, result } => self.apply_mutation_response(&op, &result),
+            Response::IdentityRenameRejected { request, rejection } => {
+                log::debug!("Did not run identity rename: {rejection}");
+                self.history_window
+                    .finish_identity_rename(request, Err(rejection.to_string()));
+            }
             Response::PrunePreview {
                 request,
                 mode,
