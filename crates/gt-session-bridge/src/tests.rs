@@ -2,6 +2,7 @@ use std::io::ErrorKind;
 use std::mem;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
+use std::sync::mpsc as sync_mpsc;
 use std::time::{Duration, Instant};
 
 use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Velocity};
@@ -571,25 +572,15 @@ async fn excess_connections_close_and_a_completed_exchange_releases_a_slot() {
     assert_eq!(wakes.try_recv(), Err(TryRecvError::Empty));
     drop(open.pop().unwrap());
 
-    let request_after_close = async {
-        loop {
-            if let Ok(reply) =
-                super::request_at(&fixture.endpoint, &REQUEST, EXCHANGE_TIMEOUT).await
-            {
-                return reply;
-            }
-            tokio::task::yield_now().await;
-        }
-    };
     let (reply, ()) = tokio::time::timeout(BRIDGE_TEST_TIMEOUT, async {
         tokio::join!(
-            request_after_close,
+            super::request_at(&fixture.endpoint, &REQUEST, EXCHANGE_TIMEOUT),
             self::dispatch_recording_list(&mut server, &mut wakes)
         )
     })
     .await
     .expect("No exchange slot became available after closing a connection");
-    assert_eq!(reply, EMPTY_RECORDINGS);
+    assert_eq!(reply.unwrap(), EMPTY_RECORDINGS);
 
     drop(server);
     for mut stream in open {
@@ -598,6 +589,60 @@ async fn excess_connections_close_and_a_completed_exchange_releases_a_slot() {
             .expect("A connection stayed open after shutdown")
             .expect_err("The server replied after shutdown");
     }
+}
+
+#[tokio::test]
+async fn closed_connections_are_reaped_before_rejecting_a_queued_connection() {
+    let fixture = TestEndpoint::new().unwrap();
+    let (wake_tx, mut wakes) = mpsc::channel(1);
+    let (resume_tx, resume_rx) = sync_mpsc::sync_channel::<()>(1);
+    let mut server = Server::bind(fixture.endpoint.clone(), move || {
+        wake_tx.try_send(()).unwrap();
+        resume_rx.recv_timeout(BRIDGE_TEST_TIMEOUT).ok();
+    })
+    .unwrap();
+    let mut open = Vec::new();
+    for _ in 0..super::MAX_ACTIVE_CONNECTIONS - 1 {
+        let mut stream = fixture.send_recording_list().await;
+        self::wait_for_request(&mut wakes).await;
+        self::reply_with_empty_recording_list(&mut server);
+        resume_tx.send(()).unwrap();
+        assert_eq!(
+            framing::read::<Reply>(&mut stream, MAX_REPLY_BYTES)
+                .await
+                .unwrap(),
+            EMPTY_RECORDINGS
+        );
+        open.push(stream);
+    }
+
+    let mut current = fixture.send_recording_list().await;
+    self::wait_for_request(&mut wakes).await;
+    for _ in 0..super::MAX_ACTIVE_CONNECTIONS {
+        drop(open.pop().unwrap());
+        let next = fixture.send_recording_list().await;
+        self::reply_with_empty_recording_list(&mut server);
+        resume_tx.send(()).unwrap();
+        assert_eq!(
+            framing::read::<Reply>(&mut current, MAX_REPLY_BYTES)
+                .await
+                .unwrap(),
+            EMPTY_RECORDINGS
+        );
+        open.push(current);
+        current = next;
+        self::wait_for_request(&mut wakes).await;
+    }
+    self::reply_with_empty_recording_list(&mut server);
+    resume_tx.send(()).unwrap();
+    assert_eq!(
+        framing::read::<Reply>(&mut current, MAX_REPLY_BYTES)
+            .await
+            .unwrap(),
+        EMPTY_RECORDINGS
+    );
+    drop(current);
+    drop(open);
 }
 
 async fn dispatch_recording_list(server: &mut Server, wakes: &mut mpsc::Receiver<()>) {
