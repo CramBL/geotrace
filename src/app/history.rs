@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::time::Instant;
 
-use egui::{Button, DragValue, Label, RichText, ScrollArea, TextEdit, Window};
+use egui::{Button, Label, RichText, ScrollArea, TextEdit};
 use egui_phosphor::regular::X as ICON_X;
 use gt_pending_writes::WriteAccess;
 use gt_store::{
@@ -18,265 +18,19 @@ use jiff::tz::Offset;
 use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
-use crate::app::history_db::{DeleteReason, DeleteShelvedTracksScope, HistoryWorker};
+use crate::app::history::prune_dialog::PruneDialog;
+use crate::app::history_db::{DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId};
 use crate::app::history_list::RecordingListing;
 use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
 };
-use crate::app::modals::{self, DialogActionRow, DialogBody};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls;
 use crate::settings::StorageSettings;
 
 mod delete_shelved_prompt;
+mod prune_dialog;
 mod table;
-
-/// Which pruning mode is selected in the Prune dialog.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PruneKind {
-    Age,
-    Count,
-    TotalSize,
-}
-
-struct PruneDialog {
-    open: bool,
-    was_open_last_frame: bool,
-    keyboard_scope: WindowKeyboardScope,
-    mode: PruneKind,
-    /// By-age input: number of days.
-    age_days: u32,
-    /// By-total-size input: limit in MB.
-    size_limit_mb: u32,
-    /// By-count input: recordings to keep per identity.
-    keep_count: u32,
-    /// Preview of which refs would be pruned.
-    preview: Option<Vec<DatabaseRef>>,
-    /// Whether a preview has been requested and is still being computed.
-    preview_pending: bool,
-}
-
-impl PruneDialog {
-    fn new() -> Self {
-        Self {
-            open: false,
-            was_open_last_frame: false,
-            keyboard_scope: WindowKeyboardScope::default(),
-            mode: PruneKind::Age,
-            age_days: 90,
-            size_limit_mb: 500,
-            keep_count: 10,
-            preview: None,
-            preview_pending: false,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.preview = None;
-        self.preview_pending = false;
-    }
-
-    /// Apply a preview result that arrived from the worker.
-    fn set_preview(&mut self, refs: Vec<DatabaseRef>) {
-        self.preview = Some(refs);
-        self.preview_pending = false;
-    }
-
-    fn to_prune_mode(&self) -> PruneMode {
-        match self.mode {
-            PruneKind::Age => PruneMode::ByAge {
-                max_age_secs: self.age_days as u64 * 86_400,
-            },
-            PruneKind::TotalSize => PruneMode::ByTotalSize {
-                max_bytes: self.size_limit_mb as u64 * 1_024 * 1_024,
-            },
-            PruneKind::Count => PruneMode::ByCount {
-                keep: self.keep_count as usize,
-            },
-        }
-    }
-
-    /// The mode selector with the parameters it takes, and the recordings the
-    /// last preview request found.
-    fn body_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Mode");
-            let old = self.mode;
-            ui.selectable_value(&mut self.mode, PruneKind::Age, "By age");
-            ui.selectable_value(&mut self.mode, PruneKind::TotalSize, "By total size");
-            ui.selectable_value(&mut self.mode, PruneKind::Count, "By count");
-            if self.mode != old {
-                self.reset();
-            }
-        });
-
-        ui.add_space(4.0);
-
-        let params_changed = match self.mode {
-            PruneKind::Age => {
-                let prev = self.age_days;
-                ui.horizontal(|ui| {
-                    let label = ui.label("Remove recordings older than");
-                    ui.add(DragValue::new(&mut self.age_days).range(1..=3650))
-                        .labelled_by(label.id);
-                    ui.label("days");
-                });
-                self.age_days != prev
-            }
-            PruneKind::TotalSize => {
-                let prev = self.size_limit_mb;
-                ui.horizontal(|ui| {
-                    let label = ui.label("Keep total size under");
-                    ui.add(DragValue::new(&mut self.size_limit_mb).range(1..=100_000))
-                        .labelled_by(label.id);
-                    ui.label("MB");
-                });
-                self.size_limit_mb != prev
-            }
-            PruneKind::Count => {
-                let prev = self.keep_count;
-                ui.horizontal(|ui| {
-                    let label = ui.label("Keep at most");
-                    ui.add(DragValue::new(&mut self.keep_count).range(1..=10_000))
-                        .labelled_by(label.id);
-                    ui.label("recordings per identity");
-                });
-                self.keep_count != prev
-            }
-        };
-
-        if params_changed {
-            // A preview for the old parameters is now stale. Drop any
-            // in-flight request so its result is ignored.
-            self.preview = None;
-            self.preview_pending = false;
-        }
-
-        ui.add_space(4.0);
-        ui.separator();
-
-        match &self.preview {
-            Some(refs) if refs.is_empty() => {
-                ui.label("Nothing to prune");
-            }
-            Some(refs) => {
-                let n = refs.len();
-                let rec_label = gt_fmt::pluralize(n, "recording", "recordings");
-                ui.label(format!("{n} {rec_label} will be deleted"));
-                for r in refs {
-                    // The recordings about to be deleted - selectable
-                    // so one can be copied out before confirming. A
-                    // truncated label shows its full text on hover by
-                    // itself.
-                    let label = format!("{}/{}", r.identity, r.group_name);
-                    ui.add(Label::new(label.as_str()).truncate().selectable(true));
-                }
-            }
-            None if self.preview_pending => {
-                ui.spinner();
-            }
-            None => {}
-        }
-    }
-
-    /// Show the Prune dialog. Sends preview/delete requests to `worker`. The
-    /// results arrive asynchronously via [`HistoryWindow::set_prune_preview`].
-    fn show(
-        &mut self,
-        ctx: &egui::Context,
-        worker: &HistoryWorker,
-        keyboard_access: KeyboardAccess,
-    ) {
-        if !self.open {
-            self.keyboard_scope
-                .reset_closed(&mut self.was_open_last_frame);
-            return;
-        }
-        let escape_guard = self
-            .keyboard_scope
-            .begin_window_frame(ctx, &mut self.was_open_last_frame);
-        let mut open = self.open;
-        let mut do_prune = false;
-        let mut do_preview = false;
-        let mut do_cancel_preview = false;
-
-        let window = Window::new(PRUNE_WINDOW_TITLE)
-            .open(&mut open)
-            .resizable(true)
-            .collapsible(false)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                // What the preview found, read before the closures below take
-                // their own borrows of the dialog.
-                let previewed = self.preview.as_ref().map(Vec::len);
-                let preview_pending = self.preview_pending;
-                modals::dialog_body_above_the_action_row(
-                    ui,
-                    DialogBody::new(|ui| self.body_ui(ui)),
-                    DialogActionRow::buttons(|ui| match previewed {
-                        // A preview that found nothing, and one still being
-                        // computed, leave nothing to act on.
-                        Some(0) => {}
-                        Some(_) => {
-                            if ui
-                                .button(
-                                    RichText::new("Delete these recordings")
-                                        .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-                                )
-                                .on_hover_text(DESTRUCTIVE_DELETE_HOVER)
-                                .clicked()
-                            {
-                                do_prune = true;
-                            }
-                            if ui.button("Cancel").clicked() {
-                                do_cancel_preview = true;
-                            }
-                        }
-                        None if preview_pending => {}
-                        None => {
-                            if ui.button("Preview").clicked() {
-                                do_preview = true;
-                            }
-                        }
-                    }),
-                );
-            });
-
-        if let Some(window) = &window
-            && self.keyboard_scope.finish_window_escape(
-                ctx,
-                window.response.layer_id,
-                keyboard_access,
-                escape_guard,
-                LocalEscapeClaim::default(),
-            ) == WindowEscapeAction::CloseWindow
-        {
-            open = false;
-        }
-
-        self.open = open;
-
-        if do_preview {
-            worker.prune_preview(self.to_prune_mode());
-            self.preview_pending = true;
-        }
-        if do_cancel_preview {
-            self.reset();
-        }
-        if do_prune {
-            let refs = self.preview.take().unwrap_or_default();
-            self.open = false;
-            self.reset();
-            if !refs.is_empty() {
-                worker.delete_recordings(refs, DeleteReason::Prune);
-            }
-        }
-        if !self.open {
-            self.keyboard_scope
-                .reset_closed(&mut self.was_open_last_frame);
-        }
-    }
-}
 
 /// The variants specify the table order before optional columns are omitted.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, EnumCount, EnumIter)]
@@ -616,17 +370,19 @@ impl HistoryWindow {
         }
     }
 
-    /// Apply a prune-preview result that arrived from the worker.
-    pub fn set_prune_preview(&mut self, refs: Vec<DatabaseRef>) {
-        self.prune.set_preview(refs);
+    pub fn apply_prune_preview(
+        &mut self,
+        request: PrunePreviewRequestId,
+        mode: PruneMode,
+        result: Result<Vec<DatabaseRef>, DbError>,
+    ) {
+        self.prune.apply_preview(request, mode, result);
     }
 
-    pub(super) fn reset_keyboard_scope(&mut self) {
+    pub(super) fn reset_closed(&mut self) {
         self.keyboard_scope
             .reset_closed(&mut self.was_open_last_frame);
-        self.prune
-            .keyboard_scope
-            .reset_closed(&mut self.prune.was_open_last_frame);
+        self.prune.close();
     }
 
     pub fn show(
@@ -644,14 +400,14 @@ impl HistoryWindow {
         }: HistoryWindowFrame<'_>,
     ) {
         if !self.open {
-            self.reset_keyboard_scope();
+            self.reset_closed();
             return;
         }
         let escape_guard = self
             .keyboard_scope
             .begin_window_frame(ctx, &mut self.was_open_last_frame);
         let rename_was_open = self.rename.is_some();
-        let prune_was_open = self.prune.open;
+        let prune_was_open = self.prune.is_open();
         let delete_shelved_was_open = self.delete_shelved_prompt.is_up();
 
         // Show Prune dialog (a separate window).
@@ -825,7 +581,7 @@ impl HistoryWindow {
             worker.delete_shelved_tracks(scope);
         }
 
-        let child_dialog_closed = (prune_was_open && !self.prune.open)
+        let child_dialog_closed = (prune_was_open && !self.prune.is_open())
             || (delete_shelved_was_open && !self.delete_shelved_prompt.is_up());
         if child_dialog_closed {
             self.keyboard_scope.activate();
@@ -848,12 +604,12 @@ impl HistoryWindow {
 
         self.open = open;
         if !self.open {
-            self.reset_keyboard_scope();
+            self.reset_closed();
         }
     }
 
     pub(super) fn has_open_dialog(&self) -> bool {
-        self.open && (self.prune.open || self.delete_shelved_prompt.is_up())
+        self.open && (self.prune.is_open() || self.delete_shelved_prompt.is_up())
     }
 
     /// The toolbar above the listing: the identity filter and the actions on
@@ -912,8 +668,7 @@ impl HistoryWindow {
                             .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
                             .clicked()
                         {
-                            self.prune.open = true;
-                            self.prune.reset();
+                            self.prune.open();
                         }
                         storage_controls::show_auto_store_checkbox(ui, storage, write_access);
                         ui.add(
@@ -1022,8 +777,6 @@ fn date_to_end_us(s: &str) -> Option<i64> {
 /// Shown in place of the list while the startup open runs: the database is
 /// not unavailable, it is not open yet.
 pub(in crate::app) const OPENING_RECORDINGS_DATABASE: &str = "Opening the recordings database";
-
-const PRUNE_WINDOW_TITLE: &str = "Prune History…";
 
 /// What a permanent delete of stored recordings costs, and what it leaves
 /// alone. Shared by the prune dialog, the auto-prune prompt and the

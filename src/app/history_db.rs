@@ -224,7 +224,10 @@ enum ReadRequest {
         placement: LoadedRecordingPlacement,
         settings: Option<Box<StoredHistoryLoadSettings>>,
     },
-    PrunePreview(PruneMode),
+    PrunePreview {
+        request: PrunePreviewRequestId,
+        mode: PruneMode,
+    },
     RestoreSessionRecording {
         file: LoadedFileId,
         observation: StoredTrackSnapshot,
@@ -468,6 +471,27 @@ pub struct SessionRestoration {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ListRequestId(Uuid);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PruneDialogGeneration(u64);
+
+impl PruneDialogGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PrunePreviewRequestId {
+    generation: PruneDialogGeneration,
+    id: Uuid,
+}
+
+impl PrunePreviewRequestId {
+    pub fn generation(self) -> PruneDialogGeneration {
+        self.generation
+    }
+}
+
 /// A result delivered back to the UI thread, drained via [`HistoryWorker::poll`].
 pub enum Response {
     /// The one log the viewer requested out of a recording.
@@ -515,7 +539,11 @@ pub enum Response {
         settings: Option<Box<StoredHistoryLoadSettings>>,
         result: Result<OpenedRecording, DbError>,
     },
-    PrunePreview(Result<Vec<DatabaseRef>, DbError>),
+    PrunePreview {
+        request: PrunePreviewRequestId,
+        mode: PruneMode,
+        result: Result<Vec<DatabaseRef>, DbError>,
+    },
     /// The UI state stored with a recording the user loaded from disk.
     RecordingUiStateLoaded(Result<(StoredLayoutRevision, RecordingUiState), DbError>),
     /// Outcome of a UI state store. The app logs a failure: the hidden tracks
@@ -852,8 +880,20 @@ impl HistoryWorker {
         self.send_write(WriteRequest::RenameIdentity { old, new });
     }
 
-    pub fn prune_preview(&self, mode: PruneMode) {
-        self.send_read(ReadRequest::PrunePreview(mode));
+    pub fn prune_preview(
+        &self,
+        generation: PruneDialogGeneration,
+        mode: PruneMode,
+    ) -> Option<PrunePreviewRequestId> {
+        let request = PrunePreviewRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        self.req_tx
+            .as_ref()?
+            .send(Request::Read(ReadRequest::PrunePreview { request, mode }))
+            .ok()?;
+        Some(request)
     }
 
     pub fn store_snap_runs(&self, db_ref: DatabaseRef, blob: Vec<u8>) {
@@ -1265,7 +1305,11 @@ fn handle_read_request(
                 result,
             }
         }
-        ReadRequest::PrunePreview(mode) => Response::PrunePreview(db.prune_candidates(&mode)),
+        ReadRequest::PrunePreview { request, mode } => Response::PrunePreview {
+            request,
+            mode,
+            result: db.prune_candidates(&mode),
+        },
         ReadRequest::LoadSnapRuns(db_ref) => {
             let blob = db.snap_blob(&db_ref);
             Response::SnapRunsLoaded { db_ref, blob }
@@ -1790,10 +1834,22 @@ mod tests {
         result.expect("the shelve runs");
 
         // Prune preview reports candidates without deleting.
-        worker.prune_preview(PruneMode::ByCount { keep: 0 });
-        let Response::PrunePreview(Ok(candidates)) = recordings::next_response(&worker) else {
+        let generation = PruneDialogGeneration::default().next();
+        let expected_mode = PruneMode::ByCount { keep: 0 };
+        let expected_request = worker
+            .prune_preview(generation, expected_mode)
+            .expect("prune preview request queued");
+        assert_eq!(expected_request.generation(), generation);
+        let Response::PrunePreview {
+            request,
+            mode,
+            result: Ok(candidates),
+        } = recordings::next_response(&worker)
+        else {
             panic!("expected a PrunePreview response");
         };
+        assert_eq!(request, expected_request);
+        assert_eq!(mode, expected_mode);
         assert_eq!(candidates.len(), 1);
 
         // Auto-prune with an enormous budget leaves everything in place.

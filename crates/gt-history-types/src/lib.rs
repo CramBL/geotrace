@@ -733,7 +733,7 @@ impl StoredRecording {
 }
 
 /// Criteria for selecting recordings to prune.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PruneMode {
     /// Remove recordings whose last nav-point is older than `now - max_age`.
     ByAge { max_age_secs: u64 },

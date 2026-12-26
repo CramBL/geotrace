@@ -1,6 +1,8 @@
 use std::num::NonZeroUsize;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
+use egui::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::CARET_RIGHT as ICON_CARET_RIGHT;
 use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
@@ -10,8 +12,8 @@ use egui_phosphor::regular::TRASH as ICON_TRASH;
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
     ChannelSummary, DatabaseRef, DbError, HistoryDatabase as _, HistoryEntries, NavPointTimeRange,
-    RecordingEntry, RecordingsHandle, StoredLogSettings, StoredYearResolution, TrackRange,
-    TrackState,
+    PruneMode, RecordingEntry, Recordings, RecordingsHandle, StoredLogSettings,
+    StoredYearResolution, TrackRange, TrackState,
 };
 use gt_test_utils::window_fit::{
     CRAMPED_VIEWPORT, NARROW_VIEWPORT, OVERSIZED_ROW_COUNT, SHORT_VIEWPORT,
@@ -25,12 +27,15 @@ use gt_ui_theme::labels;
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
+use super::prune_dialog::PRUNE_WINDOW_TITLE;
 use super::table::{self, MAX_HOVER_CHANNELS, OPEN_LOG_LABEL, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL};
 use super::{
-    HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowFrame, OpenShelf,
-    PRUNE_WINDOW_TITLE, ShelfTracks, SortColumn, SortDirection,
+    HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowFrame, OpenShelf, ShelfTracks,
+    SortColumn, SortDirection,
 };
-use crate::app::history_db::{DeleteShelvedTracksScope, HistoryWorker, ListRequestId, Response};
+use crate::app::history_db::{
+    DeleteShelvedTracksScope, HistoryWorker, ListRequestId, PrunePreviewRequestId, Response,
+};
 use crate::app::history_list::{HistoryListCache, RecordingListing};
 use crate::app::keyboard_scope::KeyboardAccess;
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
@@ -38,6 +43,7 @@ use crate::app::storage_controls::AUTO_STORE_LABEL;
 use crate::app::test_util::listing;
 use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
 use crate::app::test_util::recordings;
+use crate::settings::StorageSettings;
 
 /// Harness state for driving the History window: the window, a live (empty)
 /// worker so the list branch renders, and the settings toggles `show` needs.
@@ -204,6 +210,13 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
                 s.accept_listing_response(request, entries);
             }
             Response::AttachedLogLoaded { log: Ok(log), .. } => s.opened_log = Some(log),
+            Response::PrunePreview {
+                request,
+                mode,
+                result,
+            } => {
+                s.window.apply_prune_preview(request, mode, result);
+            }
             Response::StoredTrackTableLoaded { db_ref, tracks } => {
                 s.window.set_shelf_track_table(&db_ref, tracks);
             }
@@ -2553,14 +2566,22 @@ fn history_window_fits_every_viewport(
 fn crowded_prune_harness() -> HistoryHarness {
     let identity = gt_test_utils::oversized_text('r');
     let mut harness = history_harness(Vec::new());
-    harness.window.prune.open = true;
-    harness.window.set_prune_preview(
-        (0..OVERSIZED_ROW_COUNT)
+    harness.window.prune.open();
+    harness.window.prune.request_preview(&harness.worker);
+    let (request, mode) = harness
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request should be active");
+    harness.window.apply_prune_preview(
+        request,
+        mode,
+        Ok((0..OVERSIZED_ROW_COUNT)
             .map(|index| DatabaseRef {
                 identity: format!("{identity}/{index}"),
                 group_name: format!("rec{index}"),
             })
-            .collect(),
+            .collect()),
     );
     harness
 }
@@ -2582,6 +2603,554 @@ fn prune_dialog_fits_every_viewport(
     h.inner.assert_control_is_reachable(
         AuditedWindow::titled(PRUNE_WINDOW_TITLE),
         ControlLabel("Cancel"),
+    );
+}
+
+#[derive(Clone, Copy)]
+enum StalePruneReply {
+    Failure,
+    Success,
+}
+
+#[derive(Clone, Copy)]
+enum PruneDialogAuditState {
+    Deletable,
+    Empty,
+    Failed,
+    Idle,
+    Loading,
+}
+
+fn history_harness_with_recordings(
+    recordings_to_insert: &[(&str, i64)],
+) -> (HistoryHarness, Vec<DatabaseRef>) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut db = Recordings::open_or_create(&dir.path().join("history.h5")).expect("open db");
+    let mut refs = Vec::with_capacity(recordings_to_insert.len());
+    for &(identity, start_secs) in recordings_to_insert {
+        let bytes = recordings::bytes_starting_at(start_secs, 4);
+        refs.push(recordings::insert_recording_as_one_whole_file_track(
+            &mut db, identity, &bytes,
+        ));
+    }
+    let worker = HistoryWorker::spawn(
+        RecordingsHandle::Owner(db),
+        egui::Context::default(),
+        PendingWrites::default(),
+    );
+    let mut window = HistoryWindow::new();
+    window.open = true;
+    (
+        HistoryHarness {
+            window,
+            listing: HistoryListCache::default(),
+            now: Instant::now(),
+            worker,
+            storage: StorageSettings {
+                auto_prune_max_bytes: 0,
+                ..StorageSettings::default()
+            },
+            databases_opening: false,
+            write_access: WriteAccess::Owner,
+            opened_log: None,
+            _dir: dir,
+        },
+        refs,
+    )
+}
+
+#[test]
+fn prune_preview_ignores_stale_success_after_criteria_change() {
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(Vec::new()));
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+
+    let (req_a, mode_a) = h
+        .inner
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("criteria A request should be active");
+    assert_eq!(
+        mode_a,
+        PruneMode::ByAge {
+            max_age_secs: 90 * 86_400,
+        }
+    );
+
+    h.inner.get_by_label("By count").click();
+    h.inner.run_steps(3);
+    assert!(
+        h.inner
+            .state()
+            .window
+            .prune
+            .active_preview_request()
+            .is_none()
+    );
+
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+    let (req_b, mode_b) = h
+        .inner
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("criteria B request should be active");
+    assert_ne!(req_a, req_b);
+    assert_eq!(mode_b, PruneMode::ByCount { keep: 10 });
+
+    let stale_candidate = DatabaseRef {
+        identity: "device-a".to_owned(),
+        group_name: "stale_rec".to_owned(),
+    };
+    h.inner
+        .state_mut()
+        .window
+        .apply_prune_preview(req_a, mode_a, Ok(vec![stale_candidate]));
+    h.inner.run_steps(3);
+
+    assert!(h.inner.query_by_label("Computing prune preview").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+    assert!(h.inner.query_by_label_contains("stale_rec").is_none());
+
+    let current_candidate = DatabaseRef {
+        identity: "device-b".to_owned(),
+        group_name: "current_rec".to_owned(),
+    };
+    h.inner
+        .state_mut()
+        .window
+        .apply_prune_preview(req_b, mode_b, Ok(vec![current_candidate]));
+    h.inner.run_steps(3);
+
+    assert!(h.inner.query_by_label_contains("current_rec").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_some());
+
+    h.inner
+        .get_by_role_and_label(Role::SpinButton, "Keep at most")
+        .set_value_accesskit(2.0);
+    h.inner.run_steps(3);
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+    assert!(h.inner.query_by_label("Preview").is_some());
+}
+
+#[rstest::rstest]
+#[case::stale_success(StalePruneReply::Success)]
+#[case::stale_failure(StalePruneReply::Failure)]
+fn prune_preview_ignores_stale_reply_after_close_and_reopen(#[case] stale: StalePruneReply) {
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, history_harness(Vec::new()));
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+
+    let (old_request, old_mode) = h
+        .inner
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("initial preview request should be active");
+
+    h.inner.get_by_label("Cancel").click();
+    h.inner.run_steps(3);
+    assert!(!h.inner.state().window.prune.is_open());
+
+    let make_stale_result = || match stale {
+        StalePruneReply::Success => Ok(vec![DatabaseRef {
+            identity: "device-old".to_owned(),
+            group_name: "old_rec".to_owned(),
+        }]),
+        StalePruneReply::Failure => Err(DbError::Backend("stale failure".to_owned())),
+    };
+
+    h.inner
+        .state_mut()
+        .window
+        .apply_prune_preview(old_request, old_mode, make_stale_result());
+    h.inner.run_steps(3);
+    assert!(!h.inner.state().window.prune.is_open());
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    h.inner
+        .state_mut()
+        .window
+        .apply_prune_preview(old_request, old_mode, make_stale_result());
+    h.inner.run_steps(3);
+    assert!(h.inner.query_by_label("Preview").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+    assert!(
+        h.inner
+            .query_by_label_contains("Prune preview failed")
+            .is_none()
+    );
+
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+    let (new_request, new_mode) = h
+        .inner
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("reopened preview request should be active");
+    assert_ne!(old_request.generation(), new_request.generation());
+    assert_ne!(old_request, new_request);
+
+    h.inner
+        .state_mut()
+        .window
+        .apply_prune_preview(old_request, old_mode, make_stale_result());
+    h.inner.run_steps(3);
+    assert!(h.inner.query_by_label("Computing prune preview").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+    assert!(
+        h.inner
+            .query_by_label_contains("Prune preview failed")
+            .is_none()
+    );
+    assert!(h.inner.query_by_label_contains("old_rec").is_none());
+
+    h.inner.state_mut().window.apply_prune_preview(
+        new_request,
+        new_mode,
+        Ok(vec![DatabaseRef {
+            identity: "device-fresh".to_owned(),
+            group_name: "fresh_rec".to_owned(),
+        }]),
+    );
+    h.inner.run_steps(3);
+    assert!(h.inner.query_by_label_contains("fresh_rec").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_some());
+}
+
+#[test]
+fn prune_preview_failure_exposes_error_and_retry_preserves_inputs() {
+    let (harness, refs) = history_harness_with_recordings(&[
+        ("auto:ride.gtd", 1_700_000_000),
+        ("auto:ride.gtd", 1_700_010_000),
+    ]);
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    h.inner.state_mut().load_recordings_before_first_frame();
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    h.inner.get_by_label("By count").click();
+    h.inner.run_steps(3);
+    h.inner
+        .get_by_role_and_label(Role::SpinButton, "Keep at most")
+        .set_value_accesskit(1.0);
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+    let (failed_request, failed_mode) = h
+        .inner
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("preview request should be active");
+    assert_eq!(failed_mode, PruneMode::ByCount { keep: 1 });
+
+    h.inner.state_mut().window.apply_prune_preview(
+        failed_request,
+        failed_mode,
+        Err(DbError::Backend("disk read failed".to_owned())),
+    );
+    h.inner.run_steps(3);
+
+    assert!(h.inner.query_by_label("Computing prune preview").is_none());
+    assert!(
+        h.inner
+            .query_by_label("Prune preview failed: Backend error: disk read failed")
+            .is_some()
+    );
+    assert!(h.inner.query_by_label("Retry").is_some());
+    assert!(h.inner.query_by_label("Cancel").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+
+    h.inner.get_by_label("Retry").click();
+    h.inner.run_steps(3);
+
+    let (retry_request, retry_mode) = h
+        .inner
+        .state()
+        .window
+        .prune
+        .active_preview_request()
+        .expect("retry request should be active");
+    assert_ne!(retry_request, failed_request);
+    assert_eq!(retry_mode, PruneMode::ByCount { keep: 1 });
+
+    let (request, mode, result) =
+        wait_for_prune_preview_response(&h.inner.state().worker, retry_request);
+    h.inner
+        .state_mut()
+        .window
+        .apply_prune_preview(request, mode, result);
+    h.inner.run_steps(3);
+
+    assert!(
+        h.inner
+            .query_by_label("1 recording will be deleted")
+            .is_some()
+    );
+    assert!(
+        h.inner
+            .query_by_label_contains(&refs[0].group_name)
+            .is_some()
+    );
+    assert!(h.inner.query_by_label("Delete these recordings").is_some());
+}
+
+fn wait_for_prune_preview_response(
+    worker: &HistoryWorker,
+    expected: PrunePreviewRequestId,
+) -> (
+    PrunePreviewRequestId,
+    PruneMode,
+    Result<Vec<DatabaseRef>, DbError>,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        for response in worker.poll() {
+            if let Response::PrunePreview {
+                request,
+                mode,
+                result,
+            } = response
+                && request == expected
+            {
+                return (request, mode, result);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker should reply to the retry request"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn prune_preview_with_unavailable_worker_fails_instead_of_spinning() {
+    let mut harness = history_harness(Vec::new());
+    harness.worker = HistoryWorker::disabled();
+    harness.window.prune.open();
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Preview").click();
+    h.inner.run_steps(3);
+
+    assert!(h.inner.query_by_label("Computing prune preview").is_none());
+    assert!(
+        h.inner
+            .query_by_label("Prune preview failed: History database is unavailable")
+            .is_some()
+    );
+    assert!(h.inner.query_by_label("Retry").is_some());
+    assert!(h.inner.query_by_label("Cancel").is_some());
+}
+
+#[test]
+fn prune_confirm_deletes_exact_previewed_candidates_once() {
+    let (harness, refs) = history_harness_with_recordings(&[
+        ("auto:ride.gtd", 1_700_000_000),
+        ("auto:ride.gtd", 1_700_010_000),
+        ("auto:walk.gtd", 1_700_005_000),
+    ]);
+    let oldest_ride = refs[0].clone();
+    let newest_ride = refs[1].clone();
+    let walk = refs[2].clone();
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(pump_history, harness);
+    assert!(
+        h.inner.step_until(|h| h
+            .state()
+            .entries()
+            .is_some_and(|entries| entries.len() == 3)),
+        "all three recordings should list before pruning"
+    );
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    h.inner.get_by_label("By count").click();
+    h.inner.run_steps(3);
+    h.inner
+        .get_by_role_and_label(Role::SpinButton, "Keep at most")
+        .set_value_accesskit(1.0);
+    h.inner.run_steps(3);
+    h.inner.get_by_label("Preview").click();
+
+    assert!(
+        h.inner
+            .step_until(|h| h.query_by_label("1 recording will be deleted").is_some()),
+        "preview should list the single oldest ride recording"
+    );
+    assert!(
+        h.inner
+            .query_by_label_contains(&oldest_ride.group_name)
+            .is_some()
+    );
+
+    h.inner.get_by_label("Delete these recordings").click();
+    h.inner.run_steps(3);
+    assert!(!h.inner.state().window.prune.is_open());
+
+    assert!(
+        h.inner.step_until(|h| h
+            .state()
+            .entries()
+            .is_some_and(|entries| entries.len() == 2)),
+        "listing should refresh to the two surviving recordings"
+    );
+    let remaining: Vec<DatabaseRef> = h
+        .inner
+        .state()
+        .entries()
+        .expect("listing ready")
+        .iter()
+        .map(|entry| entry.db_ref.clone())
+        .collect();
+    assert!(!remaining.contains(&oldest_ride));
+    assert!(remaining.contains(&newest_ride));
+    assert!(remaining.contains(&walk));
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    assert!(h.inner.query_by_label("Preview").is_some());
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+}
+
+#[test]
+fn prune_empty_preview_is_non_destructive_and_close_dismisses() {
+    let (harness, _) = history_harness_with_recordings(&[("auto:ride.gtd", 1_700_000_000)]);
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(pump_history, harness);
+    assert!(
+        h.inner.step_until(|h| h
+            .state()
+            .entries()
+            .is_some_and(|entries| entries.len() == 1)),
+        "recording should list before pruning"
+    );
+    h.inner.run_steps(3);
+
+    h.inner.get_by_label("Prune…").click();
+    h.inner.run_steps(3);
+    h.inner.get_by_label("By count").click();
+    h.inner.run_steps(3);
+    h.inner.get_by_label("Preview").click();
+
+    assert!(
+        h.inner
+            .step_until(|h| h.query_by_label("Nothing to prune").is_some()),
+        "empty preview should report Nothing to prune"
+    );
+    assert!(h.inner.query_by_label("Delete these recordings").is_none());
+    assert!(h.inner.query_by_label("Close").is_some());
+
+    h.inner.get_by_label("Close").click();
+    h.inner.run_steps(3);
+    assert!(!h.inner.state().window.prune.is_open());
+    assert_eq!(h.inner.state().entries().expect("listing ready").len(), 1);
+}
+
+#[rstest::rstest]
+#[case::idle(PruneDialogAuditState::Idle, "Cancel")]
+#[case::loading(PruneDialogAuditState::Loading, "Cancel")]
+#[case::empty(PruneDialogAuditState::Empty, "Close")]
+#[case::deletable(PruneDialogAuditState::Deletable, "Cancel")]
+#[case::failed(PruneDialogAuditState::Failed, "Cancel")]
+fn prune_dialog_keeps_action_row_reachable_in_every_state(
+    #[case] state: PruneDialogAuditState,
+    #[case] dismiss_label: &str,
+) {
+    let mut harness = history_harness(Vec::new());
+    harness.window.prune.open();
+    match state {
+        PruneDialogAuditState::Idle => {}
+        PruneDialogAuditState::Loading => {
+            harness.window.prune.request_preview(&harness.worker);
+        }
+        PruneDialogAuditState::Empty => {
+            harness.window.prune.request_preview(&harness.worker);
+            let (request, mode) = harness
+                .window
+                .prune
+                .active_preview_request()
+                .expect("preview request active");
+            harness
+                .window
+                .apply_prune_preview(request, mode, Ok(Vec::new()));
+        }
+        PruneDialogAuditState::Deletable => {
+            harness.window.prune.request_preview(&harness.worker);
+            let (request, mode) = harness
+                .window
+                .prune
+                .active_preview_request()
+                .expect("preview request active");
+            harness.window.apply_prune_preview(
+                request,
+                mode,
+                Ok(vec![DatabaseRef {
+                    identity: "auto:ride.gtd".to_owned(),
+                    group_name: "rec0".to_owned(),
+                }]),
+            );
+        }
+        PruneDialogAuditState::Failed => {
+            harness.window.prune.request_preview(&harness.worker);
+            let (request, mode) = harness
+                .window
+                .prune
+                .active_preview_request()
+                .expect("preview request active");
+            harness.window.apply_prune_preview(
+                request,
+                mode,
+                Err(DbError::Backend("disk read failed".to_owned())),
+            );
+        }
+    }
+
+    let mut h = TestHarness::builder()
+        .size(CRAMPED_VIEWPORT)
+        .ui_state(show_history, harness);
+    for _ in 0..8 {
+        h.step();
+    }
+    h.inner
+        .assert_window_fits_the_viewport(AuditedWindow::titled(PRUNE_WINDOW_TITLE));
+    h.inner.assert_control_is_reachable(
+        AuditedWindow::titled(PRUNE_WINDOW_TITLE),
+        ControlLabel(dismiss_label),
     );
 }
 
