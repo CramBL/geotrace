@@ -24,8 +24,8 @@ use jiff::tz::Offset;
 use strum::IntoEnumIterator as _;
 
 use super::filters::{
-    ActiveFilterSummary, FieldVisualStatus, HistoryFilters, PREVIOUS_RANGE_APPLIED_NOTE,
-    RangeBound, RangeFeedback, RangeFeedbackSeverity,
+    ActiveFilterSummary, AppliedRangeFilters, FieldVisualStatus, HistoryFilters,
+    PREVIOUS_RANGE_APPLIED_NOTE, RangeBound, RangeFeedback, RangeFeedbackSeverity,
 };
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState, HistorySort, SortColumn};
@@ -51,6 +51,7 @@ pub(super) struct HistoryToolbar<'data, 'state> {
     pub(super) presentations: &'data [RecordingPresentation],
     pub(super) shelved_track_count: usize,
     pub(super) has_hidden_sortable_columns: bool,
+    pub(super) focus_search: bool,
 }
 
 pub(super) struct HistoryToolbarOutcome<'data> {
@@ -58,6 +59,10 @@ pub(super) struct HistoryToolbarOutcome<'data> {
     pub(super) active_filters: ActiveFilterSummary,
     pub(super) popover_open: bool,
     pub(super) visible: Vec<PresentedRecording<'data>>,
+}
+
+pub(super) fn search_field_id() -> egui::Id {
+    egui::Id::unique(SEARCH_FIELD_ID)
 }
 
 pub(super) fn history_toolbar<'data>(
@@ -73,16 +78,29 @@ pub(super) fn history_toolbar<'data>(
         presentations,
         shelved_track_count,
         has_hidden_sortable_columns,
+        focus_search,
     }: HistoryToolbar<'data, '_>,
 ) -> HistoryToolbarOutcome<'data> {
     let available_width = ui.available_width();
+    let has_recordings = !entries.is_empty();
+    if !has_recordings {
+        filters.clear_all();
+    }
     let mut action = None;
     let mut popover_open = false;
     let mut visible = Vec::new();
     let mut active_filters = ActiveFilterSummary::default();
 
     ui.horizontal_wrapped(|ui| {
-        search_field_ui(ui, filters.search_mut(), available_width);
+        search_field_ui(
+            ui,
+            SearchField {
+                search: filters.search_mut(),
+                available_width,
+                enabled: has_recordings,
+                focus_requested: focus_search,
+            },
+        );
         popover_open |= filter_popover_ui(ui, filters, entries);
 
         let applied = filters.applied();
@@ -143,27 +161,51 @@ pub(super) fn history_toolbar<'data>(
     }
 }
 
-fn search_field_ui(ui: &mut egui::Ui, search: &mut String, available_width: f32) {
+struct SearchField<'a> {
+    search: &'a mut String,
+    available_width: f32,
+    enabled: bool,
+    focus_requested: bool,
+}
+
+fn search_field_ui(
+    ui: &mut egui::Ui,
+    SearchField {
+        search,
+        available_width,
+        enabled,
+        focus_requested,
+    }: SearchField<'_>,
+) {
     let total_width = (available_width * SEARCH_WIDTH_FRACTION)
         .clamp(SEARCH_MIN_WIDTH_PX, SEARCH_MAX_WIDTH_PX)
         .min(available_width);
-    let clear_slot = if search.is_empty() {
-        0.0
-    } else {
+    let clear_slot = if enabled && !search.is_empty() {
         buttons::button_width(ui, ICON_X) + ui.spacing().item_spacing.x
+    } else {
+        0.0
     };
     let field_width = (total_width - clear_slot).max(SEARCH_FIELD_FLOOR_PX);
 
-    ui.add(
-        TextEdit::singleline(search)
-            .id(egui::Id::unique(SEARCH_FIELD_ID))
-            .hint_text(format!("{ICON_MAGNIFYING_GLASS} {SEARCH_RECORDINGS_LABEL}"))
-            .desired_width(field_width),
-    )
-    .on_hover_text(SEARCH_RECORDINGS_HOVER)
-    .accessible_name(SEARCH_RECORDINGS_LABEL);
+    let response = ui
+        .add_enabled(
+            enabled,
+            TextEdit::singleline(search)
+                .id(search_field_id())
+                .return_key(None)
+                .hint_text(format!("{ICON_MAGNIFYING_GLASS} {SEARCH_RECORDINGS_LABEL}"))
+                .desired_width(field_width),
+        )
+        .on_hover_text(SEARCH_RECORDINGS_HOVER)
+        .on_disabled_hover_text(NO_RECORDINGS_TO_FILTER_HOVER)
+        .accessible_name(SEARCH_RECORDINGS_LABEL);
 
-    if !search.is_empty()
+    if enabled && focus_requested {
+        response.request_focus();
+    }
+
+    if enabled
+        && !search.is_empty()
         && ui
             .add(Button::new(ICON_X).small())
             .on_hover_text(CLEAR_SEARCH_HOVER)
@@ -179,15 +221,24 @@ fn filter_popover_ui(
     filters: &mut HistoryFilters,
     entries: &[RecordingEntry],
 ) -> bool {
-    let active_before = filters.applied_range().active_count();
+    let applied_before = filters.applied_range();
+    let active_before = applied_before.active_count();
     let attention_before = filters.draft_attention();
     let accessible_name = if active_before > 0 {
         format!("{FILTERS_LABEL} ({active_before})")
     } else {
         FILTERS_LABEL.to_owned()
     };
-    let hover_text = filters_button_hover(active_before, attention_before);
     let button_widget = filters_toolbar_button(ui, active_before, attention_before);
+    if entries.is_empty() {
+        filters.dismiss_date_pickers();
+        ui.add_enabled(false, button_widget)
+            .on_disabled_hover_text(NO_RECORDINGS_TO_FILTER_HOVER)
+            .accessible_name(accessible_name);
+        return false;
+    }
+
+    let hover_text = filters_button_hover(applied_before, attention_before);
     let close_behavior = if filters.date_picker_open_last_frame() {
         PopupCloseBehavior::IgnoreClicks
     } else {
@@ -216,15 +267,13 @@ fn filter_popover_ui(
     let button = button
         .on_hover_text(&hover_text)
         .accessible_name(accessible_name);
-    if attention_before.is_some() {
+    if active_before > 0 || attention_before.is_some() {
         button.ctx.accesskit_node_builder(button.id, |node| {
             node.set_description(hover_text.as_str());
         });
     }
 
-    if filters.applied_range().active_count() != active_before
-        || filters.draft_attention() != attention_before
-    {
+    if filters.applied_range() != applied_before || filters.draft_attention() != attention_before {
         ui.ctx().request_repaint();
     }
     inner.is_some()
@@ -260,25 +309,25 @@ fn filters_toolbar_button(
     button.selected(active_count > 0)
 }
 
-fn filters_button_hover(active_count: usize, attention: Option<RangeFeedbackSeverity>) -> String {
-    let unit = gt_fmt::pluralize(active_count, "filter", "filters");
-    match (active_count, attention) {
-        (0, None) => FILTERS_HOVER.to_owned(),
-        (count, None) => {
-            format!("{count} active {unit}. Click to adjust point count or start date filters.")
-        }
-        (0, Some(RangeFeedbackSeverity::Editing)) => {
+fn filters_button_hover(
+    applied_range: AppliedRangeFilters,
+    attention: Option<RangeFeedbackSeverity>,
+) -> String {
+    match (applied_range.summary(), attention) {
+        (None, None) => FILTERS_HOVER.to_owned(),
+        (Some(summary), None) => summary,
+        (None, Some(RangeFeedbackSeverity::Editing)) => {
             "Finish entering the start date filter or clear it".to_owned()
         }
-        (0, Some(RangeFeedbackSeverity::Invalid)) => {
+        (None, Some(RangeFeedbackSeverity::Invalid)) => {
             "A filter input is invalid. Click to fix or clear it.".to_owned()
         }
-        (count, Some(RangeFeedbackSeverity::Editing)) => format!(
-            "{count} active {unit}. A date draft is incomplete and the previous range stays applied."
-        ),
-        (count, Some(RangeFeedbackSeverity::Invalid)) => format!(
-            "{count} active {unit}. A filter input is invalid and the previous range stays applied."
-        ),
+        (Some(summary), Some(RangeFeedbackSeverity::Editing)) => {
+            format!("{summary}\nA date draft is incomplete and the previous range stays applied.")
+        }
+        (Some(summary), Some(RangeFeedbackSeverity::Invalid)) => {
+            format!("{summary}\nA filter input is invalid and the previous range stays applied.")
+        }
     }
 }
 
@@ -425,9 +474,9 @@ fn filter_popover_body_ui(
     let has_range_state = filters.has_range_state();
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(has_range_state, Button::new(CLEAR_FILTERS_LABEL))
-            .on_hover_text(CLEAR_FILTERS_HOVER)
-            .on_disabled_hover_text(CLEAR_FILTERS_DISABLED_HOVER)
+            .add_enabled(has_range_state, Button::new(CLEAR_RANGE_FILTERS_LABEL))
+            .on_hover_text(CLEAR_RANGE_FILTERS_HOVER)
+            .on_disabled_hover_text(CLEAR_RANGE_FILTERS_DISABLED_HOVER)
             .clicked()
         {
             filters.clear_ranges();
@@ -851,7 +900,7 @@ impl ListingCount {
 pub(in crate::app) const SEARCH_RECORDINGS_LABEL: &str = "Search recordings";
 pub(in crate::app) const CLEAR_SEARCH_LABEL: &str = "Clear search";
 pub(in crate::app) const FILTERS_LABEL: &str = "Filters";
-pub(in crate::app) const CLEAR_FILTERS_LABEL: &str = "Clear filters";
+pub(in crate::app) const CLEAR_RANGE_FILTERS_LABEL: &str = "Clear range filters";
 pub(in crate::app) const MIN_POINTS_LABEL: &str = "Minimum point count";
 pub(in crate::app) const MAX_POINTS_LABEL: &str = "Maximum point count";
 pub(in crate::app) const DATE_FROM_LABEL: &str = "Start date from";
@@ -863,6 +912,10 @@ pub(in crate::app) const SORT_DIRECTION_LABEL: &str = "Sort direction";
 pub(in crate::app) const READ_ONLY_STATUS_LABEL: &str = "Read-only";
 pub(in crate::app) const STORAGE_SETTINGS_LABEL: &str = "Storage and settings";
 pub(in crate::app) const PRUNE_LABEL: &str = "Prune…";
+
+pub(super) const CLEAR_SEARCH_HOVER: &str = "Clear search";
+pub(super) const CLEAR_RANGE_FILTERS_HOVER: &str = "Clear point count and date range filters";
+pub(in crate::app) const NO_RECORDINGS_TO_FILTER_HOVER: &str = "No recordings in history to filter";
 
 const STARTED_UTC_LABEL: &str = "Started UTC";
 const STARTED_UTC_HOVER: &str =
@@ -876,10 +929,8 @@ const DATE_TO_PICKER_ID_PREFIX: &str = "history_date_to_picker_";
 const TOOLBAR_SORT_ID: &str = "history_toolbar_sort";
 
 const SEARCH_RECORDINGS_HOVER: &str = "Match recording titles, identities, or devices";
-const CLEAR_SEARCH_HOVER: &str = "Clear search";
 const FILTERS_HOVER: &str = "Filter recordings by point count or start date";
-const CLEAR_FILTERS_HOVER: &str = "Clear point count and date range filters";
-const CLEAR_FILTERS_DISABLED_HOVER: &str = "No point or date filters are set";
+const CLEAR_RANGE_FILTERS_DISABLED_HOVER: &str = "No point or date filters are set";
 const SORT_BY_HOVER: &str = "Choose the column used to order recordings";
 const STORAGE_SETTINGS_HOVER: &str = "Storage settings and maintenance";
 const PRUNE_HOVER: &str = "Delete stored recordings by age, total size or count";

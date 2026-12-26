@@ -704,17 +704,23 @@ fn history_local_escape_dismisses_only_the_active_layer(#[case] layer: HistoryLo
         | HistoryLocalEscapeLayer::DeleteShelvedDialog
         | HistoryLocalEscapeLayer::RenameIdentityDialog => {
             assert!(!harness.state().history_window.has_open_dialog());
-            if matches!(layer, HistoryLocalEscapeLayer::RenameIdentityDialog) {
-                assert!(
-                    harness
-                        .get_by_role_and_label(Role::Window, "History")
-                        .get_by_label(history::HISTORY_TABLE_LABEL)
-                        .accesskit_node()
-                        .is_focused()
-                );
-            }
+            assert!(
+                harness
+                    .get_by_role_and_label(Role::Window, "History")
+                    .get_by_label(history::HISTORY_TABLE_LABEL)
+                    .accesskit_node()
+                    .is_focused()
+            );
         }
-        HistoryLocalEscapeLayer::FilterField => {}
+        HistoryLocalEscapeLayer::FilterField => {
+            assert!(
+                harness
+                    .get_by_role_and_label(Role::Window, "History")
+                    .get_by_label(history::HISTORY_TABLE_LABEL)
+                    .accesskit_node()
+                    .is_focused()
+            );
+        }
     }
 
     harness.key_press(Key::Escape);

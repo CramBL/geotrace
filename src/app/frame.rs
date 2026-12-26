@@ -469,7 +469,8 @@ impl App {
 
                     if ui
                         .selectable_label(self.history_window.open, ICON_CLOCK_COUNTER_CLOCKWISE)
-                        .on_hover_text("Browse and re-open previously recorded sessions")
+                        .on_hover_text(HISTORY_BUTTON_HOVER)
+                        .accessible_name(HISTORY_BUTTON_LABEL)
                         .clicked()
                     {
                         self.set_history_window_open(!self.history_window.open);
@@ -1489,6 +1490,9 @@ fn extract_match_hover_time_range(
     let time = |pi: usize| track.points.get(pi).map(|p| p.tpv.time().utc());
     Some((time(hm.start)?, time(hm.end.checked_sub(1)?)?))
 }
+
+const HISTORY_BUTTON_LABEL: &str = "History";
+const HISTORY_BUTTON_HOVER: &str = "Browse and reopen stored recordings in History";
 
 const DROP_OVERLAY_SCRIM_OPACITY: f32 = 0.85;
 

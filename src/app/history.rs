@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::time::Instant;
 
-use egui::{Align, Button, Layout, Popup, RichText, ScrollArea};
+use egui::{Align, Button, FocusDirection, Key, Layout, Modifiers, Popup, RichText, ScrollArea};
 use egui_phosphor::regular::{
     FUNNEL as ICON_FUNNEL, FUNNEL_X as ICON_FUNNEL_X, MAGNIFYING_GLASS as ICON_MAGNIFYING_GLASS,
     SORT_ASCENDING as ICON_SORT_ASCENDING, SORT_DESCENDING as ICON_SORT_DESCENDING,
@@ -64,10 +64,10 @@ pub(super) use table::{
 };
 #[cfg(test)]
 pub(super) use toolbar::{
-    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, DATE_FROM_PICKER_LABEL,
+    CLEAR_RANGE_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, DATE_FROM_PICKER_LABEL,
     DATE_TO_LABEL, DATE_TO_PICKER_LABEL, FILTERS_LABEL, MAX_POINTS_LABEL, MIN_POINTS_LABEL,
-    PRUNE_LABEL, READ_ONLY_STATUS_LABEL, SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL,
-    SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
+    NO_RECORDINGS_TO_FILTER_HOVER, PRUNE_LABEL, READ_ONLY_STATUS_LABEL, SEARCH_RECORDINGS_LABEL,
+    SORT_BY_LABEL, SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
 };
 
 mod delete_recording_prompt;
@@ -456,6 +456,9 @@ impl HistoryWindow {
     }
 
     pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {
+        if entries.is_empty() {
+            self.filters.clear_all();
+        }
         self.shelf.reconcile_with_listing(entries);
         self.delete_recording_prompt.reconcile_listing(entries);
         self.rename_identity_dialog.reconcile_listing(entries);
@@ -530,12 +533,7 @@ impl HistoryWindow {
         let other_child_dialog_was_open = previous_child_modal.is_open();
         let toolbar_popover_was_open = self.toolbar_popover_open_last_frame;
         let mut toolbar_popover_open = false;
-
-        if self.return_focus_to_listing && !self.has_open_dialog() {
-            self.return_focus_to_listing = false;
-            self.keyboard_scope.activate();
-            ListingFocusScope::new().request_focus(ctx);
-        }
+        let mut has_visible_rows = false;
 
         let ready_entries: Option<&[RecordingEntry]> = match listing {
             RecordingListing::Ready { entries, .. } => Some(entries),
@@ -623,7 +621,19 @@ impl HistoryWindow {
             let has_hidden_sortable_columns = prepared_columns
                 .as_ref()
                 .is_some_and(table::PreparedColumns::has_hidden_sortable_columns);
+            let dialog_open = self.has_open_dialog();
             let presentations = self.presentations.for_revision(entries_revision, entries);
+            let can_use_history_shortcuts = keyboard_access.available(ctx)
+                && !popup_was_open
+                && !other_child_dialog_was_open
+                && !details_was_open
+                && !dialog_open
+                && !entries.is_empty();
+            let search_owns_keyboard = can_use_history_shortcuts
+                && keyboard_access.field_owns_keyboard(ui, toolbar::search_field_id());
+            let focus_search = can_use_history_shortcuts
+                && self.keyboard_scope.owns_keyboard(ctx, ui.layer_id())
+                && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F));
 
             let toolbar_outcome = toolbar::history_toolbar(
                 ui,
@@ -638,6 +648,7 @@ impl HistoryWindow {
                     presentations,
                     shelved_track_count,
                     has_hidden_sortable_columns,
+                    focus_search,
                 },
             );
             toolbar_popover_open = toolbar_outcome.popover_open;
@@ -661,17 +672,23 @@ impl HistoryWindow {
             let mut visible = toolbar_outcome.visible;
             let active_filters = toolbar_outcome.active_filters;
             self.sort.apply(&mut visible);
+            has_visible_rows = !visible.is_empty();
+
+            update_listing_focus_from_toolbar(
+                ctx,
+                ui,
+                ListingFocusUpdate {
+                    visible: &visible,
+                    dialog_open,
+                    search_owns_keyboard,
+                    return_focus_to_listing: &mut self.return_focus_to_listing,
+                    selection: &mut self.selection,
+                    keyboard_scope: &mut self.keyboard_scope,
+                },
+            );
 
             let Some(columns) = prepared_columns else {
-                if matches!(activity, ListingActivity::Refreshing) {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak(REFRESHING_LABEL);
-                    });
-                }
-                ui.centered_and_justified(|ui| {
-                    ui.label(EMPTY_HISTORY_LABEL);
-                });
+                empty_history_body_ui(ui, activity);
                 return;
             };
 
@@ -681,21 +698,15 @@ impl HistoryWindow {
             let max_listing_height = (ui.available_height() - footer_room).max(MIN_LISTING_HEIGHT);
 
             if visible.is_empty() {
-                if no_matches_empty_state_ui(ui, max_listing_height, active_filters) {
-                    self.filters.clear_all();
+                if let Some(clear_scope) =
+                    no_matches_empty_state_ui(ui, max_listing_height, active_filters)
+                {
+                    clear_scope.apply(&mut self.filters);
                     ui.ctx().request_repaint();
                 }
             } else {
-                let listing_keyboard_enabled = keyboard_access.available(ctx)
-                    && !popup_was_open
-                    && !other_child_dialog_was_open
-                    && !details_was_open
-                    && !self.prune.is_open()
-                    && !self.delete_recording_prompt.is_up()
-                    && !self.delete_shelved_prompt.is_up()
-                    && !self.rename_identity_dialog.is_up()
-                    && !self.details_dialog.is_open()
-                    && !ctx.text_edit_focused();
+                let listing_keyboard_enabled =
+                    can_use_history_shortcuts && !ctx.text_edit_focused();
 
                 let mut shelf_raised_the_delete = None;
                 let mut delete_recording_requested = None;
@@ -779,24 +790,12 @@ impl HistoryWindow {
             if let Some(source) = self.details_dialog.target_identity() {
                 details_visible_affected_count = Some(count_visible_for_identity(&visible, source));
             }
-            let listing_bottom = ui.min_rect().bottom();
-
-            ui.separator();
-            // Footer totals include recordings excluded by the active filters.
-            let footer_totals = HistoryFooterTotals {
-                stored_count: entries.len(),
-                total_size_bytes: entries.iter().map(|e| e.meta.gtd_size_bytes).sum(),
+            self.footer_height_last_frame = Some(history_footer_ui(
+                ui,
+                entries,
                 shelved_track_count,
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.weak(footer_totals.summary());
-                if matches!(activity, ListingActivity::Refreshing) {
-                    ui.spinner();
-                    ui.weak(REFRESHING_LABEL);
-                }
-            });
-
-            self.footer_height_last_frame = Some(ui.min_rect().bottom() - listing_bottom);
+                activity,
+            ));
         });
 
         self.toolbar_popover_open_last_frame = toolbar_popover_open;
@@ -835,6 +834,7 @@ impl HistoryWindow {
                 write_access,
                 keyboard_access,
                 previous_child_modal,
+                has_visible_rows,
             },
         ) {
             action = Some(details_action);
@@ -852,7 +852,7 @@ impl HistoryWindow {
         {
             worker.delete_recordings(vec![target], DeleteReason::Manual);
         }
-        if self.rename_identity_dialog.show(
+        let rename_cancelled = self.rename_identity_dialog.show(
             ctx,
             RenameIdentityFrame {
                 complete_entries: listing_entries,
@@ -860,16 +860,7 @@ impl HistoryWindow {
                 worker,
                 write_access,
             },
-        ) == RenameDialogOutcome::Cancelled
-        {
-            if self.details_dialog.is_open() {
-                self.details_dialog.reactivate_keyboard();
-            } else {
-                self.return_focus_to_listing = true;
-                ListingFocusScope::new().request_focus(ctx);
-            }
-            ctx.request_repaint();
-        }
+        ) == RenameDialogOutcome::Cancelled;
 
         self.reconcile_child_dialog_focus(
             ctx,
@@ -877,10 +868,11 @@ impl HistoryWindow {
                 prune_was_open,
                 delete_recording_was_open,
                 delete_shelved_was_open,
-                rename_was_open,
+                rename_was_open: rename_was_open || rename_cancelled,
                 details_was_open,
                 toolbar_popover_was_open,
                 toolbar_popover_open,
+                has_visible_rows,
             },
         );
 
@@ -893,6 +885,7 @@ impl HistoryWindow {
                     escape_guard,
                     other_child_dialog_was_open,
                     details_was_open,
+                    has_visible_rows,
                 },
             )
         {
@@ -975,6 +968,7 @@ impl HistoryWindow {
             write_access,
             keyboard_access,
             previous_child_modal,
+            has_visible_rows,
         }: DetailsDialogContext<'_>,
     ) -> Option<HistoryWindowAction> {
         if !self.details_dialog.is_open() {
@@ -1026,7 +1020,7 @@ impl HistoryWindow {
             }
         }
         if outcome.closed {
-            self.return_focus_to_listing_after_details_close(ctx);
+            self.return_focus_to_listing_after_details_close(ctx, has_visible_rows);
         }
         open_action
     }
@@ -1042,6 +1036,7 @@ impl HistoryWindow {
             details_was_open,
             toolbar_popover_was_open,
             toolbar_popover_open,
+            has_visible_rows,
         }: ChildDialogSnapshot,
     ) {
         let modal_closed = (prune_was_open && !self.prune.is_open())
@@ -1057,7 +1052,13 @@ impl HistoryWindow {
         }
         if modal_closed && self.details_dialog.is_open() {
             self.details_dialog.reactivate_keyboard();
-        } else if modal_closed || details_closed || popover_dismissed_locally {
+        } else if modal_closed {
+            self.return_focus_to_listing = true;
+            self.keyboard_scope.activate();
+            if !self.has_open_dialog() && has_visible_rows {
+                ListingFocusScope::new().request_focus(ctx);
+            }
+        } else if details_closed || popover_dismissed_locally {
             self.keyboard_scope.activate();
         }
     }
@@ -1071,6 +1072,7 @@ impl HistoryWindow {
             escape_guard,
             other_child_dialog_was_open,
             details_was_open,
+            has_visible_rows,
         }: HistoryEscapeContext,
     ) -> bool {
         if details_was_open && self.details_dialog.is_open() && !other_child_dialog_was_open {
@@ -1083,7 +1085,7 @@ impl HistoryWindow {
             ) == WindowEscapeAction::CloseWindow
             {
                 self.details_dialog.close();
-                self.return_focus_to_listing_after_details_close(ctx);
+                self.return_focus_to_listing_after_details_close(ctx, has_visible_rows);
             }
             return false;
         }
@@ -1099,11 +1101,15 @@ impl HistoryWindow {
         ) == WindowEscapeAction::CloseWindow
     }
 
-    fn return_focus_to_listing_after_details_close(&mut self, ctx: &egui::Context) {
+    fn return_focus_to_listing_after_details_close(
+        &mut self,
+        ctx: &egui::Context,
+        has_visible_rows: bool,
+    ) {
         self.selection.request_scroll_to_selected();
         self.return_focus_to_listing = true;
         self.keyboard_scope.activate();
-        if !self.has_open_dialog() {
+        if !self.has_open_dialog() && has_visible_rows {
             ListingFocusScope::new().request_focus(ctx);
         }
         ctx.request_repaint();
@@ -1161,6 +1167,7 @@ struct DetailsDialogContext<'a> {
     write_access: WriteAccess,
     keyboard_access: KeyboardAccess,
     previous_child_modal: ChildModalState,
+    has_visible_rows: bool,
 }
 
 struct ChildDialogSnapshot {
@@ -1171,6 +1178,7 @@ struct ChildDialogSnapshot {
     details_was_open: bool,
     toolbar_popover_was_open: bool,
     toolbar_popover_open: bool,
+    has_visible_rows: bool,
 }
 
 struct HistoryFooterTotals {
@@ -1205,6 +1213,112 @@ struct HistoryEscapeContext {
     escape_guard: EscapeDismissalGuard,
     other_child_dialog_was_open: bool,
     details_was_open: bool,
+    has_visible_rows: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EmptyStateClearScope {
+    All,
+    RangeFilters,
+    Search,
+}
+
+impl EmptyStateClearScope {
+    fn apply(self, filters: &mut HistoryFilters) {
+        match self {
+            Self::All => filters.clear_all(),
+            Self::RangeFilters => filters.clear_ranges(),
+            Self::Search => filters.clear_search(),
+        }
+    }
+}
+
+struct ListingFocusUpdate<'a> {
+    visible: &'a [PresentedRecording<'a>],
+    dialog_open: bool,
+    search_owns_keyboard: bool,
+    return_focus_to_listing: &'a mut bool,
+    selection: &'a mut RecordingSelection,
+    keyboard_scope: &'a mut WindowKeyboardScope,
+}
+
+fn update_listing_focus_from_toolbar(
+    ctx: &egui::Context,
+    ui: &egui::Ui,
+    ListingFocusUpdate {
+        visible,
+        dialog_open,
+        search_owns_keyboard,
+        return_focus_to_listing,
+        selection,
+        keyboard_scope,
+    }: ListingFocusUpdate<'_>,
+) {
+    let has_visible_rows = !visible.is_empty();
+    if *return_focus_to_listing && !dialog_open {
+        *return_focus_to_listing = false;
+        keyboard_scope.activate();
+        if has_visible_rows {
+            ListingFocusScope::new().request_focus(ctx);
+        }
+    }
+    if !search_owns_keyboard || !has_visible_rows {
+        return;
+    }
+    if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+        ListingFocusScope::new().request_focus(ctx);
+        keyboard_scope.activate();
+        ctx.request_repaint();
+    } else if ui.input_mut(|input| {
+        input.consume_key(Modifiers::NONE, Key::Enter)
+            || input.consume_key(Modifiers::NONE, Key::ArrowDown)
+    }) {
+        ctx.memory_mut(|memory| memory.move_focus(FocusDirection::None));
+        if selection.resolve(visible).visible().is_none()
+            && let Some(first) = visible.first()
+        {
+            selection.select(first.entry.db_ref.clone());
+        }
+        ListingFocusScope::new().request_focus(ctx);
+        keyboard_scope.activate();
+        ctx.request_repaint();
+    }
+}
+
+fn empty_history_body_ui(ui: &mut egui::Ui, activity: ListingActivity<'_>) {
+    if matches!(activity, ListingActivity::Refreshing) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.weak(REFRESHING_LABEL);
+        });
+    }
+    ui.centered_and_justified(|ui| {
+        ui.label(EMPTY_HISTORY_LABEL);
+    });
+}
+
+fn history_footer_ui(
+    ui: &mut egui::Ui,
+    entries: &[RecordingEntry],
+    shelved_track_count: usize,
+    activity: ListingActivity<'_>,
+) -> f32 {
+    let listing_bottom = ui.min_rect().bottom();
+    ui.separator();
+    // Footer totals include recordings excluded by the active filters.
+    let footer_totals = HistoryFooterTotals {
+        stored_count: entries.len(),
+        total_size_bytes: entries.iter().map(|e| e.meta.gtd_size_bytes).sum(),
+        shelved_track_count,
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(footer_totals.summary());
+        if matches!(activity, ListingActivity::Refreshing) {
+            ui.spinner();
+            ui.weak(REFRESHING_LABEL);
+        }
+    });
+    ui.min_rect().bottom() - listing_bottom
 }
 
 fn count_visible_for_identity(visible: &[PresentedRecording<'_>], identity: &str) -> usize {
@@ -1218,13 +1332,32 @@ fn no_matches_empty_state_ui(
     ui: &mut egui::Ui,
     height: f32,
     active_filters: ActiveFilterSummary,
-) -> bool {
-    let mut clear_clicked = false;
-    let (icon, cue) = match (active_filters.search_active, active_filters.ranges_active) {
-        (true, true) => (ICON_FUNNEL, "Adjust or clear the active search and filters"),
-        (true, false) => (ICON_MAGNIFYING_GLASS, "Adjust or clear the search text"),
-        (false, true) | (false, false) => (ICON_FUNNEL, "Adjust or clear the active filters"),
-    };
+) -> Option<EmptyStateClearScope> {
+    let mut clear_scope = None;
+    let (icon, cue, button_label, button_hover, scope) =
+        match (active_filters.search_active, active_filters.ranges_active) {
+            (true, true) => (
+                ICON_FUNNEL,
+                "Adjust or clear the active search and filters",
+                CLEAR_SEARCH_AND_FILTERS_LABEL,
+                CLEAR_ALL_FILTERS_HOVER,
+                EmptyStateClearScope::All,
+            ),
+            (true, false) => (
+                ICON_MAGNIFYING_GLASS,
+                "Adjust or clear the search text",
+                toolbar::CLEAR_SEARCH_LABEL,
+                toolbar::CLEAR_SEARCH_HOVER,
+                EmptyStateClearScope::Search,
+            ),
+            (false, true) | (false, false) => (
+                ICON_FUNNEL,
+                "Adjust or clear the active filters",
+                toolbar::CLEAR_RANGE_FILTERS_LABEL,
+                toolbar::CLEAR_RANGE_FILTERS_HOVER,
+                EmptyStateClearScope::RangeFilters,
+            ),
+        };
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), height),
         Layout::top_down(Align::Center),
@@ -1241,19 +1374,16 @@ fn no_matches_empty_state_ui(
             ui.weak(cue);
             ui.add_space(SECTION_SPACING);
             if ui
-                .add(Button::new(format!(
-                    "{ICON_FUNNEL_X} {}",
-                    toolbar::CLEAR_FILTERS_LABEL
-                )))
-                .on_hover_text(CLEAR_ALL_FILTERS_HOVER)
-                .accessible_name(toolbar::CLEAR_FILTERS_LABEL)
+                .add(Button::new(format!("{ICON_FUNNEL_X} {button_label}")))
+                .on_hover_text(button_hover)
+                .accessible_name(button_label)
                 .clicked()
             {
-                clear_clicked = true;
+                clear_scope = Some(scope);
             }
         },
     );
-    clear_clicked
+    clear_scope
 }
 
 fn format_duration(dur: SignedDuration) -> String {
@@ -1291,6 +1421,7 @@ pub(in crate::app) const RETRY_LABEL: &str = "Retry";
 pub(super) const LOADING_HISTORY_LABEL: &str = "Loading history";
 pub(super) const EMPTY_HISTORY_LABEL: &str = "No recordings in history yet";
 pub(super) const NO_MATCHING_RECORDINGS_LABEL: &str = "No matching recordings";
+pub(super) const CLEAR_SEARCH_AND_FILTERS_LABEL: &str = "Clear search and filters";
 const CLEAR_ALL_FILTERS_HOVER: &str = "Clear search and all range filters";
 const NO_MATCHES_TEXT_LINES: f32 = 2.0;
 const NO_MATCHES_SPACING_GAPS: f32 = 3.0;
