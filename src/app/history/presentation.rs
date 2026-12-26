@@ -13,6 +13,7 @@ pub(super) struct RecordingPresentation {
     identity_source: IdentitySource,
     primary_name: String,
     secondary_line: Option<String>,
+    title: Option<NonBlankText>,
     device: Option<NonBlankText>,
     notes: Option<NonBlankText>,
     travel_mode: Option<String>,
@@ -39,11 +40,11 @@ impl RecordingPresentation {
                 .to_owned()
         });
 
-        let (primary_name, secondary_identity) = match title {
+        let (primary_name, secondary_identity) = match &title {
             Some(title) => {
                 let secondary_identity = NonBlankText::parse(Some(display_identity))
                     .filter(|id| id.as_ref() != title.as_ref());
-                (title.0, secondary_identity)
+                (title.0.clone(), secondary_identity)
             }
             None => (display_identity.to_owned(), None),
         };
@@ -74,6 +75,7 @@ impl RecordingPresentation {
             identity_source,
             primary_name,
             secondary_line,
+            title,
             device,
             notes,
             travel_mode,
@@ -98,6 +100,10 @@ impl RecordingPresentation {
 
     pub(super) fn secondary_line(&self) -> Option<&str> {
         self.secondary_line.as_deref()
+    }
+
+    pub(super) fn title(&self) -> Option<&str> {
+        self.title.as_ref().map(AsRef::as_ref)
     }
 
     pub(super) fn device(&self) -> Option<&str> {

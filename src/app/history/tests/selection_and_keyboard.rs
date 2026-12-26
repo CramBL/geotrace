@@ -1,7 +1,8 @@
 use egui::{Color32, Event, Key, Modifiers, PointerButton, Role, Shape, Visuals};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
-use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
+use egui_phosphor::regular::{
+    INFO as ICON_INFO, PAPERCLIP as ICON_PAPERCLIP, PENCIL_SIMPLE as ICON_PENCIL_SIMPLE,
+};
 use gt_pending_writes::WriteAccess;
 use gt_store::{DatabaseRef, NavPointTimeRange, RecordingEntry};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
@@ -10,11 +11,12 @@ use rstest::rstest;
 use super::super::presentation::{PresentedRecording, RecordingPresentation};
 use super::super::selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 use super::{
-    DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, FILTERS_LABEL, HistoryHarness,
-    ICON_CARET_RIGHT, ICON_TRASH, NEW_IDENTITY_FIELD_LABEL, OPEN_RECORDING_LABEL, PRUNE_LABEL,
-    RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL, RENAME_IDENTITY_WINDOW_TITLE, RETRY_LABEL,
-    ResolvedSelection, RowOpenTestState, SEARCH_RECORDINGS_LABEL, STORAGE_SETTINGS_LABEL,
-    ShelvedTracks, TotalTracks, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, listing,
+    DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, DETAILS_LABEL, FILTERS_LABEL,
+    HistoryHarness, ICON_CARET_RIGHT, ICON_TRASH, NEW_IDENTITY_FIELD_LABEL, OPEN_RECORDING_LABEL,
+    PRUNE_LABEL, RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL, RENAME_IDENTITY_WINDOW_TITLE,
+    RETRY_LABEL, ResolvedSelection, RowOpenTestState, SEARCH_RECORDINGS_LABEL,
+    STORAGE_SETTINGS_LABEL, ShelvedTracks, TotalTracks, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
+    listing,
 };
 use crate::app::keyboard_scope::KeyboardAccess;
 
@@ -693,6 +695,7 @@ enum BlockedInputOwner {
     ContextMenu,
     DeleteRecordingDialog,
     DeleteShelvedDialog,
+    DetailsDialog,
     FilterPopover,
     FilterTextEdit,
     ForegroundDialog,
@@ -710,6 +713,7 @@ enum BlockedInputOwner {
 #[case::prune_dialog(BlockedInputOwner::PruneDialog)]
 #[case::delete_recording_dialog(BlockedInputOwner::DeleteRecordingDialog)]
 #[case::delete_shelved_dialog(BlockedInputOwner::DeleteShelvedDialog)]
+#[case::details_dialog(BlockedInputOwner::DetailsDialog)]
 #[case::foreground_dialog(BlockedInputOwner::ForegroundDialog)]
 fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
     #[case] owner: BlockedInputOwner,
@@ -774,6 +778,16 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
                 .get_by_label("Delete shelved data (1)…")
                 .click();
             harness.inner.run_steps(2);
+        }
+        BlockedInputOwner::DetailsDialog => {
+            harness.inner.get_by_label("gamma.gtd").click_secondary();
+            harness.inner.run_steps(2);
+            harness
+                .inner
+                .get_by_label(format!("{ICON_INFO} {DETAILS_LABEL}").as_str())
+                .click_accesskit();
+            harness.inner.run_steps(3);
+            assert!(harness.state().window.has_open_dialog());
         }
         BlockedInputOwner::ForegroundDialog => {
             harness.state_mut().keyboard_access = KeyboardAccess::Block;

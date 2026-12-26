@@ -2,8 +2,9 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modal, Modifiers, Popup};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, Node};
-use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
-use egui_phosphor::regular::TRASH as ICON_TRASH;
+use egui_phosphor::regular::{
+    INFO as ICON_INFO, PENCIL_SIMPLE as ICON_PENCIL_SIMPLE, TRASH as ICON_TRASH,
+};
 use gt_side_panel::NodeKey;
 use gt_store::{
     DatabaseRef, HistoryAccess, ReadOnlyHistoryDatabase as _, ReadOnlyRecordings, TrackRange,
@@ -346,6 +347,7 @@ enum HistoryBlockingSurface {
     ClickedRow,
     ContextMenu,
     DeleteShelvedDialog,
+    DetailsDialog,
     FilterPopover,
     FocusedButton,
     PruneDialog,
@@ -357,6 +359,8 @@ enum HistoryBlockingSurface {
 #[case::focused_button_detached(HistoryBlockingSurface::FocusedButton, true)]
 #[case::clicked_row_docked(HistoryBlockingSurface::ClickedRow, false)]
 #[case::context_menu_docked(HistoryBlockingSurface::ContextMenu, false)]
+#[case::details_dialog_docked(HistoryBlockingSurface::DetailsDialog, false)]
+#[case::details_dialog_detached(HistoryBlockingSurface::DetailsDialog, true)]
 #[case::filter_popover_docked(HistoryBlockingSurface::FilterPopover, false)]
 #[case::storage_popover_docked(HistoryBlockingSurface::StoragePopover, false)]
 #[case::prune_dialog_docked(HistoryBlockingSurface::PruneDialog, false)]
@@ -411,6 +415,17 @@ fn history_surfaces_block_workspace_delete_and_leave_key_unconsumed(
             harness.get_by_label("Delete shelved data (1)…").click();
             harness.run_steps(3);
             assert!(harness.query_by_label("Delete shelved tracks").is_some());
+        }
+        HistoryBlockingSurface::DetailsDialog => {
+            let history_window = harness.get_by_role_and_label(Role::Window, "History");
+            history_window.get_by_label("dev").click_secondary();
+            harness.run_steps(2);
+            harness
+                .get_by_label(format!("{ICON_INFO} {}", history::DETAILS_LABEL).as_str())
+                .click_accesskit();
+            harness.run_steps(3);
+            assert!(harness.state().history_window.has_open_dialog());
+            harness.get_by_role_and_label(Role::Window, history::RECORDING_DETAILS_WINDOW_TITLE);
         }
     }
 

@@ -86,6 +86,7 @@ pub(super) fn history_table(
         shelf,
         shelf_raised_the_delete,
         delete_recording_requested,
+        details_requested,
         rename_identity_requested,
         open_requested,
         sort,
@@ -140,6 +141,9 @@ pub(super) fn history_table(
         }
         if let Some(recording) = actions.rename_identity {
             *rename_identity_requested = Some(recording);
+        }
+        if let Some(recording) = actions.show_details {
+            *details_requested = Some(recording);
         }
     }
 
@@ -236,6 +240,7 @@ pub(super) fn history_table(
                             row_heights,
                             open_requested,
                             delete_recording_requested,
+                            details_requested,
                             rename_identity_requested,
                             secondary_menu: &secondary_menu,
                             worker,
@@ -260,6 +265,7 @@ pub(super) fn history_table(
                         selection,
                         open_requested,
                         delete_recording_requested,
+                        details_requested,
                         rename_identity_requested,
                         worker,
                         selected_row_focus_rect: &mut selected_row_focus_rect,
@@ -509,6 +515,7 @@ struct ListingKeyboardContext<'a> {
 struct ListingKeyboardActions {
     open: Option<DatabaseRef>,
     rename_identity: Option<DatabaseRef>,
+    show_details: Option<DatabaseRef>,
 }
 
 fn apply_listing_keyboard_commands(
@@ -544,6 +551,11 @@ fn apply_listing_keyboard_commands(
                     actions.rename_identity = Some(selected.entry().db_ref.clone());
                 }
             }
+            ListingKeyCommand::ShowSelectedDetails => {
+                if let ResolvedSelection::Visible(selected) = selection.resolve(visible) {
+                    actions.show_details = Some(selected.entry().db_ref.clone());
+                }
+            }
         }
     }
     actions
@@ -569,6 +581,7 @@ struct RecordingRowInteraction<'a> {
     selection: &'a mut RecordingSelection,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    details_requested: &'a mut Option<DatabaseRef>,
     rename_identity_requested: &'a mut Option<DatabaseRef>,
     worker: &'a HistoryWorker,
     selected_row_focus_rect: &'a mut Option<egui::Rect>,
@@ -589,6 +602,7 @@ fn handle_recording_row_interaction(
         selection,
         open_requested,
         delete_recording_requested,
+        details_requested,
         rename_identity_requested,
         worker,
         selected_row_focus_rect,
@@ -631,14 +645,17 @@ fn handle_recording_row_interaction(
                     action,
                     entry,
                     worker,
-                    rename_identity_requested,
-                    delete_recording_requested,
+                    SecondaryActionRequests {
+                        delete_recording: delete_recording_requested,
+                        details: details_requested,
+                        rename_identity: rename_identity_requested,
+                    },
                 );
             }
         });
 }
 
-fn open_state_for_entry<'a>(
+pub(super) fn open_state_for_entry<'a>(
     entry: &RecordingEntry,
     loaded_metas: &[RecordingMeta],
     row_opens: &'a HistoryRowOpens,
@@ -1211,6 +1228,7 @@ pub(super) struct HistoryTable<'a> {
     /// Set to the shelf's recording when the closing line's delete is pressed.
     pub shelf_raised_the_delete: &'a mut Option<DatabaseRef>,
     pub delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    pub details_requested: &'a mut Option<DatabaseRef>,
     pub rename_identity_requested: &'a mut Option<DatabaseRef>,
     pub open_requested: &'a mut Option<DatabaseRef>,
     pub sort: &'a mut HistorySort,
@@ -1224,6 +1242,7 @@ struct RecordingRowRender<'a> {
     row_heights: RowHeightSpec,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    details_requested: &'a mut Option<DatabaseRef>,
     rename_identity_requested: &'a mut Option<DatabaseRef>,
     secondary_menu: &'a RecordingSecondaryMenu<'a>,
     worker: &'a HistoryWorker,
@@ -1365,6 +1384,7 @@ fn render_row(
         row_heights,
         open_requested,
         delete_recording_requested,
+        details_requested,
         rename_identity_requested,
         secondary_menu,
         worker,
@@ -1442,8 +1462,11 @@ fn render_row(
                             action,
                             entry,
                             worker,
-                            rename_identity_requested,
-                            delete_recording_requested,
+                            SecondaryActionRequests {
+                                delete_recording: delete_recording_requested,
+                                details: details_requested,
+                                rename_identity: rename_identity_requested,
+                            },
                         );
                     }
                 });
@@ -1453,22 +1476,34 @@ fn render_row(
     controls
 }
 
+struct SecondaryActionRequests<'a> {
+    delete_recording: &'a mut Option<DeleteRecordingTarget>,
+    details: &'a mut Option<DatabaseRef>,
+    rename_identity: &'a mut Option<DatabaseRef>,
+}
+
 fn apply_secondary_action(
     action: RecordingSecondaryAction,
     entry: &RecordingEntry,
     worker: &HistoryWorker,
-    rename_identity_requested: &mut Option<DatabaseRef>,
-    delete_recording_requested: &mut Option<DeleteRecordingTarget>,
+    SecondaryActionRequests {
+        delete_recording,
+        details,
+        rename_identity,
+    }: SecondaryActionRequests<'_>,
 ) {
     match action {
         RecordingSecondaryAction::Delete => {
-            *delete_recording_requested = Some(DeleteRecordingTarget::from_entry(entry));
+            *delete_recording = Some(DeleteRecordingTarget::from_entry(entry));
+        }
+        RecordingSecondaryAction::Details => {
+            *details = Some(entry.db_ref.clone());
         }
         RecordingSecondaryAction::OpenAttachedLog(open) => {
             worker.load_attached_log(open.attachment, open.name);
         }
         RecordingSecondaryAction::RenameIdentity => {
-            *rename_identity_requested = Some(entry.db_ref.clone());
+            *rename_identity = Some(entry.db_ref.clone());
         }
     }
 }
@@ -1705,7 +1740,7 @@ pub(super) fn track_count_text(entry: &RecordingEntry) -> String {
 }
 
 /// Thousands-separated form of one of the database's `u64` counters.
-fn format_stored_count(n: u64) -> String {
+pub(super) fn format_stored_count(n: u64) -> String {
     gt_fmt::format_count(usize::try_from(n).unwrap_or(usize::MAX))
 }
 

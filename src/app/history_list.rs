@@ -207,6 +207,23 @@ pub(super) enum RecordingListing<'a> {
     },
 }
 
+impl<'a> RecordingListing<'a> {
+    pub(super) fn snapshot(&self) -> Option<(u64, &'a [RecordingEntry])> {
+        match self {
+            Self::Ready { revision, entries }
+            | Self::Refreshing { revision, entries }
+            | Self::RefreshFailed {
+                revision, entries, ..
+            } => Some((*revision, entries)),
+            Self::Failed { .. } | Self::Pending => None,
+        }
+    }
+
+    pub(super) fn is_refreshing(&self) -> bool {
+        matches!(self, Self::Pending | Self::Refreshing { .. })
+    }
+}
+
 enum ListingState {
     Initial(InitialListingState),
     Loaded {

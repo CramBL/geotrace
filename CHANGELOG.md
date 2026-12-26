@@ -14,6 +14,7 @@
 - **MCP:** The `ping` tool marks a point, a range, a position or a query match on the map or the plot with a callout, and the `clear_callouts` tool removes the callouts of a pane.
 - **MCP:** The `show_on_map` and `show_on_plot` tools mark their target with a callout, and take a label, a `move_camera` flag and a `keep_existing` flag.
 - **Log Viewer:** The map draws a brief contracting indicator at a clicked log line's position after centering on it.
+- **Recordings:** History opens a persistent Recording details window from row menus or I to inspect complete recording metadata, exact stored identities, attached logs, and all custom channels without loading the recording.
 
 ### Changed
 
@@ -21,7 +22,7 @@
 - **MCP:** The `open_point` tool marks the point whose card it opens with a square box on the map, and a contracting ping arrives on the box.
 - **Plots:** The view of the plot animates as it follows the range of the map while the map moves, and settles on the range once the map stops.
 - **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
-- **Recordings:** History rows expose Rename identity…, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
+- **Recordings:** History rows expose Details, Rename identity…, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
 - **Recordings:** History highlights full rows on hover, selects a recording on click, opens a recording on double-click, and supports keyboard navigation with Up, Down, Page Up, Page Down, Home, End, and Enter.
 - **Recordings:** History lists recordings under a Recording column showing titles with secondary identity and device metadata, searches and sorts by the displayed name, right-aligns numeric columns, and labels start times as Started UTC.
 - **Recordings:** History uses a compact wrapping toolbar with recording search, a Filters popover with an active-filter count, a compact sort control when columns hide, a Read-only indicator in read-only sessions, a Storage and settings menu with the database path and maintenance actions, and matching counts beside the search bar.
