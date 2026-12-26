@@ -17,9 +17,10 @@ use super::association_batches::RecordingOperationOrigin;
 use super::auto_prune::AutoPruneOutcome;
 use super::history::{self, HistoryWindowAction, HistoryWindowFrame, NamedRecording};
 use super::history_db::{
-    IdentityRenameTargets, ListRequestId, OpenedRecording, RecordingUiStateError,
-    SessionRestoration, UNAVAILABLE_DATABASE_MESSAGE,
+    HistoryOpenRequestId, IdentityRenameTargets, ListRequestId, OpenedRecording,
+    RecordingUiStateError, SessionRestoration, UNAVAILABLE_DATABASE_MESSAGE,
 };
+use super::history_row_opens::BeginRowOpen;
 use super::keyboard_scope::KeyboardAccess;
 use super::load_failures::{LoadFailure, LoadFailureCause, LoadReadRequest, LoadSource};
 use super::loader::{
@@ -462,8 +463,7 @@ impl App {
                         log::error!(
                             "Failed to refresh recording {recording} from history: history database is unavailable"
                         );
-                        self.history_opens
-                            .fail(request, UNAVAILABLE_DATABASE_MESSAGE.to_owned());
+                        self.fail_history_window_open(request, UNAVAILABLE_DATABASE_MESSAGE);
                     }
                 }
                 None
@@ -674,7 +674,7 @@ impl App {
             Err(e) => {
                 log::error!("Failed to load recording from history: {e}");
                 if let Some(request) = history_window_request {
-                    self.history_opens.fail(request, format!("{e:#}"));
+                    self.fail_history_window_open(request, &format!("{e:#}"));
                     return;
                 }
                 if let Some(id) = operation {
@@ -937,11 +937,45 @@ impl App {
         }
     }
 
+    pub(super) fn fail_history_window_open(
+        &mut self,
+        request: HistoryOpenRequestId,
+        message: &str,
+    ) {
+        if let Some(db_ref) = self.history_opens.fail(request, message.to_owned()) {
+            self.toast_history_open_failure(&db_ref, message);
+        }
+    }
+
+    pub(super) fn toast_disconnected_history_opens(&mut self, failed: &[DatabaseRef]) {
+        match failed {
+            [] => {}
+            [db_ref] => self.toast_history_open_failure(db_ref, UNAVAILABLE_DATABASE_MESSAGE),
+            many => {
+                let rec_label = gt_fmt::pluralize(many.len(), "recording", "recordings");
+                self.toasts.error(format!(
+                    "Failed to open {} {rec_label}: {UNAVAILABLE_DATABASE_MESSAGE}",
+                    many.len()
+                ));
+            }
+        }
+    }
+
+    fn toast_history_open_failure(&mut self, db_ref: &DatabaseRef, message: &str) {
+        let named = NamedRecording::resolve(db_ref, self.history_listing.cached_entries());
+        self.toasts.error(format!(
+            "Failed to open {}: {message}",
+            named.primary_name()
+        ));
+    }
+
     pub(super) fn open_history_recording_from_window(&mut self, db_ref: DatabaseRef) {
         if self.is_history_recording_loaded(&db_ref) {
             return;
         }
-        self.history_opens.begin(&self.history, db_ref);
+        if let BeginRowOpen::Unavailable(db_ref) = self.history_opens.begin(&self.history, db_ref) {
+            self.toast_history_open_failure(&db_ref, UNAVAILABLE_DATABASE_MESSAGE);
+        }
     }
 
     fn is_history_recording_loaded(&self, db_ref: &DatabaseRef) -> bool {
@@ -1341,8 +1375,7 @@ impl App {
                                 "Failed to refresh recording {} from history: history database is unavailable",
                                 prompt.recording
                             );
-                            self.history_opens
-                                .fail(request, UNAVAILABLE_DATABASE_MESSAGE.to_owned());
+                            self.fail_history_window_open(request, UNAVAILABLE_DATABASE_MESSAGE);
                         }
                     }
                 } else {

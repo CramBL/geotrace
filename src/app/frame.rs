@@ -245,7 +245,8 @@ impl App {
             self.handle_history_response(resp);
         }
         if history_responses.disconnected && self.history.available() {
-            self.history_opens.fail_pending_reads();
+            let failed_opens = self.history_opens.fail_pending_reads();
+            self.toast_disconnected_history_opens(&failed_opens);
             self.history_window
                 .fail_pending_identity_rename(UNAVAILABLE_DATABASE_MESSAGE.to_owned());
             self.history_window

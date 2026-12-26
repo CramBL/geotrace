@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use egui::collapsing_header::CollapsingState;
 use egui::{Event, Key, LayerId, Modifiers, Order, Role, Window};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_phosphor::regular::NOTE as ICON_NOTE;
-use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
-use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
-use egui_phosphor::regular::TRASH as ICON_TRASH;
+use egui_phosphor::regular::{
+    NOTE as ICON_NOTE, PAPERCLIP as ICON_PAPERCLIP, PENCIL_SIMPLE as ICON_PENCIL_SIMPLE,
+    TRASH as ICON_TRASH, WARNING as ICON_WARNING,
+};
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
     ChannelSummary, DatabaseRef, DbError, HistoryAccess, HistoryDatabase as _, HistoryEntries,
@@ -53,9 +53,9 @@ use super::shelf_ui::{
 };
 use super::table::{
     self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL,
-    DOUBLE_CLICK_TO_OPEN_HOVER, HAS_NOTES_ACCESSIBLE_LABEL, LOADED_LABEL, MAX_HOVER_CHANNELS,
-    OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER,
-    OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER,
+    DOUBLE_CLICK_TO_OPEN_HOVER, DOUBLE_CLICK_TO_RETRY_OPEN_HOVER, HAS_NOTES_ACCESSIBLE_LABEL,
+    LOADED_LABEL, MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL,
+    OPENING_RECORDING_HOVER, OPENING_RECORDING_LABEL,
 };
 use super::{
     CLEAR_RANGE_FILTERS_LABEL, CLEAR_SEARCH_AND_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL,
@@ -5128,7 +5128,15 @@ fn row_open_states_present_accessible_controls_and_hover_details() {
     assert!(!retry.accesskit_node().is_disabled());
     let retry_center = retry.rect().center();
     h.inner.hover_at_and_settle(retry_center, 4);
-    h.inner.get_by_label(RETRY_OPEN_HOVER);
+    h.inner
+        .get_by_label(table::retry_open_hover(failure_message).as_str());
+
+    let failed_row_center = h.inner.get_by_label("failed.gtd").rect().center();
+    h.inner.hover_at_and_settle(failed_row_center, 4);
+    h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    h.inner
+        .get_by_label(format!("{ICON_WARNING} {failed_label}").as_str());
+    h.inner.get_by_label(DOUBLE_CLICK_TO_RETRY_OPEN_HOVER);
 
     let opening_before = h.state().row_opens.active_request_for(&opening_ref);
     h.inner.click_at(opening_center);

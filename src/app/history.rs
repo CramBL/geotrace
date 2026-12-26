@@ -60,7 +60,7 @@ pub(super) use selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 #[cfg(test)]
 pub(super) use table::{
     ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
-    OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
+    OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL, retry_open_hover,
 };
 #[cfg(test)]
 pub(super) use toolbar::{

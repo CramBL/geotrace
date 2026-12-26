@@ -1,10 +1,10 @@
 use std::io;
 use std::sync::Arc;
 
-use egui::{Event, Key, Role};
+use egui::{Event, Key, Role, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
+use egui_phosphor::regular::{PENCIL_SIMPLE as ICON_PENCIL_SIMPLE, WARNING as ICON_WARNING};
 use gt_loader::LoadError;
 use gt_side_panel::NodeKey;
 use gt_store::{
@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use super::App;
 use crate::app::association_batches::RecordingOperationOrigin;
 use crate::app::history::{
-    ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, DELETE_RECORDING_WINDOW_TITLE,
+    self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, DELETE_RECORDING_WINDOW_TITLE,
     HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
     OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL, RENAME_IDENTITY_LABEL, RETRY_LABEL,
 };
@@ -358,6 +358,15 @@ fn history_open_failures_expose_retry_and_recover(#[case] mode: OpenFailureMode)
 
     app.run_steps(3);
     assert!(app.state().load_failures.is_empty());
+    assert_eq!(app.state().toasts.len(), 1);
+    let expected_toast = format!("Failed to open alpha.gtd: {expected_error}");
+    assert!(
+        app.output().shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            Shape::Text(text) if text.galley.text() == expected_toast
+        )),
+        "expected failure toast {expected_toast:?} in rendered shapes"
+    );
 
     let history = app.get_by_role_and_label(Role::Window, "History");
     let failed_label = format!("{OPEN_FAILED_ACCESSIBLE_PREFIX}: {expected_error}");
@@ -365,6 +374,23 @@ fn history_open_failures_expose_retry_and_recover(#[case] mode: OpenFailureMode)
     let failed_center = failed_indicator.rect().center();
     app.hover_at_and_settle(failed_center, 4);
     app.get_by_label(expected_error.as_str());
+
+    let retry_center = app
+        .get_by_role_and_label(Role::Window, "History")
+        .get_by_role_and_label(Role::Button, RETRY_LABEL)
+        .rect()
+        .center();
+    app.hover_at_and_settle(retry_center, 4);
+    app.get_by_label(history::retry_open_hover(&expected_error).as_str());
+
+    let alpha_row_center = app
+        .get_by_role_and_label(Role::Window, "History")
+        .get_by_label("alpha.gtd")
+        .rect()
+        .center();
+    app.hover_at_and_settle(alpha_row_center, 4);
+    app.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    app.get_by_label(format!("{ICON_WARNING} {failed_label}").as_str());
 
     if matches!(mode, OpenFailureMode::UnavailableWorker) {
         let replacement = recordings::worker_on(&store.recordings_path());

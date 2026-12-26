@@ -1262,7 +1262,7 @@ impl RowOpenSlot<'_> {
                                     .small()
                                     .min_size(egui::vec2(retry_width, 0.0)),
                             )
-                            .on_hover_text(RETRY_OPEN_HOVER);
+                            .on_hover_text(retry_open_hover(message));
                         retry.widget_info(|| WidgetInfo::labeled(Role::Button, true, RETRY_LABEL));
                         retry.clicked()
                     },
@@ -1919,11 +1919,27 @@ fn recording_details_tooltip_ui(
     ui.separator();
     data_breakdown_ui(ui, entry);
     ui.separator();
+    if let RowOpenState::Failed(message) = open_state {
+        ui.add(
+            Label::new(
+                RichText::new(format!(
+                    "{ICON_WARNING} {OPEN_FAILED_ACCESSIBLE_PREFIX}: {message}"
+                ))
+                .small()
+                .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+            )
+            .wrap(),
+        );
+    }
     ui.label(
         RichText::new(action_hint)
             .small()
             .color(ui.visuals().weak_text_color()),
     );
+}
+
+pub(in crate::app) fn retry_open_hover(message: &str) -> String {
+    format!("{RETRY_OPEN_HOVER}\n{OPEN_FAILED_ACCESSIBLE_PREFIX}: {message}")
 }
 
 pub(in crate::app) const OPEN_RECORDING_LABEL: &str = "Open";
