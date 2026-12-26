@@ -16,6 +16,7 @@ tests = [
   "**/test_util.rs",
   "**/proptest-regressions/**",
   "src/app/ui_tests/**",
+  "crates/gt-bench-util/**",
   "crates/gt-compile-fail-tests/**",
   "crates/gt-query-map-harness/**",
   "crates/gt-test-utils/**",
