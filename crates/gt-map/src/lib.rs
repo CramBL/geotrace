@@ -562,6 +562,7 @@ pub struct NavMap {
     sat_label_scratch: sat_labels::LabelSelection,
     /// Reused sky-glyph decimation scratch, borrowed into the track layer.
     sky_glyph_scratch: sky_glyph_renderer::GlyphSelection,
+    log_match_cluster_cache: log_match_renderer::LogMatchClusterCache,
     /// Reused buffer for the flags at the ends of the tracks drawn without a
     /// highlight, borrowed into the track layer, which draws the flags of
     /// several tracks at one place as one.
@@ -631,6 +632,7 @@ impl NavMap {
             visible_points: viewport::VisiblePoints::default(),
             sat_label_scratch: sat_labels::LabelSelection::default(),
             sky_glyph_scratch: sky_glyph_renderer::GlyphSelection::default(),
+            log_match_cluster_cache: log_match_renderer::LogMatchClusterCache::default(),
             endpoint_flags: track_endpoint_renderer::PendingEndpointFlags::default(),
             hover_label_stack: HoverLabelStack::default(),
             hovered_log_glyph: RefCell::new(None),
@@ -1514,6 +1516,9 @@ impl NavMap {
         // pin, and must be legible over the line it sits on. This renderer
         // also draws the ring at the viewer's hovered row, which has a
         // position even where the filters selected no line of its log.
+        if ctx.log_matches.is_empty() {
+            self.log_match_cluster_cache.clear();
+        }
         if ctx.display_mask.is_visible(DisplayCategory::LogMatches)
             && (!ctx.log_matches.is_empty() || ctx.log_hover.row_placement.is_some())
         {
@@ -1528,6 +1533,7 @@ impl NavMap {
                     .hover_labels(&self.hover_label_stack)
                     .maybe_hovered_row_placement(ctx.log_hover.row_placement)
                     .hovered_glyph(&self.hovered_log_glyph)
+                    .cluster_cache(&mut self.log_match_cluster_cache)
                     .build(),
             );
         }

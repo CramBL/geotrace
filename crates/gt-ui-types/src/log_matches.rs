@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use gt_filter::GlobalFilter;
 use gt_logfile::ParsedLog;
-use gt_types::{FileIdx, FixRef, LoadedFile, MercPoint, TrackIdx, TrackRef};
+use gt_types::{
+    FileIdx, FixRef, Generation, LoadedFile, MercPoint, TrackIdx, TrackRef, Versionable, Versioned,
+};
 
 use crate::visibility::{PreparedTrackScope, TrackDataVisibility};
 
@@ -202,30 +204,45 @@ impl<'a> LogMatchScope<'a> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LogMatchLayerList(Vec<LogMatchLayer>);
+
+impl Versionable for LogMatchLayerList {}
+
+/// Process-unique revision of a [`LogMatches`] snapshot.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct LogMatchesRevision(Generation<LogMatchLayerList>);
+
 /// Every loaded log's map contribution, in draw order: later layers draw over
 /// earlier ones.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct LogMatches {
-    layers: Vec<LogMatchLayer>,
+    layers: Versioned<LogMatchLayerList>,
 }
 
 impl LogMatches {
     pub fn from_layers(layers: Vec<LogMatchLayer>) -> Self {
-        Self { layers }
+        Self {
+            layers: Versioned::new(LogMatchLayerList(layers)),
+        }
+    }
+
+    pub fn revision(&self) -> LogMatchesRevision {
+        LogMatchesRevision(self.layers.generation())
     }
 
     pub fn layers(&self) -> &[LogMatchLayer] {
-        &self.layers
+        &self.layers.get().0
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(|layer| layer.matches.is_empty())
+        self.layers().iter().all(|layer| layer.matches.is_empty())
     }
 
     /// Matches across every layer. An entry matched by two filters counts once
     /// per filter: each draws its own hexagon.
     pub fn match_count(&self) -> usize {
-        self.layers.iter().map(|layer| layer.matches.len()).sum()
+        self.layers().iter().map(|layer| layer.matches.len()).sum()
     }
 
     /// [`LogMatches::match_count`] over the matches of every layer that
@@ -238,10 +255,16 @@ impl LogMatches {
         filter: &GlobalFilter,
     ) -> usize {
         let scope = LogMatchScope::new(files, visibility, filter);
-        self.layers
+        self.layers()
             .iter()
             .map(|layer| scope.matches(layer).count())
             .sum()
+    }
+}
+
+impl PartialEq for LogMatches {
+    fn eq(&self, other: &Self) -> bool {
+        self.layers.get() == other.layers.get()
     }
 }
 

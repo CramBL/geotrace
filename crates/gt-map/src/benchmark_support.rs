@@ -7,16 +7,15 @@ use gt_types::{
     FileIdx, GeoBounds, Latitude, LoadedFile, LoadedTrack, Longitude, MercBounds, SpatialPoint,
     TrackIdx, TrackRef,
 };
-use gt_ui_types::log_matches::LogMatchScope;
 use gt_ui_types::{
-    DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, LogMatch, LogMatches,
-    MapEligibility, QueryMatches, SkyGlyphVariant, TrackDataVisibility,
+    DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, LogMatches, MapEligibility,
+    QueryMatches, SkyGlyphVariant, TrackDataVisibility,
 };
 
 use crate::MapFiles;
-use crate::collision_grid;
+use crate::collision_grid::{self, PaddedViewport};
 use crate::display_counts::{DisplayCounts, DisplayCountsCache, SuppliedCounts};
-use crate::log_match_renderer;
+use crate::log_match_renderer::LogMatchClusterCache;
 use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
 use crate::transform::{MapScale, MercTransform};
@@ -254,9 +253,9 @@ pub struct LogMatchFrameCounts {
     pub visible_members: usize,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub struct LogMatchBench {
-    _private: (),
+    cache: LogMatchClusterCache,
 }
 
 impl LogMatchBench {
@@ -269,26 +268,19 @@ impl LogMatchBench {
         viewport: MercBounds,
         zoom: f64,
     ) -> LogMatchFrameCounts {
-        let spacing_merc =
-            collision_grid::decimation_cell_merc(log_match_renderer::CLUSTER_SPACING_PX, zoom);
-        let scope = LogMatchScope::from_prepared(files, filter, |track| {
-            plan.0
-                .prepared_track(track)
-                .map(|prepared| prepared.scope())
-        });
-        let mut drawn_matches: Vec<&LogMatch> = Vec::new();
+        let cached = self
+            .cache
+            .clusters_for(matches, &plan.0, files, filter, zoom);
+        let visible_bounds = PaddedViewport::new(viewport, cached.spacing_merc);
         let mut visible_clusters = 0_usize;
         let mut visible_members = 0_usize;
-        for layer in matches.layers() {
-            drawn_matches.clear();
-            drawn_matches.extend(scope.matches(layer));
-            for cluster in collision_grid::cluster_positions(
-                drawn_matches.iter().map(|entry| entry.merc),
-                spacing_merc,
-                viewport,
-            ) {
+        for clusters in cached.layers {
+            for cluster in clusters
+                .iter()
+                .filter(|cluster| visible_bounds.contains(cluster.merc))
+            {
                 visible_clusters += 1;
-                visible_members += cluster.members.len();
+                visible_members += cluster.entry_indices.len();
             }
         }
         LogMatchFrameCounts {
