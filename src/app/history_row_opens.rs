@@ -195,6 +195,12 @@ pub(super) enum RowOpenState<'a> {
     Opening,
 }
 
+impl RowOpenState<'_> {
+    pub(super) fn allows_open(self) -> bool {
+        matches!(self, Self::Available | Self::Failed(_))
+    }
+}
+
 #[cfg(test)]
 pub(super) enum RowOpenTestState {
     AwaitingChoice,

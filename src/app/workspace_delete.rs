@@ -262,7 +262,9 @@ impl TrackDataKeyboardScope {
         if focused_is_text_edit {
             return DeleteShortcutOwner::TextEdit;
         }
-        if focused.is_some_and(|id| !surface.contains_widget(ctx, id)) || !self.activated {
+        // Check activation first because `contains_widget` reads responses and
+        // egui can surrender another surface's focus when evaluating a click.
+        if !self.activated || focused.is_some_and(|id| !surface.contains_widget(ctx, id)) {
             return DeleteShortcutOwner::OtherSurface;
         }
         DeleteShortcutOwner::TrackData(TrackDataOwner {

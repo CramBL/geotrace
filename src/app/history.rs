@@ -5,8 +5,8 @@ use egui::{Button, Label, RichText, ScrollArea, TextEdit};
 use egui_phosphor::regular::X as ICON_X;
 use gt_pending_writes::WriteAccess;
 use gt_store::{
-    DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingMeta,
-    StoredTrackSnapshot,
+    DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingIdentityMove,
+    RecordingMeta, StoredTrackSnapshot,
 };
 use gt_types::TravelMode;
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
@@ -20,6 +20,7 @@ use strum::{EnumCount, EnumIter};
 use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
 use crate::app::history::prune_dialog::PruneDialog;
+use crate::app::history::selection::RecordingSelection;
 use crate::app::history::shelf::ShelfState;
 use crate::app::history_db::{
     DeleteReason, DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId,
@@ -41,6 +42,8 @@ pub(super) use row_actions::{
     DELETE_RECORDING_LABEL, RECORDING_ACTIONS_LABEL, RENAME_RECORDING_LABEL,
 };
 #[cfg(test)]
+pub(super) use selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
+#[cfg(test)]
 pub(super) use table::{
     ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
     OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
@@ -50,6 +53,7 @@ mod delete_recording_prompt;
 mod delete_shelved_prompt;
 mod prune_dialog;
 mod row_actions;
+mod selection;
 mod shelf;
 mod table;
 
@@ -234,6 +238,7 @@ pub struct HistoryWindow {
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
     /// In-progress inline identity rename, if any.
     rename: Option<RenameEdit>,
+    selection: RecordingSelection,
     shelf: ShelfState,
     /// Which column the list is ordered by, and which way.
     sort: HistorySort,
@@ -243,6 +248,7 @@ pub struct HistoryWindow {
     /// known only once they are drawn. `None` before the first of those
     /// frames.
     footer_height_last_frame: Option<f32>,
+    listing_viewport_rect_last_frame: Option<egui::Rect>,
     was_open_last_frame: bool,
     keyboard_scope: WindowKeyboardScope,
 }
@@ -337,9 +343,11 @@ impl HistoryWindow {
             delete_recording_prompt: DeleteRecordingPrompt::default(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
             rename: None,
+            selection: RecordingSelection::default(),
             shelf: ShelfState::default(),
             sort: HistorySort::default(),
             footer_height_last_frame: None,
+            listing_viewport_rect_last_frame: None,
             was_open_last_frame: false,
             keyboard_scope: WindowKeyboardScope::default(),
         }
@@ -372,9 +380,14 @@ impl HistoryWindow {
         self.shelf.open(recording);
     }
 
+    pub(super) fn apply_identity_moves(&mut self, moves: &[RecordingIdentityMove]) {
+        self.selection.apply_identity_moves(moves);
+    }
+
     pub(super) fn reconcile_listing(&mut self, entries: &[RecordingEntry]) {
         self.shelf.reconcile_with_listing(entries);
         self.delete_recording_prompt.reconcile_listing(entries);
+        self.selection.reconcile_listing(entries);
         if let Some(rename) = &self.rename
             && !entries
                 .iter()
@@ -405,6 +418,8 @@ impl HistoryWindow {
     pub(super) fn reset_closed(&mut self) {
         self.keyboard_scope
             .reset_closed(&mut self.was_open_last_frame);
+        self.selection.clear_pending_scroll();
+        self.listing_viewport_rect_last_frame = None;
         self.prune.close();
         self.delete_recording_prompt.close();
     }
@@ -577,6 +592,16 @@ impl HistoryWindow {
             });
             let max_listing_height = (ui.available_height() - footer_room).max(MIN_LISTING_HEIGHT);
 
+            let listing_keyboard_enabled = keyboard_access.available(ctx)
+                && !prune_was_open
+                && !delete_recording_was_open
+                && !delete_shelved_was_open
+                && !self.prune.is_open()
+                && !self.delete_recording_prompt.is_up()
+                && !self.delete_shelved_prompt.is_up()
+                && self.rename.is_none()
+                && !ctx.text_edit_focused();
+
             let mut shelf_raised_the_delete = None;
             let mut delete_recording_requested = None;
             let mut open_requested = None;
@@ -594,6 +619,10 @@ impl HistoryWindow {
                             row_opens,
                             worker,
                             rename: &mut self.rename,
+                            selection: &mut self.selection,
+                            listing_viewport_rect_last_frame: &mut self
+                                .listing_viewport_rect_last_frame,
+                            listing_keyboard_enabled,
                             shelf: &mut self.shelf,
                             shelf_raised_the_delete: &mut shelf_raised_the_delete,
                             delete_recording_requested: &mut delete_recording_requested,
@@ -687,6 +716,11 @@ impl HistoryWindow {
             self.reset_closed();
         }
         action
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected_recording(&self) -> Option<&DatabaseRef> {
+        self.selection.selected()
     }
 
     pub(super) fn has_open_dialog(&self) -> bool {
