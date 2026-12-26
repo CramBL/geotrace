@@ -157,7 +157,7 @@ impl MercTransform {
 
     /// Like [`MercTransform::for_test_centered`], centred on a position and
     /// framed so that position lands at `clip_center` on screen.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn for_test_view(
         total_px: f64,
         lat: Latitude,

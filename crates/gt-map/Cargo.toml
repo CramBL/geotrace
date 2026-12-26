@@ -89,5 +89,10 @@ harness = false
 name = "map_policy"
 harness = false
 
+# Measures sky glyph selection, disc tangent lookup, TEC heatmap framing, and log match clustering.
+[[bench]]
+name = "map_overlays"
+harness = false
+
 [lints]
 workspace = true

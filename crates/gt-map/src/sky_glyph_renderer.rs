@@ -285,7 +285,7 @@ fn tangent_sample(
 /// straight the perpendicular is ambiguous, so the disc goes up (or, for a
 /// vertical track, up-and-right). Where the anchor has no usable neighbor on
 /// either side it falls back to [`DISC_OFFSET_PX`].
-fn disc_offset(
+pub(crate) fn disc_offset(
     points: PlacedPoints<'_>,
     pi: usize,
     transform: &MercTransform,
