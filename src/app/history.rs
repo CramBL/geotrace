@@ -24,12 +24,19 @@ use crate::app::history_db::{
     DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId, ShelfTrackTableRequestId,
 };
 use crate::app::history_list::RecordingListing;
+use crate::app::history_row_opens::HistoryRowOpens;
 use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
 };
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls;
 use crate::settings::StorageSettings;
+
+#[cfg(test)]
+pub(super) use table::{
+    ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
+    OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
+};
 
 mod delete_shelved_prompt;
 mod prune_dialog;
@@ -239,6 +246,7 @@ pub struct HistoryWindowFrame<'a> {
     /// The content fingerprints of the files loaded in the app, which is what
     /// disables re-opening a recording that is already open.
     pub loaded_metas: &'a [RecordingMeta],
+    pub row_opens: &'a HistoryRowOpens,
     pub storage: &'a mut StorageSettings,
     /// Whether the startup open of the databases is still running, which is
     /// what the window shows its "opening" notice for.
@@ -247,8 +255,9 @@ pub struct HistoryWindowFrame<'a> {
     pub(super) keyboard_access: KeyboardAccess,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum HistoryWindowAction {
+    OpenRecording(DatabaseRef),
     RetryListing,
 }
 
@@ -395,6 +404,7 @@ impl HistoryWindow {
             worker,
             listing,
             loaded_metas,
+            row_opens,
             storage,
             databases_opening,
             write_access,
@@ -553,6 +563,7 @@ impl HistoryWindow {
             let max_listing_height = (ui.available_height() - footer_room).max(MIN_LISTING_HEIGHT);
 
             let mut shelf_raised_the_delete = None;
+            let mut open_requested = None;
             ScrollArea::horizontal()
                 .id_salt("history_listing")
                 .show(ui, |ui| {
@@ -564,15 +575,20 @@ impl HistoryWindow {
                             entries,
                             entries_revision,
                             loaded_metas,
+                            row_opens,
                             worker,
                             rename: &mut self.rename,
                             shelf: &mut self.shelf,
                             shelf_raised_the_delete: &mut shelf_raised_the_delete,
+                            open_requested: &mut open_requested,
                             sort: &mut self.sort,
                             write_access,
                         },
                     );
                 });
+            if let Some(recording) = open_requested {
+                action = Some(HistoryWindowAction::OpenRecording(recording));
+            }
             if let Some(recording) = shelf_raised_the_delete {
                 self.delete_shelved_prompt
                     .open(DeleteShelvedTracksScope::OneRecording(recording), entries);
@@ -821,7 +837,7 @@ pub(super) const DESTRUCTIVE_DELETE_HOVER: &str =
     "This cannot be undone. The original source files are unaffected.";
 
 pub(super) const REFRESHING_LABEL: &str = "Refreshing";
-pub(super) const RETRY_LABEL: &str = "Retry";
+pub(in crate::app) const RETRY_LABEL: &str = "Retry";
 
 pub(super) const LOADING_HISTORY_LABEL: &str = "Loading history";
 const RETRY_HISTORY_HOVER: &str = "Reload the recording list from history";

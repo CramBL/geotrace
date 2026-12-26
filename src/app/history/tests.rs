@@ -12,8 +12,8 @@ use egui_phosphor::regular::TRASH as ICON_TRASH;
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
     ChannelSummary, DatabaseRef, DbError, HistoryAccess, HistoryDatabase as _, HistoryEntries,
-    NavPointTimeRange, PruneMode, RecordingEntry, Recordings, RecordingsHandle, StoredLogSettings,
-    StoredYearResolution, TrackRange, TrackState,
+    NavPointTimeRange, PruneMode, RecordingEntry, RecordingMeta, Recordings, RecordingsHandle,
+    StoredLogSettings, StoredYearResolution, TrackRange, TrackState,
 };
 use gt_test_utils::window_fit::{
     CRAMPED_VIEWPORT, NARROW_VIEWPORT, OVERSIZED_ROW_COUNT, SHORT_VIEWPORT,
@@ -28,7 +28,12 @@ use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
 use super::prune_dialog::PRUNE_WINDOW_TITLE;
-use super::table::{self, MAX_HOVER_CHANNELS, OPEN_LOG_LABEL, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL};
+use super::table::{
+    self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL,
+    MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_LOG_LABEL, OPEN_RECORDING_LABEL,
+    OPENING_RECORDING_HOVER, OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL,
+    UNSHELVE_LABEL,
+};
 use super::{
     HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame,
     LOADING_HISTORY_LABEL, REFRESHING_LABEL, RETRY_LABEL, SortColumn, SortDirection,
@@ -37,6 +42,7 @@ use crate::app::history_db::{
     DeleteShelvedTracksScope, HistoryWorker, ListRequestId, PrunePreviewRequestId, Response,
 };
 use crate::app::history_list::{HistoryListCache, RecordingListing};
+use crate::app::history_row_opens::{HistoryRowOpens, RowOpenTestState};
 use crate::app::keyboard_scope::KeyboardAccess;
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls::AUTO_STORE_LABEL;
@@ -50,6 +56,8 @@ use crate::settings::StorageSettings;
 struct HistoryHarness {
     window: HistoryWindow,
     listing: HistoryListCache,
+    loaded_metas: Vec<RecordingMeta>,
+    row_opens: HistoryRowOpens,
     /// The frame's instant, held still so a confirmation counting down to its
     /// own close keeps the count it opened at.
     now: Instant,
@@ -111,6 +119,8 @@ fn history_harness(entries: Vec<RecordingEntry>) -> HistoryHarness {
     let mut harness = HistoryHarness {
         window,
         listing: HistoryListCache::default(),
+        loaded_metas: Vec::new(),
+        row_opens: HistoryRowOpens::default(),
         now: Instant::now(),
         worker,
         storage: crate::settings::StorageSettings {
@@ -130,21 +140,27 @@ fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
     if s.window.open {
         s.listing.request_if_needed(&s.worker);
     }
-    if s.window.show(
+    match s.window.show(
         ui.ctx(),
         HistoryWindowFrame {
             now: s.now,
             worker: &s.worker,
             listing: s.listing.view(),
-            loaded_metas: &[],
+            loaded_metas: &s.loaded_metas,
+            row_opens: &s.row_opens,
             storage: &mut s.storage,
             databases_opening: s.databases_opening,
             write_access: s.write_access,
             keyboard_access: KeyboardAccess::Permit,
         },
-    ) == Some(HistoryWindowAction::RetryListing)
-    {
-        s.listing.retry(&s.worker);
+    ) {
+        Some(HistoryWindowAction::OpenRecording(db_ref)) => {
+            s.row_opens.begin(&s.worker, db_ref);
+        }
+        Some(HistoryWindowAction::RetryListing) => {
+            s.listing.retry(&s.worker);
+        }
+        None => {}
     }
 }
 
@@ -185,6 +201,8 @@ fn history_harness_with_recording(identity: &str, stored_logs: &[&str]) -> Histo
     HistoryHarness {
         window,
         listing: HistoryListCache::default(),
+        loaded_metas: Vec::new(),
+        row_opens: HistoryRowOpens::default(),
         now: Instant::now(),
         worker,
         storage: crate::settings::StorageSettings {
@@ -523,6 +541,8 @@ fn history_harness_with_stored_tracks(tracks: &[TrackRange]) -> HistoryHarness {
     HistoryHarness {
         window,
         listing: HistoryListCache::default(),
+        loaded_metas: Vec::new(),
+        row_opens: HistoryRowOpens::default(),
         now: Instant::now(),
         worker,
         storage: crate::settings::StorageSettings {
@@ -1014,6 +1034,8 @@ fn history_harness_with_a_shelf_over_more_recordings() -> HistoryHarness {
     HistoryHarness {
         window,
         listing: HistoryListCache::default(),
+        loaded_metas: Vec::new(),
+        row_opens: HistoryRowOpens::default(),
         now: Instant::now(),
         worker,
         storage: crate::settings::StorageSettings {
@@ -2646,6 +2668,8 @@ fn history_harness_with_recordings(
         HistoryHarness {
             window,
             listing: HistoryListCache::default(),
+            loaded_metas: Vec::new(),
+            row_opens: HistoryRowOpens::default(),
             now: Instant::now(),
             worker,
             storage: StorageSettings {
@@ -3934,6 +3958,8 @@ fn stale_shelf_track_table_replies_from_earlier_opens_and_generations_are_ignore
     let mut harness = HistoryHarness {
         window,
         listing: HistoryListCache::default(),
+        loaded_metas: Vec::new(),
+        row_opens: HistoryRowOpens::default(),
         now: Instant::now(),
         worker,
         storage: StorageSettings {
@@ -4205,6 +4231,190 @@ fn expanded_shelf_reconciles_with_refreshed_listing(
     harness.accept_listing_response(request, Ok(HistoryEntries::new(refreshed_entries)));
 
     assert_eq!(harness.window.shelf.is_open(), expected_open);
+}
+
+#[test]
+fn row_open_states_present_accessible_controls_and_hover_details() {
+    let entries: Vec<RecordingEntry> = [
+        "auto:available.gtd",
+        "auto:opening.gtd",
+        "auto:awaiting.gtd",
+        "auto:loaded.gtd",
+        "auto:failed.gtd",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, identity)| {
+        let mut entry = listing::entry_with_identity(identity);
+        entry.meta.nav_point_count = (index as u64) + 1;
+        entry
+    })
+    .collect();
+    let available_ref = entries[0].db_ref.clone();
+    let opening_ref = entries[1].db_ref.clone();
+    let awaiting_ref = entries[2].db_ref.clone();
+    let loaded_meta = entries[3].meta;
+    let failed_ref = entries[4].db_ref.clone();
+    let failure_message = "disk read failed";
+
+    let mut harness = history_harness(entries);
+    harness
+        .row_opens
+        .set_state_for_test(opening_ref.clone(), RowOpenTestState::Opening);
+    harness
+        .row_opens
+        .set_state_for_test(awaiting_ref, RowOpenTestState::AwaitingChoice);
+    harness.loaded_metas.push(loaded_meta);
+    harness.row_opens.set_state_for_test(
+        failed_ref.clone(),
+        RowOpenTestState::Failed(failure_message.to_owned()),
+    );
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    h.inner.run_steps(4);
+
+    let open_button = h
+        .inner
+        .get_by_role_and_label(Role::Button, OPEN_RECORDING_LABEL);
+    assert!(!open_button.accesskit_node().is_disabled());
+
+    let opening = h
+        .inner
+        .get_by_role_and_label(Role::ProgressIndicator, OPENING_RECORDING_LABEL);
+    let opening_center = opening.rect().center();
+    h.inner.hover_at_and_settle(opening_center, 4);
+    h.inner.get_by_label(OPENING_RECORDING_HOVER);
+
+    let awaiting = h
+        .inner
+        .get_by_role_and_label(Role::Button, AWAITING_CHOICE_LABEL);
+    assert!(awaiting.accesskit_node().is_disabled());
+    let awaiting_center = awaiting.rect().center();
+    h.inner.hover_at_and_settle(awaiting_center, 4);
+    h.inner.get_by_label(AWAITING_CHOICE_HOVER);
+
+    let loaded = h.inner.get_by_role_and_label(Role::Button, LOADED_LABEL);
+    assert!(loaded.accesskit_node().is_disabled());
+    let loaded_center = loaded.rect().center();
+    h.inner.hover_at_and_settle(loaded_center, 4);
+    h.inner.get_by_label(ALREADY_LOADED_HOVER);
+
+    let failed_label = format!("{OPEN_FAILED_ACCESSIBLE_PREFIX}: {failure_message}");
+    let failed_indicator = h
+        .inner
+        .get_by_role_and_label(Role::Label, failed_label.as_str());
+    let failed_center = failed_indicator.rect().center();
+    h.inner.hover_at_and_settle(failed_center, 4);
+    h.inner.get_by_label(failure_message);
+
+    let retry = h.inner.get_by_role_and_label(Role::Button, RETRY_LABEL);
+    assert!(!retry.accesskit_node().is_disabled());
+    let retry_center = retry.rect().center();
+    h.inner.hover_at_and_settle(retry_center, 4);
+    h.inner.get_by_label(RETRY_OPEN_HOVER);
+
+    let opening_before = h.state().row_opens.active_request_for(&opening_ref);
+    h.inner.click_at(opening_center);
+    h.inner.step();
+    assert_eq!(
+        h.state().row_opens.active_request_for(&opening_ref),
+        opening_before,
+        "clicking an in-flight opening indicator must not start another open"
+    );
+
+    h.inner
+        .get_by_role_and_label(Role::Button, RETRY_LABEL)
+        .click();
+    h.inner.step();
+    assert!(
+        h.state()
+            .row_opens
+            .active_request_for(&failed_ref)
+            .is_some()
+    );
+
+    h.inner
+        .get_by_role_and_label(Role::Button, OPEN_RECORDING_LABEL)
+        .click();
+    h.inner.step();
+    assert!(
+        h.state()
+            .row_opens
+            .active_request_for(&available_ref)
+            .is_some()
+    );
+}
+
+#[test]
+fn column_widths_and_action_slot_stay_aligned_across_all_open_states() {
+    let entries: Vec<RecordingEntry> = [
+        "auto:row_0.gtd",
+        "auto:row_1.gtd",
+        "auto:row_2.gtd",
+        "auto:row_3.gtd",
+        "auto:row_4.gtd",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, identity)| {
+        let mut entry = listing::entry_with_identity(identity);
+        entry.meta.nav_point_count = (index as u64) + 1;
+        entry
+    })
+    .collect();
+    let refs: Vec<DatabaseRef> = entries.iter().map(|entry| entry.db_ref.clone()).collect();
+    let loaded_meta = entries[3].meta;
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1000.0, 500.0))
+        .ui_state(show_history, history_harness(entries));
+    for _ in 0..6 {
+        h.run();
+    }
+
+    let settled = SettledListing::read(&h);
+    let delete_lefts_before: Vec<f32> = h
+        .inner
+        .get_all_by_label("Delete")
+        .map(|button| button.rect().left())
+        .collect();
+    assert_eq!(delete_lefts_before.len(), 5);
+
+    {
+        let state = h.state_mut();
+        state
+            .row_opens
+            .set_state_for_test(refs[1].clone(), RowOpenTestState::Opening);
+        state
+            .row_opens
+            .set_state_for_test(refs[2].clone(), RowOpenTestState::AwaitingChoice);
+        state.loaded_metas.push(loaded_meta);
+        state.row_opens.set_state_for_test(
+            refs[4].clone(),
+            RowOpenTestState::Failed("failed to read recording".to_owned()),
+        );
+    }
+    h.inner.run_steps(4);
+
+    settled.assert_the_listing_stands_where_it_settled(&h, "across all five row states");
+    let delete_lefts_after: Vec<f32> = h
+        .inner
+        .get_all_by_label("Delete")
+        .map(|button| button.rect().left())
+        .collect();
+    assert_eq!(delete_lefts_after.len(), 5);
+    for (row, (before, after)) in delete_lefts_before
+        .iter()
+        .zip(delete_lefts_after.iter())
+        .enumerate()
+    {
+        assert!(
+            (after - before).abs() < 1.0,
+            "row {row} Delete moved from {before:.1}px to {after:.1}px",
+        );
+    }
 }
 
 /// How far the shelf tests drag the History window's bottom-right corner down:

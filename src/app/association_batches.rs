@@ -11,6 +11,7 @@ use gt_session_bridge::{
 use gt_ui_types::LoadedLogId;
 use uuid::Uuid;
 
+use super::history_db::HistoryOpenRequestId;
 use super::load_failures::LoadRetryAttempt;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -133,12 +134,20 @@ pub(super) struct AssociationBatches(BatchRegistry);
 #[derive(Debug)]
 pub enum RecordingOperationOrigin {
     Arrival(RecordingArrival),
+    HistoryWindow(HistoryOpenRequestId),
     Independent,
     Retry(LoadRetryAttempt),
     SessionHistory(HistoryOpenId),
 }
 
 impl RecordingOperationOrigin {
+    pub(super) fn history_window(&self) -> Option<HistoryOpenRequestId> {
+        match self {
+            Self::HistoryWindow(id) => Some(*id),
+            _ => None,
+        }
+    }
+
     pub(super) fn session_history(&self) -> Option<HistoryOpenId> {
         match self {
             Self::SessionHistory(id) => Some(*id),

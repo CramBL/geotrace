@@ -1,9 +1,13 @@
-use egui::{Button, ComboBox, Grid, Label, RichText, TextEdit};
+use egui::{Button, ComboBox, Grid, Label, RichText, Role, Spinner, TextEdit, WidgetInfo};
 use egui_extras::{Column, TableBuilder, TableRow};
+use egui_phosphor::regular::ARROW_CLOCKWISE as ICON_RETRY;
+use egui_phosphor::regular::CHECK as ICON_CHECK;
 use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
 use egui_phosphor::regular::NOTE as ICON_NOTE;
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
+use egui_phosphor::regular::SLIDERS_HORIZONTAL as ICON_SLIDERS_HORIZONTAL;
 use egui_phosphor::regular::TRASH as ICON_TRASH;
+use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_log_view::LogAttachmentRef;
 use gt_pending_writes::WriteAccess;
@@ -23,6 +27,7 @@ use strum::IntoEnumIterator as _;
 use super::shelf::{InitialShelfTracks, ShelfRefreshState, ShelfState, ShelfTracks};
 use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, RenameEdit, SortColumn};
 use crate::app::history_db::{DeleteReason, HistoryWorker};
+use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 pub(super) fn history_table(
@@ -33,10 +38,12 @@ pub(super) fn history_table(
         entries,
         entries_revision,
         loaded_metas,
+        row_opens,
         worker,
         rename,
         shelf,
         shelf_raised_the_delete,
+        open_requested,
         sort,
         write_access,
     }: HistoryTable<'_>,
@@ -119,11 +126,14 @@ pub(super) fn history_table(
                     ListingRow::Recording(entry) => {
                         let already_loaded =
                             loaded_metas.iter().any(|m| m.same_recording(&entry.meta));
+                        let open_state = row_opens.state_for(&entry.db_ref, already_loaded);
                         render_row(
                             &mut row,
                             RecordingRowRender {
                                 entry,
-                                already_loaded,
+                                open_state,
+                                open_slot_width: floors.open_slot,
+                                open_requested,
                                 worker,
                                 rename,
                                 shelf,
@@ -171,6 +181,7 @@ struct MetadataColumnFloors {
     points: f32,
     size: f32,
     logs: f32,
+    open_slot: f32,
     action: f32,
 }
 
@@ -183,6 +194,7 @@ impl MetadataColumnFloors {
                 .fold(buttons::sort_header_width(ui, column.title()), f32::max);
             whole_pixels(ui, widest)
         };
+        let open_slot = open_action_slot_width(ui);
         Self {
             date: widest(SortColumn::Date, |ui, entry| {
                 label_width(ui, &started_at_text(entry.meta.time_range))
@@ -197,7 +209,8 @@ impl MetadataColumnFloors {
             logs: widest(SortColumn::Logs, |ui, entry| {
                 attached_logs_label(entry).map_or(0.0, |label| buttons::button_width(ui, &label))
             }),
-            action: whole_pixels(ui, action_column_width(ui)),
+            open_slot,
+            action: whole_pixels(ui, action_column_width(ui, open_slot)),
         }
     }
 
@@ -220,7 +233,7 @@ impl MetadataColumnFloors {
                 }
             })
             .collect();
-        let compact_width = buttons::button_width(ui, OPEN_RECORDING_LABEL)
+        let compact_width = self.open_slot
             + ui.spacing().item_spacing.x
             + buttons::button_width(ui, ICON_MORE)
             + ui.spacing().icon_width
@@ -309,11 +322,20 @@ struct FloorsMeasuredFor {
     pixels_per_point_bits: u32,
 }
 
-/// The width the action column reserves: the widest cell it can hold, which is
-/// the shelf's closing line with "Unshelve all" beside the delete icon.
-fn action_column_width(ui: &egui::Ui) -> f32 {
+fn open_action_slot_width(ui: &egui::Ui) -> f32 {
+    let open = buttons::button_width(ui, OPEN_RECORDING_LABEL);
+    let awaiting = buttons::button_width(ui, ICON_SLIDERS_HORIZONTAL);
+    let loaded = buttons::button_width(ui, ICON_CHECK);
+    let spinner = ui.text_style_height(&egui::TextStyle::Body);
+    let failed = label_width(ui, ICON_WARNING)
+        + FAILED_INDICATOR_GAP
+        + buttons::button_width(ui, ICON_RETRY);
+    open.max(awaiting).max(loaded).max(spinner).max(failed)
+}
+
+fn action_column_width(ui: &egui::Ui, open_slot_width: f32) -> f32 {
     let between_the_two_controls = ui.spacing().item_spacing.x;
-    let recording_row = buttons::button_width(ui, OPEN_RECORDING_LABEL)
+    let recording_row = open_slot_width
         + between_the_two_controls
         + buttons::button_width(ui, DELETE_RECORDING_LABEL);
     let shelf_closing_line = buttons::button_width(ui, UNSHELVE_ALL_LABEL)
@@ -683,18 +705,22 @@ pub(super) struct HistoryTable<'a> {
     /// The recordings already in the window, whose rows cannot be opened
     /// again.
     pub loaded_metas: &'a [gt_store::RecordingMeta],
+    pub row_opens: &'a HistoryRowOpens,
     pub worker: &'a HistoryWorker,
     pub rename: &'a mut Option<RenameEdit>,
     pub shelf: &'a mut ShelfState,
     /// Set to the shelf's recording when the closing line's delete is pressed.
     pub shelf_raised_the_delete: &'a mut Option<DatabaseRef>,
+    pub open_requested: &'a mut Option<DatabaseRef>,
     pub sort: &'a mut HistorySort,
     pub write_access: WriteAccess,
 }
 
 struct RecordingRowRender<'a> {
     entry: &'a RecordingEntry,
-    already_loaded: bool,
+    open_state: RowOpenState<'a>,
+    open_slot_width: f32,
+    open_requested: &'a mut Option<DatabaseRef>,
     worker: &'a HistoryWorker,
     rename: &'a mut Option<RenameEdit>,
     shelf: &'a mut ShelfState,
@@ -702,11 +728,114 @@ struct RecordingRowRender<'a> {
     plan: &'a ColumnPlan<HistoryColumn>,
 }
 
+struct RowOpenSlot<'a> {
+    state: RowOpenState<'a>,
+    width: f32,
+}
+
+impl RowOpenSlot<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> bool {
+        let Self { state, width } = self;
+        match state {
+            RowOpenState::Available => ui
+                .add(
+                    Button::new(OPEN_RECORDING_LABEL)
+                        .small()
+                        .min_size(egui::vec2(width, 0.0)),
+                )
+                .clicked(),
+            RowOpenState::Opening => {
+                let slot_height = ui.available_height();
+                let spinner_size = ui
+                    .text_style_height(&egui::TextStyle::Body)
+                    .min(slot_height);
+                let (slot_rect, slot_response) =
+                    ui.allocate_exact_size(egui::vec2(width, slot_height), egui::Sense::hover());
+                let spinner_rect = egui::Rect::from_center_size(
+                    slot_rect.center(),
+                    egui::vec2(spinner_size, spinner_size),
+                );
+                Spinner::new().size(spinner_size).paint_at(ui, spinner_rect);
+                let slot_response = slot_response.on_hover_text(OPENING_RECORDING_HOVER);
+                slot_response.widget_info(|| {
+                    WidgetInfo::labeled(Role::ProgressIndicator, true, OPENING_RECORDING_LABEL)
+                });
+                false
+            }
+            RowOpenState::AwaitingChoice => {
+                let waiting = ui
+                    .add_enabled(
+                        false,
+                        Button::new(ICON_SLIDERS_HORIZONTAL)
+                            .small()
+                            .min_size(egui::vec2(width, 0.0)),
+                    )
+                    .on_disabled_hover_text(AWAITING_CHOICE_HOVER);
+                waiting.widget_info(|| {
+                    WidgetInfo::labeled(Role::Button, false, AWAITING_CHOICE_LABEL)
+                });
+                false
+            }
+            RowOpenState::Loaded => {
+                let loaded = ui
+                    .add_enabled(
+                        false,
+                        Button::new(ICON_CHECK)
+                            .small()
+                            .min_size(egui::vec2(width, 0.0)),
+                    )
+                    .on_disabled_hover_text(ALREADY_LOADED_HOVER);
+                loaded.widget_info(|| WidgetInfo::labeled(Role::Button, false, LOADED_LABEL));
+                false
+            }
+            RowOpenState::Failed(message) => {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, ui.available_height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = FAILED_INDICATOR_GAP;
+                        let indicator = ui
+                            .add(
+                                Label::new(
+                                    RichText::new(ICON_WARNING)
+                                        .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+                                )
+                                .sense(egui::Sense::hover()),
+                            )
+                            .on_hover_text(message);
+                        indicator.widget_info(|| {
+                            WidgetInfo::labeled(
+                                Role::Label,
+                                true,
+                                format!("{OPEN_FAILED_ACCESSIBLE_PREFIX}: {message}"),
+                            )
+                        });
+                        let retry_width =
+                            (width - label_width(ui, ICON_WARNING) - FAILED_INDICATOR_GAP).max(0.0);
+                        let retry = ui
+                            .add(
+                                Button::new(ICON_RETRY)
+                                    .small()
+                                    .min_size(egui::vec2(retry_width, 0.0)),
+                            )
+                            .on_hover_text(RETRY_OPEN_HOVER);
+                        retry.widget_info(|| WidgetInfo::labeled(Role::Button, true, RETRY_LABEL));
+                        retry.clicked()
+                    },
+                )
+                .inner
+            }
+        }
+    }
+}
+
 fn render_row(
     row: &mut TableRow<'_, '_>,
     RecordingRowRender {
         entry,
-        already_loaded,
+        open_state,
+        open_slot_width,
+        open_requested,
         worker,
         rename,
         shelf,
@@ -760,12 +889,13 @@ fn render_row(
             }
             HistoryColumn::Actions => {
                 row.col(|ui| {
-                    let open =
-                        ui.add_enabled(!already_loaded, Button::new(OPEN_RECORDING_LABEL).small());
-                    if already_loaded {
-                        open.on_hover_text("Already loaded");
-                    } else if open.clicked() {
-                        worker.open(entry.db_ref.clone());
+                    if (RowOpenSlot {
+                        state: open_state,
+                        width: open_slot_width,
+                    })
+                    .ui(ui)
+                    {
+                        *open_requested = Some(entry.db_ref.clone());
                     }
                     let secondary_actions = |ui: &mut egui::Ui| {
                         if ui
@@ -1212,7 +1342,25 @@ const COUNT_FORM_BANDS: [CountFormBand; 3] = [
     },
 ];
 
-pub(super) const OPEN_RECORDING_LABEL: &str = "Open";
+pub(in crate::app) const OPEN_RECORDING_LABEL: &str = "Open";
+
+pub(in crate::app) const OPENING_RECORDING_LABEL: &str = "Opening recording";
+
+pub(super) const OPENING_RECORDING_HOVER: &str = "Opening recording";
+
+pub(in crate::app) const AWAITING_CHOICE_LABEL: &str = "Waiting for track settings choice";
+
+pub(super) const AWAITING_CHOICE_HOVER: &str = "Choose track settings in the prompt";
+
+pub(in crate::app) const LOADED_LABEL: &str = "Loaded";
+
+pub(in crate::app) const ALREADY_LOADED_HOVER: &str = "Already loaded";
+
+pub(in crate::app) const OPEN_FAILED_ACCESSIBLE_PREFIX: &str = "Failed to open";
+
+pub(super) const RETRY_OPEN_HOVER: &str = "Retry opening this recording";
+
+const FAILED_INDICATOR_GAP: f32 = 2.0;
 
 const DELETE_RECORDING_LABEL: &str = "Delete";
 

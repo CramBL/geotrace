@@ -11,7 +11,7 @@ use egui_tiles::{Container, Linear, LinearDir, Tile, TileId, Tiles, Tree};
 use gt_fetch::TransportSource;
 use gt_filter::GlobalFilter;
 use gt_instance_lock::{DataDirectoryLock, DataDirectoryOwnership};
-use gt_loaded_files::{LoadedFileId, LoadedFiles};
+use gt_loaded_files::{FileHistory, LoadedFileId, LoadedFiles};
 use gt_log_view::{LoadedLog, LoadedLogs, LogPushOutcome, RecordingKey, SessionLogAttachments};
 use gt_logfile::ParsedLog;
 use gt_map::NavMap;
@@ -55,6 +55,7 @@ use strum::IntoEnumIterator;
 
 use crate::app::frame::PendingTrackDataDetach;
 use crate::app::history_list::HistoryListCache;
+use crate::app::history_row_opens::HistoryRowOpens;
 use crate::settings::InitialPositionSourcePolicy;
 use crate::termination_signal;
 
@@ -84,6 +85,7 @@ mod history;
 mod history_db;
 mod history_list;
 mod history_open;
+mod history_row_opens;
 mod instance_wait;
 mod jamming;
 mod keyboard_scope;
@@ -399,6 +401,7 @@ pub struct App {
     /// through it so the UI thread never blocks on disk I/O.
     history: history_db::HistoryWorker,
     history_listing: HistoryListCache,
+    history_opens: HistoryRowOpens,
     /// The hidden tracks the settings file lists. An earlier version of
     /// GeoTrace kept them there, before the history database held them.
     /// Stored with their recordings once a database is open, and empty from
@@ -775,6 +778,7 @@ impl App {
             assoc_config: AssociationConfig::default(),
             history: history_db::HistoryWorker::disabled(),
             history_listing: HistoryListCache::default(),
+            history_opens: HistoryRowOpens::default(),
             hidden_tracks_in_the_settings_file,
             warned_that_a_newer_version_stored_ui_state: false,
             history_failure: None,
@@ -1065,7 +1069,8 @@ impl App {
             self.invalidate_history_listing();
         }
         let Some(completed) = self
-            .refresh_expired_history_load(completed)
+            .drop_stale_history_window_load(completed)
+            .and_then(|completed| self.refresh_expired_history_load(completed))
             .and_then(|completed| self.complete_load_retry(completed))
         else {
             return;
@@ -1095,6 +1100,7 @@ impl App {
                     completed.filename,
                     file.tracks.len()
                 );
+                self.clear_failed_history_opens_for_loaded(&history);
                 // Stored recordings may have cached snap runs. The response
                 // restores them into the session stores.
                 if let Some(db_ref) = history.db_ref()
@@ -1210,12 +1216,43 @@ impl App {
         }
     }
 
+    fn clear_failed_history_opens_for_loaded(&mut self, history: &FileHistory) {
+        if let Some(db_ref) = history.db_ref() {
+            self.history_opens.clear_failed_for(db_ref);
+        }
+        if let Some(meta) = history.meta()
+            && let Some(entries) = self.history_listing.cached_entries()
+        {
+            self.history_opens.clear_failed_matching(&meta, entries);
+        }
+    }
+
+    fn drop_stale_history_window_load(&self, completed: CompletedLoad) -> Option<CompletedLoad> {
+        let stale = matches!(
+            &completed.completion,
+            LoadCompletion::Recording { origin, .. }
+                if origin
+                    .history_window()
+                    .is_some_and(|request| !self.history_opens.is_active(request))
+        );
+        (!stale).then_some(completed)
+    }
+
     fn record_failed_load(&mut self, completion: LoadCompletion) {
         let failure = match completion {
             LoadCompletion::Recording {
                 origin,
                 result: Err(failure),
             } => {
+                if let Some(request) = origin.history_window() {
+                    log::error!(
+                        "Failed to load {:?}: {}",
+                        failure.source.to_string(),
+                        failure.cause
+                    );
+                    self.history_opens.fail(request, failure.cause.to_string());
+                    return;
+                }
                 if let RecordingOperationOrigin::Arrival(arrival) = &origin {
                     self.association_batches
                         .record_recording_failed(arrival, failure.cause.session_error_code());
@@ -1301,6 +1338,9 @@ impl App {
         match origin {
             RecordingOperationOrigin::Arrival(arrival) => {
                 self.association_batches.register_recording(arrival, id);
+            }
+            RecordingOperationOrigin::HistoryWindow(request) => {
+                self.history_opens.complete(*request);
             }
             RecordingOperationOrigin::SessionHistory(operation) => {
                 let loaded = self.session_history.loaded(
