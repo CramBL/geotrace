@@ -8,14 +8,17 @@
 //! them, and reports that every track is live again once the count reaches
 //! zero.
 
+use std::mem;
 use std::time::Instant;
 
 use egui::{Button, Label, RichText};
+use gt_pending_writes::WriteAccess;
 use gt_store::RecordingEntry;
 
 use crate::app::anchored_dialog::AnchoredDialogKind;
 use crate::app::history_db::{DeleteShelvedTracksScope, IdentityRenameTargets};
 use crate::app::modals::{self, CountdownToTheClose, PointerOverTheDialog, TimeUntilTheClose};
+use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
 use super::DESTRUCTIVE_DELETE_HOVER;
 
@@ -90,9 +93,22 @@ pub(super) enum DeleteShelvedTracksPrompt {
 impl DeleteShelvedTracksPrompt {
     /// Raise the confirmation over the recordings `scope` covers, at what
     /// `listing` reports the delete would take.
-    pub(super) fn open(&mut self, scope: DeleteShelvedTracksScope, listing: &[RecordingEntry]) {
+    pub(super) fn open(
+        &mut self,
+        scope: DeleteShelvedTracksScope,
+        listing: &[RecordingEntry],
+        write_access: WriteAccess,
+    ) {
+        if !write_access.allows_writing() {
+            *self = Self::Closed;
+            return;
+        }
         let shelved = ShelvedTracksToDelete::of(&scope, listing);
         *self = Self::ConfirmingTheDelete { scope, shelved };
+    }
+
+    pub(super) fn close(&mut self) {
+        *self = Self::Closed;
     }
 
     pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
@@ -119,14 +135,15 @@ impl DeleteShelvedTracksPrompt {
         ctx: &egui::Context,
         now: Instant,
         listing: Option<&[RecordingEntry]>,
+        write_access: WriteAccess,
     ) -> Option<DeleteShelvedTracksScope> {
         let contents = self.contents_to_show(now, listing)?;
         if let Self::ReportingThatEveryTrackIsLive(countdown) = *self {
             countdown.request_the_repaint_the_count_needs(ctx);
         }
-        let response = show_delete_shelved_tracks_confirmation(ctx, &contents);
+        let response = show_delete_shelved_tracks_confirmation(ctx, &contents, write_access);
         match response.choice {
-            Some(choice) => self.record_choice(choice),
+            Some(choice) => self.record_choice(choice, write_access),
             None => {
                 self.advance_the_countdown_and_close_when_it_runs_out(now, response.pointer);
                 None
@@ -176,9 +193,12 @@ impl DeleteShelvedTracksPrompt {
     fn record_choice(
         &mut self,
         choice: DeleteShelvedTracksChoice,
+        write_access: WriteAccess,
     ) -> Option<DeleteShelvedTracksScope> {
-        match (std::mem::take(self), choice) {
-            (Self::ConfirmingTheDelete { scope, .. }, DeleteShelvedTracksChoice::Delete) => {
+        match (mem::take(self), choice) {
+            (Self::ConfirmingTheDelete { scope, .. }, DeleteShelvedTracksChoice::Delete)
+                if write_access.allows_writing() =>
+            {
                 Some(scope)
             }
             _ => None,
@@ -219,6 +239,7 @@ struct DeleteShelvedTracksPromptResponse {
 fn show_delete_shelved_tracks_confirmation(
     ctx: &egui::Context,
     contents: &DeleteShelvedTracksPromptContents,
+    write_access: WriteAccess,
 ) -> DeleteShelvedTracksPromptResponse {
     let mut pointer = PointerOverTheDialog::Away;
     let choice = modals::anchored_confirmation_dialog(
@@ -244,6 +265,16 @@ fn show_delete_shelved_tracks_confirmation(
                     };
                     ui.add(Label::new(removal).wrap());
                     recordings_deleted_whole_ui(ui, &shelved.recordings_deleted_whole);
+                    if !write_access.allows_writing() {
+                        ui.add_space(NOTICE_SPACING);
+                        ui.add(
+                            Label::new(
+                                RichText::new(READ_ONLY_RECORDING_HISTORY_HOVER)
+                                    .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
+                            )
+                            .wrap(),
+                        );
+                    }
                 }
                 DeleteShelvedTracksPromptContents::EveryTrackIsLive(_) => {
                     ui.add(
@@ -256,7 +287,9 @@ fn show_delete_shelved_tracks_confirmation(
         |ui| {
             let mut choice = None;
             let dismiss = match contents {
-                DeleteShelvedTracksPromptContents::ShelvedTracks { .. } => {
+                DeleteShelvedTracksPromptContents::ShelvedTracks { .. }
+                    if write_access.allows_writing() =>
+                {
                     if ui
                         .button(
                             RichText::new(DELETE_SHELVED_TRACKS_LABEL)
@@ -268,6 +301,11 @@ fn show_delete_shelved_tracks_confirmation(
                         choice = Some(DeleteShelvedTracksChoice::Delete);
                     }
                     ui.button("Cancel")
+                }
+                DeleteShelvedTracksPromptContents::ShelvedTracks { .. } => {
+                    ui.add_enabled(false, Button::new(DELETE_SHELVED_TRACKS_LABEL))
+                        .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER);
+                    ui.button("Close")
                 }
                 DeleteShelvedTracksPromptContents::EveryTrackIsLive(time_until_the_close) => {
                     ui.add_enabled(false, Button::new(DELETE_SHELVED_TRACKS_LABEL))
@@ -337,6 +375,8 @@ const NOTHING_LEFT_TO_DELETE_HOVER: &str = "Every track is live again";
 const CLOSE_BUTTON_HOVER: &str = "Closes this confirmation now. It closes on its own when the \
                                   count reaches zero. The count holds while the pointer is over \
                                   this window.";
+
+const NOTICE_SPACING: f32 = 6.0;
 
 /// Holds the list to a readable height whatever the database holds: how many
 /// recordings the confirmation writes out before it counts the rest.
