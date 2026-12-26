@@ -16,6 +16,7 @@ use rstest::rstest;
 use crate::app::App;
 use crate::app::archive_recovery::UnavailableArchives;
 use crate::app::association_batches::RecordingOperationOrigin;
+use crate::app::history;
 use crate::app::history_open::{
     AUTO_PRUNE_RECORDINGS_MOST_LINES, AUTO_PRUNE_TITLE, CLEAR_LOCK_BUTTON_LABEL,
 };
@@ -409,8 +410,10 @@ fn storage_controls_drive_one_setting_from_both_windows() {
     click_the_control_once_the_window_shows_it(
         &mut harness,
         HISTORY_WINDOW,
-        ControlLabel("Confirm before pruning"),
+        ControlLabel(history::STORAGE_SETTINGS_LABEL),
     );
+    harness.get_by_label("Confirm before pruning").click();
+    harness.run_steps(3);
     assert!(
         !harness.state().storage_settings.auto_prune_confirm,
         "the History window's confirmation toggle writes the setting"
@@ -418,11 +421,8 @@ fn storage_controls_drive_one_setting_from_both_windows() {
 
     // Auto-storing off in the History window empties the loader's database
     // path, the same live effect the Application page has.
-    click_the_control_once_the_window_shows_it(
-        &mut harness,
-        HISTORY_WINDOW,
-        ControlLabel(AUTO_STORE_LABEL),
-    );
+    harness.get_by_label(AUTO_STORE_LABEL).click();
+    harness.run_steps(3);
     assert!(
         !harness.state().storage_settings.enabled,
         "the History window's auto-store checkbox writes the setting"

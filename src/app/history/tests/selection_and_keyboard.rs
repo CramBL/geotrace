@@ -9,10 +9,11 @@ use rstest::rstest;
 use super::super::presentation::{PresentedRecording, RecordingPresentation};
 use super::super::selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 use super::{
-    DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, HistoryHarness, ICON_CARET_RIGHT,
-    ICON_TRASH, OPEN_RECORDING_LABEL, RECORDING_ACTIONS_LABEL, RENAME_RECORDING_LABEL, RETRY_LABEL,
-    ResolvedSelection, RowOpenTestState, ShelvedTracks, TotalTracks, UNSHELVE_ALL_LABEL,
-    UNSHELVE_LABEL, listing,
+    DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, FILTERS_LABEL, HistoryHarness,
+    ICON_CARET_RIGHT, ICON_TRASH, OPEN_RECORDING_LABEL, PRUNE_LABEL, RECORDING_ACTIONS_LABEL,
+    RENAME_RECORDING_LABEL, RETRY_LABEL, ResolvedSelection, RowOpenTestState,
+    SEARCH_RECORDINGS_LABEL, STORAGE_SETTINGS_LABEL, ShelvedTracks, TotalTracks,
+    UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, listing,
 };
 use crate::app::keyboard_scope::KeyboardAccess;
 
@@ -229,7 +230,7 @@ fn hover_selected_and_focused_rows_have_distinct_theme_aware_visuals(#[case] dar
         visuals.selection.stroke
     ));
 
-    harness.inner.get_by_label("Filter recordings").click();
+    harness.inner.get_by_label(SEARCH_RECORDINGS_LABEL).click();
     harness.inner.run_steps(2);
     assert!(fill_x_span_for_row(&harness, gamma_pos.y, selected_fill).is_some());
     assert!(!has_stroke_around_y(
@@ -709,14 +710,18 @@ enum BlockedInputOwner {
     ContextMenu,
     DeleteRecordingDialog,
     DeleteShelvedDialog,
+    FilterPopover,
     FilterTextEdit,
     ForegroundDialog,
     InlineRename,
     PruneDialog,
+    StoragePopover,
 }
 
 #[rstest]
 #[case::filter_text_edit(BlockedInputOwner::FilterTextEdit)]
+#[case::filter_popover(BlockedInputOwner::FilterPopover)]
+#[case::storage_popover(BlockedInputOwner::StoragePopover)]
 #[case::inline_rename(BlockedInputOwner::InlineRename)]
 #[case::context_menu(BlockedInputOwner::ContextMenu)]
 #[case::prune_dialog(BlockedInputOwner::PruneDialog)]
@@ -738,7 +743,15 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
 
     match owner {
         BlockedInputOwner::FilterTextEdit => {
-            harness.inner.get_by_label("Filter recordings").click();
+            harness.inner.get_by_label(SEARCH_RECORDINGS_LABEL).click();
+            harness.inner.run_steps(2);
+        }
+        BlockedInputOwner::FilterPopover => {
+            harness.inner.get_by_label(FILTERS_LABEL).click();
+            harness.inner.run_steps(2);
+        }
+        BlockedInputOwner::StoragePopover => {
+            harness.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
             harness.inner.run_steps(2);
         }
         BlockedInputOwner::InlineRename => {
@@ -755,7 +768,9 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
             harness.inner.run_steps(2);
         }
         BlockedInputOwner::PruneDialog => {
-            harness.inner.get_by_label("Prune…").click();
+            harness.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
+            harness.inner.run_steps(2);
+            harness.inner.get_by_label(PRUNE_LABEL).click();
             harness.inner.run_steps(2);
         }
         BlockedInputOwner::DeleteRecordingDialog => {
@@ -768,6 +783,8 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
             harness.inner.run_steps(2);
         }
         BlockedInputOwner::DeleteShelvedDialog => {
+            harness.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
+            harness.inner.run_steps(2);
             harness
                 .inner
                 .get_by_label("Delete shelved data (1)…")
@@ -820,7 +837,7 @@ fn selection_stays_on_database_ref_across_sort_shelf_filter_and_removal() {
     harness.inner.run_steps(2);
     assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
 
-    harness.state_mut().window.filter_text = "gamma".to_owned();
+    harness.state_mut().window.filters.search = "gamma".to_owned();
     harness.inner.run_steps(2);
     let gamma_only = three_recordings().remove(2);
     let gamma_presentation = RecordingPresentation::from_entry(&gamma_only);
@@ -840,7 +857,7 @@ fn selection_stays_on_database_ref_across_sort_shelf_filter_and_removal() {
     harness.inner.run_steps(2);
     assert!(harness.state().opened_recordings.is_empty());
 
-    harness.state_mut().window.filter_text.clear();
+    harness.state_mut().window.filters.search.clear();
     harness.inner.run_steps(2);
     harness.inner.key_press(Key::Enter);
     harness.inner.run_steps(2);

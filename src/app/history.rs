@@ -1,8 +1,10 @@
 use std::cmp::Ordering;
 use std::time::Instant;
 
-use egui::{Button, Label, RichText, ScrollArea, TextEdit};
-use egui_phosphor::regular::X as ICON_X;
+use egui::{Popup, RichText, ScrollArea};
+use egui_phosphor::regular::{
+    SORT_ASCENDING as ICON_SORT_ASCENDING, SORT_DESCENDING as ICON_SORT_DESCENDING,
+};
 use gt_pending_writes::WriteAccess;
 use gt_store::{
     DatabaseRef, DbError, NavPointTimeRange, PruneMode, RecordingEntry, RecordingIdentityMove,
@@ -10,10 +12,7 @@ use gt_store::{
 };
 use gt_ui_components::{ToolWindow, ToolWindowSizing};
 use gt_ui_theme::buttons::SortCaret;
-use gt_ui_theme::labels::LabelWithHover;
 use jiff::SignedDuration;
-use jiff::civil::Date;
-use jiff::tz::Offset;
 use strum::{EnumCount, EnumIter};
 
 use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
@@ -22,6 +21,7 @@ use crate::app::history::presentation::{ListingPresentationCache, PresentedRecor
 use crate::app::history::prune_dialog::PruneDialog;
 use crate::app::history::selection::RecordingSelection;
 use crate::app::history::shelf::ShelfState;
+use crate::app::history::toolbar::{HistoryFilterDrafts, HistoryToolbar, ToolbarAction};
 use crate::app::history_db::{
     DeleteReason, DeleteShelvedTracksScope, HistoryWorker, PrunePreviewRequestId,
     ShelfTrackTableRequestId,
@@ -31,8 +31,6 @@ use crate::app::history_row_opens::HistoryRowOpens;
 use crate::app::keyboard_scope::{
     KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
 };
-use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
-use crate::app::storage_controls;
 use crate::settings::StorageSettings;
 
 #[cfg(test)]
@@ -48,6 +46,12 @@ pub(super) use table::{
     ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
     OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
 };
+#[cfg(test)]
+pub(super) use toolbar::{
+    CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, FILTERS_LABEL, MIN_POINTS_LABEL,
+    PRUNE_LABEL, READ_ONLY_STATUS_LABEL, SEARCH_RECORDINGS_LABEL, SORT_BY_LABEL,
+    SORT_DIRECTION_LABEL, STORAGE_SETTINGS_LABEL,
+};
 
 mod delete_recording_prompt;
 mod delete_shelved_prompt;
@@ -57,6 +61,7 @@ mod row_actions;
 mod selection;
 mod shelf;
 mod table;
+mod toolbar;
 
 /// The variants specify the table order before optional columns are omitted.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, EnumCount, EnumIter)]
@@ -169,12 +174,17 @@ impl SortDirection {
         }
     }
 
-    /// The caret drawn beside the active column's header, pointing the way the
-    /// values grow down the list.
     fn caret(self) -> SortCaret {
         match self {
             Self::Ascending => SortCaret::Ascending,
             Self::Descending => SortCaret::Descending,
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Ascending => ICON_SORT_ASCENDING,
+            Self::Descending => ICON_SORT_DESCENDING,
         }
     }
 }
@@ -197,20 +207,23 @@ impl Default for HistorySort {
 }
 
 impl HistorySort {
-    /// Apply a header click: clicking the active column reverses it, clicking
-    /// another switches to it in the direction that reads most naturally there.
     fn clicked(&mut self, column: SortColumn) {
-        *self = if self.column == column {
-            Self {
-                column,
-                direction: self.direction.reversed(),
-            }
+        if self.column == column {
+            self.toggle_direction();
         } else {
-            Self {
-                column,
-                direction: column.initial_direction(),
-            }
-        };
+            self.select_column(column);
+        }
+    }
+
+    fn select_column(&mut self, column: SortColumn) {
+        if self.column != column {
+            self.column = column;
+            self.direction = column.initial_direction();
+        }
+    }
+
+    fn toggle_direction(&mut self) {
+        self.direction = self.direction.reversed();
     }
 
     /// Ties break on the recording's unique [`DatabaseRef`], independent of direction.
@@ -229,16 +242,7 @@ impl HistorySort {
 
 pub struct HistoryWindow {
     pub open: bool,
-    /// Identity substring filter (case-insensitive).
-    filter_text: String,
-    /// Minimum nav-point count filter (empty = no filter).
-    filter_min_points: String,
-    /// Maximum nav-point count filter (empty = no filter).
-    filter_max_points: String,
-    /// Start-date lower bound in `YYYY-MM-DD` (empty = no filter).
-    filter_date_from: String,
-    /// Start-date upper bound in `YYYY-MM-DD`, inclusive (empty = no filter).
-    filter_date_to: String,
+    filters: HistoryFilterDrafts,
     prune: PruneDialog,
     delete_recording_prompt: DeleteRecordingPrompt,
     delete_shelved_prompt: DeleteShelvedTracksPrompt,
@@ -251,11 +255,11 @@ pub struct HistoryWindow {
     sort: HistorySort,
     /// Height the separator and the stats footer took below the listing on the
     /// previous frame, reserved out of the room the listing may claim. The
-    /// stats line's wrap point and the presence of the database-path line are
-    /// known only once they are drawn. `None` before the first of those
-    /// frames.
+    /// stats line's wrap point is known only once it is drawn. `None` before
+    /// the first of those frames.
     footer_height_last_frame: Option<f32>,
     listing_viewport_rect_last_frame: Option<egui::Rect>,
+    toolbar_popover_open_last_frame: bool,
     was_open_last_frame: bool,
     keyboard_scope: WindowKeyboardScope,
 }
@@ -341,11 +345,7 @@ impl HistoryWindow {
     pub fn new() -> Self {
         Self {
             open: false,
-            filter_text: String::new(),
-            filter_min_points: String::new(),
-            filter_max_points: String::new(),
-            filter_date_from: String::new(),
-            filter_date_to: String::new(),
+            filters: HistoryFilterDrafts::default(),
             prune: PruneDialog::new(),
             delete_recording_prompt: DeleteRecordingPrompt::default(),
             delete_shelved_prompt: DeleteShelvedTracksPrompt::default(),
@@ -356,17 +356,10 @@ impl HistoryWindow {
             sort: HistorySort::default(),
             footer_height_last_frame: None,
             listing_viewport_rect_last_frame: None,
+            toolbar_popover_open_last_frame: false,
             was_open_last_frame: false,
             keyboard_scope: WindowKeyboardScope::default(),
         }
-    }
-
-    fn any_filter_active(&self) -> bool {
-        !self.filter_text.is_empty()
-            || !self.filter_min_points.is_empty()
-            || !self.filter_max_points.is_empty()
-            || !self.filter_date_from.is_empty()
-            || !self.filter_date_to.is_empty()
     }
 
     pub(super) fn invalidate_shelf_track_table(&mut self) {
@@ -379,11 +372,7 @@ impl HistoryWindow {
 
     /// Clears the listing's filters to show the recording's row.
     pub fn open_shelf(&mut self, recording: DatabaseRef) {
-        self.filter_text.clear();
-        self.filter_min_points.clear();
-        self.filter_max_points.clear();
-        self.filter_date_from.clear();
-        self.filter_date_to.clear();
+        self.filters.clear_all();
         self.open = true;
         self.shelf.open(recording);
     }
@@ -428,6 +417,7 @@ impl HistoryWindow {
             .reset_closed(&mut self.was_open_last_frame);
         self.selection.clear_pending_scroll();
         self.listing_viewport_rect_last_frame = None;
+        self.toolbar_popover_open_last_frame = false;
         self.prune.close();
         self.delete_recording_prompt.close();
     }
@@ -452,6 +442,7 @@ impl HistoryWindow {
             self.reset_closed();
             return None;
         }
+        let popup_was_open = Popup::is_any_open(ctx);
         let escape_guard = self
             .keyboard_scope
             .begin_window_frame(ctx, &mut self.was_open_last_frame);
@@ -459,6 +450,8 @@ impl HistoryWindow {
         let prune_was_open = self.prune.is_open();
         let delete_recording_was_open = self.delete_recording_prompt.is_up();
         let delete_shelved_was_open = self.delete_shelved_prompt.is_up();
+        let toolbar_popover_was_open = self.toolbar_popover_open_last_frame;
+        let mut toolbar_popover_open = false;
 
         // Show Prune dialog (a separate window).
         self.prune.show(ctx, worker, keyboard_access);
@@ -527,66 +520,45 @@ impl HistoryWindow {
                 ),
             };
             let shelved_track_count = entries.iter().map(|entry| entry.shelved_tracks).sum();
+            let prepared_columns = (!entries.is_empty())
+                .then(|| table::prepare_columns(ui, entries, entries_revision));
+            let has_hidden_sortable_columns = prepared_columns
+                .as_ref()
+                .is_some_and(table::PreparedColumns::has_hidden_sortable_columns);
+            let presentations = self.presentations.for_revision(entries_revision, entries);
 
-            let filter_active = self.any_filter_active();
-
-            self.toolbar_ui(
+            let toolbar_outcome = toolbar::history_toolbar(
                 ui,
-                storage,
-                write_access,
-                entries,
-                shelved_track_count,
-                filter_active,
+                HistoryToolbar {
+                    filters: &mut self.filters,
+                    sort: &mut self.sort,
+                    storage,
+                    worker,
+                    write_access,
+                    entries,
+                    presentations,
+                    shelved_track_count,
+                    has_hidden_sortable_columns,
+                },
             );
+            toolbar_popover_open = toolbar_outcome.popover_open;
+            match toolbar_outcome.action {
+                Some(ToolbarAction::OpenPrune) => self.prune.open(),
+                Some(ToolbarAction::OpenDeleteShelved) => self
+                    .delete_shelved_prompt
+                    .open(DeleteShelvedTracksScope::EveryRecording, entries),
+                None => {}
+            }
 
             if let ListingActivity::RefreshFailed(message) = activity {
                 action = ListingFailureKind::Refresh.ui(ui, message);
                 ui.add_space(SECTION_SPACING);
             }
 
-            let filter_query = self.filter_text.to_lowercase();
-            let filter_min_points: Option<u64> = self.filter_min_points.parse().ok();
-            let filter_max_points: Option<u64> = self.filter_max_points.parse().ok();
-            let filter_from_us = date_to_start_us(&self.filter_date_from);
-            let filter_to_us = date_to_end_us(&self.filter_date_to);
-
-            let presentations = self.presentations.for_revision(entries_revision, entries);
-            let mut visible: Vec<PresentedRecording<'_>> = entries
-                .iter()
-                .zip(presentations.iter())
-                .map(|(entry, presentation)| PresentedRecording {
-                    entry,
-                    presentation,
-                })
-                .filter(|presented| {
-                    if !presented
-                        .presentation
-                        .matches_text_filter(filter_query.as_str())
-                    {
-                        return false;
-                    }
-                    let e = presented.entry;
-                    if filter_min_points.is_some_and(|min| e.meta.nav_point_count < min) {
-                        return false;
-                    }
-                    if filter_max_points.is_some_and(|max| e.meta.nav_point_count > max) {
-                        return false;
-                    }
-                    let started_at = e.meta.time_range.map(NavPointTimeRange::start_us);
-                    if filter_from_us
-                        .is_some_and(|from| started_at.is_none_or(|start| start < from))
-                    {
-                        return false;
-                    }
-                    if filter_to_us.is_some_and(|to| started_at.is_none_or(|start| start > to)) {
-                        return false;
-                    }
-                    true
-                })
-                .collect();
+            let mut visible = toolbar_outcome.visible;
             self.sort.apply(&mut visible);
 
-            if entries.is_empty() {
+            let Some(columns) = prepared_columns else {
                 if matches!(activity, ListingActivity::Refreshing) {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -597,7 +569,7 @@ impl HistoryWindow {
                     ui.label("No recordings in history yet");
                 });
                 return;
-            }
+            };
 
             let footer_room = self.footer_height_last_frame.unwrap_or_else(|| {
                 FOOTER_LINES_BEFORE_IT_IS_DRAWN * ui.text_style_height(&egui::TextStyle::Body)
@@ -605,6 +577,7 @@ impl HistoryWindow {
             let max_listing_height = (ui.available_height() - footer_room).max(MIN_LISTING_HEIGHT);
 
             let listing_keyboard_enabled = keyboard_access.available(ctx)
+                && !popup_was_open
                 && !prune_was_open
                 && !delete_recording_was_open
                 && !delete_shelved_was_open
@@ -625,8 +598,7 @@ impl HistoryWindow {
                         table::HistoryTable {
                             max_listing_height,
                             visible: &visible,
-                            entries,
-                            entries_revision,
+                            columns,
                             loaded_metas,
                             row_opens,
                             worker,
@@ -662,13 +634,10 @@ impl HistoryWindow {
             let total_size: u64 = entries.iter().map(|e| e.meta.gtd_size_bytes).sum();
             ui.horizontal_wrapped(|ui| {
                 let rec_label = gt_fmt::pluralize(stored_count, "recording", "recordings");
-                ui.label(format!(
+                ui.weak(format!(
                     "{stored_count} {rec_label} - {}",
                     gt_fmt::format_bytes(total_size)
                 ));
-                if filter_active && visible.len() != stored_count {
-                    ui.weak(format!("({} shown)", visible.len()));
-                }
                 if shelved_track_count > 0 {
                     let track_label = gt_fmt::pluralize(shelved_track_count, "track", "tracks");
                     ui.weak(format!("- {shelved_track_count} shelved {track_label}"));
@@ -678,16 +647,11 @@ impl HistoryWindow {
                     ui.weak(REFRESHING_LABEL);
                 }
             });
-            if let Some(path) = worker.path() {
-                ui.add(
-                    Label::new(RichText::new(path.display().to_string()).weak())
-                        .truncate()
-                        .selectable(true),
-                );
-            }
 
             self.footer_height_last_frame = Some(ui.min_rect().bottom() - listing_bottom);
         });
+
+        self.toolbar_popover_open_last_frame = toolbar_popover_open;
 
         if let Some(scope) = self.delete_shelved_prompt.show(ctx, now, ready_entries) {
             worker.delete_shelved_tracks(scope);
@@ -702,7 +666,10 @@ impl HistoryWindow {
         let child_dialog_closed = (prune_was_open && !self.prune.is_open())
             || (delete_recording_was_open && !self.delete_recording_prompt.is_up())
             || (delete_shelved_was_open && !self.delete_shelved_prompt.is_up());
-        if child_dialog_closed {
+        let popover_dismissed_locally = toolbar_popover_was_open
+            && !toolbar_popover_open
+            && !ctx.input(|input| input.pointer.any_pressed());
+        if child_dialog_closed || popover_dismissed_locally {
             self.keyboard_scope.activate();
         }
 
@@ -741,116 +708,6 @@ impl HistoryWindow {
                 || self.delete_recording_prompt.is_up()
                 || self.delete_shelved_prompt.is_up())
     }
-
-    /// The toolbar above the listing: the identity filter and the actions on
-    /// the stored recordings, the point and date filters, and the auto-prune
-    /// settings.
-    ///
-    /// Scrolls sideways when the window is narrower than its controls.
-    fn toolbar_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        storage: &mut StorageSettings,
-        write_access: WriteAccess,
-        entries: &[RecordingEntry],
-        shelved_track_count: usize,
-        filter_active: bool,
-    ) {
-        ScrollArea::horizontal()
-            .id_salt("history_toolbar")
-            .show(ui, |ui| {
-                // Toolbar row: identity filter on the left, actions on the
-                // right. The right-side controls are laid out right-to-left so
-                // they claim their width first. The filter field then fills only
-                // the space between the label and them. Adding the field in the
-                // outer left-to-right layout instead lets it grow into the
-                // right-side controls and overlap them once the window narrows.
-                ui.horizontal(|ui| {
-                    LabelWithHover::underlined_term(RichText::new("Identity"))
-                        .explanation_ui(ui, crate::terms::IDENTITY);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let delete_shelved_label = if shelved_track_count > 0 {
-                            format!("Delete shelved data ({shelved_track_count})…")
-                        } else {
-                            "Delete shelved data…".to_owned()
-                        };
-                        let writes_recordings = write_access.allows_writing();
-                        let delete_shelved = ui
-                        .add_enabled(
-                            shelved_track_count > 0 && writes_recordings,
-                            Button::new(delete_shelved_label),
-                        )
-                        .on_hover_text(
-                            "Permanently delete every shelved track from the original recordings",
-                        )
-                        .on_disabled_hover_text(if writes_recordings {
-                            "No shelved tracks to delete"
-                        } else {
-                            READ_ONLY_RECORDING_HISTORY_HOVER
-                        });
-                        if delete_shelved.clicked() {
-                            self.delete_shelved_prompt
-                                .open(DeleteShelvedTracksScope::EveryRecording, entries);
-                        }
-                        if ui
-                            .add_enabled(writes_recordings, Button::new("Prune…"))
-                            .on_hover_text("Delete stored recordings by age, total size or count")
-                            .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
-                            .clicked()
-                        {
-                            self.prune.open();
-                        }
-                        storage_controls::show_auto_store_checkbox(ui, storage, write_access);
-                        ui.add(
-                            TextEdit::singleline(&mut self.filter_text)
-                                .desired_width(ui.available_width()),
-                        )
-                        .accessible_name("Filter recordings");
-                    });
-                });
-
-                // Advanced filter row: points + date range. Wraps onto a
-                // second line, keeping the window's width.
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Points ≥");
-                    ui.add(TextEdit::singleline(&mut self.filter_min_points).desired_width(60.0))
-                        .accessible_name("Minimum point count");
-                    ui.label("≤");
-                    ui.add(TextEdit::singleline(&mut self.filter_max_points).desired_width(60.0))
-                        .accessible_name("Maximum point count");
-                    ui.separator();
-                    ui.label("Date");
-                    ui.add(
-                        TextEdit::singleline(&mut self.filter_date_from)
-                            .desired_width(90.0)
-                            .hint_text("YYYY-MM-DD"),
-                    );
-                    ui.label("–");
-                    ui.add(
-                        TextEdit::singleline(&mut self.filter_date_to)
-                            .desired_width(90.0)
-                            .hint_text("YYYY-MM-DD"),
-                    );
-                    if filter_active && ui.small_button(ICON_X).clicked() {
-                        self.filter_text.clear();
-                        self.filter_min_points.clear();
-                        self.filter_max_points.clear();
-                        self.filter_date_from.clear();
-                        self.filter_date_to.clear();
-                    }
-                });
-
-                // Auto-prune settings - separated because this is a persistent
-                // setting, not a filter or list entry.
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    storage_controls::show_auto_prune_limit(ui, storage, write_access);
-                    ui.separator();
-                    storage_controls::show_auto_prune_confirm_checkbox(ui, storage, write_access);
-                });
-                ui.add_space(4.0);
-            });
-    }
 }
 
 fn format_duration(dur: SignedDuration) -> String {
@@ -868,29 +725,6 @@ fn format_duration(dur: SignedDuration) -> String {
     } else {
         format!("{s}s")
     }
-}
-
-/// Parse a `YYYY-MM-DD` string into microseconds-since-epoch at the start of that day (UTC).
-/// Returns `None` if the string is empty or not a valid date.
-fn date_to_start_us(s: &str) -> Option<i64> {
-    if s.is_empty() {
-        return None;
-    }
-    let date = Date::strptime("%Y-%m-%d", s).ok()?;
-    let ts = Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)).ok()?;
-    Some(ts.as_microsecond())
-}
-
-/// Parse a `YYYY-MM-DD` string into microseconds-since-epoch at the end of that day (UTC),
-/// so the "to" bound is inclusive.
-/// Returns `None` if the string is empty or not a valid date.
-fn date_to_end_us(s: &str) -> Option<i64> {
-    if s.is_empty() {
-        return None;
-    }
-    let date = Date::strptime("%Y-%m-%d", s).ok()?;
-    let ts = Offset::UTC.to_timestamp(date.at(23, 59, 59, 0)).ok()?;
-    Some(ts.as_microsecond())
 }
 
 /// Shown in place of the list while the startup open runs: the database is
@@ -922,11 +756,10 @@ const HISTORY_WINDOW_SIZING: ToolWindowSizing = ToolWindowSizing {
 const MIN_LISTING_HEIGHT: f32 = 100.0;
 
 /// Lines of body text the listing keeps for the footer before the footer has
-/// been drawn once, which is more than its rule, its stats line and the
-/// database path take. A first frame that kept too little would put the
-/// content past the window's bottom edge, and egui grows the window by the
-/// difference and never back.
-const FOOTER_LINES_BEFORE_IT_IS_DRAWN: f32 = 4.0;
+/// been drawn once, which is more than its rule and wrapped stats line take.
+/// A first frame that kept too little would put the content past the window's
+/// bottom edge, and egui grows the window by the difference and never back.
+const FOOTER_LINES_BEFORE_IT_IS_DRAWN: f32 = 2.5;
 
 #[cfg(test)]
 mod tests;

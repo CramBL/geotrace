@@ -24,6 +24,7 @@
 - **Recordings:** History rows expose Rename, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
 - **Recordings:** History highlights full rows on hover, selects a recording on click, opens a recording on double-click, and supports keyboard navigation with Up, Down, Page Up, Page Down, Home, End, and Enter.
 - **Recordings:** History lists recordings under a Recording column showing titles with secondary identity and device metadata, searches and sorts by the displayed name, right-aligns numeric columns, and labels start times as Started UTC.
+- **Recordings:** History uses a compact wrapping toolbar with recording search, a Filters popover with an active-filter count, a compact sort control when columns hide, a Read-only indicator in read-only sessions, a Storage and settings menu with the database path and maintenance actions, and matching counts beside the search bar.
 
 ### Fixed
 

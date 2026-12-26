@@ -3,8 +3,8 @@ use std::ops::RangeInclusive;
 use egui::scroll_area::ScrollAreaOutput;
 use egui::style::TableStyle;
 use egui::{
-    Button, ComboBox, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense,
-    SetOpenCommand, Spinner, StrokeKind, TextEdit, TextWrapMode, WidgetInfo,
+    Button, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense, SetOpenCommand,
+    Spinner, StrokeKind, TextEdit, TextWrapMode, WidgetInfo,
 };
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use egui_phosphor::regular::ARROW_CLOCKWISE as ICON_RETRY;
@@ -29,7 +29,7 @@ use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::{self, FramelessIconButton, SortHeaderButton};
 use gt_ui_theme::labels;
 use jiff::{SignedDuration, Timestamp};
-use strum::IntoEnumIterator as _;
+use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use super::delete_recording_prompt::DeleteRecordingTarget;
 use super::presentation::PresentedRecording;
@@ -44,13 +44,39 @@ use crate::app::history_db::HistoryWorker;
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
+pub(super) struct PreparedColumns {
+    floors: MetadataColumnFloors,
+    plan: ColumnPlan<HistoryColumn>,
+}
+
+impl PreparedColumns {
+    pub(super) fn has_hidden_sortable_columns(&self) -> bool {
+        let visible_sort_columns = self
+            .plan
+            .columns
+            .iter()
+            .filter(|column| matches!(column.key, HistoryColumn::Sortable(_)))
+            .count();
+        visible_sort_columns < SortColumn::COUNT
+    }
+}
+
+pub(super) fn prepare_columns(
+    ui: &egui::Ui,
+    entries: &[RecordingEntry],
+    entries_revision: u64,
+) -> PreparedColumns {
+    let floors = metadata_column_floors(ui, entries, entries_revision);
+    let plan = floors.column_plan(ui);
+    PreparedColumns { floors, plan }
+}
+
 pub(super) fn history_table(
     ui: &mut egui::Ui,
     HistoryTable {
         max_listing_height,
         visible,
-        entries,
-        entries_revision,
+        columns: PreparedColumns { floors, plan },
         loaded_metas,
         row_opens,
         worker,
@@ -75,16 +101,11 @@ pub(super) fn history_table(
         .collect();
     let header_height = row_heights.single_line;
     // Reserve the header row before sizing the scrolling body.
-    let max_scroll_height = (max_listing_height - header_height).max(0.0);
+    let body_max_height = (max_listing_height - header_height).max(0.0);
 
-    let floors = metadata_column_floors(ui, entries, entries_revision);
-    let plan = floors.column_plan(ui);
-    let sort_height = hidden_sort_controls_ui(ui, &plan, sort);
     if plan.fallback == ColumnFallback::HorizontalScroll {
         ui.set_min_width(plan.width + ui.spacing().scroll.allocated_width());
     }
-
-    let body_max_height = (max_scroll_height - sort_height).max(0.0);
     let table_style = ui.visuals().table;
     let row_overhead = table_style.cell_margin.sum().y + table_style.row_stroke.width;
     let visible_strides: Vec<f32> = visible
@@ -469,43 +490,6 @@ fn frame_double_click_origin(ctx: &egui::Context) -> DoubleClickOrigin {
     } else {
         DoubleClickOrigin::CrossFrame
     }
-}
-
-fn hidden_sort_controls_ui(
-    ui: &mut egui::Ui,
-    plan: &ColumnPlan<HistoryColumn>,
-    sort: &mut HistorySort,
-) -> f32 {
-    let visible_sort_columns = plan
-        .columns
-        .iter()
-        .filter(|column| matches!(column.key, HistoryColumn::Sortable(_)))
-        .count();
-    if visible_sort_columns >= SortColumn::iter().count() {
-        return 0.0;
-    }
-    let response = ui.horizontal_wrapped(|ui| {
-        ComboBox::new(HIDDEN_SORT_ID, "Sort by")
-            .selected_text(sort.column.title())
-            .show_ui(ui, |ui| {
-                for column in SortColumn::iter() {
-                    if ui
-                        .selectable_label(sort.column == column, column.title())
-                        .clicked()
-                    {
-                        sort.clicked(column);
-                    }
-                }
-            });
-        if ui
-            .button(sort.column.order_hint(sort.direction))
-            .on_hover_text("Reverse sort order")
-            .clicked()
-        {
-            sort.clicked(sort.column);
-        }
-    });
-    response.response.rect.height() + ui.spacing().item_spacing.y
 }
 
 fn apply_listing_keyboard_commands(
@@ -1184,11 +1168,7 @@ pub(super) struct HistoryTable<'a> {
     pub max_listing_height: f32,
     /// The rows the filters left, in the order the sort put them.
     pub visible: &'a [PresentedRecording<'a>],
-    /// Every stored recording, whether the filters left it in `visible` or not.
-    /// Filtering moves no column: the floors are measured from all of them.
-    pub entries: &'a [RecordingEntry],
-    /// A new listing revision invalidates the measured column widths.
-    pub entries_revision: u64,
+    pub columns: PreparedColumns,
     /// The recordings already in the window, whose rows cannot be opened
     /// again.
     pub loaded_metas: &'a [RecordingMeta],
@@ -1991,7 +1971,6 @@ const SECONDARY_LINE_GAP: f32 = 2.0;
 
 const RECORDING_MIN_EMS: f32 = 14.0;
 const HISTORY_TABLE_ID: &str = "history_list";
-const HIDDEN_SORT_ID: &str = "history_hidden_sort";
 const ROW_CONTEXT_MENU_ID: &str = "history_row_context_menu";
 
 /// How many channels the hover lists before summarizing the rest, so a
