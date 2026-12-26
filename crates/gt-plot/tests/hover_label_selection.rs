@@ -12,7 +12,10 @@ use gt_types::{
     Channel, FixRef, GpsTime, LoadedFile, MetricKind, NavPoint, PointIdx, SatelliteCoverage,
     SatelliteReportMetadata, SatelliteScope, SatelliteUsageReport, SysTime,
 };
-use gt_ui_types::{GeomagneticPoint, IndexContextSample, TecContextSample, TecPoint};
+use gt_ui_types::{
+    GeomagneticPoint, IndexContextSample, TecContextSample, TecPoint, TrackGeomagneticSeries,
+    TrackTecSeries,
+};
 use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use strum::IntoEnumIterator as _;
@@ -81,10 +84,10 @@ impl PlotScene {
             hp30: (index == GeomagneticIndex::Hp30).then_some(1.0),
             kp: (index == GeomagneticIndex::Kp).then_some(1.0),
         };
-        self.sources
-            .geomagnetic
-            .points_by_track
-            .insert(test_util::track0(), Arc::new(vec![point]));
+        self.sources.geomagnetic.points_by_track.insert(
+            test_util::track0(),
+            TrackGeomagneticSeries::new(vec![point]),
+        );
         self
     }
 
@@ -94,7 +97,7 @@ impl PlotScene {
         self.sources.context_lines.tec = Arc::new(samples);
         self.sources.tec.points_by_track.insert(
             test_util::track0(),
-            Arc::new(vec![TecPoint {
+            TrackTecSeries::new(vec![TecPoint {
                 x_secs: test_util::at_second(0).as_second() as f64,
                 tecu: Some(10.0),
             }]),

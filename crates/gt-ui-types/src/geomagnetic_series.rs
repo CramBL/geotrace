@@ -21,6 +21,50 @@ pub struct GeomagneticPoint {
     pub kp: Option<f64>,
 }
 
+/// One track's geomagnetic index values together with per-index availability
+/// computed once on construction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackGeomagneticSeries {
+    points: Arc<Vec<GeomagneticPoint>>,
+    has_hp30: bool,
+    has_kp: bool,
+}
+
+impl TrackGeomagneticSeries {
+    pub fn new(points: Vec<GeomagneticPoint>) -> Self {
+        let mut has_hp30 = false;
+        let mut has_kp = false;
+        for point in &points {
+            has_hp30 |= point.hp30.is_some();
+            has_kp |= point.kp.is_some();
+            if has_hp30 && has_kp {
+                break;
+            }
+        }
+        Self {
+            points: Arc::new(points),
+            has_hp30,
+            has_kp,
+        }
+    }
+
+    pub fn points(&self) -> &Arc<Vec<GeomagneticPoint>> {
+        &self.points
+    }
+
+    pub fn has_hp30(&self) -> bool {
+        self.has_hp30
+    }
+
+    pub fn has_kp(&self) -> bool {
+        self.has_kp
+    }
+
+    pub fn has_any(&self) -> bool {
+        self.has_hp30 || self.has_kp
+    }
+}
+
 /// Geomagnetic index values for the plot: one entry per track, one point per
 /// fix, pre-resolved by the app from the archive.
 ///
@@ -28,7 +72,7 @@ pub struct GeomagneticPoint {
 /// identity drives the plot's cache invalidation.
 #[derive(Debug, Clone, Default)]
 pub struct GeomagneticSeries {
-    pub points_by_track: FxHashMap<TrackRef, Arc<Vec<GeomagneticPoint>>>,
+    pub points_by_track: FxHashMap<TrackRef, TrackGeomagneticSeries>,
 }
 
 impl GeomagneticSeries {

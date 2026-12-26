@@ -5,7 +5,7 @@
 //! visible track's own day is archived.
 
 use gt_types::MetricKind;
-use gt_ui_types::{JammingContextSample, JammingSeries};
+use gt_ui_types::{JammingContextSample, JammingSeries, TrackJammingSeries};
 use jiff::Timestamp;
 use jiff::tz::Offset;
 
@@ -28,7 +28,7 @@ pub(super) fn jamming_available(
             series
                 .points_by_track
                 .get(&series_entry.track_ref())
-                .is_some_and(|points| points.iter().any(|point| point.percent.is_some()))
+                .is_some_and(TrackJammingSeries::has_samples)
         })
 }
 
@@ -63,7 +63,50 @@ impl JammingHover {
 
 #[cfg(test)]
 mod tests {
+    use gt_types::{FileIdx, TrackIdx, TrackRef};
+    use gt_ui_types::JammingPoint;
+
     use super::*;
+    use crate::AnalysisConfig;
+    use crate::series;
+
+    #[test]
+    fn availability_requires_a_valued_visible_track() {
+        let files = [gt_test_utils::loaded_file_with_tracks(vec![
+            gt_test_utils::loaded_track_with_points(gt_test_utils::fixtures::nav_points_from(
+                Timestamp::UNIX_EPOCH,
+                2,
+                1,
+            )),
+        ])];
+        let cache = series::build_all_series(&files, AnalysisConfig::default());
+        let track = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+
+        let mut valued = JammingSeries::default();
+        valued.points_by_track.insert(
+            track,
+            TrackJammingSeries::new(vec![JammingPoint {
+                x_secs: 0.0,
+                percent: Some(1.5),
+                aircraft: 100,
+                bad: 2,
+            }]),
+        );
+        let mut unvalued = JammingSeries::default();
+        unvalued.points_by_track.insert(
+            track,
+            TrackJammingSeries::new(vec![JammingPoint {
+                x_secs: 0.0,
+                percent: None,
+                aircraft: 0,
+                bad: 0,
+            }]),
+        );
+
+        assert!(jamming_available(&cache, &[true], &valued));
+        assert!(!jamming_available(&cache, &[false], &valued));
+        assert!(!jamming_available(&cache, &[true], &unvalued));
+    }
 
     /// The hover reads the day off the sample's own midnight, and leads with
     /// the counts behind the share.

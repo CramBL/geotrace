@@ -11,12 +11,12 @@ pub use display_mask::{DisplayCategory, DisplayMask};
 pub use drawn_position::{DRAWN_AT_CAPTION, INTERPOLATED_POSITION_NOTE};
 pub use event_marker_visibility::EventMarkerVisibility;
 pub use generated_marker_visibility::GeneratedMarkerVisibility;
-pub use geomagnetic_series::{GeomagneticPoint, GeomagneticSeries};
+pub use geomagnetic_series::{GeomagneticPoint, GeomagneticSeries, TrackGeomagneticSeries};
 pub use highlight::{
     HighlightScope, MapElementRef, MapHighlight, MatchHighlight, PinRevision, PinSelection,
     PinWithheld, PinnedPopup, ResolvedMapHighlight,
 };
-pub use jamming_series::{JammingPoint, JammingSeries};
+pub use jamming_series::{JammingPoint, JammingSeries, TrackJammingSeries};
 pub use log_hover::{LogMatchHover, LogRowPlacement};
 pub use log_matches::{
     LoadedLogId, LogMatch, LogMatchColor, LogMatchGlyph, LogMatchLayer, LogMatchSource, LogMatches,
@@ -41,7 +41,7 @@ pub use snapped_tracks::{
     SnappedTracks, WhiskerAnchor,
 };
 pub use space_weather_warning::{TrackSpaceWeatherWarning, WarningLevelExplanation};
-pub use tec_series::{TecPoint, TecSeries};
+pub use tec_series::{TecPoint, TecSeries, TrackTecSeries};
 pub use visibility::{
     EligibilityWithheld, EligibleElementRef, FileVisibility, MapEligibility, MapEligibilityResult,
     MapPresence, MapPresenceResult, PointVisibility, PreparedMapEligibility,

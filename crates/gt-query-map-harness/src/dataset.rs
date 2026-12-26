@@ -9,7 +9,10 @@ use gt_types::coordinates::{Latitude, Longitude};
 use gt_types::time_types::GpsTime;
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{FileIdx, FileSource, LoadedFile, NavPoint, TrackIdx, TrackRef};
-use gt_ui_types::{GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries};
+use gt_ui_types::{
+    GeomagneticPoint, GeomagneticSeries, TecPoint, TecSeries, TrackGeomagneticSeries,
+    TrackTecSeries,
+};
 use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::angle::degree;
@@ -269,12 +272,12 @@ impl Dataset {
             if let Some(points) = &track_spec.geomagnetic {
                 self.geomagnetic
                     .points_by_track
-                    .insert(track_ref, Arc::new(points.clone()));
+                    .insert(track_ref, TrackGeomagneticSeries::new(points.clone()));
             }
             if let Some(points) = &track_spec.tec {
                 self.tec
                     .points_by_track
-                    .insert(track_ref, Arc::new(points.clone()));
+                    .insert(track_ref, TrackTecSeries::new(points.clone()));
             }
         }
     }
@@ -333,7 +336,7 @@ impl Dataset {
 /// Drop the entries of the file at `removed` and move every later file's
 /// entries down one index, as unloading a file shifts the files after it. The
 /// surviving entries keep their `Arc`, so a run over them stays current.
-fn drop_file_and_shift<V>(series: &mut FxHashMap<TrackRef, Arc<V>>, removed: FileIdx) {
+fn drop_file_and_shift<V>(series: &mut FxHashMap<TrackRef, V>, removed: FileIdx) {
     *series = mem::take(series)
         .into_iter()
         .filter(|(track_ref, _)| track_ref.fi != removed)

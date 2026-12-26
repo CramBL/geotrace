@@ -7,7 +7,7 @@
 use egui_plot::PlotPoint;
 use gt_ionex::tec::TotalElectronContent;
 use gt_types::TrackRef;
-use gt_ui_types::TecSeries;
+use gt_ui_types::{TecSeries, TrackTecSeries};
 use jiff::Timestamp;
 
 /// Whether any visible track has TEC values, gating the chip.
@@ -17,7 +17,7 @@ pub(super) fn tec_available(
 ) -> bool {
     visible_tracks
         .filter_map(|track| series.points_by_track.get(&track))
-        .any(|points| points.iter().any(|point| point.tecu.is_some()))
+        .any(TrackTecSeries::has_samples)
 }
 
 /// The value under the pointer, worded by [`gt_ionex::text::value_summary`]
@@ -48,8 +48,6 @@ impl TecHover {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use gt_types::{FileIdx, TrackIdx};
     use gt_ui_types::TecPoint;
 
@@ -58,7 +56,9 @@ mod tests {
     fn series_of(points: Vec<TecPoint>) -> (TrackRef, TecSeries) {
         let track = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
         let mut series = TecSeries::default();
-        series.points_by_track.insert(track, Arc::new(points));
+        series
+            .points_by_track
+            .insert(track, TrackTecSeries::new(points));
         (track, series)
     }
 

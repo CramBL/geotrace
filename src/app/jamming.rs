@@ -31,7 +31,9 @@ use gt_store::{
     ReadOnlyJamStore, WritableArchive,
 };
 use gt_types::{Generation, TimeRange, TrackRef};
-use gt_ui_types::{ArcIdentity, JammingContextSample, JammingPoint, JammingSeries};
+use gt_ui_types::{
+    ArcIdentity, JammingContextSample, JammingPoint, JammingSeries, TrackJammingSeries,
+};
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
@@ -78,7 +80,7 @@ impl From<UnarchivedDay> for JamMessage {
 
 /// One track's interference, resolved from a set of archived days.
 struct ResolvedTrackInterference {
-    plot_points: Arc<Vec<JammingPoint>>,
+    plot_points: TrackJammingSeries,
     /// Absent when the archive valued none of the track's fixes, which is
     /// also when the track has no line on the plot.
     query_values: Option<Arc<Vec<Option<f64>>>>,
@@ -87,10 +89,10 @@ struct ResolvedTrackInterference {
 impl ResolvedTrackInterference {
     /// The points the plot draws for the track, absent when the archive
     /// valued none of its fixes.
-    fn valued_plot_points(&self) -> Option<Arc<Vec<JammingPoint>>> {
-        self.query_values
-            .is_some()
-            .then(|| Arc::clone(&self.plot_points))
+    fn valued_plot_points(&self) -> Option<TrackJammingSeries> {
+        self.plot_points
+            .has_samples()
+            .then(|| self.plot_points.clone())
     }
 
     /// One point per fix, valued from the dataset of the fix's own day.
@@ -132,19 +134,18 @@ impl ResolvedTrackInterference {
                 }
             })
             .collect();
-        let query_values = plot_points
-            .iter()
-            .any(|point| point.percent.is_some())
-            .then(|| {
-                Arc::new(
-                    plot_points
-                        .iter()
-                        .map(|point| point.percent)
-                        .collect::<Vec<_>>(),
-                )
-            });
+        let plot_points = TrackJammingSeries::new(plot_points);
+        let query_values = plot_points.has_samples().then(|| {
+            Arc::new(
+                plot_points
+                    .points()
+                    .iter()
+                    .map(|point| point.percent)
+                    .collect::<Vec<_>>(),
+            )
+        });
         Self {
-            plot_points: Arc::new(plot_points),
+            plot_points,
             query_values,
         }
     }
@@ -1353,7 +1354,8 @@ mod tests {
             .points_by_track
             .values()
             .next()
-            .expect("the track has values");
+            .expect("the track has values")
+            .points();
         let valued: Vec<_> = points.iter().filter(|p| p.percent.is_some()).collect();
         assert!(
             !valued.is_empty(),
