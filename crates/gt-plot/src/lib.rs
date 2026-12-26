@@ -1,4 +1,7 @@
 pub use gt_ui_types::SeriesValue;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use plot_widget::benchmark_support;
 pub use plot_widget::{
     ArchiveOverlays, DEFAULT_PLOT_LINE_WIDTH, EDGE_MARKER_INSET, LEGEND_DOCK_OFFSET,
     PLOT_LINE_WIDTH_RANGE, PlotFrameOutcome, PlotRequestOutcome, PlotState, PlotViewRequest,

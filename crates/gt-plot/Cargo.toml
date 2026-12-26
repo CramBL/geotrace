@@ -44,6 +44,8 @@ strum.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-loader = { path = "../gt-loader" }
 # The crate's own recordings and harness, which the integration test binaries
 # draw the plot with.
@@ -54,6 +56,11 @@ gt-test-utils = { path = "../gt-test-utils", features = ["snapshot"] }
 proptest.workspace = true
 rstest.workspace = true
 vec1.workspace = true
+
+# Measures unsnapped plot hover, off-scale and anomaly overlays, and archive availability.
+[[bench]]
+name = "plot_hover_and_overlays"
+harness = false
 
 [lints]
 workspace = true
