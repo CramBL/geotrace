@@ -135,6 +135,7 @@ mod track_day_values;
 mod unarchived_day;
 #[cfg(feature = "self-update")]
 pub mod update;
+mod workspace_delete;
 
 struct SharedAppState {
     loaded_files: LoadedFiles,
@@ -502,6 +503,7 @@ pub struct App {
     /// History window state.
     history_window: history::HistoryWindow,
     pending_track_data_detach: Option<PendingTrackDataDetach>,
+    track_data_keyboard_scope: workspace_delete::TrackDataKeyboardScope,
     query_window: query::QueryWindow,
     editor_query: BackgroundQuery,
     /// The log viewer window, opened whenever a log finishes loading.
@@ -793,6 +795,7 @@ impl App {
             environment_prune: environment_storage::EnvironmentPruneRun::default(),
             history_window: history::HistoryWindow::new(),
             pending_track_data_detach: None,
+            track_data_keyboard_scope: workspace_delete::TrackDataKeyboardScope::default(),
             query_window: query::QueryWindow::new(),
             editor_query: BackgroundQuery::default(),
             log_viewer: log_viewer::LogViewerWindow::new(),

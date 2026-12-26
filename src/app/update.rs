@@ -139,29 +139,7 @@ impl UpdateChecker {
         ctx: &egui::Context,
         skipped_version: Option<&str>,
     ) -> Option<UpdateEvent> {
-        if self.dismissed {
-            return None;
-        }
-        // Hold the version/self_update locally so the lock is released before we
-        // build the (potentially long-lived) UI closure.
-        let (version, self_update) = {
-            let guard = self.outcome.lock();
-            match guard.as_ref() {
-                Some(CheckOutcome::Available {
-                    version,
-                    self_update,
-                }) => (version.clone(), *self_update),
-                _ => return None,
-            }
-        };
-        // Builds that can't self-replace never get a dialog (it would just fight
-        // the package manager), they show a subtle badge instead.
-        if !self_update {
-            return None;
-        }
-        if skipped_version == Some(version.as_str()) {
-            return None;
-        }
+        let version = self.prompt_version(skipped_version)?;
 
         let mut event = None;
         let mut later = false;
@@ -271,6 +249,10 @@ impl UpdateChecker {
         event
     }
 
+    pub fn prompt_open(&self, skipped_version: Option<&str>) -> bool {
+        self.prompt_version(skipped_version).is_some()
+    }
+
     /// Version of an available update that this build cannot self-install (no
     /// install receipt), for the subtle menu-bar "update available" hint.
     /// `None` when up to date, still checking, or a self-update prompt applies.
@@ -282,6 +264,21 @@ impl UpdateChecker {
             }) => Some(version.clone()),
             _ => None,
         }
+    }
+
+    fn prompt_version(&self, skipped_version: Option<&str>) -> Option<String> {
+        if self.dismissed {
+            return None;
+        }
+        let guard = self.outcome.lock();
+        let Some(CheckOutcome::Available {
+            version,
+            self_update: true,
+        }) = guard.as_ref()
+        else {
+            return None;
+        };
+        (skipped_version != Some(version.as_str())).then(|| version.clone())
     }
 
     fn spawn_install(&self, ctx: &egui::Context) {

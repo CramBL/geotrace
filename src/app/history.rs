@@ -20,6 +20,9 @@ use strum::{EnumCount, EnumIter};
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
 use crate::app::history_db::{DeleteReason, DeleteShelvedTracksScope, HistoryWorker};
 use crate::app::history_list::RecordingListing;
+use crate::app::keyboard_scope::{
+    KeyboardAccess, LocalEscapeClaim, WindowEscapeAction, WindowKeyboardScope,
+};
 use crate::app::modals::{self, DialogActionRow, DialogBody};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls;
@@ -38,6 +41,8 @@ enum PruneKind {
 
 struct PruneDialog {
     open: bool,
+    was_open_last_frame: bool,
+    keyboard_scope: WindowKeyboardScope,
     mode: PruneKind,
     /// By-age input: number of days.
     age_days: u32,
@@ -55,6 +60,8 @@ impl PruneDialog {
     fn new() -> Self {
         Self {
             open: false,
+            was_open_last_frame: false,
+            keyboard_scope: WindowKeyboardScope::default(),
             mode: PruneKind::Age,
             age_days: 90,
             size_limit_mb: 500,
@@ -174,21 +181,26 @@ impl PruneDialog {
 
     /// Show the Prune dialog. Sends preview/delete requests to `worker`. The
     /// results arrive asynchronously via [`HistoryWindow::set_prune_preview`].
-    fn show(&mut self, ctx: &egui::Context, worker: &HistoryWorker) {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        worker: &HistoryWorker,
+        keyboard_access: KeyboardAccess,
+    ) {
         if !self.open {
+            self.keyboard_scope
+                .reset_closed(&mut self.was_open_last_frame);
             return;
         }
-
+        let escape_guard = self
+            .keyboard_scope
+            .begin_window_frame(ctx, &mut self.was_open_last_frame);
         let mut open = self.open;
         let mut do_prune = false;
         let mut do_preview = false;
         let mut do_cancel_preview = false;
 
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            open = false;
-        }
-
-        Window::new(PRUNE_WINDOW_TITLE)
+        let window = Window::new(PRUNE_WINDOW_TITLE)
             .open(&mut open)
             .resizable(true)
             .collapsible(false)
@@ -230,6 +242,18 @@ impl PruneDialog {
                 );
             });
 
+        if let Some(window) = &window
+            && self.keyboard_scope.finish_window_escape(
+                ctx,
+                window.response.layer_id,
+                keyboard_access,
+                escape_guard,
+                LocalEscapeClaim::default(),
+            ) == WindowEscapeAction::CloseWindow
+        {
+            open = false;
+        }
+
         self.open = open;
 
         if do_preview {
@@ -246,6 +270,10 @@ impl PruneDialog {
             if !refs.is_empty() {
                 worker.delete_recordings(refs, DeleteReason::Prune);
             }
+        }
+        if !self.open {
+            self.keyboard_scope
+                .reset_closed(&mut self.was_open_last_frame);
         }
     }
 }
@@ -442,6 +470,8 @@ pub struct HistoryWindow {
     /// known only once they are drawn. `None` before the first of those
     /// frames.
     footer_height_last_frame: Option<f32>,
+    was_open_last_frame: bool,
+    keyboard_scope: WindowKeyboardScope,
 }
 
 /// What the app hands the History window on the frame it draws.
@@ -459,6 +489,7 @@ pub struct HistoryWindowFrame<'a> {
     /// what the window shows its "opening" notice for.
     pub databases_opening: bool,
     pub write_access: WriteAccess,
+    pub(super) keyboard_access: KeyboardAccess,
 }
 
 /// The recording whose shelved tracks the listing shows under its row, and the
@@ -508,6 +539,8 @@ impl HistoryWindow {
             shelf: None,
             sort: HistorySort::default(),
             footer_height_last_frame: None,
+            was_open_last_frame: false,
+            keyboard_scope: WindowKeyboardScope::default(),
         }
     }
 
@@ -588,6 +621,14 @@ impl HistoryWindow {
         self.prune.set_preview(refs);
     }
 
+    pub(super) fn reset_keyboard_scope(&mut self) {
+        self.keyboard_scope
+            .reset_closed(&mut self.was_open_last_frame);
+        self.prune
+            .keyboard_scope
+            .reset_closed(&mut self.prune.was_open_last_frame);
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -599,14 +640,22 @@ impl HistoryWindow {
             storage,
             databases_opening,
             write_access,
+            keyboard_access,
         }: HistoryWindowFrame<'_>,
     ) {
         if !self.open {
+            self.reset_keyboard_scope();
             return;
         }
+        let escape_guard = self
+            .keyboard_scope
+            .begin_window_frame(ctx, &mut self.was_open_last_frame);
+        let rename_was_open = self.rename.is_some();
+        let prune_was_open = self.prune.open;
+        let delete_shelved_was_open = self.delete_shelved_prompt.is_up();
 
         // Show Prune dialog (a separate window).
-        self.prune.show(ctx, worker);
+        self.prune.show(ctx, worker, keyboard_access);
 
         let listing: Option<(&[RecordingEntry], u64)> = match listing {
             RecordingListing::Ready { revision, entries } => Some((entries, revision)),
@@ -615,17 +664,7 @@ impl HistoryWindow {
 
         let mut open = self.open;
 
-        // Escape closes the whole window only when nothing more local claims
-        // it. The confirmation dialog and an open inline rename both take it
-        // first, so the key is left unconsumed here via short-circuit.
-        if self.rename.is_none()
-            && !self.delete_shelved_prompt.is_up()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            open = false;
-        }
-
-        ToolWindow {
+        let window = ToolWindow {
             id: Self::window_id(),
             title: HISTORY_WINDOW_TITLE,
             viewport: ctx.content_rect(),
@@ -786,7 +825,35 @@ impl HistoryWindow {
             worker.delete_shelved_tracks(scope);
         }
 
+        let child_dialog_closed = (prune_was_open && !self.prune.open)
+            || (delete_shelved_was_open && !self.delete_shelved_prompt.is_up());
+        if child_dialog_closed {
+            self.keyboard_scope.activate();
+        }
+
+        if let Some(window) = &window
+            && self.keyboard_scope.finish_window_escape(
+                ctx,
+                window.response.layer_id,
+                keyboard_access,
+                escape_guard,
+                LocalEscapeClaim {
+                    child_dialog: prune_was_open || delete_shelved_was_open,
+                    local_editor: rename_was_open,
+                },
+            ) == WindowEscapeAction::CloseWindow
+        {
+            open = false;
+        }
+
         self.open = open;
+        if !self.open {
+            self.reset_keyboard_scope();
+        }
+    }
+
+    pub(super) fn has_open_dialog(&self) -> bool {
+        self.open && (self.prune.open || self.delete_shelved_prompt.is_up())
     }
 
     /// The toolbar above the listing: the identity filter and the actions on

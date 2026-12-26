@@ -182,6 +182,13 @@ impl StorageOpen {
         }
     }
 
+    pub(in crate::app) fn has_open_dialog(&self) -> bool {
+        matches!(
+            self,
+            Self::AskingAboutInterruptedDeletes { .. } | Self::WaitingForTheDataDirectory { .. }
+        )
+    }
+
     /// Why the databases are not open yet, which grays the controls that
     /// need them and gives each one its hover text.
     pub(in crate::app) fn databases_pending(&self) -> Option<DatabasesPending> {

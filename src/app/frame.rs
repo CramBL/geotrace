@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use egui::{Button, CentralPanel, Label, MenuBar, ProgressBar, RichText, Sides, Window};
+use egui::{Button, CentralPanel, Label, MenuBar, Popup, ProgressBar, RichText, Sides, Window};
 use egui_phosphor::regular::CHART_LINE_UP as ICON_CHART_LINE_UP;
 use egui_phosphor::regular::CHECK as ICON_CHECK;
 use egui_phosphor::regular::CLOCK_COUNTER_CLOCKWISE as ICON_CLOCK_COUNTER_CLOCKWISE;
@@ -45,6 +45,9 @@ use super::space_weather_warning::{
 use super::storage::{DatabasesPending, OPENING_DATABASES, QueuedLoad};
 #[cfg(feature = "self-update")]
 use super::update;
+use super::workspace_delete::{
+    DeleteShortcutOwner, FrameShortcutContext, PendingUnloadState, TrackDataSurface,
+};
 use super::{App, SharedAppState, modals};
 
 pub(super) struct PendingTrackDataDetach {
@@ -98,6 +101,8 @@ impl eframe::App for App {
         }
 
         let load_problems_were_open = !self.load_failures.is_empty();
+        let popup_was_open = Popup::is_any_open(ui.ctx());
+        let dialog_was_open = self.has_open_foreground_dialog();
         if self.association_dialog.is_none() {
             self.load_failures.handle_keyboard(ui.ctx());
         }
@@ -106,7 +111,6 @@ impl eframe::App for App {
         self.retry_marking_the_data_directory_in_the_background(ui.ctx());
         if !self.shutdown.has_begun() {
             self.load_files_from_dialog_drops_and_paste(ui);
-            self.unload_selection_on_delete_key(ui);
         }
         self.show_top_menu_bar(ui);
         self.forward_legend_hover_to_map_highlight();
@@ -124,7 +128,7 @@ impl eframe::App for App {
                 .names(loaded_files, recording_name_template)
                 .clone()
         };
-        self.show_track_data_panel(ui, &recording_names);
+        let track_data_surface = self.show_track_data_panel(ui, &recording_names);
         self.show_central_area(ui, &recording_names);
         self.apply_log_viewer_requests();
         self.store_attached_log_settings_edits();
@@ -156,7 +160,7 @@ impl eframe::App for App {
         {
             self.log_viewer.return_table_focus(log, &self.logs);
         }
-        self.apply_pending_unload_and_removal(ui);
+        let unloaded_this_frame = self.apply_pending_unload_and_removal(ui);
 
         modals::show_orphaned_event_markers_popup(ui, &mut self.orphaned_event_markers);
         modals::show_load_warnings_dialog(ui, &mut self.shared.borrow_mut().warnings_popup);
@@ -179,6 +183,26 @@ impl eframe::App for App {
         {
             match event {
                 update::UpdateEvent::Skip(version) => self.skipped_version = Some(version),
+            }
+        }
+
+        if !self.shutdown.has_begun() {
+            let foreground_dialog_open = dialog_was_open || self.has_open_foreground_dialog();
+            match track_data_surface {
+                Some(surface) => self.handle_track_data_shortcuts(
+                    ui.ctx(),
+                    FrameShortcutContext {
+                        surface,
+                        foreground_dialog_open,
+                        popup_was_open,
+                    },
+                    PendingUnloadState {
+                        already_applied_this_frame: unloaded_this_frame,
+                    },
+                ),
+                None => self
+                    .track_data_keyboard_scope
+                    .clear_for_hidden_surface(ui.ctx()),
             }
         }
 
@@ -318,16 +342,80 @@ impl App {
         }
     }
 
-    fn unload_selection_on_delete_key(&self, ui: &egui::Ui) {
-        let mut s = self.shared.borrow_mut();
-        let delete_pressed = ui
-            .ctx()
-            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
-        if delete_pressed && !s.tree.selection.is_empty() && s.tree.pending_unload.is_none() {
-            // Delete key unloads the selection from the view (non-destructive,
-            // recordings stay in history).
-            s.tree.pending_unload = Some(s.tree.selection.iter().cloned().collect());
+    fn handle_track_data_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        context: FrameShortcutContext,
+        pending_unload: PendingUnloadState,
+    ) {
+        let DeleteShortcutOwner::TrackData(owner) = self
+            .track_data_keyboard_scope
+            .resolve_delete_owner(ctx, context)
+        else {
+            return;
+        };
+        let command = {
+            let shared = self.shared.borrow();
+            owner.take_delete_unload_command(
+                ctx,
+                &shared.tree,
+                shared.loaded_files.view(),
+                pending_unload,
+            )
+        };
+        if let Some(command) = command {
+            self.unload_items_from_view(command.items());
+            ctx.request_repaint();
+            return;
         }
+        if owner.take_detached_escape(ctx, context.surface) {
+            self.shared.borrow_mut().tree.detached = false;
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn has_open_non_history_foreground_dialog(&self) -> bool {
+        let shared = self.shared.borrow();
+        let shared_dialog_open = shared.tree.shelve_confirm.is_some()
+            || shared.warnings_popup.is_some()
+            || shared.metadata_popup.is_some();
+        drop(shared);
+        let snap_auto_prompt_open = !self.snap_consent_prompt
+            && self.snap_settings.auto_snap.is_none()
+            && self.snap_settings.consent_granted()
+            && self.any_snappable_track();
+        let update_prompt_open = {
+            #[cfg(feature = "self-update")]
+            {
+                self.update_checker
+                    .prompt_open(self.skipped_version.as_deref())
+            }
+            #[cfg(not(feature = "self-update"))]
+            {
+                false
+            }
+        };
+        shared_dialog_open
+            || self.about_open
+            || self.association_dialog.is_some()
+            || (self.map.layer() == MapLayer::Satellite && !self.map.has_mapbox_token())
+            || self.snap_replace_prompt.is_some()
+            || self.snap_scope_prompt.is_some()
+            || self.snap_consent_prompt
+            || snap_auto_prompt_open
+            || !self.load_failures.is_empty()
+            || self.orphaned_event_markers.is_some()
+            || self.history_failure.is_some()
+            || self.pending_resegment.is_some()
+            || self.pending_recordings_already_in_history.is_some()
+            || self.pending_auto_prune.is_some()
+            || self.pending_environment_prune.is_some()
+            || self.storage_open.has_open_dialog()
+            || update_prompt_open
+    }
+
+    fn has_open_foreground_dialog(&self) -> bool {
+        self.history_window.has_open_dialog() || self.has_open_non_history_foreground_dialog()
     }
 
     fn show_top_menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -464,7 +552,11 @@ impl App {
         }
     }
 
-    fn show_track_data_panel(&mut self, ui: &mut egui::Ui, recording_names: &RecordingNames) {
+    fn show_track_data_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        recording_names: &RecordingNames,
+    ) -> Option<TrackDataSurface> {
         // Snap view for the side panel, resolved once per frame and shared by
         // the docked and detached call sites. The trigger's request is drained
         // after the panel, mirroring the other panel requests.
@@ -502,6 +594,7 @@ impl App {
 
         let detached = self.shared.borrow().tree.detached;
         let surface_event;
+        let track_data_surface;
         let mut docked_rect = None;
         if !detached {
             let shown = egui::Panel::left("track_data_panel")
@@ -539,11 +632,13 @@ impl App {
                 });
             surface_event = shown.inner;
             docked_rect = Some(shown.response.rect);
+            track_data_surface = Some(TrackDataSurface::Docked {
+                layer: shown.response.layer_id,
+                rect: shown.response.rect,
+            });
         } else {
             // Separate Wayland surfaces can suspend event delivery and block the application.
-            let mut is_open = !ui
-                .ctx()
-                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            let mut is_open = true;
             let viewport = ui.ctx().content_rect();
             let transfer_drag = self.pending_track_data_detach.is_some()
                 && ui.input(|input| input.pointer.primary_down());
@@ -592,6 +687,11 @@ impl App {
                         sky_trails_request: &mut sky_trails_request,
                     },
                 )
+            });
+            track_data_surface = shown.as_ref().and_then(|shown| {
+                (is_open && shown.inner.is_some()).then_some(TrackDataSurface::Detached {
+                    layer: shown.response.layer_id,
+                })
             });
             surface_event = shown.and_then(|shown| shown.inner.flatten());
             if transfer_drag && is_open {
@@ -656,6 +756,7 @@ impl App {
         if std::mem::take(&mut self.shared.borrow_mut().clear_query_request) {
             self.editor_query.clear_results();
         }
+        track_data_surface
     }
 
     /// The span the context metric lines are resolved over: the one the plot
@@ -1268,10 +1369,11 @@ impl App {
         });
     }
 
-    fn apply_pending_unload_and_removal(&mut self, ui: &egui::Ui) {
-        // Unload (context menu / Delete key): remove items from the view only.
+    fn apply_pending_unload_and_removal(&mut self, ui: &egui::Ui) -> bool {
+        // Unload (context menu): remove items from the view only.
         // The recordings stay in history, so no confirmation is needed.
         let pending = self.shared.borrow_mut().tree.pending_unload.take();
+        let unloaded = pending.is_some();
         if let Some(items) = pending {
             self.unload_items_from_view(&items);
         }
@@ -1299,6 +1401,7 @@ impl App {
         if let Some(outcome) = shelve_outcome {
             self.apply_shelve_outcome(outcome);
         }
+        unloaded
     }
 
     pub(super) fn unload_items_from_view(&mut self, items: &[NodeKey]) {
@@ -1392,7 +1495,7 @@ pub(super) const LOADING_OVERLAY_WINDOW_ID: &str = "##loading_progress";
 /// points tall.
 pub(super) const LOADING_OVERLAY_MOST_LISTED_JOBS: usize = 4;
 
-const TRACK_DATA_WINDOW_ID: &str = "detached_panel";
+pub(super) const TRACK_DATA_WINDOW_ID: &str = "detached_panel";
 
 pub(super) const TRACK_DATA_WINDOW_SIZING: ToolWindowSizing = ToolWindowSizing {
     preferred_fraction: egui::vec2(0.35, 0.7),
