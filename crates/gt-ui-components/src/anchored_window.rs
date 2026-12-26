@@ -19,6 +19,7 @@ pub struct AnchoredWindow {
     pub layout_id: egui::Id,
     pub window_id: egui::Id,
     pub title: String,
+    pub order: egui::Order,
     pub sizing: AnchoredWindowSizing,
 }
 
@@ -45,6 +46,7 @@ impl AnchoredWindow {
             layout_id,
             window_id,
             title,
+            order,
             sizing,
         } = self;
         let held_id = layout_id.with(HELD_LAYOUT);
@@ -65,6 +67,7 @@ impl AnchoredWindow {
         let width = sizing.preferred_width.max(0.0).min(cap.x);
         let mut window = Window::new(title)
             .id(window_id)
+            .order(order)
             .collapsible(false)
             .resizable(true)
             .constrain_to(viewport)

@@ -51,7 +51,7 @@ impl PruneDialog {
     }
 
     pub(super) fn open(&mut self, write_access: WriteAccess) {
-        if !write_access.allows_writing() {
+        if !write_access.allows_writing() || self.open {
             return;
         }
         self.open = true;

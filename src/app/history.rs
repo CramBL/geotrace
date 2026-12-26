@@ -16,7 +16,7 @@ use gt_ui_theme::buttons::SortCaret;
 use jiff::SignedDuration;
 use strum::{EnumCount, EnumIter};
 
-use crate::app::history::delete_recording_prompt::DeleteRecordingPrompt;
+use crate::app::history::delete_recording_prompt::{DeleteRecordingPrompt, DeleteRecordingTarget};
 use crate::app::history::delete_shelved_prompt::DeleteShelvedTracksPrompt;
 use crate::app::history::details_dialog::{
     DetailsAction, RecordingDetailsDialog, RecordingDetailsFrame,
@@ -307,6 +307,22 @@ pub(super) enum HistoryWindowAction {
     RetryListing,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ChildModalState {
+    Clear,
+    Open,
+}
+
+impl ChildModalState {
+    fn from_open(open: bool) -> Self {
+        if open { Self::Open } else { Self::Clear }
+    }
+
+    pub(super) fn is_open(self) -> bool {
+        matches!(self, Self::Open)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ListingActivity<'a> {
     Idle,
@@ -530,9 +546,10 @@ impl HistoryWindow {
         let listing_snapshot = listing.snapshot();
         let listing_entries = listing_snapshot.map(|(_, entries)| entries);
         let listing_refreshing = listing.is_refreshing();
+        let initial_child_modal = self.child_modal_state(other_child_dialog_was_open);
         let mut visible_affected_count = None;
         let mut details_visible_affected_count = None;
-        let mut pending_rename_from_table = None;
+        let mut pending_modal_open = None;
 
         let mut open = self.open;
         let mut action = None;
@@ -605,6 +622,7 @@ impl HistoryWindow {
                     storage,
                     worker,
                     write_access,
+                    child_modal: initial_child_modal,
                     entries,
                     presentations,
                     shelved_track_count,
@@ -613,12 +631,14 @@ impl HistoryWindow {
             );
             toolbar_popover_open = toolbar_outcome.popover_open;
             match toolbar_outcome.action {
-                Some(ToolbarAction::OpenPrune) => self.prune.open(write_access),
-                Some(ToolbarAction::OpenDeleteShelved) => self.delete_shelved_prompt.open(
-                    DeleteShelvedTracksScope::EveryRecording,
-                    entries,
-                    write_access,
-                ),
+                Some(ToolbarAction::OpenPrune) => {
+                    pending_modal_open.get_or_insert(PendingModalOpen::Prune);
+                }
+                Some(ToolbarAction::OpenDeleteShelved) => {
+                    pending_modal_open.get_or_insert(PendingModalOpen::DeleteShelved(
+                        DeleteShelvedTracksScope::EveryRecording,
+                    ));
+                }
                 None => {}
             }
 
@@ -671,6 +691,9 @@ impl HistoryWindow {
                 let mut details_requested = None;
                 let mut rename_identity_requested = None;
                 let mut open_requested = None;
+                let child_modal = ChildModalState::from_open(
+                    initial_child_modal.is_open() || pending_modal_open.is_some(),
+                );
                 ScrollArea::horizontal()
                     .id_salt("history_listing")
                     .show(ui, |ui| {
@@ -695,6 +718,7 @@ impl HistoryWindow {
                                 open_requested: &mut open_requested,
                                 sort: &mut self.sort,
                                 write_access,
+                                child_modal,
                             },
                         );
                     });
@@ -702,14 +726,12 @@ impl HistoryWindow {
                     action = Some(HistoryWindowAction::OpenRecording(recording));
                 }
                 if let Some(recording) = shelf_raised_the_delete {
-                    self.delete_shelved_prompt.open(
+                    pending_modal_open.get_or_insert(PendingModalOpen::DeleteShelved(
                         DeleteShelvedTracksScope::OneRecording(recording),
-                        entries,
-                        write_access,
-                    );
+                    ));
                 }
                 if let Some(target) = delete_recording_requested {
-                    self.delete_recording_prompt.open(target, write_access);
+                    pending_modal_open.get_or_insert(PendingModalOpen::DeleteRecording(target));
                 }
                 if let Some(recording) = details_requested {
                     let display_name = entries
@@ -731,7 +753,10 @@ impl HistoryWindow {
                 if let Some(recording) = rename_identity_requested {
                     let visible_for_source =
                         count_visible_for_identity(&visible, &recording.identity);
-                    pending_rename_from_table = Some((recording, visible_for_source));
+                    pending_modal_open.get_or_insert(PendingModalOpen::RenameIdentity {
+                        recording,
+                        visible_for_source,
+                    });
                 }
             }
             if let Some(source) = self.rename_identity_dialog.source_identity() {
@@ -767,11 +792,26 @@ impl HistoryWindow {
 
         self.toolbar_popover_open_last_frame = toolbar_popover_open;
 
-        if let Some((recording, visible_for_source)) = pending_rename_from_table
-            && let Some(entries) = listing_entries
-        {
-            self.open_rename_dialog(recording, entries, visible_for_source, write_access);
-            visible_affected_count = Some(visible_for_source);
+        match pending_modal_open {
+            Some(PendingModalOpen::Prune) => self.open_prune_dialog(ctx, write_access),
+            Some(PendingModalOpen::DeleteShelved(scope)) => {
+                if let Some(entries) = listing_entries {
+                    self.open_delete_shelved_prompt(scope, entries, write_access);
+                }
+            }
+            Some(PendingModalOpen::DeleteRecording(target)) => {
+                self.open_delete_recording_prompt(target, write_access);
+            }
+            Some(PendingModalOpen::RenameIdentity {
+                recording,
+                visible_for_source,
+            }) => {
+                if let Some(entries) = listing_entries {
+                    self.open_rename_dialog(recording, entries, visible_for_source, write_access);
+                    visible_affected_count = Some(visible_for_source);
+                }
+            }
+            None => {}
         }
 
         if let Some(details_action) = self.show_details_dialog(
@@ -863,12 +903,39 @@ impl HistoryWindow {
     }
 
     pub(super) fn has_open_dialog(&self) -> bool {
-        self.open
-            && (self.prune.is_open()
-                || self.delete_recording_prompt.is_up()
-                || self.delete_shelved_prompt.is_up()
-                || self.rename_identity_dialog.is_up()
-                || self.details_dialog.is_open())
+        self.open && (self.has_active_child_modal() || self.details_dialog.is_open())
+    }
+
+    fn open_prune_dialog(&mut self, ctx: &egui::Context, write_access: WriteAccess) {
+        if !write_access.allows_writing() || self.has_active_child_modal() {
+            return;
+        }
+        self.prune.open(write_access);
+        ctx.request_repaint();
+    }
+
+    fn open_delete_shelved_prompt(
+        &mut self,
+        scope: DeleteShelvedTracksScope,
+        entries: &[RecordingEntry],
+        write_access: WriteAccess,
+    ) {
+        if !write_access.allows_writing() || self.has_active_child_modal() {
+            return;
+        }
+        self.delete_shelved_prompt
+            .open(scope, entries, write_access);
+    }
+
+    fn open_delete_recording_prompt(
+        &mut self,
+        target: DeleteRecordingTarget,
+        write_access: WriteAccess,
+    ) {
+        if !write_access.allows_writing() || self.has_active_child_modal() {
+            return;
+        }
+        self.delete_recording_prompt.open(target, write_access);
     }
 
     fn open_rename_dialog(
@@ -878,7 +945,7 @@ impl HistoryWindow {
         visible_for_source: usize,
         write_access: WriteAccess,
     ) {
-        if !write_access.allows_writing() || self.rename_identity_dialog.is_up() {
+        if !write_access.allows_writing() || self.has_active_child_modal() {
             return;
         }
         self.selection.select(recording.clone());
@@ -904,6 +971,7 @@ impl HistoryWindow {
         if !self.details_dialog.is_open() {
             return None;
         }
+        let child_modal = self.child_modal_state(other_child_dialog_was_open);
         let listing_entries = listing_snapshot.map(|(_, entries)| entries);
         let details_presentations = match listing_snapshot {
             Some((revision, entries)) => self.presentations.for_revision(revision, entries),
@@ -919,28 +987,34 @@ impl HistoryWindow {
                 row_opens,
                 write_access,
                 keyboard_access,
-                child_modal_open: other_child_dialog_was_open,
-                rename_dialog_open: self.rename_identity_dialog.is_up(),
+                child_modal,
             },
         );
         let mut open_action = None;
-        match outcome.action {
-            Some(DetailsAction::DeleteRecording(target)) => {
-                self.delete_recording_prompt.open(target, write_access);
-            }
-            Some(DetailsAction::OpenAttachedLog(open_log)) => {
-                worker.load_attached_log(open_log.attachment, open_log.name);
-            }
-            Some(DetailsAction::OpenRecording(recording)) => {
-                open_action = Some(HistoryWindowAction::OpenRecording(recording));
-            }
-            Some(DetailsAction::RenameIdentity(recording)) => {
-                if let Some(entries) = listing_entries {
-                    let visible_for_source = details_visible_affected_count.unwrap_or(0);
-                    self.open_rename_dialog(recording, entries, visible_for_source, write_access);
+        if !child_modal.is_open() {
+            match outcome.action {
+                Some(DetailsAction::DeleteRecording(target)) => {
+                    self.open_delete_recording_prompt(target, write_access);
                 }
+                Some(DetailsAction::OpenAttachedLog(open_log)) => {
+                    worker.load_attached_log(open_log.attachment, open_log.name);
+                }
+                Some(DetailsAction::OpenRecording(recording)) => {
+                    open_action = Some(HistoryWindowAction::OpenRecording(recording));
+                }
+                Some(DetailsAction::RenameIdentity(recording)) => {
+                    if let Some(entries) = listing_entries {
+                        let visible_for_source = details_visible_affected_count.unwrap_or(0);
+                        self.open_rename_dialog(
+                            recording,
+                            entries,
+                            visible_for_source,
+                            write_access,
+                        );
+                    }
+                }
+                None => {}
             }
-            None => {}
         }
         if outcome.closed {
             self.return_focus_to_listing_after_details_close(ctx);
@@ -969,6 +1043,9 @@ impl HistoryWindow {
         let popover_dismissed_locally = toolbar_popover_was_open
             && !toolbar_popover_open
             && !ctx.input(|input| input.pointer.any_pressed());
+        if modal_closed {
+            ctx.request_repaint();
+        }
         if modal_closed && self.details_dialog.is_open() {
             self.details_dialog.reactivate_keyboard();
         } else if modal_closed || details_closed || popover_dismissed_locally {
@@ -1022,6 +1099,27 @@ impl HistoryWindow {
         }
         ctx.request_repaint();
     }
+
+    fn has_active_child_modal(&self) -> bool {
+        self.prune.is_open()
+            || self.delete_recording_prompt.is_up()
+            || self.delete_shelved_prompt.is_up()
+            || self.rename_identity_dialog.is_up()
+    }
+
+    fn child_modal_state(&self, other_child_dialog_was_open: bool) -> ChildModalState {
+        ChildModalState::from_open(other_child_dialog_was_open || self.has_active_child_modal())
+    }
+}
+
+enum PendingModalOpen {
+    DeleteRecording(DeleteRecordingTarget),
+    DeleteShelved(DeleteShelvedTracksScope),
+    Prune,
+    RenameIdentity {
+        recording: DatabaseRef,
+        visible_for_source: usize,
+    },
 }
 
 struct DetailsDialogContext<'a> {
@@ -1123,6 +1221,8 @@ fn format_duration(dur: SignedDuration) -> String {
 /// Shown in place of the list while the startup open runs: the database is
 /// not unavailable, it is not open yet.
 pub(in crate::app) const OPENING_RECORDINGS_DATABASE: &str = "Opening the recordings database";
+
+pub(super) const CHILD_MODAL_OPEN_HOVER: &str = "Close the open dialog first";
 
 /// What a permanent delete of stored recordings costs, and what it leaves
 /// alone. Shared by the prune dialog, the auto-prune prompt and the

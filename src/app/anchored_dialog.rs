@@ -42,6 +42,37 @@ impl AnchoredDialogKind {
         egui::Id::unique(self)
     }
 
+    fn order(self) -> egui::Order {
+        match self {
+            Self::DeleteRecording | Self::DeleteShelvedTracks | Self::RenameIdentity => {
+                egui::Order::Foreground
+            }
+            Self::AboutGeoTrace
+            | Self::ArchiveHeldByTheOtherInstance
+            | Self::AssociateLog
+            | Self::AutoPrune
+            | Self::DeleteArchivedDays
+            | Self::ForceQuit
+            | Self::HistoryDatabaseCorrupted
+            | Self::HistoryDatabaseInUse
+            | Self::HistoryDatabaseLocked
+            | Self::MapboxToken
+            | Self::RecordingsAlreadyInHistory
+            | Self::RecoverArchive
+            | Self::SaveLog
+            | Self::ShelveItems
+            | Self::SnapToRoadAgain
+            | Self::SnapToRoadAutomatically
+            | Self::SnapToRoadConsent
+            | Self::SnapToRoadScope
+            | Self::TakeOverWriteAccess
+            | Self::TrackSettingsDiffer
+            | Self::WaitingForTheDataDirectory => egui::Order::Middle,
+            #[cfg(feature = "self-update")]
+            Self::UpdateAvailable => egui::Order::Middle,
+        }
+    }
+
     fn width(self) -> f32 {
         match self {
             // Room for the attribution lines that pair a sentence with a link.
@@ -128,6 +159,7 @@ impl<'a> AnchoredDialog<'a> {
                 layout_id: kind.window_id(),
                 window_id: egui::Id::unique(Some(title.as_str())),
                 title,
+                order: kind.order(),
                 sizing: AnchoredWindowSizing {
                     preferred_width: kind.width(),
                     maximum_viewport_fraction: MAX_VIEWPORT_FRACTION,

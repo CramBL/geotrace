@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use egui::{Event, Key, Modifiers, Role};
+use egui::{Event, Key, LayerId, Modifiers, Order, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::NOTE as ICON_NOTE;
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
@@ -4972,6 +4972,220 @@ fn snapshot_delete_recording_confirmation() {
         h.run();
     }
     h.snapshot("delete_recording_confirmation");
+}
+
+#[test]
+fn child_modals_enforce_mutual_exclusion_across_toolbar_table_shelf_and_open_paths() {
+    let make_entries = || {
+        let alpha =
+            listing::entry_with_shelved_tracks("auto:alpha.gtd", TotalTracks(3), ShelvedTracks(1));
+        let mut beta =
+            listing::entry_with_shelved_tracks("auto:beta.gtd", TotalTracks(3), ShelvedTracks(1));
+        beta.db_ref.group_name = "rec1".to_owned();
+        vec![alpha, beta]
+    };
+    let entries = make_entries();
+    let beta_ref = entries[1].db_ref.clone();
+    let alpha_target = DeleteRecordingTarget::from_entry(&entries[0]);
+    let beta_target = DeleteRecordingTarget::from_entry(&entries[1]);
+
+    let mut harness = history_harness(make_entries());
+    harness.window.shelf.open(beta_ref.clone());
+    let beta_summary = recordings::synthetic_track_table_summary(
+        &beta_ref,
+        &[
+            TrackRange {
+                start: 0,
+                end: 10,
+                state: TrackState::Live,
+            },
+            TrackRange {
+                start: 10,
+                end: 20,
+                state: TrackState::Shelved,
+            },
+        ],
+        None,
+    );
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1024.0, 640.0))
+        .ui_state(show_history, harness);
+    h.inner.run_steps(4);
+    let read_req = h
+        .state()
+        .window
+        .shelf
+        .active_request()
+        .expect("shelf read requested");
+    h.state_mut()
+        .window
+        .set_shelf_track_table(read_req, &beta_ref, Ok(beta_summary));
+    h.inner.run_steps(4);
+
+    h.state_mut()
+        .window
+        .open_delete_recording_prompt(alpha_target, WriteAccess::Owner);
+    h.inner.run_steps(3);
+    assert!(h.state().window.delete_recording_prompt.is_up());
+    assert!(
+        h.inner
+            .get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL)
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    h.state_mut()
+        .window
+        .open_delete_recording_prompt(beta_target, WriteAccess::Owner);
+    let ctx = h.inner.ctx.clone();
+    h.state_mut()
+        .window
+        .open_prune_dialog(&ctx, WriteAccess::Owner);
+    h.state_mut().window.open_delete_shelved_prompt(
+        DeleteShelvedTracksScope::EveryRecording,
+        &entries,
+        WriteAccess::Owner,
+    );
+    h.state_mut()
+        .window
+        .open_rename_dialog(beta_ref, &entries, 1, WriteAccess::Owner);
+    h.inner.run_steps(3);
+
+    assert!(h.state().window.delete_recording_prompt.is_up());
+    assert!(!h.state().window.prune.is_open());
+    assert!(!h.state().window.delete_shelved_prompt.is_up());
+    assert!(!h.state().window.rename_identity_dialog.is_up());
+    let prompt_window = h
+        .inner
+        .get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE);
+    prompt_window.get_by_label("alpha.gtd");
+    assert!(prompt_window.query_by_label("beta.gtd").is_none());
+
+    h.inner
+        .get_by_label(STORAGE_SETTINGS_LABEL)
+        .click_accesskit();
+    h.inner.run_steps(2);
+    let prune_btn = h.inner.get_by_label(PRUNE_LABEL);
+    assert!(prune_btn.accesskit_node().is_disabled());
+    let shelved_btn = h.inner.get_by_label("Delete shelved data (2)…");
+    assert!(shelved_btn.accesskit_node().is_disabled());
+
+    h.inner
+        .get_by_label(STORAGE_SETTINGS_LABEL)
+        .click_accesskit();
+    h.inner.run_steps(2);
+
+    let history_window = h.inner.get_by_role_and_label(Role::Window, "History");
+    let alpha_y = history_window.get_by_label("alpha.gtd").rect().center().y;
+    let overflow_btn = history_window
+        .query_all(By::new().role(Role::Button).label(RECORDING_ACTIONS_LABEL))
+        .find(|node| (node.rect().center().y - alpha_y).abs() < 16.0)
+        .expect("overflow menu on alpha row");
+    overflow_btn.click_accesskit();
+    h.inner.run_steps(2);
+    assert!(
+        h.inner
+            .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        h.inner
+            .get_by_label(format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}").as_str())
+            .accesskit_node()
+            .is_disabled()
+    );
+
+    h.inner
+        .get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE)
+        .get_by_label("Cancel")
+        .click();
+    h.inner.run_steps(3);
+    assert!(!h.state().window.delete_recording_prompt.is_up());
+
+    open_prune_dialog(&mut h);
+    assert!(h.state().window.prune.is_open());
+}
+
+#[derive(Clone, Copy)]
+enum ArmedChildDialog {
+    DeleteRecording,
+    DeleteShelvedTracks,
+    RenameIdentity,
+}
+
+#[rstest::rstest]
+#[case::delete_recording(ArmedChildDialog::DeleteRecording, DELETE_RECORDING_WINDOW_TITLE)]
+#[case::delete_shelved(ArmedChildDialog::DeleteShelvedTracks, DELETE_SHELVED_WINDOW_TITLE)]
+#[case::rename_identity(ArmedChildDialog::RenameIdentity, RENAME_IDENTITY_WINDOW_TITLE)]
+fn clicking_history_never_buries_an_armed_confirmation_or_rename_dialog(
+    #[case] dialog: ArmedChildDialog,
+    #[case] title: &str,
+) {
+    let make_entries = || {
+        vec![listing::entry_with_shelved_tracks(
+            "auto:alpha.gtd",
+            TotalTracks(3),
+            ShelvedTracks(1),
+        )]
+    };
+    let entries = make_entries();
+    let db_ref = entries[0].db_ref.clone();
+    let delete_target = DeleteRecordingTarget::from_entry(&entries[0]);
+
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1024.0, 640.0))
+        .ui_state(show_history, history_harness(make_entries()));
+    h.inner.run_steps(4);
+
+    match dialog {
+        ArmedChildDialog::DeleteRecording => {
+            h.state_mut()
+                .window
+                .open_delete_recording_prompt(delete_target, WriteAccess::Owner);
+        }
+        ArmedChildDialog::DeleteShelvedTracks => {
+            h.state_mut().window.open_delete_shelved_prompt(
+                DeleteShelvedTracksScope::EveryRecording,
+                &entries,
+                WriteAccess::Owner,
+            );
+        }
+        ArmedChildDialog::RenameIdentity => {
+            h.state_mut()
+                .window
+                .open_rename_dialog(db_ref, &entries, 1, WriteAccess::Owner);
+        }
+    }
+    h.inner.run_steps(4);
+
+    let history_rect = h
+        .inner
+        .window_rect("History")
+        .expect("History window shown");
+    let dialog_rect = h.inner.window_rect(title).expect("child dialog shown");
+    let exposed_history_point = egui::pos2(history_rect.left() + 20.0, history_rect.top() + 12.0);
+    assert!(
+        !dialog_rect.contains(exposed_history_point),
+        "test point on History titlebar must lie outside the centered child dialog"
+    );
+
+    h.inner.click_at(exposed_history_point);
+    h.inner.run_steps(3);
+
+    let expected_layer = LayerId::new(Order::Foreground, egui::Id::unique(Some(title)));
+    assert_eq!(
+        h.inner.ctx.layer_id_at(dialog_rect.center()),
+        Some(expected_layer),
+        "clicking History must not bury {title} behind History"
+    );
+
+    h.inner
+        .get_by_role_and_label(Role::Window, title)
+        .get_by_label("Cancel")
+        .click();
+    h.inner.run_steps(3);
+    assert!(!h.state().window.has_open_dialog());
 }
 
 /// How far the shelf tests drag the History window's bottom-right corner down:

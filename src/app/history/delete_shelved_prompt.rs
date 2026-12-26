@@ -99,8 +99,7 @@ impl DeleteShelvedTracksPrompt {
         listing: &[RecordingEntry],
         write_access: WriteAccess,
     ) {
-        if !write_access.allows_writing() {
-            *self = Self::Closed;
+        if !write_access.allows_writing() || self.is_up() {
             return;
         }
         let shelved = ShelvedTracksToDelete::of(&scope, listing);

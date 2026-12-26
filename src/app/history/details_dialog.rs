@@ -1,5 +1,6 @@
 use egui::{
-    Align, Button, Label, Layout, RichText, Role, ScrollArea, Spinner, TextStyle, WidgetInfo,
+    Align, Button, Label, Layout, RichText, Role, ScrollArea, Spinner, TextStyle, UiBuilder,
+    WidgetInfo,
 };
 use egui_phosphor::regular::{
     ARROW_CLOCKWISE as ICON_RETRY, CHART_LINE_UP as ICON_CHART_LINE_UP, CHECK as ICON_CHECK,
@@ -13,7 +14,6 @@ use gt_store::{ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, R
 use gt_ui_components::{DetailRow, DetailsLayout, ToolWindow, ToolWindowRaise, ToolWindowSizing};
 use gt_ui_theme::{EM_DASH, buttons, labels};
 
-use super::RETRY_LABEL;
 use super::delete_recording_prompt::DeleteRecordingTarget;
 use super::presentation::{PresentedRecording, RecordingPresentation};
 use super::row_actions::{self, OpenAttachedLog, SecondaryActionAvailability};
@@ -22,6 +22,7 @@ use super::table::{
     OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER,
     OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER,
 };
+use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState, RETRY_LABEL};
 use crate::app::history_db::IdentityRenameTargets;
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
 use crate::app::keyboard_scope::{
@@ -36,8 +37,7 @@ pub(super) struct RecordingDetailsFrame<'a> {
     pub(super) row_opens: &'a HistoryRowOpens,
     pub(super) write_access: WriteAccess,
     pub(super) keyboard_access: KeyboardAccess,
-    pub(super) child_modal_open: bool,
-    pub(super) rename_dialog_open: bool,
+    pub(super) child_modal: ChildModalState,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -126,8 +126,7 @@ impl RecordingDetailsDialog {
             row_opens,
             write_access,
             keyboard_access,
-            child_modal_open,
-            rename_dialog_open,
+            child_modal,
         }: RecordingDetailsFrame<'_>,
     ) -> DetailsOutcome {
         if !self.is_open() {
@@ -182,7 +181,7 @@ impl RecordingDetailsDialog {
                 .min_scrolled_height(0.0)
                 .max_height(body_max_height)
                 .show(ui, |ui| {
-                    if let Some(log_open) = resolved.body_ui(ui, session) {
+                    if let Some(log_open) = resolved.body_ui(ui, session, child_modal) {
                         action = Some(DetailsAction::OpenAttachedLog(log_open));
                     }
                 });
@@ -196,7 +195,7 @@ impl RecordingDetailsDialog {
                     loaded_metas,
                     row_opens,
                     write_access,
-                    rename_dialog_open,
+                    child_modal,
                     needs_initial_focus: &mut needs_initial_focus,
                 },
             );
@@ -220,7 +219,7 @@ impl RecordingDetailsDialog {
                 keyboard_access,
                 escape_guard,
                 LocalEscapeClaim {
-                    child_dialog: child_modal_open,
+                    child_dialog: child_modal.is_open(),
                     local_editor: false,
                 },
             ) == WindowEscapeAction::CloseWindow
@@ -345,9 +344,14 @@ enum ResolvedDetailsTarget<'a> {
 }
 
 impl ResolvedDetailsTarget<'_> {
-    fn body_ui(self, ui: &mut egui::Ui, session: &DetailsSession) -> Option<OpenAttachedLog> {
+    fn body_ui(
+        self,
+        ui: &mut egui::Ui,
+        session: &DetailsSession,
+        child_modal: ChildModalState,
+    ) -> Option<OpenAttachedLog> {
         match self {
-            Self::Available(presented) => render_available_body_ui(ui, presented),
+            Self::Available(presented) => render_available_body_ui(ui, presented, child_modal),
             Self::Refreshing => {
                 session.unavailable_header_ui(ui);
                 ui.add_space(SECTION_SPACING);
@@ -379,6 +383,7 @@ fn render_available_body_ui(
         entry,
         presentation,
     }: PresentedRecording<'_>,
+    child_modal: ChildModalState,
 ) -> Option<OpenAttachedLog> {
     let raw_identity = entry.db_ref.identity.as_str();
 
@@ -434,7 +439,7 @@ fn render_available_body_ui(
     ui.add_space(SECTION_SPACING);
     ui.separator();
     ui.add_space(SECTION_SPACING);
-    let opened_log = render_attached_logs_ui(ui, entry);
+    let opened_log = render_attached_logs_ui(ui, entry, child_modal);
 
     ui.add_space(SECTION_SPACING);
     ui.separator();
@@ -513,7 +518,11 @@ fn render_data_summary_ui(ui: &mut egui::Ui, entry: &RecordingEntry) {
     DetailsLayout::new(&rows).show_ui(ui);
 }
 
-fn render_attached_logs_ui(ui: &mut egui::Ui, entry: &RecordingEntry) -> Option<OpenAttachedLog> {
+fn render_attached_logs_ui(
+    ui: &mut egui::Ui,
+    entry: &RecordingEntry,
+    child_modal: ChildModalState,
+) -> Option<OpenAttachedLog> {
     let heading = if entry.log_attachments.is_empty() {
         format!("{ICON_PAPERCLIP} {ATTACHED_LOGS_SECTION_TITLE}")
     } else {
@@ -544,8 +553,12 @@ fn render_attached_logs_ui(ui: &mut egui::Ui, entry: &RecordingEntry) -> Option<
                 },
             );
             if ui
-                .add(Button::new(row_actions::OPEN_LOG_LABEL).small())
+                .add_enabled(
+                    !child_modal.is_open(),
+                    Button::new(row_actions::OPEN_LOG_LABEL).small(),
+                )
                 .on_hover_text(row_actions::OPEN_LOG_HOVER)
+                .on_disabled_hover_text(CHILD_MODAL_OPEN_HOVER)
                 .clicked()
             {
                 opened = Some(OpenAttachedLog {
@@ -693,7 +706,7 @@ struct ActionRowContext<'a> {
     loaded_metas: &'a [RecordingMeta],
     row_opens: &'a HistoryRowOpens,
     write_access: WriteAccess,
-    rename_dialog_open: bool,
+    child_modal: ChildModalState,
     needs_initial_focus: &'a mut bool,
 }
 
@@ -709,12 +722,11 @@ fn render_action_row_ui(
         loaded_metas,
         row_opens,
         write_access,
-        rename_dialog_open,
+        child_modal,
         needs_initial_focus,
     }: ActionRowContext<'_>,
 ) -> ActionRowOutcome {
     let mut action = None;
-    let mut close_clicked = false;
     let open_state = match resolved {
         ResolvedDetailsTarget::Available(presented) => Some(table::open_state_for_entry(
             presented.entry,
@@ -736,10 +748,13 @@ fn render_action_row_ui(
         );
     }
 
+    let total_width = ui.available_width();
+    let close_width = buttons::button_width(ui, CLOSE_DETAILS_LABEL);
+    let mut close_response = None;
     ui.horizontal_wrapped(|ui| {
         match (resolved, open_state) {
             (ResolvedDetailsTarget::Available(presented), Some(state)) => {
-                if render_open_control_ui(ui, state) {
+                if render_open_control_ui(ui, state, child_modal) {
                     action = Some(DetailsAction::OpenRecording(presented.entry.db_ref.clone()));
                 }
             }
@@ -754,9 +769,9 @@ fn render_action_row_ui(
             (ResolvedDetailsTarget::Available(_), None) => {}
         }
 
-        let rename_availability = match resolved {
-            ResolvedDetailsTarget::Available(_) if rename_dialog_open => {
-                SecondaryActionAvailability::Disabled(RENAME_OPEN_HOVER)
+        let write_availability = match resolved {
+            ResolvedDetailsTarget::Available(_) if child_modal.is_open() => {
+                SecondaryActionAvailability::Disabled(CHILD_MODAL_OPEN_HOVER)
             }
             ResolvedDetailsTarget::Available(_) => {
                 SecondaryActionAvailability::for_write_access(write_access)
@@ -768,7 +783,7 @@ fn render_action_row_ui(
                 SecondaryActionAvailability::Disabled(RECORDING_UNAVAILABLE_HOVER)
             }
         };
-        if row_actions::rename_action_spec(rename_availability).ui(ui)
+        if row_actions::rename_action_spec(write_availability).ui(ui)
             && let ResolvedDetailsTarget::Available(presented) = resolved
         {
             action = Some(DetailsAction::RenameIdentity(
@@ -776,18 +791,7 @@ fn render_action_row_ui(
             ));
         }
 
-        let delete_availability = match resolved {
-            ResolvedDetailsTarget::Available(_) => {
-                SecondaryActionAvailability::for_write_access(write_access)
-            }
-            ResolvedDetailsTarget::Refreshing => {
-                SecondaryActionAvailability::Disabled(REFRESHING_DETAILS_HOVER)
-            }
-            ResolvedDetailsTarget::Unavailable => {
-                SecondaryActionAvailability::Disabled(RECORDING_UNAVAILABLE_HOVER)
-            }
-        };
-        if row_actions::delete_action_spec(delete_availability).ui(ui)
+        if row_actions::delete_action_spec(write_availability).ui(ui)
             && let ResolvedDetailsTarget::Available(presented) = resolved
         {
             action = Some(DetailsAction::DeleteRecording(
@@ -795,27 +799,57 @@ fn render_action_row_ui(
             ));
         }
 
-        let close_response = ui.button(CLOSE_DETAILS_LABEL);
-        if *needs_initial_focus && !ui.is_sizing_pass() {
-            close_response.request_focus();
-            *needs_initial_focus = false;
-        }
-        if close_response.clicked() {
-            close_clicked = true;
+        let used_on_last_line = ui.cursor().left() - ui.max_rect().left();
+        let remaining = total_width - used_on_last_line;
+        if !ui.is_sizing_pass() && remaining >= close_width + DETAILS_CLOSE_MIN_GAP_PX {
+            let line_height = ui.spacing().interact_size.y;
+            let close_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    ui.max_rect().left() + total_width - close_width,
+                    ui.cursor().top(),
+                ),
+                egui::vec2(close_width, line_height),
+            );
+            let mut close_ui = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(close_rect)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            close_response = Some(close_ui.button(CLOSE_DETAILS_LABEL));
         }
     });
 
+    let close_response = close_response.unwrap_or_else(|| {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.button(CLOSE_DETAILS_LABEL)
+            })
+            .inner
+        })
+        .inner
+    });
+    if *needs_initial_focus && !ui.is_sizing_pass() {
+        close_response.request_focus();
+        *needs_initial_focus = false;
+    }
+
     ActionRowOutcome {
         action,
-        close_clicked,
+        close_clicked: close_response.clicked(),
     }
 }
 
-fn render_open_control_ui(ui: &mut egui::Ui, state: RowOpenState<'_>) -> bool {
+fn render_open_control_ui(
+    ui: &mut egui::Ui,
+    state: RowOpenState<'_>,
+    child_modal: ChildModalState,
+) -> bool {
+    let enabled = !child_modal.is_open();
     match state {
         RowOpenState::Available => ui
-            .button(OPEN_RECORDING_LABEL)
+            .add_enabled(enabled, Button::new(OPEN_RECORDING_LABEL))
             .on_hover_text(OPEN_RECORDING_HOVER)
+            .on_disabled_hover_text(CHILD_MODAL_OPEN_HOVER)
             .clicked(),
         RowOpenState::Opening => {
             ui.horizontal(|ui| {
@@ -847,8 +881,9 @@ fn render_open_control_ui(ui: &mut egui::Ui, state: RowOpenState<'_>) -> bool {
             false
         }
         RowOpenState::Failed(_) => ui
-            .button(format!("{ICON_RETRY} {RETRY_LABEL}"))
+            .add_enabled(enabled, Button::new(format!("{ICON_RETRY} {RETRY_LABEL}")))
             .on_hover_text(RETRY_OPEN_HOVER)
+            .on_disabled_hover_text(CHILD_MODAL_OPEN_HOVER)
             .clicked(),
     }
 }
@@ -877,6 +912,8 @@ const DETAILS_WINDOW_SIZING: ToolWindowSizing = ToolWindowSizing {
     minimum_size: egui::vec2(320.0, 220.0),
     maximum_fraction: egui::vec2(0.9, 0.9),
 };
+
+pub(super) const DETAILS_CLOSE_MIN_GAP_PX: f32 = 24.0;
 
 const INITIAL_FOOTER_HEIGHT: f32 = 36.0;
 
@@ -913,5 +950,3 @@ const RECORDING_UNAVAILABLE_HOVER: &str = "This recording is no longer in histor
 const REFRESHING_DETAILS_LABEL: &str = "Refreshing recording details";
 
 const REFRESHING_DETAILS_HOVER: &str = "Wait for the updated recording list";
-
-const RENAME_OPEN_HOVER: &str = "Close the rename identity dialog first";

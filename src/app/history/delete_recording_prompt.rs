@@ -85,10 +85,10 @@ pub(super) enum DeleteRecordingPrompt {
 
 impl DeleteRecordingPrompt {
     pub(super) fn open(&mut self, target: DeleteRecordingTarget, write_access: WriteAccess) {
-        *self = match write_access {
-            WriteAccess::Owner => Self::Confirming(target),
-            WriteAccess::ReadOnly => Self::Closed,
-        };
+        if !write_access.allows_writing() || self.is_up() {
+            return;
+        }
+        *self = Self::Confirming(target);
     }
 
     pub(super) fn close(&mut self) {
