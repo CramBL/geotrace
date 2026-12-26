@@ -79,13 +79,12 @@ jobs:
           printf '%s\n' "$now" > .just-cache/images/geotrace-dev.stamp
           printf '%s\n' "$now" > .just-cache/images/geotrace-sdk-dev.stamp
 
+      # `lychee` runs natively on this host: the dev image omits it.
       - name: Install tools
         uses: $/.github/actions/install-tools
         with:
-          tools: cargo-msrv cargo-nextest just lychee
+          tools: cargo-nextest just lychee
 
-      # The dev image ships neither cargo-msrv nor lychee, so the `msrv`,
-      # `sdk-msrv` and `lychee` recipes run natively on this host.
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 

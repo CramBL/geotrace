@@ -34,15 +34,15 @@ _native_or_dev bin *args:
         just _dev "{{ args }}"
     fi
 
-# msrv runs outside the dev image: cargo-msrv pulls many toolchains and is
-# excluded from the image to keep it slim. Install it natively (see CI).
+# Runs outside the dev image: the image omits extra MSRV toolchains.
+# Installs the declared rust-version with rustup when absent.
 [group("native-checks")]
 msrv:
-    cargo msrv verify --manifest-path Cargo.toml
+    bash scripts/msrv.sh verify Cargo.toml --workspace
 
 [group("native-checks")]
 sdk-msrv:
-    cargo msrv verify --manifest-path sdk/rust/geotrace-sdk/Cargo.toml
+    bash scripts/msrv.sh verify sdk/rust/geotrace-sdk/Cargo.toml
 
 LYCHEE_CHECKED_FILE_GLOBS := "'*.rs' '*.md' '*.toml' '*.yml' '*.yaml'"
 
