@@ -122,24 +122,34 @@ pub(crate) struct PositionCluster {
     pub(crate) members: Vec<usize>,
 }
 
+/// Viewport expanded by one cluster spacing on each side for culling clusters
+/// whose hexagon can reach into the visible frame.
+#[derive(Clone, Copy)]
+pub(crate) struct PaddedViewport(MercBounds);
+
+impl PaddedViewport {
+    pub(crate) fn new(viewport: MercBounds, margin_merc: f64) -> Self {
+        Self(MercBounds {
+            x_min: viewport.x_min - margin_merc,
+            x_max: viewport.x_max + margin_merc,
+            y_min: viewport.y_min - margin_merc,
+            y_max: viewport.y_max + margin_merc,
+        })
+    }
+
+    pub(crate) fn contains(self, merc: MercPoint) -> bool {
+        merc.x >= self.0.x_min
+            && merc.x <= self.0.x_max
+            && merc.y >= self.0.y_min
+            && merc.y <= self.0.y_max
+    }
+}
+
 /// Collapses positions less than `spacing_merc` apart into one cluster each,
-/// then drops the clusters further than one `spacing_merc` outside `viewport`.
-///
-/// Two clusters always end up more than `spacing_merc` apart, which is what
-/// keeps the hexagons they draw off each other: a cluster sits on the first of
-/// its positions and takes in every later position within `spacing_merc` of
-/// that point.
-///
-/// Panning changes what is on screen, never how the positions grouped. They
-/// collapse into clusters before the viewport culls, and the culling bounds
-/// grow by the distance a cluster reaches beyond its own position.
-///
-/// The clusters come back in the order their positions arrived in, which is
-/// the order they are drawn in.
-pub(crate) fn cluster_positions(
+/// without viewport culling.
+pub(crate) fn cluster_all_positions(
     positions: impl IntoIterator<Item = MercPoint>,
     spacing_merc: f64,
-    viewport: MercBounds,
 ) -> Vec<PositionCluster> {
     let mut clusters: Vec<PositionCluster> = Vec::new();
     // Every cluster is registered under the cell of its position. A position
@@ -174,12 +184,31 @@ pub(crate) fn cluster_positions(
             }
         }
     }
-    clusters.retain(|cluster| {
-        cluster.merc.x >= viewport.x_min - spacing_merc
-            && cluster.merc.x <= viewport.x_max + spacing_merc
-            && cluster.merc.y >= viewport.y_min - spacing_merc
-            && cluster.merc.y <= viewport.y_max + spacing_merc
-    });
+    clusters
+}
+
+/// Collapses positions less than `spacing_merc` apart into one cluster each,
+/// then drops the clusters further than one `spacing_merc` outside `viewport`.
+///
+/// Two clusters always end up more than `spacing_merc` apart, which is what
+/// keeps the hexagons they draw off each other: a cluster sits on the first of
+/// its positions and takes in every later position within `spacing_merc` of
+/// that point.
+///
+/// Panning changes what is on screen, never how the positions grouped. They
+/// collapse into clusters before the viewport culls, and the culling bounds
+/// grow by the distance a cluster reaches beyond its own position.
+///
+/// The clusters come back in the order their positions arrived in, which is
+/// the order they are drawn in.
+pub(crate) fn cluster_positions(
+    positions: impl IntoIterator<Item = MercPoint>,
+    spacing_merc: f64,
+    viewport: MercBounds,
+) -> Vec<PositionCluster> {
+    let mut clusters = cluster_all_positions(positions, spacing_merc);
+    let visible = PaddedViewport::new(viewport, spacing_merc);
+    clusters.retain(|cluster| visible.contains(cluster.merc));
     clusters
 }
 

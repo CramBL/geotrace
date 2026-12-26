@@ -567,6 +567,11 @@ impl<'a> MapFramePlan<'a> {
         self.prepared.track(track)
     }
 
+    pub(crate) fn track_is_in_scope(&self, track: TrackRef) -> bool {
+        self.prepared_track(track)
+            .is_some_and(|prepared| prepared.scope().is_in_scope())
+    }
+
     /// Whether a fix passes the shared semantic policy for this frame.
     ///
     /// Renderer-specific LOD, culling, and display layers are intentionally

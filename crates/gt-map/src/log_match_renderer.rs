@@ -30,18 +30,131 @@ use std::num::NonZeroUsize;
 use egui::{Align2, Color32, FontId, Response, RichText, Ui, Vec2};
 use gt_filter::GlobalFilter;
 use gt_fmt::ELLIPSIS;
-use gt_types::LoadedFile;
+use gt_types::{FileIdx, LoadedFile, MercPoint, TrackIdx, TrackRef};
 use gt_ui_types::log_matches::LogMatchScope;
 use gt_ui_types::{
-    LogMatch, LogMatchColor, LogMatchGlyph, LogMatchSource, LogMatches, LogRowPlacement,
+    LogMatch, LogMatchColor, LogMatchGlyph, LogMatchSource, LogMatches, LogMatchesRevision,
+    LogRowPlacement,
 };
 use walkers::{MapMemory, Plugin, Projector};
 
-use crate::collision_grid;
+use crate::collision_grid::{self, PaddedViewport};
 use crate::hover_labels::{HoverLabelEntry, HoverLabelStack};
 use crate::icon_mesh::{IconId, IconInstance, IconMeshBatch, IconMeshLibrary};
 use crate::transform::MercTransform;
 use crate::viewport::MapFramePlan;
+
+pub(crate) struct CachedCluster {
+    pub(crate) merc: MercPoint,
+    pub(crate) entry_indices: Vec<usize>,
+}
+
+pub(crate) struct CachedLogClusters<'a> {
+    pub(crate) spacing_merc: f64,
+    pub(crate) layers: &'a [Vec<CachedCluster>],
+}
+
+/// Single-entry cache of log match clusters for the active zoom bucket,
+/// reused across pan, hover, and idle frames.
+#[derive(Default)]
+pub(crate) struct LogMatchClusterCache {
+    cached: Option<CachedClusterSet>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl LogMatchClusterCache {
+    fn build(
+        matches: &LogMatches,
+        plan: &MapFramePlan<'_>,
+        files: &[LoadedFile],
+        filter: &GlobalFilter,
+        zoom: f64,
+        revision: LogMatchesRevision,
+        zoom_bucket_bits: u64,
+    ) -> CachedClusterSet {
+        let spacing_merc = collision_grid::decimation_cell_merc(CLUSTER_SPACING_PX, zoom);
+        let scope = LogMatchScope::from_prepared(files, filter, |track| {
+            plan.prepared_track(track).map(|prepared| prepared.scope())
+        });
+        let mut drawn_matches: Vec<&LogMatch> = Vec::new();
+        let layers = matches
+            .layers()
+            .iter()
+            .map(|layer| {
+                drawn_matches.clear();
+                drawn_matches.extend(scope.matches(layer));
+                collision_grid::cluster_all_positions(
+                    drawn_matches.iter().map(|entry| entry.merc),
+                    spacing_merc,
+                )
+                .into_iter()
+                .map(|mut cluster| {
+                    // Entries stay ascending because a layer's matches are in file order.
+                    cluster.members.retain_mut(|member| {
+                        let Some(entry) = drawn_matches.get(*member) else {
+                            return false;
+                        };
+                        *member = entry.entry_index;
+                        true
+                    });
+                    CachedCluster {
+                        merc: cluster.merc,
+                        entry_indices: cluster.members,
+                    }
+                })
+                .collect()
+            })
+            .collect();
+        CachedClusterSet {
+            key: ClusterCacheKey::capture(revision, zoom_bucket_bits, *filter, files, plan),
+            spacing_merc,
+            layers,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.cached = None;
+    }
+
+    pub(crate) fn clusters_for(
+        &mut self,
+        matches: &LogMatches,
+        plan: &MapFramePlan<'_>,
+        files: &[LoadedFile],
+        filter: &GlobalFilter,
+        zoom: f64,
+    ) -> CachedLogClusters<'_> {
+        let revision = matches.revision();
+        let zoom_bucket_bits = collision_grid::decimation_zoom(zoom).to_bits();
+        if self.cached.as_ref().is_some_and(|entry| {
+            !entry
+                .key
+                .matches(revision, zoom_bucket_bits, filter, files, plan)
+        }) {
+            self.cached = None;
+        }
+        let entry = self.cached.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.rebuilds += 1;
+            }
+            Self::build(
+                matches,
+                plan,
+                files,
+                filter,
+                zoom,
+                revision,
+                zoom_bucket_bits,
+            )
+        });
+        CachedLogClusters {
+            spacing_merc: entry.spacing_merc,
+            layers: &entry.layers,
+        }
+    }
+}
 
 /// Draws what the loaded logs' filters selected, above the track line and
 /// below the markers.
@@ -67,14 +180,8 @@ pub(crate) struct LogMatchRenderer<'a, 'p> {
 
     /// Where the hexagon under the cursor is published for the viewer.
     hovered_glyph: &'a RefCell<Option<LogMatchGlyph>>,
-}
 
-/// The hexagon the cursor is on, once every layer has drawn.
-struct HoveredHexagon<'a> {
-    center: egui::Pos2,
-    circumradius: f32,
-    source: &'a LogMatchSource,
-    glyph: LogMatchGlyph,
+    cluster_cache: &'a mut LogMatchClusterCache,
 }
 
 impl Plugin for LogMatchRenderer<'_, '_> {
@@ -86,93 +193,87 @@ impl Plugin for LogMatchRenderer<'_, '_> {
         map_memory: &MapMemory,
     ) {
         let transform = MercTransform::new(projector, map_memory, ui.max_rect().center());
-        let viewport = transform.viewport_merc_bounds(ui.max_rect());
-        let cluster_spacing_merc =
-            collision_grid::decimation_cell_merc(CLUSTER_SPACING_PX, map_memory.zoom());
-        let outline = gt_ui_theme::LOG_HEXAGON_OUTLINE;
-        let pointer = response.hovered().then(|| response.hover_pos()).flatten();
-
-        let mut batch = IconMeshBatch::gpu_when_available(ui, self.icon_meshes);
-        let mut counted_clusters: Vec<(egui::Pos2, usize)> = Vec::new();
-        // Reused across layers: one allocation per frame.
-        let mut drawn_matches: Vec<&LogMatch> = Vec::new();
         let mut hovered: Option<HoveredHexagon<'_>> = None;
-        let scope = LogMatchScope::from_prepared(self.files, self.filter, |track| {
-            self.plan
-                .prepared_track(track)
-                .map(|prepared| prepared.scope())
-        });
-        for layer in self.matches.layers() {
-            let fill = gt_ui_theme::log_match_color(layer.color, self.dark_mode);
-            let shared = matches!(layer.color, LogMatchColor::LayerSlot { shared: true, .. });
-            counted_clusters.clear();
-            drawn_matches.clear();
-            drawn_matches.extend(scope.matches(layer));
-            for cluster in collision_grid::cluster_positions(
-                drawn_matches.iter().map(|entry| entry.merc),
-                cluster_spacing_merc,
-                viewport,
-            ) {
-                let center = transform.to_screen(cluster.merc);
-                let counted = cluster.members.len() >= CLUSTER_COUNT_FROM;
-                let circumradius = if counted {
-                    CLUSTER_CIRCUMRADIUS_PX
-                } else {
-                    GLYPH_CIRCUMRADIUS_PX
-                };
-                // The last hit is the hexagon the cursor is on: a later layer
-                // draws over an earlier one.
-                if pointer.is_some_and(|pos| (pos - center).length() <= circumradius) {
-                    hovered = Some(HoveredHexagon {
-                        center,
-                        circumradius,
-                        source: &layer.log,
-                        glyph: LogMatchGlyph {
-                            log: layer.log.id,
-                            color: layer.color,
-                            // The entries come out ascending: a layer's
-                            // matches are in file order.
-                            entry_indices: cluster
-                                .members
-                                .iter()
-                                .filter_map(|&member| Some(drawn_matches.get(member)?.entry_index))
-                                .collect(),
-                        },
-                    });
-                }
-                if shared {
+        if !self.matches.is_empty() {
+            let viewport = transform.viewport_merc_bounds(ui.max_rect());
+            let outline = gt_ui_theme::LOG_HEXAGON_OUTLINE;
+            let pointer = response.hovered().then(|| response.hover_pos()).flatten();
+
+            let cached = self.cluster_cache.clusters_for(
+                self.matches,
+                self.plan,
+                self.files,
+                self.filter,
+                map_memory.zoom(),
+            );
+            let visible_bounds = PaddedViewport::new(viewport, cached.spacing_merc);
+
+            let mut batch = IconMeshBatch::gpu_when_available(ui, self.icon_meshes);
+            let mut counted_clusters: Vec<(egui::Pos2, usize)> = Vec::new();
+            for (layer, clusters) in self.matches.layers().iter().zip(cached.layers) {
+                let fill = gt_ui_theme::log_match_color(layer.color, self.dark_mode);
+                let shared = matches!(layer.color, LogMatchColor::LayerSlot { shared: true, .. });
+                counted_clusters.clear();
+                for cluster in clusters
+                    .iter()
+                    .filter(|cluster| visible_bounds.contains(cluster.merc))
+                {
+                    let center = transform.to_screen(cluster.merc);
+                    let count = cluster.entry_indices.len();
+                    let counted = count >= CLUSTER_COUNT_FROM;
+                    let circumradius = if counted {
+                        CLUSTER_CIRCUMRADIUS_PX
+                    } else {
+                        GLYPH_CIRCUMRADIUS_PX
+                    };
+                    // The last hit is the hexagon the cursor is on: a later layer
+                    // draws over an earlier one.
+                    if pointer.is_some_and(|pos| (pos - center).length() <= circumradius) {
+                        hovered = Some(HoveredHexagon {
+                            center,
+                            circumradius,
+                            source: &layer.log,
+                            glyph: LogMatchGlyph {
+                                log: layer.log.id,
+                                color: layer.color,
+                                entry_indices: cluster.entry_indices.clone(),
+                            },
+                        });
+                    }
+                    if shared {
+                        batch.push(hexagon(
+                            center,
+                            circumradius * SHARED_COLOR_RING_SCALE,
+                            HexagonTints {
+                                fill: Color32::TRANSPARENT,
+                                outline: fill,
+                            },
+                        ));
+                    }
                     batch.push(hexagon(
                         center,
-                        circumradius * SHARED_COLOR_RING_SCALE,
-                        HexagonTints {
-                            fill: Color32::TRANSPARENT,
-                            outline: fill,
-                        },
+                        circumradius,
+                        HexagonTints { fill, outline },
                     ));
+                    if counted {
+                        counted_clusters.push((center, count));
+                    }
                 }
-                batch.push(hexagon(
-                    center,
-                    circumradius,
-                    HexagonTints { fill, outline },
-                ));
-                if counted {
-                    counted_clusters.push((center, cluster.members.len()));
+                // The barrier flushes this layer's hexagons, so its counts draw
+                // over them and under the next layer's.
+                batch.barrier(ui.painter());
+                for &(center, count) in &counted_clusters {
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        count,
+                        FontId::monospace(CLUSTER_COUNT_FONT_PX),
+                        outline,
+                    );
                 }
             }
-            // The barrier flushes this layer's hexagons, so its counts draw
-            // over them and under the next layer's.
-            batch.barrier(ui.painter());
-            for &(center, count) in &counted_clusters {
-                ui.painter().text(
-                    center,
-                    Align2::CENTER_CENTER,
-                    count,
-                    FontId::monospace(CLUSTER_COUNT_FONT_PX),
-                    outline,
-                );
-            }
+            batch.paint(ui.painter());
         }
-        batch.paint(ui.painter());
 
         // The ring the app draws around a cross-highlighted element, here at
         // the position of the viewer's hovered row and around the hexagon
@@ -180,7 +281,7 @@ impl Plugin for LogMatchRenderer<'_, '_> {
         // the log layer's hover language in its reserved colour.
         let hover_ring = gt_ui_theme::LOG_LIVE_FILTER.resolve(self.dark_mode);
         if let Some(placement) = self.hovered_row_placement
-            && scope.loaded_track_is_in_scope(placement.track)
+            && self.plan.track_is_in_scope(placement.track)
         {
             draw_hover_ring(
                 ui,
@@ -199,15 +300,6 @@ impl Plugin for LogMatchRenderer<'_, '_> {
             *self.hovered_glyph.borrow_mut() = Some(hexagon.glyph);
         }
     }
-}
-
-/// The cross-highlight ring around a glyph the viewer or the cursor points at.
-fn draw_hover_ring(ui: &Ui, center: egui::Pos2, circumradius: f32, color: Color32) {
-    ui.painter().circle_stroke(
-        center,
-        circumradius + HOVER_RING_GAP_PX,
-        egui::Stroke::new(HOVER_RING_STROKE_WIDTH_PX, color),
-    );
 }
 
 /// The lines the hexagon under the pointer stands for, as its label states
@@ -287,6 +379,90 @@ struct HexagonTints {
     outline: Color32,
 }
 
+#[derive(Clone, PartialEq)]
+struct ClusterCacheKey {
+    matches_revision: LogMatchesRevision,
+    zoom_bucket_bits: u64,
+    filter: GlobalFilter,
+    track_in_scope: Vec<Vec<bool>>,
+}
+
+impl ClusterCacheKey {
+    fn capture(
+        matches_revision: LogMatchesRevision,
+        zoom_bucket_bits: u64,
+        filter: GlobalFilter,
+        files: &[LoadedFile],
+        plan: &MapFramePlan<'_>,
+    ) -> Self {
+        let track_in_scope = files
+            .iter()
+            .enumerate()
+            .map(|(fi, file)| {
+                (0..file.tracks.len())
+                    .map(|ti| {
+                        plan.track_is_in_scope(TrackRef::new(FileIdx::new(fi), TrackIdx::new(ti)))
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            matches_revision,
+            zoom_bucket_bits,
+            filter,
+            track_in_scope,
+        }
+    }
+
+    fn matches(
+        &self,
+        matches_revision: LogMatchesRevision,
+        zoom_bucket_bits: u64,
+        filter: &GlobalFilter,
+        files: &[LoadedFile],
+        plan: &MapFramePlan<'_>,
+    ) -> bool {
+        self.matches_revision == matches_revision
+            && self.zoom_bucket_bits == zoom_bucket_bits
+            && self.filter == *filter
+            && self.track_in_scope.len() == files.len()
+            && self.track_in_scope.iter().zip(files).enumerate().all(
+                |(fi, (cached_tracks, file))| {
+                    cached_tracks.len() == file.tracks.len()
+                        && cached_tracks.iter().enumerate().all(|(ti, &in_scope)| {
+                            plan.track_is_in_scope(TrackRef::new(
+                                FileIdx::new(fi),
+                                TrackIdx::new(ti),
+                            )) == in_scope
+                        })
+                },
+            )
+    }
+}
+
+struct CachedClusterSet {
+    key: ClusterCacheKey,
+    spacing_merc: f64,
+    layers: Vec<Vec<CachedCluster>>,
+}
+
+/// The hexagon the cursor is on, once every layer has drawn.
+struct HoveredHexagon<'a> {
+    center: egui::Pos2,
+    circumradius: f32,
+    source: &'a LogMatchSource,
+    glyph: LogMatchGlyph,
+}
+
+/// The cross-highlight ring around a glyph the viewer or the cursor points at.
+fn draw_hover_ring(ui: &Ui, center: egui::Pos2, circumradius: f32, color: Color32) {
+    ui.painter().circle_stroke(
+        center,
+        circumradius + HOVER_RING_GAP_PX,
+        egui::Stroke::new(HOVER_RING_STROKE_WIDTH_PX, color),
+    );
+}
+
 /// One hexagon of `circumradius`.
 fn hexagon(center: egui::Pos2, circumradius: f32, tints: HexagonTints) -> IconInstance {
     IconInstance {
@@ -319,7 +495,7 @@ const ASSET_CIRCUMRADIUS_FRACTION: f32 = 0.925;
 /// single hexagon: a glyph and a half across. Collapsing leaves the surviving
 /// hexagons of a filter at least this far apart, so they never cover each
 /// other's count.
-pub(crate) const CLUSTER_SPACING_PX: f32 = 3.0 * GLYPH_CIRCUMRADIUS_PX;
+const CLUSTER_SPACING_PX: f32 = 3.0 * GLYPH_CIRCUMRADIUS_PX;
 
 /// Matches a cluster must stand for before it draws larger and states its
 /// count. Below it the cluster is a plain glyph: a count of "2" says less than
@@ -346,3 +522,124 @@ const HOVER_MESSAGE_MAX_CHARS: NonZeroUsize = match NonZeroUsize::new(64) {
 /// How the hover label writes a line's moment, as the map's other hover
 /// labels write a fix's.
 const HOVER_TIME_FORMAT: &str = "%H:%M:%S";
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gt_filter::GlobalFilter;
+    use gt_types::{FixRef, LoadedFile, PointIdx};
+    use gt_ui_types::{
+        DisplayMask, LoadedLogId, LogMatch, LogMatchColor, LogMatchLayer, LogMatchSource,
+        LogMatches, TrackDataVisibility,
+    };
+    use jiff::SignedDuration;
+
+    use super::LogMatchClusterCache;
+    use crate::test_util;
+    use crate::viewport::MapFramePlan;
+
+    fn matches_over(files: &[LoadedFile]) -> LogMatches {
+        let start = test_util::epoch();
+        let placed = files[0].tracks[0].placed_points().unwrap();
+        let count = placed.len();
+        let text: String = (0..count)
+            .map(|index| {
+                let time = start + SignedDuration::from_mins(index as i64);
+                format!(
+                    "{} navsyncd[770]: line {index}\n",
+                    time.strftime("%Y-%m-%d %H:%M:%S")
+                )
+            })
+            .collect();
+        let parsed = Arc::new(gt_logfile::parse_log(text.into(), start).unwrap());
+        let source = LogMatchSource {
+            id: LoadedLogId::new(1),
+            parsed,
+            display_name: None,
+        };
+        let matches: Vec<LogMatch> = (0..count)
+            .map(|index| LogMatch {
+                merc: placed.get(index).unwrap().merc(),
+                entry_index: index,
+                fix: FixRef::new(test_util::track0(), PointIdx::new(index)),
+            })
+            .collect();
+        LogMatches::from_layers(vec![LogMatchLayer {
+            color: LogMatchColor::LiveFilter,
+            log: source,
+            matches,
+        }])
+    }
+
+    #[test]
+    fn cluster_cache_reuses_within_zoom_bucket_evicts_single_entry_and_invalidates_every_key_field()
+    {
+        let files = test_util::a_recording_of(12, 0.001);
+        let matches = matches_over(&files);
+        let visibility = TrackDataVisibility::from_loaded(&files);
+        let filter = GlobalFilter::default();
+        let mask = DisplayMask::default();
+        let mut cache = LogMatchClusterCache::default();
+
+        let plan_a = MapFramePlan::compute_for_test(&files, &visibility, &filter, mask, 15.0);
+        let count_a: usize = cache
+            .clusters_for(&matches, &plan_a, &files, &filter, 15.0)
+            .layers
+            .iter()
+            .map(Vec::len)
+            .sum();
+        assert!(count_a > 0);
+        assert_eq!(cache.rebuilds, 1);
+
+        let plan_b = MapFramePlan::compute_for_test(&files, &visibility, &filter, mask, 15.1);
+        let count_b: usize = cache
+            .clusters_for(&matches, &plan_b, &files, &filter, 15.1)
+            .layers
+            .iter()
+            .map(Vec::len)
+            .sum();
+        assert_eq!(count_b, count_a);
+        assert_eq!(cache.rebuilds, 1);
+
+        let plan_zoom_out =
+            MapFramePlan::compute_for_test(&files, &visibility, &filter, mask, 14.0);
+        let _ = cache.clusters_for(&matches, &plan_zoom_out, &files, &filter, 14.0);
+        assert_eq!(cache.rebuilds, 2);
+        let _ = cache.clusters_for(&matches, &plan_a, &files, &filter, 15.0);
+        assert_eq!(cache.rebuilds, 3);
+
+        let rebuilt_matches = LogMatches::from_layers(matches.layers().to_vec());
+        let _ = cache.clusters_for(&rebuilt_matches, &plan_a, &files, &filter, 15.0);
+        assert_eq!(cache.rebuilds, 4);
+
+        let narrow_filter = GlobalFilter::default().with_time_bounds(
+            Some(test_util::epoch() + SignedDuration::from_mins(6)),
+            None,
+        );
+        let narrow_plan =
+            MapFramePlan::compute_for_test(&files, &visibility, &narrow_filter, mask, 15.0);
+        let narrow_members: usize = cache
+            .clusters_for(&rebuilt_matches, &narrow_plan, &files, &narrow_filter, 15.0)
+            .layers
+            .iter()
+            .flatten()
+            .map(|cluster| cluster.entry_indices.len())
+            .sum();
+        assert_eq!(narrow_members, 6);
+        assert_eq!(cache.rebuilds, 5);
+
+        let mut hidden_visibility = visibility.clone();
+        hidden_visibility.files[0].tracks[0].enabled = false;
+        let hidden_plan =
+            MapFramePlan::compute_for_test(&files, &hidden_visibility, &narrow_filter, mask, 15.0);
+        let hidden_clusters: usize = cache
+            .clusters_for(&rebuilt_matches, &hidden_plan, &files, &narrow_filter, 15.0)
+            .layers
+            .iter()
+            .map(Vec::len)
+            .sum();
+        assert_eq!(hidden_clusters, 0);
+        assert_eq!(cache.rebuilds, 6);
+    }
+}

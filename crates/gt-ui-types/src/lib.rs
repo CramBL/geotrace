@@ -20,6 +20,7 @@ pub use jamming_series::{JammingPoint, JammingSeries};
 pub use log_hover::{LogMatchHover, LogRowPlacement};
 pub use log_matches::{
     LoadedLogId, LogMatch, LogMatchColor, LogMatchGlyph, LogMatchLayer, LogMatchSource, LogMatches,
+    LogMatchesRevision,
 };
 pub use metric_chip_hover::MetricChipHover;
 pub use point_window::PointWindowFolds;
