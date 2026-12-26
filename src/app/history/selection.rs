@@ -67,6 +67,7 @@ pub(super) enum NavigationStep {
 pub(super) enum ListingKeyCommand {
     Navigate(NavigationStep),
     OpenSelected,
+    RenameSelectedIdentity,
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +110,11 @@ pub(super) struct RecordingSelection {
 }
 
 impl RecordingSelection {
+    pub(super) fn select(&mut self, recording: DatabaseRef) {
+        self.selected = Some(recording.clone());
+        self.pending_scroll_to = Some(recording);
+    }
+
     pub(super) fn record_primary_click(&mut self, recording: DatabaseRef) {
         self.last_primary_click = Some(recording.clone());
         self.selected = Some(recording);
@@ -262,6 +268,12 @@ impl ListingFocusScope {
                         }
                         ListingKeyCommand::OpenSelected
                     }
+                    Key::F2 => {
+                        if repeat {
+                            return false;
+                        }
+                        ListingKeyCommand::RenameSelectedIdentity
+                    }
                     _ => return true,
                 };
                 commands.push(command);
@@ -295,6 +307,10 @@ impl ListingFocusScope {
         ui.input(|input| input.focused) && ui.memory(|memory| memory.has_focus(self.0))
     }
 
+    pub(super) fn request_focus(&self, ctx: &egui::Context) {
+        ctx.memory_mut(|memory| memory.request_focus(self.0));
+    }
+
     pub(super) fn lock_vertical_arrows(&self, ui: &egui::Ui) {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
@@ -323,4 +339,4 @@ fn retarget_ref(target: &mut Option<DatabaseRef>, targets: IdentityRenameTargets
 
 pub(in crate::app) const HISTORY_TABLE_LABEL: &str = "History table";
 pub(in crate::app) const HISTORY_TABLE_FOCUS_ID: &str = "history_table_focus";
-const HISTORY_TABLE_KEYBOARD_HELP: &str = "Use Up and Down for recordings, Page Up and Page Down for pages, Home and End for the first and last recordings, and Enter to open";
+const HISTORY_TABLE_KEYBOARD_HELP: &str = "Use Up and Down for recordings, Page Up and Page Down for pages, Home and End for the first and last recordings, Enter to open, and F2 to rename identity";

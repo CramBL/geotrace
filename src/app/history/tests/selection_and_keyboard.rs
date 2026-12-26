@@ -2,6 +2,7 @@ use egui::{Color32, Event, Key, Modifiers, PointerButton, Role, Shape, Visuals};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
 use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
+use gt_pending_writes::WriteAccess;
 use gt_store::{DatabaseRef, NavPointTimeRange, RecordingEntry};
 use gt_test_utils::{By, HarnessInteraction as _, TestHarness};
 use rstest::rstest;
@@ -10,10 +11,10 @@ use super::super::presentation::{PresentedRecording, RecordingPresentation};
 use super::super::selection::{HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL};
 use super::{
     DELETE_RECORDING_LABEL, DELETE_RECORDING_WINDOW_TITLE, FILTERS_LABEL, HistoryHarness,
-    ICON_CARET_RIGHT, ICON_TRASH, OPEN_RECORDING_LABEL, PRUNE_LABEL, RECORDING_ACTIONS_LABEL,
-    RENAME_RECORDING_LABEL, RETRY_LABEL, ResolvedSelection, RowOpenTestState,
-    SEARCH_RECORDINGS_LABEL, STORAGE_SETTINGS_LABEL, ShelvedTracks, TotalTracks,
-    UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, listing,
+    ICON_CARET_RIGHT, ICON_TRASH, NEW_IDENTITY_FIELD_LABEL, OPEN_RECORDING_LABEL, PRUNE_LABEL,
+    RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL, RENAME_IDENTITY_WINDOW_TITLE, RETRY_LABEL,
+    ResolvedSelection, RowOpenTestState, SEARCH_RECORDINGS_LABEL, STORAGE_SETTINGS_LABEL,
+    ShelvedTracks, TotalTracks, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL, listing,
 };
 use crate::app::keyboard_scope::KeyboardAccess;
 
@@ -295,7 +296,7 @@ fn double_clicking_ordinary_row_surface_selects_and_opens_without_renaming(
         Some(&gamma_ref)
     );
     assert_eq!(harness.state().opened_recordings, vec![gamma_ref]);
-    assert!(harness.state().window.rename.is_none());
+    assert!(!harness.state().window.rename_identity_dialog.is_up());
     assert!(
         harness
             .inner
@@ -378,7 +379,6 @@ enum NestedRowControl {
     EnabledShelfCaret,
     OpenButton,
     OverflowMenu,
-    RenameEditor,
     RetryButton,
 }
 
@@ -389,7 +389,6 @@ enum NestedRowControl {
 #[case::overflow_menu(NestedRowControl::OverflowMenu, 0)]
 #[case::open_button(NestedRowControl::OpenButton, 1)]
 #[case::retry_button(NestedRowControl::RetryButton, 1)]
-#[case::rename_editor(NestedRowControl::RenameEditor, 0)]
 fn double_clicking_nested_controls_does_not_also_open_via_row(
     #[case] control: NestedRowControl,
     #[case] expected_opens: usize,
@@ -446,22 +445,6 @@ fn double_clicking_nested_controls_does_not_also_open_via_row(
             .get_by_role_and_label(Role::Button, RETRY_LABEL)
             .rect()
             .center(),
-        NestedRowControl::RenameEditor => {
-            harness.inner.get_by_label("alpha.gtd").click_secondary();
-            harness.inner.run_steps(2);
-            harness
-                .inner
-                .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
-                .click_accesskit();
-            harness.inner.run_steps(2);
-            harness
-                .inner
-                .query_all(By::new().role(Role::TextInput).value("alpha.gtd"))
-                .next()
-                .expect("rename editor")
-                .rect()
-                .center()
-        }
     };
 
     harness.inner.double_click_at(target);
@@ -476,7 +459,7 @@ fn right_clicking_metadata_cell_opens_row_context_menu() {
     harness.inner.run_steps(2);
     harness
         .inner
-        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str());
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str());
     harness
         .inner
         .get_by_label(format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}").as_str());
@@ -493,7 +476,7 @@ fn covered_rows_behind_menu_or_dialog_do_not_respond_to_hover_or_clicks() {
     harness.inner.run_steps(2);
     let rename_rect = harness
         .inner
-        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
         .rect();
     let delete_rect = harness
         .inner
@@ -713,8 +696,8 @@ enum BlockedInputOwner {
     FilterPopover,
     FilterTextEdit,
     ForegroundDialog,
-    InlineRename,
     PruneDialog,
+    RenameIdentityDialog,
     StoragePopover,
 }
 
@@ -722,7 +705,7 @@ enum BlockedInputOwner {
 #[case::filter_text_edit(BlockedInputOwner::FilterTextEdit)]
 #[case::filter_popover(BlockedInputOwner::FilterPopover)]
 #[case::storage_popover(BlockedInputOwner::StoragePopover)]
-#[case::inline_rename(BlockedInputOwner::InlineRename)]
+#[case::rename_identity_dialog(BlockedInputOwner::RenameIdentityDialog)]
 #[case::context_menu(BlockedInputOwner::ContextMenu)]
 #[case::prune_dialog(BlockedInputOwner::PruneDialog)]
 #[case::delete_recording_dialog(BlockedInputOwner::DeleteRecordingDialog)]
@@ -754,14 +737,15 @@ fn listing_shortcuts_are_not_consumed_while_another_control_owns_input(
             harness.inner.get_by_label(STORAGE_SETTINGS_LABEL).click();
             harness.inner.run_steps(2);
         }
-        BlockedInputOwner::InlineRename => {
+        BlockedInputOwner::RenameIdentityDialog => {
             harness.inner.get_by_label("gamma.gtd").click_secondary();
             harness.inner.run_steps(2);
             harness
                 .inner
-                .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+                .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_IDENTITY_LABEL}").as_str())
                 .click_accesskit();
-            harness.inner.run_steps(2);
+            harness.inner.run_steps(3);
+            assert!(harness.state().window.has_open_dialog());
         }
         BlockedInputOwner::ContextMenu => {
             harness.inner.get_by_label("gamma.gtd").click_secondary();
@@ -937,4 +921,73 @@ fn cross_frame_click_after_nested_control_does_not_open_recording() {
     harness.inner.click_at(alpha_pos);
     harness.inner.run_steps(2);
     assert_eq!(harness.state().opened_recordings, vec![alpha_ref]);
+}
+
+#[test]
+fn f2_opens_rename_dialog_for_selected_row_and_escape_returns_focus_to_listing() {
+    let entries = three_recordings();
+    let gamma_ref = entries[2].db_ref.clone();
+    let beta_ref = entries[1].db_ref.clone();
+    let mut harness = settled_harness(entries, egui::vec2(960.0, 500.0));
+
+    harness.inner.ctx.memory_mut(|memory| {
+        memory.request_focus(egui::Id::unique(HISTORY_TABLE_FOCUS_ID));
+    });
+    harness.inner.run_steps(2);
+    harness.inner.key_press(Key::F2);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.has_open_dialog());
+
+    harness.inner.get_by_label("gamma.gtd").click();
+    harness.inner.run_steps(2);
+    assert_eq!(
+        harness.state().window.selection.selected(),
+        Some(&gamma_ref)
+    );
+    harness.inner.key_press(Key::F2);
+    harness.inner.run_steps(3);
+    assert!(harness.state().window.has_open_dialog());
+    let dialog = harness
+        .inner
+        .get_by_role_and_label(Role::Window, RENAME_IDENTITY_WINDOW_TITLE);
+    dialog.get_by_label("auto:gamma.gtd");
+    assert_eq!(
+        dialog
+            .get_by_label(NEW_IDENTITY_FIELD_LABEL)
+            .accesskit_node()
+            .value(),
+        Some("gamma.gtd".to_owned())
+    );
+
+    harness.inner.key_press(Key::Escape);
+    harness.inner.run_steps(3);
+    assert!(!harness.state().window.has_open_dialog());
+    assert!(harness.state().window.open);
+    assert!(
+        harness
+            .inner
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+    harness.inner.key_press(Key::ArrowDown);
+    harness.inner.run_steps(2);
+    assert_eq!(harness.state().window.selection.selected(), Some(&beta_ref));
+
+    harness.state_mut().write_access = WriteAccess::ReadOnly;
+    harness.inner.run_steps(2);
+    harness.inner.key_press(Key::F2);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.has_open_dialog());
+
+    harness.state_mut().write_access = WriteAccess::Owner;
+    harness.state_mut().window.filters.set_search("alpha");
+    harness.inner.run_steps(2);
+    harness.inner.ctx.memory_mut(|memory| {
+        memory.request_focus(egui::Id::unique(HISTORY_TABLE_FOCUS_ID));
+    });
+    harness.inner.run_steps(2);
+    harness.inner.key_press(Key::F2);
+    harness.inner.run_steps(2);
+    assert!(!harness.state().window.has_open_dialog());
 }

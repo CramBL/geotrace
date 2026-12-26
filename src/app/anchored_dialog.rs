@@ -21,6 +21,7 @@ pub(super) enum AnchoredDialogKind {
     MapboxToken,
     RecordingsAlreadyInHistory,
     RecoverArchive,
+    RenameIdentity,
     SaveLog,
     ShelveItems,
     SnapToRoadAgain,
@@ -79,6 +80,8 @@ impl AnchoredDialogKind {
             // Room for the sentence about the interrupted delete, and for
             // the one stating when write access was taken, on two lines each.
             Self::RecoverArchive => 460.0,
+            // Room for the exact stored identity, scope count, input, and merge notice.
+            Self::RenameIdentity => 460.0,
             // Room for a track's name beside its number, distance and
             // duration, and for the line stating what the confirmation does in
             // history.

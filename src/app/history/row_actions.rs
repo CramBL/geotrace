@@ -20,7 +20,7 @@ pub(super) struct OpenAttachedLog {
 pub(super) enum RecordingSecondaryAction {
     Delete,
     OpenAttachedLog(OpenAttachedLog),
-    Rename,
+    RenameIdentity,
 }
 
 pub(super) struct OverflowMenuOutcome {
@@ -51,8 +51,8 @@ impl<'a> RecordingSecondaryMenu<'a> {
             entry,
             rename: SecondaryActionSpec {
                 icon: ICON_PENCIL_SIMPLE,
-                label: RENAME_RECORDING_LABEL,
-                hover: RENAME_RECORDING_HOVER,
+                label: RENAME_IDENTITY_LABEL,
+                hover: RENAME_IDENTITY_HOVER,
                 availability: write_availability,
                 tone: SecondaryActionTone::Standard,
             },
@@ -84,7 +84,7 @@ impl<'a> RecordingSecondaryMenu<'a> {
     pub(super) fn menu_ui(&self, ui: &mut egui::Ui) -> Option<RecordingSecondaryAction> {
         let mut action = None;
         if self.rename.ui(ui) {
-            action = Some(RecordingSecondaryAction::Rename);
+            action = Some(RecordingSecondaryAction::RenameIdentity);
             ui.close();
         }
         if !self.entry.log_attachments.is_empty() {
@@ -200,7 +200,7 @@ impl SecondaryActionSpec {
 
 pub(in crate::app) const RECORDING_ACTIONS_LABEL: &str = "Recording actions";
 
-pub(in crate::app) const RENAME_RECORDING_LABEL: &str = "Rename";
+pub(in crate::app) const RENAME_IDENTITY_LABEL: &str = "Rename identity…";
 
 pub(in crate::app) const DELETE_RECORDING_LABEL: &str = "Delete…";
 
@@ -208,7 +208,7 @@ pub(in crate::app) const ATTACHED_LOGS_LABEL: &str = "Attached logs";
 
 pub(in crate::app) const OPEN_LOG_LABEL: &str = "Open log";
 
-const RENAME_RECORDING_HOVER: &str = "Rename this recording's identity";
+const RENAME_IDENTITY_HOVER: &str = "Rename this identity across all recordings stored under it";
 
 const DELETE_RECORDING_HOVER: &str = "Permanently delete this recording from history";
 

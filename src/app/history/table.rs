@@ -4,7 +4,7 @@ use egui::scroll_area::ScrollAreaOutput;
 use egui::style::TableStyle;
 use egui::{
     Button, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense, SetOpenCommand,
-    Spinner, StrokeKind, TextEdit, TextWrapMode, WidgetInfo,
+    Spinner, StrokeKind, TextWrapMode, WidgetInfo,
 };
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use egui_phosphor::regular::ARROW_CLOCKWISE as ICON_RETRY;
@@ -39,7 +39,7 @@ use super::selection::{
     ResolvedSelection,
 };
 use super::shelf::{InitialShelfTracks, ShelfRefreshState, ShelfState, ShelfTracks};
-use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, RenameEdit, SortColumn};
+use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, SortColumn};
 use crate::app::history_db::HistoryWorker;
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
@@ -80,13 +80,13 @@ pub(super) fn history_table(
         loaded_metas,
         row_opens,
         worker,
-        rename,
         selection,
         listing_viewport_rect_last_frame,
         listing_keyboard_enabled,
         shelf,
         shelf_raised_the_delete,
         delete_recording_requested,
+        rename_identity_requested,
         open_requested,
         sort,
         write_access,
@@ -121,18 +121,26 @@ pub(super) fn history_table(
     let focus_scope = ListingFocusScope::new();
     let listing_focused_before_body = listing_keyboard_enabled && focus_scope.has_focus(ui);
     if listing_focused_before_body {
-        apply_listing_keyboard_commands(
+        let actions = apply_listing_keyboard_commands(
             ui.ctx(),
-            selection,
-            visible,
-            PageViewport {
-                visible_strides: &visible_strides,
-                viewport_height,
+            ListingKeyboardContext {
+                selection,
+                visible,
+                page: PageViewport {
+                    visible_strides: &visible_strides,
+                    viewport_height,
+                },
+                loaded_metas,
+                row_opens,
+                write_access,
             },
-            loaded_metas,
-            row_opens,
-            open_requested,
         );
+        if let Some(recording) = actions.open {
+            *open_requested = Some(recording);
+        }
+        if let Some(recording) = actions.rename_identity {
+            *rename_identity_requested = Some(recording);
+        }
     }
 
     let scroll_to_listing_row = selection.take_pending_scroll_to().and_then(|target| {
@@ -218,9 +226,6 @@ pub(super) fn history_table(
                     row.set_selected(is_selected);
                     row.set_hovered(!any_drag && pointer_on_row_layer);
 
-                    let renaming_this_row = rename
-                        .as_ref()
-                        .is_some_and(|edit| edit.identity == entry.db_ref.identity);
                     let secondary_menu = RecordingSecondaryMenu::for_entry(entry, write_access);
                     let row_controls = render_row(
                         &mut row,
@@ -231,9 +236,9 @@ pub(super) fn history_table(
                             row_heights,
                             open_requested,
                             delete_recording_requested,
+                            rename_identity_requested,
                             secondary_menu: &secondary_menu,
                             worker,
-                            rename,
                             shelf,
                             plan: &plan,
                         },
@@ -248,7 +253,6 @@ pub(super) fn history_table(
                         row_rect,
                         row_response: &row_response,
                         row_controls,
-                        renaming_this_row,
                         pointer_on_row_layer,
                         listing_focused_before_body,
                         double_click_origin,
@@ -256,8 +260,8 @@ pub(super) fn history_table(
                         selection,
                         open_requested,
                         delete_recording_requested,
+                        rename_identity_requested,
                         worker,
-                        rename,
                         selected_row_focus_rect: &mut selected_row_focus_rect,
                         events: &mut row_events,
                     });
@@ -492,15 +496,33 @@ fn frame_double_click_origin(ctx: &egui::Context) -> DoubleClickOrigin {
     }
 }
 
+struct ListingKeyboardContext<'a> {
+    selection: &'a mut RecordingSelection,
+    visible: &'a [PresentedRecording<'a>],
+    page: PageViewport<'a>,
+    loaded_metas: &'a [RecordingMeta],
+    row_opens: &'a HistoryRowOpens,
+    write_access: WriteAccess,
+}
+
+#[derive(Default)]
+struct ListingKeyboardActions {
+    open: Option<DatabaseRef>,
+    rename_identity: Option<DatabaseRef>,
+}
+
 fn apply_listing_keyboard_commands(
     ctx: &egui::Context,
-    selection: &mut RecordingSelection,
-    visible: &[PresentedRecording<'_>],
-    page: PageViewport<'_>,
-    loaded_metas: &[RecordingMeta],
-    row_opens: &HistoryRowOpens,
-    open_requested: &mut Option<DatabaseRef>,
-) {
+    ListingKeyboardContext {
+        selection,
+        visible,
+        page,
+        loaded_metas,
+        row_opens,
+        write_access,
+    }: ListingKeyboardContext<'_>,
+) -> ListingKeyboardActions {
+    let mut actions = ListingKeyboardActions::default();
     for command in ListingFocusScope::consume_commands(ctx) {
         match command {
             ListingKeyCommand::Navigate(step) => {
@@ -511,12 +533,20 @@ fn apply_listing_keyboard_commands(
                     let open_state =
                         open_state_for_entry(selected.entry(), loaded_metas, row_opens);
                     if let Some(recording) = selected.open_command(open_state) {
-                        *open_requested = Some(recording);
+                        actions.open = Some(recording);
                     }
+                }
+            }
+            ListingKeyCommand::RenameSelectedIdentity => {
+                if write_access.allows_writing()
+                    && let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                {
+                    actions.rename_identity = Some(selected.entry().db_ref.clone());
                 }
             }
         }
     }
+    actions
 }
 
 #[derive(Default)]
@@ -532,7 +562,6 @@ struct RecordingRowInteraction<'a> {
     row_rect: egui::Rect,
     row_response: &'a egui::Response,
     row_controls: NestedControlInteraction,
-    renaming_this_row: bool,
     pointer_on_row_layer: bool,
     listing_focused_before_body: bool,
     double_click_origin: DoubleClickOrigin,
@@ -540,8 +569,8 @@ struct RecordingRowInteraction<'a> {
     selection: &'a mut RecordingSelection,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    rename_identity_requested: &'a mut Option<DatabaseRef>,
     worker: &'a HistoryWorker,
-    rename: &'a mut Option<RenameEdit>,
     selected_row_focus_rect: &'a mut Option<egui::Rect>,
     events: &'a mut BodyPointerEvents,
 }
@@ -553,7 +582,6 @@ fn handle_recording_row_interaction(
         row_rect,
         row_response,
         row_controls,
-        renaming_this_row,
         pointer_on_row_layer,
         listing_focused_before_body,
         double_click_origin,
@@ -561,14 +589,13 @@ fn handle_recording_row_interaction(
         selection,
         open_requested,
         delete_recording_requested,
+        rename_identity_requested,
         worker,
-        rename,
         selected_row_focus_rect,
         events,
     }: RecordingRowInteraction<'_>,
 ) {
-    let blocked_by_nested_control =
-        renaming_this_row || row_controls.contains_pointer || row_controls.clicked;
+    let blocked_by_nested_control = row_controls.contains_pointer || row_controls.clicked;
     if row_controls.clicked {
         events.nested_control_clicked = true;
     } else if !blocked_by_nested_control && pointer_on_row_layer {
@@ -587,9 +614,6 @@ fn handle_recording_row_interaction(
         }
     }
 
-    if renaming_this_row {
-        return;
-    }
     let open_command =
         if row_response.secondary_clicked() && pointer_on_row_layer && !blocked_by_nested_control {
             Some(SetOpenCommand::Bool(true))
@@ -603,7 +627,13 @@ fn handle_recording_row_interaction(
         .open_memory(open_command)
         .show(|ui| {
             if let Some(action) = secondary_menu.menu_ui(ui) {
-                apply_secondary_action(action, entry, worker, rename, delete_recording_requested);
+                apply_secondary_action(
+                    action,
+                    entry,
+                    worker,
+                    rename_identity_requested,
+                    delete_recording_requested,
+                );
             }
         });
 }
@@ -1174,7 +1204,6 @@ pub(super) struct HistoryTable<'a> {
     pub loaded_metas: &'a [RecordingMeta],
     pub row_opens: &'a HistoryRowOpens,
     pub worker: &'a HistoryWorker,
-    pub rename: &'a mut Option<RenameEdit>,
     pub selection: &'a mut RecordingSelection,
     pub listing_viewport_rect_last_frame: &'a mut Option<egui::Rect>,
     pub listing_keyboard_enabled: bool,
@@ -1182,6 +1211,7 @@ pub(super) struct HistoryTable<'a> {
     /// Set to the shelf's recording when the closing line's delete is pressed.
     pub shelf_raised_the_delete: &'a mut Option<DatabaseRef>,
     pub delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    pub rename_identity_requested: &'a mut Option<DatabaseRef>,
     pub open_requested: &'a mut Option<DatabaseRef>,
     pub sort: &'a mut HistorySort,
     pub write_access: WriteAccess,
@@ -1194,9 +1224,9 @@ struct RecordingRowRender<'a> {
     row_heights: RowHeightSpec,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    rename_identity_requested: &'a mut Option<DatabaseRef>,
     secondary_menu: &'a RecordingSecondaryMenu<'a>,
     worker: &'a HistoryWorker,
-    rename: &'a mut Option<RenameEdit>,
     shelf: &'a mut ShelfState,
     plan: &'a ColumnPlan<HistoryColumn>,
 }
@@ -1335,9 +1365,9 @@ fn render_row(
         row_heights,
         open_requested,
         delete_recording_requested,
+        rename_identity_requested,
         secondary_menu,
         worker,
-        rename,
         shelf,
         plan,
     }: RecordingRowRender<'_>,
@@ -1349,14 +1379,7 @@ fn render_row(
             HistoryColumn::Sortable(SortColumn::Recording) => {
                 row.col(|ui| {
                     controls.merge(shelf_caret(ui, entry, shelf));
-                    if rename
-                        .as_ref()
-                        .is_some_and(|r| r.identity == entry.db_ref.identity)
-                    {
-                        controls.merge(render_rename_editor(ui, rename, worker));
-                    } else {
-                        recording_cell(ui, presented, open_state, row_heights);
-                    }
+                    recording_cell(ui, presented, open_state, row_heights);
                 });
             }
             HistoryColumn::Sortable(SortColumn::Started) => {
@@ -1419,7 +1442,7 @@ fn render_row(
                             action,
                             entry,
                             worker,
-                            rename,
+                            rename_identity_requested,
                             delete_recording_requested,
                         );
                     }
@@ -1434,7 +1457,7 @@ fn apply_secondary_action(
     action: RecordingSecondaryAction,
     entry: &RecordingEntry,
     worker: &HistoryWorker,
-    rename: &mut Option<RenameEdit>,
+    rename_identity_requested: &mut Option<DatabaseRef>,
     delete_recording_requested: &mut Option<DeleteRecordingTarget>,
 ) {
     match action {
@@ -1444,7 +1467,9 @@ fn apply_secondary_action(
         RecordingSecondaryAction::OpenAttachedLog(open) => {
             worker.load_attached_log(open.attachment, open.name);
         }
-        RecordingSecondaryAction::Rename => begin_rename(rename, entry),
+        RecordingSecondaryAction::RenameIdentity => {
+            *rename_identity_requested = Some(entry.db_ref.clone());
+        }
     }
 }
 
@@ -1682,48 +1707,6 @@ pub(super) fn track_count_text(entry: &RecordingEntry) -> String {
 /// Thousands-separated form of one of the database's `u64` counters.
 fn format_stored_count(n: u64) -> String {
     gt_fmt::format_count(usize::try_from(n).unwrap_or(usize::MAX))
-}
-
-/// Render the inline identity-rename editor in the identity column. Commits on
-/// Enter, cancels on focus loss (click-away or Escape). Either way the editor
-/// closes. A no-op commit (empty, or unchanged from the displayed name) does not
-/// send a rename. `rename` is guaranteed `Some` by the caller.
-fn render_rename_editor(
-    ui: &mut egui::Ui,
-    rename: &mut Option<RenameEdit>,
-    worker: &HistoryWorker,
-) -> NestedControlInteraction {
-    let Some(edit) = rename.as_mut() else {
-        return NestedControlInteraction::default();
-    };
-    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let resp = ui.add(
-        TextEdit::singleline(&mut edit.buffer)
-            .desired_width(f32::INFINITY)
-            .hint_text("Identity"),
-    );
-    let interaction = NestedControlInteraction::from_response(&resp);
-    if resp.lost_focus() {
-        let old = std::mem::take(&mut edit.identity);
-        let new = edit.buffer.trim().to_owned();
-        let unchanged = new == gt_loaded_files::display_identity(&old).0;
-        *rename = None;
-        if enter && !new.is_empty() && !unchanged {
-            worker.rename_identity(old, new);
-        }
-    } else {
-        // Keep focus in the freshly-opened editor until the user commits or
-        // clicks away.
-        resp.request_focus();
-    }
-    interaction
-}
-
-/// Open the inline rename editor for a recording's identity.
-fn begin_rename(rename: &mut Option<RenameEdit>, entry: &RecordingEntry) {
-    let identity = entry.db_ref.identity.clone();
-    let buffer = gt_loaded_files::display_identity(&identity).0.to_owned();
-    *rename = Some(RenameEdit { identity, buffer });
 }
 
 struct NotesIndicatorState {

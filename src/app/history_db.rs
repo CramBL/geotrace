@@ -151,9 +151,10 @@ pub enum StoredTrackAction {
 /// A completed mutation, carried back so the UI can show the right toast.
 pub enum DbOp {
     IdentityRenamed {
+        request: Option<RenameIdentityRequestId>,
         old: String,
         new: String,
-        rename_epoch: Option<u64>,
+        rename_epoch: Option<RenameEpoch>,
         outcome: Option<HistoryRenameOutcome>,
     },
     RecordingsDeleted {
@@ -227,7 +228,7 @@ enum ReadRequest {
         target: OpenTarget,
         placement: LoadedRecordingPlacement,
         settings: Option<Box<StoredHistoryLoadSettings>>,
-        known_rename_epoch: u64,
+        known_rename_epoch: RenameEpoch,
     },
     PrunePreview {
         request: PrunePreviewRequestId,
@@ -286,6 +287,7 @@ enum WriteRequest {
         name: String,
     },
     RenameIdentity {
+        request: Option<RenameIdentityRequestId>,
         old: String,
         new: String,
     },
@@ -411,6 +413,10 @@ fn with_ui_state_version_check<T>(
 impl WriteRequest {
     fn reject(self, rejection: WriteRejection) -> Response {
         match self {
+            Self::RenameIdentity {
+                request: Some(request),
+                ..
+            } => Response::IdentityRenameRejected { request, rejection },
             Self::SaveLog(save) => Response::LogSaved(save.complete(Err(rejection.to_string()))),
             Self::StoreAttachedLogSettings(write) => {
                 Response::AttachedLogSettingsStored(write.complete(Err(rejection.to_string())))
@@ -565,24 +571,56 @@ impl PrunePreviewRequestId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RenameIdentityGeneration(u64);
+
+impl RenameIdentityGeneration {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenameIdentityRequestId {
+    generation: RenameIdentityGeneration,
+    id: Uuid,
+}
+
+impl RenameIdentityRequestId {
+    #[cfg(test)]
+    pub(super) fn for_test(generation: RenameIdentityGeneration) -> Self {
+        Self {
+            generation,
+            id: Uuid::new_v4(),
+        }
+    }
+
+    pub fn generation(self) -> RenameIdentityGeneration {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct RenameEpoch(u64);
+
+impl RenameEpoch {
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct IdentityRenameTargets<'a> {
-    source: &'a str,
-    destination: &'a str,
+    rename: IdentityRename<'a>,
     outcome: Option<&'a HistoryRenameOutcome>,
 }
 
 impl<'a> IdentityRenameTargets<'a> {
     pub(super) fn new(
-        source: &'a str,
-        destination: &'a str,
+        rename: IdentityRename<'a>,
         outcome: Option<&'a HistoryRenameOutcome>,
     ) -> Self {
-        Self {
-            source,
-            destination,
-            outcome,
-        }
+        Self { rename, outcome }
     }
 
     pub(super) fn retarget_ref(self, db_ref: &DatabaseRef) -> Option<DatabaseRef> {
@@ -592,12 +630,12 @@ impl<'a> IdentityRenameTargets<'a> {
                 .find(|movement| movement.before() == db_ref)
                 .map(|movement| movement.after().clone());
         }
-        if self.source != self.destination
-            && !self.destination.trim().is_empty()
-            && db_ref.identity == self.source
+        if self.rename.source != self.rename.destination
+            && !self.rename.destination.trim().is_empty()
+            && db_ref.identity == self.rename.source
         {
             return Some(DatabaseRef {
-                identity: self.destination.to_owned(),
+                identity: self.rename.destination.to_owned(),
                 group_name: db_ref.group_name.clone(),
             });
         }
@@ -653,6 +691,10 @@ pub enum Response {
         log: LoadedLogId,
         recording: DatabaseRef,
         existing: Result<Option<ExistingLogAttachment>, DbError>,
+    },
+    IdentityRenameRejected {
+        request: RenameIdentityRequestId,
+        rejection: WriteRejection,
     },
     Listed {
         request: ListRequestId,
@@ -749,7 +791,7 @@ pub struct HistoryWorker {
     path: Option<PathBuf>,
     ui_state_versions: Arc<UiStateVersionReporter>,
     writable_registry: Option<PendingWrites>,
-    acknowledged_rename_epoch: Cell<u64>,
+    acknowledged_rename_epoch: Cell<RenameEpoch>,
     #[cfg(test)]
     session_restore_count: Cell<usize>,
 }
@@ -767,7 +809,7 @@ impl HistoryWorker {
             path: None,
             ui_state_versions: Arc::default(),
             writable_registry: None,
-            acknowledged_rename_epoch: Cell::new(0),
+            acknowledged_rename_epoch: Cell::new(RenameEpoch::default()),
             #[cfg(test)]
             session_restore_count: Cell::new(0),
         }
@@ -792,7 +834,7 @@ impl HistoryWorker {
             path,
             ui_state_versions,
             writable_registry,
-            acknowledged_rename_epoch: Cell::new(0),
+            acknowledged_rename_epoch: Cell::new(RenameEpoch::default()),
             #[cfg(test)]
             session_restore_count: Cell::new(0),
         }
@@ -1052,14 +1094,47 @@ impl HistoryWorker {
         self.send_write(WriteRequest::DeleteRecordings { refs, reason });
     }
 
-    pub(super) fn acknowledge_rename_epoch(&self, epoch: u64) {
+    pub(super) fn acknowledge_rename_epoch(&self, epoch: RenameEpoch) {
         if epoch > self.acknowledged_rename_epoch.get() {
             self.acknowledged_rename_epoch.set(epoch);
         }
     }
 
     pub fn rename_identity(&self, old: String, new: String) {
-        self.send_write(WriteRequest::RenameIdentity { old, new });
+        self.send_write(WriteRequest::RenameIdentity {
+            request: None,
+            old,
+            new,
+        });
+    }
+
+    pub(super) fn request_identity_rename(
+        &self,
+        generation: RenameIdentityGeneration,
+        IdentityRename {
+            source,
+            destination,
+        }: IdentityRename<'_>,
+    ) -> Result<RenameIdentityRequestId, String> {
+        let sender = self
+            .req_tx
+            .as_ref()
+            .ok_or_else(|| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        let request = RenameIdentityRequestId {
+            generation,
+            id: Uuid::new_v4(),
+        };
+        sender
+            .send(Request::Write {
+                request: WriteRequest::RenameIdentity {
+                    request: Some(request),
+                    old: source.to_owned(),
+                    new: destination.to_owned(),
+                },
+                admission: None,
+            })
+            .map_err(|_send_error| UNAVAILABLE_DATABASE_MESSAGE.to_owned())?;
+        Ok(request)
     }
 
     pub fn prune_preview(
@@ -1381,7 +1456,7 @@ impl Drop for HistoryWorker {
 }
 
 struct AppliedRename {
-    epoch: u64,
+    epoch: RenameEpoch,
     mapping: WorkerRenameMapping,
 }
 
@@ -1392,9 +1467,11 @@ enum WorkerRenameMapping {
 
 impl AppliedRename {
     fn from_outcome(
-        epoch: u64,
-        source: &str,
-        destination: &str,
+        epoch: RenameEpoch,
+        IdentityRename {
+            source,
+            destination,
+        }: IdentityRename<'_>,
         outcome: &HistoryRenameOutcome,
     ) -> Option<Self> {
         let mapping = match outcome.moves() {
@@ -1431,32 +1508,31 @@ impl AppliedRename {
 }
 
 struct WorkerRenameLog {
-    next_epoch: u64,
+    next_epoch: RenameEpoch,
     applied: Vec<AppliedRename>,
 }
 
 impl WorkerRenameLog {
     fn new() -> Self {
         Self {
-            next_epoch: 0,
+            next_epoch: RenameEpoch::default(),
             applied: Vec::new(),
         }
     }
 
     fn record(
         &mut self,
-        source: &str,
-        destination: &str,
+        rename: IdentityRename<'_>,
         outcome: &HistoryRenameOutcome,
-    ) -> Option<u64> {
-        let epoch = self.next_epoch.wrapping_add(1);
-        let applied = AppliedRename::from_outcome(epoch, source, destination, outcome)?;
+    ) -> Option<RenameEpoch> {
+        let epoch = self.next_epoch.next();
+        let applied = AppliedRename::from_outcome(epoch, rename, outcome)?;
         self.next_epoch = epoch;
         self.applied.push(applied);
         Some(epoch)
     }
 
-    fn apply_since(&self, known_epoch: u64, db_ref: &mut DatabaseRef) {
+    fn apply_since(&self, known_epoch: RenameEpoch, db_ref: &mut DatabaseRef) {
         for rename in self
             .applied
             .iter()
@@ -1765,7 +1841,7 @@ fn handle_write_request(
                 result,
             }
         }
-        WriteRequest::RenameIdentity { old, new } => {
+        WriteRequest::RenameIdentity { request, old, new } => {
             let access = HistoryAccess::lock();
             let rename = IdentityRename {
                 source: &old,
@@ -1773,13 +1849,14 @@ fn handle_write_request(
             };
             let (outcome, rename_epoch, result) = match access.rename_identity(db, rename) {
                 Ok(outcome) => {
-                    let rename_epoch = rename_log.record(&old, &new, &outcome);
+                    let rename_epoch = rename_log.record(rename, &outcome);
                     (Some(outcome), rename_epoch, Ok(()))
                 }
                 Err(error) => (None, None, Err(error)),
             };
             Response::Mutated {
                 op: DbOp::IdentityRenamed {
+                    request,
                     old,
                     new,
                     rename_epoch,
@@ -3133,6 +3210,7 @@ mod tests {
     )]
     #[case(
         WriteRequest::RenameIdentity {
+            request: None,
             old: "dev".to_owned(),
             new: "rover".to_owned(),
         },
