@@ -1,7 +1,10 @@
 //! Listing entries for the tests of the History window and of its
 //! delete-shelved confirmation.
 
-use gt_store::{DatabaseRef, RecordingEntry, RecordingMeta};
+use gt_store::{
+    DatabaseRef, LogAttachment, LogAttachmentEntry, LogAttachmentId, LogContentHash,
+    RecordingEntry, RecordingMeta,
+};
 
 /// How many tracks a listing entry states in all.
 pub struct TotalTracks(pub usize);
@@ -46,5 +49,20 @@ pub fn entry_with_shelved_tracks(
     let mut entry = entry_with_identity(identity);
     entry.total_tracks = total_tracks;
     entry.shelved_tracks = shelved_tracks;
+    entry
+}
+
+pub fn with_stored_logs(mut entry: RecordingEntry, count: usize) -> RecordingEntry {
+    entry.log_attachments = (0..count)
+        .map(|index| LogAttachmentEntry {
+            id: LogAttachmentId::new_random(),
+            attachment: LogAttachment::new(
+                format!("navsyncd-{index}.log"),
+                LogContentHash::of_log_bytes(&[]),
+                Default::default(),
+            ),
+        })
+        .map(Into::into)
+        .collect();
     entry
 }

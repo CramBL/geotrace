@@ -8,6 +8,7 @@ use egui_phosphor::regular::CARET_RIGHT as ICON_CARET_RIGHT;
 use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
 use egui_phosphor::regular::NOTE as ICON_NOTE;
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
+use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
 use egui_phosphor::regular::TRASH as ICON_TRASH;
 use gt_pending_writes::{PendingWrites, WriteAccess};
 use gt_store::{
@@ -26,11 +27,18 @@ use gt_ui_theme::buttons::SortCaret;
 use gt_ui_theme::labels;
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
+use super::delete_recording_prompt::{
+    DELETE_RECORDING_CONFIRM_LABEL, DELETE_RECORDING_WINDOW_TITLE, DeleteRecordingTarget,
+};
 use super::delete_shelved_prompt::{DELETE_SHELVED_TRACKS_LABEL, DELETE_SHELVED_WINDOW_TITLE};
 use super::prune_dialog::PRUNE_WINDOW_TITLE;
+use super::row_actions::{
+    ATTACHED_LOGS_LABEL, DELETE_RECORDING_LABEL, OPEN_LOG_LABEL, RECORDING_ACTIONS_LABEL,
+    RENAME_RECORDING_LABEL,
+};
 use super::table::{
     self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL,
-    MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_LOG_LABEL, OPEN_RECORDING_LABEL,
+    MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL,
     OPENING_RECORDING_HOVER, OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL,
     UNSHELVE_LABEL,
 };
@@ -39,7 +47,8 @@ use super::{
     LOADING_HISTORY_LABEL, REFRESHING_LABEL, RETRY_LABEL, SortColumn, SortDirection,
 };
 use crate::app::history_db::{
-    DeleteShelvedTracksScope, HistoryWorker, ListRequestId, PrunePreviewRequestId, Response,
+    DeleteReason, DeleteShelvedTracksScope, HistoryWorker, ListRequestId, PrunePreviewRequestId,
+    Response,
 };
 use crate::app::history_list::{HistoryListCache, RecordingListing};
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenTestState};
@@ -276,7 +285,9 @@ fn rename_workflow_updates_the_listed_identity_end_to_end() {
     h.inner.run_steps(2);
     h.inner.get_by_label_contains("ride.gtd").click_secondary();
     h.inner.run_steps(2);
-    h.inner.get_by_label("Rename").click_accesskit();
+    h.inner
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+        .click_accesskit();
     h.step();
     h.step();
     assert!(
@@ -369,9 +380,6 @@ fn the_row_actions_that_write_are_grayed_in_a_read_only_session() {
         .ui_state(show_history, harness);
     h.step();
 
-    let delete = h.inner.get_by_label("Delete");
-    assert!(delete.accesskit_node().is_disabled());
-    let delete_center = delete.rect().center();
     assert!(
         !h.inner.get_by_label("Open").accesskit_node().is_disabled(),
         "opening a stored recording stays live: it writes nothing"
@@ -382,6 +390,22 @@ fn the_row_actions_that_write_are_grayed_in_a_read_only_session() {
             .accesskit_node()
             .is_disabled()
     );
+    assert!(h.inner.query_by_label("Delete").is_none());
+
+    h.inner.get_by_label(RECORDING_ACTIONS_LABEL).click();
+    h.inner.run_steps(2);
+
+    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}");
+    let delete_label = format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}");
+    assert!(
+        h.inner
+            .get_by_label(rename_label.as_str())
+            .accesskit_node()
+            .is_disabled()
+    );
+    let delete = h.inner.get_by_label(delete_label.as_str());
+    assert!(delete.accesskit_node().is_disabled());
+    let delete_center = delete.rect().center();
 
     h.inner.hover_at_and_settle(delete_center, 3);
     h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
@@ -418,7 +442,7 @@ fn no_rename_editor_opens_in_a_read_only_session() {
     h.inner.run_steps(2);
     assert!(
         h.inner
-            .get_by_label("Rename")
+            .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
             .accesskit_node()
             .is_disabled(),
         "the read-only session offers a rename that would be rejected"
@@ -451,7 +475,7 @@ fn the_window_reports_the_databases_still_opening() {
 #[test]
 fn snapshot_history_window_table() {
     let mut harness = history_harness(vec![
-        with_stored_logs(listing::entry_with_identity("auto:ride.gtd"), 2),
+        listing::with_stored_logs(listing::entry_with_identity("auto:ride.gtd"), 2),
         listing::entry_with_identity("a much longer recording identity that needs the room"),
         listing::entry_with_identity("survey_flight_2026_07_15.gtd"),
     ]);
@@ -723,7 +747,7 @@ fn unshelving_from_the_shelf_leaves_the_tracks_live(
         let more = if button == UNSHELVE_LABEL {
             h.inner
                 .get_all_by_label(ICON_MORE)
-                .nth(1)
+                .next()
                 .expect("first shelf actions")
         } else {
             h.inner
@@ -1373,25 +1397,9 @@ fn sortable_entry(
 fn sortable_entries() -> Vec<RecordingEntry> {
     vec![
         sortable_entry("Alpha", 3_000, 10, 5, 50),
-        with_stored_logs(sortable_entry("beta", 1_000, 300, 100, 5_000), 2),
-        with_stored_logs(sortable_entry("Gamma", 2_000, 60, 40, 400), 1),
+        listing::with_stored_logs(sortable_entry("beta", 1_000, 300, 100, 5_000), 2),
+        listing::with_stored_logs(sortable_entry("Gamma", 2_000, 60, 40, 400), 1),
     ]
-}
-
-/// The entry with `count` logs stored with it, each under a name of its own.
-fn with_stored_logs(mut entry: RecordingEntry, count: usize) -> RecordingEntry {
-    entry.log_attachments = (0..count)
-        .map(|index| gt_store::LogAttachmentEntry {
-            id: gt_store::LogAttachmentId::new_random(),
-            attachment: gt_store::LogAttachment::new(
-                format!("navsyncd-{index}.log"),
-                gt_store::LogContentHash::of_log_bytes(&[]),
-                Default::default(),
-            ),
-        })
-        .map(Into::into)
-        .collect();
-    entry
 }
 
 /// The identities the sort produces, in list order.
@@ -1679,8 +1687,8 @@ fn resize_harness() -> TestHarness<'static, HistoryHarness> {
     h
 }
 
-/// The rightmost content (the Delete button) relative to the window's right
-/// edge. Identity fills the leftover width, so this "gap" is only the
+/// The rightmost content (the overflow menu button) relative to the window's
+/// right edge. Identity fills the leftover width, so this "gap" is only the
 /// window's frame padding - at every window size.
 fn content_gap_to_window_edge(h: &TestHarness<HistoryHarness>) -> f32 {
     window_rect(h).right() - last_row_action_button_rect(h).right()
@@ -1688,8 +1696,7 @@ fn content_gap_to_window_edge(h: &TestHarness<HistoryHarness>) -> f32 {
 
 fn last_row_action_button_rect(h: &TestHarness<HistoryHarness>) -> egui::Rect {
     h.inner
-        .query_all_by_label("Delete")
-        .chain(h.inner.query_all_by_label(ICON_MORE))
+        .query_all_by_label(RECORDING_ACTIONS_LABEL)
         .last()
         .expect("last row action")
         .rect()
@@ -3548,9 +3555,14 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         assert!(h.inner.query_by_label("Size").is_none());
         h.inner.get_by_label("Sort by");
     }
-    if (800.0..1000.0).contains(&viewport_width) {
+    let logical_width = viewport_width / scale;
+    if (800.0..1000.0).contains(&logical_width) {
+        let window = window_rect(&h);
         let action = last_row_action_button_rect(&h);
-        assert!(window_rect(&h).contains_rect(action));
+        assert!(
+            window.contains_rect(action),
+            "action {action:?} outside window {window:?}",
+        );
     }
 }
 
@@ -3641,10 +3653,12 @@ fn compact_recording_actions_open_logs_when_the_logs_column_is_hidden() {
         .ui_state(pump_history, harness);
     h.inner.run_steps(8);
     assert!(h.inner.query_by_label("Logs").is_none());
-    h.inner.get_by_label(ICON_MORE).click_accesskit();
+    h.inner
+        .get_by_label(RECORDING_ACTIONS_LABEL)
+        .click_accesskit();
     h.inner.run_steps(2);
     h.inner
-        .get_by_label_contains(format!("{ICON_PAPERCLIP} 1").as_str())
+        .get_by_label(format!("{ICON_PAPERCLIP} {ATTACHED_LOGS_LABEL} (1)").as_str())
         .click_accesskit();
     h.inner.run_steps(2);
     h.inner.get_by_label("receiver.log");
@@ -4375,12 +4389,12 @@ fn column_widths_and_action_slot_stay_aligned_across_all_open_states() {
     }
 
     let settled = SettledListing::read(&h);
-    let delete_lefts_before: Vec<f32> = h
+    let actions_lefts_before: Vec<f32> = h
         .inner
-        .get_all_by_label("Delete")
+        .get_all_by_label(RECORDING_ACTIONS_LABEL)
         .map(|button| button.rect().left())
         .collect();
-    assert_eq!(delete_lefts_before.len(), 5);
+    assert_eq!(actions_lefts_before.len(), 5);
 
     {
         let state = h.state_mut();
@@ -4399,22 +4413,306 @@ fn column_widths_and_action_slot_stay_aligned_across_all_open_states() {
     h.inner.run_steps(4);
 
     settled.assert_the_listing_stands_where_it_settled(&h, "across all five row states");
-    let delete_lefts_after: Vec<f32> = h
+    let actions_lefts_after: Vec<f32> = h
         .inner
-        .get_all_by_label("Delete")
+        .get_all_by_label(RECORDING_ACTIONS_LABEL)
         .map(|button| button.rect().left())
         .collect();
-    assert_eq!(delete_lefts_after.len(), 5);
-    for (row, (before, after)) in delete_lefts_before
+    assert_eq!(actions_lefts_after.len(), 5);
+    for (row, (before, after)) in actions_lefts_before
         .iter()
-        .zip(delete_lefts_after.iter())
+        .zip(actions_lefts_after.iter())
         .enumerate()
     {
         assert!(
             (after - before).abs() < 1.0,
-            "row {row} Delete moved from {before:.1}px to {after:.1}px",
+            "row {row} Recording actions moved from {before:.1}px to {after:.1}px",
         );
     }
+}
+
+#[derive(Clone, Copy)]
+enum RecordingMenuTrigger {
+    ContextMenu,
+    OverflowMenu,
+}
+
+impl RecordingMenuTrigger {
+    fn open(self, h: &mut TestHarness<HistoryHarness>, identity_label: &str) {
+        match self {
+            Self::OverflowMenu => h
+                .inner
+                .get_by_label(RECORDING_ACTIONS_LABEL)
+                .click_accesskit(),
+            Self::ContextMenu => h
+                .inner
+                .get_by_label_contains(identity_label)
+                .click_secondary(),
+        }
+        h.inner.run_steps(2);
+    }
+}
+
+#[rstest::rstest]
+#[case::wide_writable_with_logs(1100.0, WriteAccess::Owner, 2)]
+#[case::narrow_writable_with_logs(500.0, WriteAccess::Owner, 2)]
+#[case::wide_writable_without_logs(1100.0, WriteAccess::Owner, 0)]
+#[case::narrow_read_only_with_logs(500.0, WriteAccess::ReadOnly, 1)]
+#[case::wide_read_only_without_logs(1100.0, WriteAccess::ReadOnly, 0)]
+fn overflow_and_context_menus_expose_identical_secondary_actions(
+    #[case] viewport_width: f32,
+    #[case] write_access: WriteAccess,
+    #[case] attached_logs: usize,
+) {
+    let mut entry = listing::entry_with_identity("auto:ride.gtd");
+    if attached_logs > 0 {
+        entry = listing::with_stored_logs(entry, attached_logs);
+    }
+    let mut harness = history_harness(vec![entry]);
+    harness.write_access = write_access;
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(viewport_width, 500.0))
+        .ui_state(show_history, harness);
+    h.inner.run_steps(8);
+
+    assert!(h.inner.query_by_label("Delete").is_none());
+    h.inner.get_by_label(OPEN_RECORDING_LABEL);
+    h.inner.get_by_label(RECORDING_ACTIONS_LABEL);
+
+    let rename_label = format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}");
+    let delete_label = format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}");
+    let logs_label = format!("{ICON_PAPERCLIP} {ATTACHED_LOGS_LABEL} ({attached_logs})");
+
+    for trigger in [
+        RecordingMenuTrigger::OverflowMenu,
+        RecordingMenuTrigger::ContextMenu,
+    ] {
+        trigger.open(&mut h, "ride.gtd");
+
+        let rename = h.inner.get_by_label(rename_label.as_str());
+        let delete = h.inner.get_by_label(delete_label.as_str());
+        let rename_top = rename.rect().top();
+        let delete_top = delete.rect().top();
+        assert_eq!(
+            rename.accesskit_node().is_disabled(),
+            !write_access.allows_writing()
+        );
+        assert_eq!(
+            delete.accesskit_node().is_disabled(),
+            !write_access.allows_writing()
+        );
+        assert!(rename_top < delete_top);
+
+        if attached_logs > 0 {
+            let logs = h.inner.get_by_label(logs_label.as_str());
+            assert!(!logs.accesskit_node().is_disabled());
+            assert!(rename_top < logs.rect().top());
+            assert!(logs.rect().top() < delete_top);
+        } else {
+            assert!(
+                h.inner
+                    .query_by_label_contains(ATTACHED_LOGS_LABEL)
+                    .is_none()
+            );
+        }
+
+        if !write_access.allows_writing() {
+            let rename_center = rename.rect().center();
+            h.inner.hover_at_and_settle(rename_center, 3);
+            h.inner.run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+            h.inner
+                .get_by_label_contains(READ_ONLY_RECORDING_HISTORY_HOVER);
+        }
+
+        h.inner.key_press(egui::Key::Escape);
+        h.inner.run_steps(2);
+    }
+}
+
+#[rstest::rstest]
+#[case::overflow_menu(RecordingMenuTrigger::OverflowMenu)]
+#[case::context_menu(RecordingMenuTrigger::ContextMenu)]
+fn recording_delete_requires_confirmation_and_dispatches_once(
+    #[case] trigger: RecordingMenuTrigger,
+) {
+    let mut harness = history_harness_with_recording("auto:ride.gtd", &["navsyncd.log"]);
+    harness.load_recordings_before_first_frame();
+    let expected_start = format!(
+        "{} UTC",
+        table::started_at_text(harness.entries().unwrap()[0].meta.time_range)
+    );
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1000.0, 500.0))
+        .ui_state(pump_history, harness);
+    h.inner.run_steps(6);
+
+    let delete_label = format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}");
+    trigger.open(&mut h, "ride.gtd");
+    h.inner
+        .get_by_label(delete_label.as_str())
+        .click_accesskit();
+    h.inner.run_steps(4);
+
+    assert!(h.state().window.has_open_dialog());
+    let dialog = h
+        .inner
+        .get_by_role_and_label(Role::Window, DELETE_RECORDING_WINDOW_TITLE);
+    dialog.get_by_label("ride.gtd");
+    dialog.get_by_label(expected_start.as_str());
+    dialog.get_by_label_contains("its 1 attached log");
+    assert_eq!(h.state().entries().map(<[RecordingEntry]>::len), Some(1));
+
+    h.inner.get_by_label("Cancel").click();
+    h.inner.run_steps(4);
+    assert!(!h.state().window.has_open_dialog());
+    assert_eq!(h.state().entries().map(<[RecordingEntry]>::len), Some(1));
+
+    trigger.open(&mut h, "ride.gtd");
+    h.inner
+        .get_by_label(delete_label.as_str())
+        .click_accesskit();
+    h.inner.run_steps(4);
+    h.inner.get_by_label(DELETE_RECORDING_CONFIRM_LABEL).click();
+    assert!(h.inner.step_until(|h| {
+        h.state()
+            .entries()
+            .is_some_and(|entries| entries.is_empty())
+    }));
+    assert!(!h.state().window.has_open_dialog());
+}
+
+#[test]
+fn filtering_sorting_and_refreshing_cannot_retarget_open_delete_confirmation() {
+    let (mut harness, refs) = history_harness_with_recordings(&[
+        ("auto:alpha.gtd", 1_748_000_000),
+        ("auto:beta.gtd", 1_748_005_000),
+    ]);
+    harness.load_recordings_before_first_frame();
+    let [alpha_ref, beta_ref]: [DatabaseRef; 2] = refs.try_into().expect("two stored recordings");
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1000.0, 500.0))
+        .ui_state(pump_history, harness);
+    h.inner.run_steps(6);
+
+    h.inner.get_by_label_contains("alpha.gtd").click_secondary();
+    h.inner.run_steps(2);
+    h.inner
+        .get_by_label(format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}").as_str())
+        .click_accesskit();
+    h.inner.run_steps(4);
+    assert!(h.state().window.has_open_dialog());
+
+    // Reorder the rows, filter alpha out of the visible listing, and refresh.
+    h.state_mut().window.sort = HistorySort {
+        column: SortColumn::Identity,
+        direction: SortDirection::Descending,
+    };
+    h.state_mut().window.filter_text = "beta".to_owned();
+    h.state_mut().listing.invalidate();
+    assert!(
+        h.inner
+            .step_until(|h| matches!(h.state().listing.view(), RecordingListing::Ready { .. }))
+    );
+    h.inner.run_steps(4);
+
+    h.inner.get_by_label(DELETE_RECORDING_CONFIRM_LABEL).click();
+    assert!(h.inner.step_until(|h| {
+        h.state()
+            .entries()
+            .is_some_and(|entries| entries.len() == 1 && entries[0].db_ref == beta_ref)
+    }));
+    assert!(
+        h.state()
+            .entries()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.db_ref != alpha_ref)
+    );
+}
+
+#[rstest::rstest]
+#[case::deleted_elsewhere(false)]
+#[case::renamed_while_open(true)]
+fn stale_delete_confirmation_resolves_explicitly_without_deleting(#[case] rename: bool) {
+    let (mut harness, refs) = history_harness_with_recordings(&[
+        ("auto:alpha.gtd", 1_748_000_000),
+        ("auto:beta.gtd", 1_748_005_000),
+    ]);
+    harness.load_recordings_before_first_frame();
+    let [alpha_ref, beta_ref]: [DatabaseRef; 2] = refs.try_into().expect("two stored recordings");
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(1000.0, 500.0))
+        .ui_state(pump_history, harness);
+    h.inner.run_steps(6);
+
+    h.inner.get_by_label_contains("alpha.gtd").click_secondary();
+    h.inner.run_steps(2);
+    h.inner
+        .get_by_label(format!("{ICON_TRASH} {DELETE_RECORDING_LABEL}").as_str())
+        .click_accesskit();
+    h.inner.run_steps(4);
+
+    if rename {
+        h.state()
+            .worker
+            .rename_identity(alpha_ref.identity.clone(), "renamed_alpha".to_owned());
+    } else {
+        h.state()
+            .worker
+            .delete_recordings(vec![alpha_ref.clone()], DeleteReason::Manual);
+    }
+    assert!(h.inner.step_until(|h| {
+        h.state().entries().is_some_and(|entries| {
+            entries.iter().all(|entry| entry.db_ref != alpha_ref)
+                && entries.iter().any(|entry| entry.db_ref == beta_ref)
+        })
+    }));
+    h.inner.run_steps(4);
+
+    assert!(h.state().window.has_open_dialog());
+    assert!(
+        h.inner
+            .get_by_label(DELETE_RECORDING_CONFIRM_LABEL)
+            .accesskit_node()
+            .is_disabled()
+    );
+    if rename {
+        h.inner
+            .get_by_label_contains("This recording changed in history");
+    } else {
+        h.inner
+            .get_by_label_contains("This recording is no longer in history");
+    }
+
+    h.inner.get_by_label("Close").click();
+    h.inner.run_steps(2);
+    assert!(!h.state().window.has_open_dialog());
+    let expected_remaining = if rename { 2 } else { 1 };
+    assert_eq!(
+        h.state().entries().map(<[RecordingEntry]>::len),
+        Some(expected_remaining)
+    );
+}
+
+#[test]
+fn snapshot_delete_recording_confirmation() {
+    let mut entry = listing::with_stored_logs(listing::entry_with_identity("auto:ride.gtd"), 2);
+    entry.meta.time_range =
+        NavPointTimeRange::covering(&[1_715_351_520_000_000, 1_715_355_120_000_000]);
+    let target = DeleteRecordingTarget::from_entry(&entry);
+    let mut harness = history_harness(vec![entry]);
+    harness.worker.hide_path();
+    harness
+        .window
+        .delete_recording_prompt
+        .open(target, WriteAccess::Owner);
+    let mut h = TestHarness::builder()
+        .size(egui::vec2(900.0, 500.0))
+        .ui_state(show_history, harness);
+    for _ in 0..4 {
+        h.run();
+    }
+    h.snapshot("delete_recording_confirmation");
 }
 
 /// How far the shelf tests drag the History window's bottom-right corner down:

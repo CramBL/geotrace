@@ -9,7 +9,6 @@ use egui_phosphor::regular::SLIDERS_HORIZONTAL as ICON_SLIDERS_HORIZONTAL;
 use egui_phosphor::regular::TRASH as ICON_TRASH;
 use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_fmt::UTC_MINUTE_FORMAT;
-use gt_log_view::LogAttachmentRef;
 use gt_pending_writes::WriteAccess;
 use gt_store::{
     ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, StoredTrackSnapshot, TrackState,
@@ -24,9 +23,11 @@ use gt_ui_theme::labels;
 use jiff::{SignedDuration, Timestamp};
 use strum::IntoEnumIterator as _;
 
+use super::delete_recording_prompt::DeleteRecordingTarget;
+use super::row_actions::{self, RecordingSecondaryAction, RecordingSecondaryMenu};
 use super::shelf::{InitialShelfTracks, ShelfRefreshState, ShelfState, ShelfTracks};
 use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, RenameEdit, SortColumn};
-use crate::app::history_db::{DeleteReason, HistoryWorker};
+use crate::app::history_db::HistoryWorker;
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenState};
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 
@@ -43,6 +44,7 @@ pub(super) fn history_table(
         rename,
         shelf,
         shelf_raised_the_delete,
+        delete_recording_requested,
         open_requested,
         sort,
         write_access,
@@ -134,6 +136,7 @@ pub(super) fn history_table(
                                 open_state,
                                 open_slot_width: floors.open_slot,
                                 open_requested,
+                                delete_recording_requested,
                                 worker,
                                 rename,
                                 shelf,
@@ -233,11 +236,7 @@ impl MetadataColumnFloors {
                 }
             })
             .collect();
-        let compact_width = self.open_slot
-            + ui.spacing().item_spacing.x
-            + buttons::button_width(ui, ICON_MORE)
-            + ui.spacing().icon_width
-            + ui.spacing().icon_spacing;
+        let compact_width = whole_pixels(ui, recording_action_row_width(ui, self.open_slot));
         specs.push(ColumnSpec {
             key: HistoryColumn::Actions,
             role: ColumnRole::Actions { compact_width },
@@ -333,13 +332,14 @@ fn open_action_slot_width(ui: &egui::Ui) -> f32 {
     open.max(awaiting).max(loaded).max(spinner).max(failed)
 }
 
+fn recording_action_row_width(ui: &egui::Ui, open_slot_width: f32) -> f32 {
+    open_slot_width + ui.spacing().item_spacing.x + buttons::button_width(ui, ICON_MORE)
+}
+
 fn action_column_width(ui: &egui::Ui, open_slot_width: f32) -> f32 {
-    let between_the_two_controls = ui.spacing().item_spacing.x;
-    let recording_row = open_slot_width
-        + between_the_two_controls
-        + buttons::button_width(ui, DELETE_RECORDING_LABEL);
+    let recording_row = recording_action_row_width(ui, open_slot_width);
     let shelf_closing_line = buttons::button_width(ui, UNSHELVE_ALL_LABEL)
-        + between_the_two_controls
+        + ui.spacing().item_spacing.x
         + FramelessIconButton::new(ICON_TRASH).width(ui);
     recording_row.max(shelf_closing_line)
 }
@@ -711,6 +711,7 @@ pub(super) struct HistoryTable<'a> {
     pub shelf: &'a mut ShelfState,
     /// Set to the shelf's recording when the closing line's delete is pressed.
     pub shelf_raised_the_delete: &'a mut Option<DatabaseRef>,
+    pub delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
     pub open_requested: &'a mut Option<DatabaseRef>,
     pub sort: &'a mut HistorySort,
     pub write_access: WriteAccess,
@@ -721,6 +722,7 @@ struct RecordingRowRender<'a> {
     open_state: RowOpenState<'a>,
     open_slot_width: f32,
     open_requested: &'a mut Option<DatabaseRef>,
+    delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
     worker: &'a HistoryWorker,
     rename: &'a mut Option<RenameEdit>,
     shelf: &'a mut ShelfState,
@@ -836,6 +838,7 @@ fn render_row(
         open_state,
         open_slot_width,
         open_requested,
+        delete_recording_requested,
         worker,
         rename,
         shelf,
@@ -843,6 +846,7 @@ fn render_row(
         plan,
     }: RecordingRowRender<'_>,
 ) {
+    let secondary_menu = RecordingSecondaryMenu::for_entry(entry, write_access);
     for column in &plan.columns {
         match column.key {
             HistoryColumn::Sortable(SortColumn::Identity) => {
@@ -854,7 +858,15 @@ fn render_row(
                     {
                         render_rename_editor(ui, rename, worker);
                     } else {
-                        identity_cell(ui, entry, worker, rename, write_access);
+                        identity_cell(
+                            ui,
+                            entry,
+                            &secondary_menu,
+                            worker,
+                            rename,
+                            delete_recording_requested,
+                            write_access,
+                        );
                     }
                 });
             }
@@ -897,40 +909,36 @@ fn render_row(
                     {
                         *open_requested = Some(entry.db_ref.clone());
                     }
-                    let secondary_actions = |ui: &mut egui::Ui| {
-                        if ui
-                            .add_enabled(
-                                write_access.allows_writing(),
-                                Button::new(DELETE_RECORDING_LABEL).small(),
-                            )
-                            .on_hover_text("Permanently delete this recording from history")
-                            .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
-                            .clicked()
-                        {
-                            worker.delete_recordings(
-                                vec![entry.db_ref.clone()],
-                                DeleteReason::Manual,
-                            );
-                        }
-                        if plan.actions == ActionPresentation::Compact
-                            && !plan.columns.iter().any(|column| {
-                                matches!(column.key, HistoryColumn::Sortable(SortColumn::Logs))
-                            })
-                        {
-                            attached_logs_cell(ui, entry, worker);
-                        }
-                    };
-                    match plan.actions {
-                        ActionPresentation::Compact => {
-                            ui.menu_button(ICON_MORE, secondary_actions)
-                                .response
-                                .on_hover_text("Recording actions");
-                        }
-                        ActionPresentation::Full => secondary_actions(ui),
+                    if let Some(action) = secondary_menu.overflow_button_ui(ui) {
+                        apply_secondary_action(
+                            action,
+                            entry,
+                            worker,
+                            rename,
+                            delete_recording_requested,
+                        );
                     }
                 });
             }
         }
+    }
+}
+
+fn apply_secondary_action(
+    action: RecordingSecondaryAction,
+    entry: &RecordingEntry,
+    worker: &HistoryWorker,
+    rename: &mut Option<RenameEdit>,
+    delete_recording_requested: &mut Option<DeleteRecordingTarget>,
+) {
+    match action {
+        RecordingSecondaryAction::Delete => {
+            *delete_recording_requested = Some(DeleteRecordingTarget::from_entry(entry));
+        }
+        RecordingSecondaryAction::OpenAttachedLog(open) => {
+            worker.load_attached_log(open.attachment, open.name);
+        }
+        RecordingSecondaryAction::Rename => begin_rename(rename, entry),
     }
 }
 
@@ -941,30 +949,9 @@ fn attached_logs_cell(ui: &mut egui::Ui, entry: &RecordingEntry, worker: &Histor
     let Some(label) = attached_logs_label(entry) else {
         return;
     };
-    ui.menu_button(label, |ui| {
-        for listed in &entry.log_attachments {
-            ui.horizontal(|ui| {
-                let name = listed.display_name();
-                ui.add(Label::new(name.as_ref()).truncate());
-                if ui
-                    .button(OPEN_LOG_LABEL)
-                    .on_hover_text(OPEN_LOG_HOVER)
-                    .clicked()
-                {
-                    worker.load_attached_log(
-                        LogAttachmentRef {
-                            recording: entry.db_ref.clone(),
-                            id: listed.id,
-                        },
-                        name.into_owned(),
-                    );
-                    ui.close();
-                }
-            });
-        }
-    })
-    .response
-    .on_hover_text(ATTACHED_LOGS_HOVER);
+    if let Some(open) = row_actions::attached_logs_menu_ui(ui, entry, &label) {
+        worker.load_attached_log(open.attachment, open.name);
+    }
 }
 
 /// What the Points cell of a recording row states: the recording's nav-point
@@ -1228,8 +1215,10 @@ fn begin_rename(rename: &mut Option<RenameEdit>, entry: &RecordingEntry) {
 fn identity_cell(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
+    secondary_menu: &RecordingSecondaryMenu<'_>,
     worker: &HistoryWorker,
     rename: &mut Option<RenameEdit>,
+    delete_recording_requested: &mut Option<DeleteRecordingTarget>,
     write_access: WriteAccess,
 ) {
     let writes_recordings = write_access.allows_writing();
@@ -1305,22 +1294,8 @@ fn identity_cell(
         begin_rename(rename, entry);
     }
     label.context_menu(|ui| {
-        attached_logs_cell(ui, entry, worker);
-        if ui
-            .add_enabled(writes_recordings, Button::new("Rename"))
-            .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
-            .clicked()
-        {
-            begin_rename(rename, entry);
-            ui.close();
-        }
-        if ui
-            .add_enabled(writes_recordings, Button::new("Delete"))
-            .on_disabled_hover_text(READ_ONLY_RECORDING_HISTORY_HOVER)
-            .clicked()
-        {
-            worker.delete_recordings(vec![entry.db_ref.clone()], DeleteReason::Manual);
-            ui.close();
+        if let Some(action) = secondary_menu.menu_ui(ui) {
+            apply_secondary_action(action, entry, worker, rename, delete_recording_requested);
         }
     });
 }
@@ -1362,8 +1337,6 @@ pub(super) const RETRY_OPEN_HOVER: &str = "Retry opening this recording";
 
 const FAILED_INDICATOR_GAP: f32 = 2.0;
 
-const DELETE_RECORDING_LABEL: &str = "Delete";
-
 pub(super) const UNSHELVE_LABEL: &str = "Unshelve";
 
 pub(super) const UNSHELVE_ALL_LABEL: &str = "Unshelve all";
@@ -1387,12 +1360,6 @@ const RETRY_SHELF_HOVER: &str = "Reload this recording's shelved tracks";
 const IDENTITY_MIN_EMS: f32 = 14.0;
 const HISTORY_TABLE_ID: &str = "history_list";
 const HIDDEN_SORT_ID: &str = "history_hidden_sort";
-
-pub(in crate::app) const OPEN_LOG_LABEL: &str = "Open log";
-
-const OPEN_LOG_HOVER: &str = "Load this log into the log viewer";
-
-const ATTACHED_LOGS_HOVER: &str = "The logs stored with this recording";
 
 /// How many channels the hover lists before summarizing the rest, so a
 /// recording carrying dozens of them still produces a readable tooltip.

@@ -21,6 +21,7 @@
 - **MCP:** The `open_point` tool marks the point whose card it opens with a square box on the map, and a contracting ping arrives on the box.
 - **Plots:** The view of the plot animates as it follows the range of the map while the map moves, and settles on the range once the map stops.
 - **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
+- **Recordings:** History rows expose Rename, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
 
 ### Fixed
 
