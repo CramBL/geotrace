@@ -319,7 +319,7 @@ const ASSET_CIRCUMRADIUS_FRACTION: f32 = 0.925;
 /// single hexagon: a glyph and a half across. Collapsing leaves the surviving
 /// hexagons of a filter at least this far apart, so they never cover each
 /// other's count.
-const CLUSTER_SPACING_PX: f32 = 3.0 * GLYPH_CIRCUMRADIUS_PX;
+pub(crate) const CLUSTER_SPACING_PX: f32 = 3.0 * GLYPH_CIRCUMRADIUS_PX;
 
 /// Matches a cluster must stand for before it draws larger and states its
 /// count. Below it the cluster is a plain glyph: a count of "2" says less than
