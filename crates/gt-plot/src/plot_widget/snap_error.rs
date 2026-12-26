@@ -235,7 +235,7 @@ pub(super) fn add_snap_error_series<'a>(
     let Some(pointer) = pointer else {
         return;
     };
-    if let Some((distance, point)) = hover::nearest_fix_under_pointer(
+    if let Some((distance, point)) = hover::nearest_sorted_fix_under_pointer(
         plot_ui,
         visible_unsnapped,
         |point| *point,

@@ -1,11 +1,10 @@
 //! Narrow entry points used by Criterion benchmarks in `gt-plot`.
 
 use std::iter;
-use std::mem;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use egui::Color32;
+use egui::{Color32, Pos2, RawInput, Vec2};
 use egui_plot::{LineStyle, Plot, PlotPoint};
 use gt_filter::GlobalFilter;
 use gt_types::{LoadedFile, MetricKind, TrackRef};
@@ -79,19 +78,19 @@ pub struct PlotBoundsBench {
 
 pub struct OverlayFrameBench {
     ctx: egui::Context,
-    raw_input: egui::RawInput,
+    raw_input: RawInput,
     x_range: RangeInclusive<f64>,
     y_range: RangeInclusive<f64>,
 }
 
 impl OverlayFrameBench {
     pub fn new(bounds: PlotBoundsBench) -> Self {
-        let raw_input = egui::RawInput {
+        let raw_input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::Vec2::new(PLOT_WIDTH_PX, PLOT_HEIGHT_PX),
+                Pos2::ZERO,
+                Vec2::new(PLOT_WIDTH_PX, PLOT_HEIGHT_PX),
             )),
-            ..egui::RawInput::default()
+            ..RawInput::default()
         };
         Self {
             ctx: egui::Context::default(),
@@ -126,9 +125,8 @@ impl OverlayFrameBench {
             metric_vis: &metric_vis,
             dark_mode: false,
         };
-        let mut hovered = false;
-        let output = self.ctx.run_ui(self.raw_input.clone(), |ui| {
-            self.plot().show(ui, |plot_ui| {
+        let (hovered, shapes) = self.run_plot(|plot, ui| {
+            plot.show(ui, |plot_ui| {
                 let mut nearest = NearestHoverLabel::default();
                 let pointer = Some(plot_ui.screen_from_plot(PlotPoint::new(hover_x, hover_y)));
                 clock_offset::add_off_scale_clock_offsets(
@@ -139,23 +137,22 @@ impl OverlayFrameBench {
                     pointer,
                     &mut nearest,
                 );
-                hovered = nearest.has_candidate();
-            });
+                nearest.has_candidate()
+            })
+            .inner
         });
-        (hovered, output.shapes.len())
+        (hovered.unwrap_or(false), shapes)
     }
 
     pub fn run_util_anomaly_overlay(
         &self,
         series: &PlotTrackSeriesBench,
-        hover_x: f64,
-        hover_y: f64,
+        hover: PlotPoint,
     ) -> (bool, usize) {
-        let mut hovered = false;
-        let output = self.ctx.run_ui(self.raw_input.clone(), |ui| {
-            self.plot().show(ui, |plot_ui| {
+        let (hovered, shapes) = self.run_plot(|plot, ui| {
+            plot.show(ui, |plot_ui| {
                 let mut nearest = NearestHoverLabel::default();
-                let pointer = Some(plot_ui.screen_from_plot(PlotPoint::new(hover_x, hover_y)));
+                let pointer = Some(plot_ui.screen_from_plot(hover));
                 utilization::add_util_anomalies(
                     plot_ui,
                     &series.series,
@@ -165,10 +162,11 @@ impl OverlayFrameBench {
                     &mut nearest,
                     false,
                 );
-                hovered = nearest.has_candidate();
-            });
+                nearest.has_candidate()
+            })
+            .inner
         });
-        (hovered, output.shapes.len())
+        (hovered.unwrap_or(false), shapes)
     }
 
     pub fn run_snap_error_overlay(&self, snap: &SnapErrorBench, hover_x: f64) -> (bool, usize) {
@@ -191,9 +189,8 @@ impl OverlayFrameBench {
             },
             dark_mode: false,
         };
-        let mut hovered = false;
-        let output = self.ctx.run_ui(self.raw_input.clone(), |ui| {
-            self.plot().show(ui, |plot_ui| {
+        let (hovered, shapes) = self.run_plot(|plot, ui| {
+            plot.show(ui, |plot_ui| {
                 let mut nearest = NearestHoverLabel::default();
                 let pointer = Some(plot_ui.screen_from_plot(PlotPoint::new(hover_x, 0.0)));
                 snap_error::add_snap_error_series(
@@ -206,32 +203,44 @@ impl OverlayFrameBench {
                     &mut nearest,
                     style,
                 );
-                hovered = nearest.has_candidate();
-            });
+                nearest.has_candidate()
+            })
+            .inner
         });
-        (hovered, output.shapes.len())
+        (hovered.unwrap_or(false), shapes)
     }
 
     pub fn run_sorted_hover_lookup(&self, points: &[PlotPoint], hover_x: f64) -> Option<f64> {
-        let mut matched_x = None;
-        let output = self.ctx.run_ui(self.raw_input.clone(), |ui| {
-            self.plot().show(ui, |plot_ui| {
+        let (matched_x, _) = self.run_plot(|plot, ui| {
+            plot.show(ui, |plot_ui| {
                 let pointer = plot_ui.screen_from_plot(PlotPoint::new(hover_x, 0.0));
-                matched_x = hover::nearest_fix_under_pointer(
+                hover::nearest_sorted_fix_under_pointer(
                     plot_ui,
                     points,
                     |point| *point,
                     pointer,
                     ANOMALY_HOVER_RADIUS_PX,
                 )
-                .map(|(_, point)| point.x);
-            });
+                .map(|(_, point)| point.x)
+            })
+            .inner
         });
-        mem::drop(output);
-        matched_x
+        matched_x.flatten()
     }
 
-    fn plot(&self) -> Plot<'static> {
+    fn run_plot<R>(
+        &self,
+        mut show: impl FnMut(Plot<'_>, &mut egui::Ui) -> R,
+    ) -> (Option<R>, usize) {
+        let mut result = None;
+        let mut output = self.ctx.run_ui(self.raw_input.clone(), |ui| {
+            result = Some(show(self.plot(), ui));
+        });
+        output.textures_delta.clear();
+        (result, output.shapes.len())
+    }
+
+    fn plot<'a>(&self) -> Plot<'a> {
         Plot::new("bench_plot")
             .width(PLOT_WIDTH_PX)
             .height(PLOT_HEIGHT_PX)

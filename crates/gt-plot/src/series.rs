@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use egui_plot::PlotPoint;
 use gt_analysis::clock_offset::ClockOffsetPlacement;
 use gt_analysis::satellite_utilization::UtilAnomaly;
 use gt_analysis::{SlipAnalysisConfig, SlipThresholds};
@@ -75,6 +76,7 @@ pub(crate) struct TrackSeries {
     pub clock_offset_placement: ClockOffsetPlacement,
     /// Observation epochs with known usage below the elevation mask.
     pub util_anomalies: Vec<UtilAnomaly>,
+    pub util_anomaly_points: Vec<PlotPoint>,
     pub channels: Vec<ChannelSeries>,
 }
 
@@ -204,6 +206,11 @@ impl TrackSeries {
         analysis: AnalysisConfig,
     ) {
         let diagnostics = build_diagnostic_series(&track.points, analysis);
+        self.util_anomaly_points = diagnostics
+            .anomalies
+            .iter()
+            .map(|anomaly| PlotPoint::new(anomaly.t, anomaly.value))
+            .collect();
         self.util_anomalies = diagnostics.anomalies;
         self.metrics
             .retain(|kind, _| !diagnostics.metrics.contains_key(kind));
@@ -445,6 +452,11 @@ fn build_track_series(
         ),
         clock_delta_ms,
         clock_offset_placement,
+        util_anomaly_points: diagnostics
+            .anomalies
+            .iter()
+            .map(|anomaly| PlotPoint::new(anomaly.t, anomaly.value))
+            .collect(),
         util_anomalies: diagnostics.anomalies,
         channels: track.channels.iter().map(build_channel_series).collect(),
     }

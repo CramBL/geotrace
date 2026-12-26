@@ -309,8 +309,8 @@ fn bench_overlays(criterion: &mut Criterion) {
         x: start_x..=anomaly_end_x,
         y: 0.0..=100.0,
     });
-    let (hovered, shapes) =
-        anomaly_frame.run_util_anomaly_overlay(&anomaly_series, anomaly_mid_x, 100.0);
+    let anomaly_hover = PlotPoint::new(anomaly_mid_x, 100.0);
+    let (hovered, shapes) = anomaly_frame.run_util_anomaly_overlay(&anomaly_series, anomaly_hover);
     assert!(hovered, "util_anomaly_overlay must hit an anomaly");
     assert!(shapes > 0, "util_anomaly_overlay must paint shapes");
     group.throughput(Throughput::Elements(anomaly_count as u64));
@@ -318,8 +318,7 @@ fn bench_overlays(criterion: &mut Criterion) {
         bencher.iter(|| {
             anomaly_frame.run_util_anomaly_overlay(
                 hint::black_box(&anomaly_series),
-                hint::black_box(anomaly_mid_x),
-                100.0,
+                hint::black_box(anomaly_hover),
             )
         });
     });

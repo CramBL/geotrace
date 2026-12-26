@@ -62,28 +62,39 @@ pub(super) fn add_util_anomalies<'a>(
     nearest: &mut NearestHoverLabel,
     dark_mode: bool,
 ) {
-    let visible = hover::visible_by_x(&series.util_anomalies, |a| a.t, x_range);
+    debug_assert_eq!(
+        series.util_anomalies.len(),
+        series.util_anomaly_points.len()
+    );
+    let visible_range = hover::visible_x_range(&series.util_anomalies, |a| a.t, x_range);
+    let visible = series
+        .util_anomalies
+        .get(visible_range.clone())
+        .unwrap_or_default();
+    let visible_points = series
+        .util_anomaly_points
+        .get(visible_range)
+        .unwrap_or_default();
     if visible.is_empty() {
         return;
     }
 
-    let points: Vec<PlotPoint> = visible
-        .iter()
-        .map(|a| PlotPoint::new(a.t, a.value))
-        .collect();
     plot_ui.points(
-        Points::new("Masked-out used satellites", PlotPoints::Owned(points))
-            .shape(MarkerShape::Cross)
-            .color(gt_ui_theme::error_indicator(dark_mode))
-            .radius(ANOMALY_MARKER_RADIUS)
-            // Suppress native hover for the shared custom tooltip.
-            .allow_hover(false),
+        Points::new(
+            "Masked-out used satellites",
+            PlotPoints::Borrowed(visible_points),
+        )
+        .shape(MarkerShape::Cross)
+        .color(gt_ui_theme::error_indicator(dark_mode))
+        .radius(ANOMALY_MARKER_RADIUS)
+        // Suppress native hover for the shared custom tooltip.
+        .allow_hover(false),
     );
 
     let Some(pointer) = pointer else {
         return;
     };
-    if let Some((distance, anomaly)) = hover::nearest_fix_under_pointer(
+    if let Some((distance, anomaly)) = hover::nearest_sorted_fix_under_pointer(
         plot_ui,
         visible,
         |anomaly| PlotPoint::new(anomaly.t, anomaly.value),

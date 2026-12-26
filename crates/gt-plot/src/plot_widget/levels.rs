@@ -1,6 +1,8 @@
 //! Mipmap level selection: the per-frame sample budget and the cached
 //! per-track level choices every metric line draws from.
 
+use std::ops::RangeInclusive;
+
 use gt_analysis::clock_offset::{ClockOffsetPlacement, ExcursionSample};
 use gt_egui_mipmap::{KeyedMipMap, LevelSelection, MipMap, SelectionRange};
 use gt_types::MetricKind;
@@ -8,6 +10,7 @@ use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 
 use super::FilterTimeWindow;
+use super::clock_offset;
 use crate::series::{FixMetricRun, TrackSeries};
 
 /// Full-resolution sample target for a single track filling the plot width:
@@ -168,16 +171,15 @@ impl TrackSeries {
         }
         if kind == MetricKind::ClockDeltaMs {
             let bound = window.hard_bound();
-            let samples_in_window = |samples: &[ExcursionSample]| {
-                samples.iter().any(|sample| bound.contains(&sample.t))
-            };
             let off_scale = match &self.clock_offset_placement {
                 ClockOffsetPlacement::BaselineOffScale(baseline) => {
-                    samples_in_window(&baseline.samples)
+                    samples_in_bound(&baseline.samples, &self.clock_delta_ms, &bound)
                 }
-                ClockOffsetPlacement::BaselineOnScale(excursions) => excursions
-                    .iter()
-                    .any(|excursion| samples_in_window(&excursion.samples)),
+                ClockOffsetPlacement::BaselineOnScale(excursions) => {
+                    excursions.iter().any(|excursion| {
+                        samples_in_bound(&excursion.samples, &self.clock_delta_ms, &bound)
+                    })
+                }
             };
             if off_scale {
                 return true;
@@ -202,6 +204,22 @@ impl TrackSeries {
             (MetricKind::ClockDeltaMs, &self.clock_delta_ms),
         ]
     }
+}
+
+fn samples_in_bound(
+    samples: &[ExcursionSample],
+    fix_runs: &[FixMetricRun],
+    bound: &RangeInclusive<f64>,
+) -> bool {
+    if bound.is_empty() || samples.is_empty() {
+        return false;
+    }
+    clock_offset::samples_by_fix_run(samples, fix_runs).any(|(_, slice)| {
+        let first = slice.partition_point(|sample| sample.t < *bound.start());
+        slice
+            .get(first)
+            .is_some_and(|sample| sample.t <= *bound.end())
+    })
 }
 
 /// Compute fresh level selections for all metrics of one track's series.
@@ -275,7 +293,7 @@ const BUDGET_TRACK_MULTIPLE: usize = 8;
 mod tests {
     use std::ops::RangeInclusive;
 
-    use gt_filter::GlobalFilter;
+    use gt_filter::{GlobalFilter, TimeWindow};
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::time_types::{GpsTime, SysTime};
     use gt_types::tpv::TimePositionVelocity;
@@ -284,7 +302,7 @@ mod tests {
     use rustc_hash::FxHashMap;
 
     use super::*;
-    use crate::AnalysisConfig;
+    use crate::{AnalysisConfig, series};
 
     fn at_second(offset: i64) -> Timestamp {
         Timestamp::from_second(FIRST_FIX_SECS + offset).expect("a valid timestamp")
@@ -545,6 +563,64 @@ mod tests {
             1,
         ));
         assert_eq!(drawn_seconds(points, 300..=400), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn off_scale_clock_delta_has_samples_in_handles_monotonic_and_backward_time_steps() {
+        let host_ahead = SignedDuration::from_hours(48);
+        let monotonic_points = gt_test_utils::fixtures::nav_points_with_a_host_clock_from(
+            at_second(0),
+            10,
+            1,
+            host_ahead,
+        );
+        let monotonic_files = [recording(monotonic_points)];
+        let monotonic =
+            &series::build_all_series(&monotonic_files, AnalysisConfig::default())[0].series;
+        assert!(monotonic.has_samples_in(
+            MetricKind::ClockDeltaMs,
+            FilterTimeWindow::from(
+                &GlobalFilter::default().with_time_bounds(Some(at_second(4)), Some(at_second(6))),
+            ),
+        ));
+        assert!(!monotonic.has_samples_in(
+            MetricKind::ClockDeltaMs,
+            FilterTimeWindow::from(
+                &GlobalFilter::default().with_time_bounds(Some(at_second(20)), Some(at_second(30))),
+            ),
+        ));
+        assert!(!monotonic.has_samples_in(
+            MetricKind::ClockDeltaMs,
+            FilterTimeWindow::from(&GlobalFilter::default().with_time_window(TimeWindow::Empty)),
+        ));
+
+        let mut backward_points = gt_test_utils::fixtures::nav_points_with_a_host_clock_from(
+            at_second(100),
+            5,
+            1,
+            host_ahead,
+        );
+        backward_points.extend(gt_test_utils::fixtures::nav_points_with_a_host_clock_from(
+            at_second(10),
+            5,
+            1,
+            host_ahead,
+        ));
+        let backward_files = [recording(backward_points)];
+        let backward =
+            &series::build_all_series(&backward_files, AnalysisConfig::default())[0].series;
+        assert!(backward.has_samples_in(
+            MetricKind::ClockDeltaMs,
+            FilterTimeWindow::from(
+                &GlobalFilter::default().with_time_bounds(Some(at_second(12)), Some(at_second(13))),
+            ),
+        ));
+        assert!(!backward.has_samples_in(
+            MetricKind::ClockDeltaMs,
+            FilterTimeWindow::from(
+                &GlobalFilter::default().with_time_bounds(Some(at_second(50)), Some(at_second(60))),
+            ),
+        ));
     }
 
     #[test]
