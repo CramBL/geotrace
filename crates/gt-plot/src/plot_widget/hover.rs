@@ -173,15 +173,27 @@ pub(super) fn nearest_under_pointer<T>(
         .min_by(|(left, _), (right, _)| left.total_cmp(right))
 }
 
-pub(super) fn nearest_fix_under_pointer<'a, T>(
+pub(super) fn nearest_sorted_fix_under_pointer<'a, T>(
     plot_ui: &egui_plot::PlotUi<'_>,
     fixes: &'a [T],
     at: impl Fn(&T) -> PlotPoint,
     pointer: egui::Pos2,
     radius_px: f32,
 ) -> Option<(f32, &'a T)> {
+    let search_radius = radius_px + HOVER_CLIP_PADDING_PX;
+    let x0 = plot_ui
+        .plot_from_screen(egui::Pos2::new(pointer.x - search_radius, pointer.y))
+        .x;
+    let x1 = plot_ui
+        .plot_from_screen(egui::Pos2::new(pointer.x + search_radius, pointer.y))
+        .x;
+    let candidates = if x0.is_finite() && x1.is_finite() {
+        visible_by_x(fixes, |fix| at(fix).x, x0.min(x1)..=x0.max(x1))
+    } else {
+        fixes
+    };
     nearest_under_pointer(
-        fixes,
+        candidates,
         |fix| plot_ui.screen_from_plot(at(fix)).distance(pointer),
         radius_px,
     )
@@ -209,10 +221,16 @@ pub(super) fn show_nearest_hover_label(
 
 pub(super) const ANOMALY_HOVER_RADIUS_PX: f32 = 7.0;
 pub(super) const HOVER_RADIUS_PX: f32 = 12.0;
+/// Pad the screen-space x clip so `f32` round-trip rounding at `radius_px`
+/// cannot drop a boundary candidate before the exact distance check.
+const HOVER_CLIP_PADDING_PX: f32 = 1.0;
 const HOVER_LABEL_TOOLTIP_GAP: f32 = 12.0;
 
 #[cfg(test)]
 mod tests {
+    use egui::{Pos2, RawInput, Vec2};
+    use egui_plot::{Plot, PlotPoint};
+
     use super::NearestCandidate;
 
     #[test]
@@ -261,5 +279,50 @@ mod tests {
             super::visible_by_x(&xs, |&x| x, x_min..=x_max),
             expected.as_slice()
         );
+    }
+
+    #[test]
+    fn nearest_sorted_fix_under_pointer_matches_full_scan_including_ties() {
+        let points: Vec<PlotPoint> = (0..100)
+            .map(|index| PlotPoint::new(index as f64, 0.0))
+            .collect();
+        let ctx = egui::Context::default();
+        let raw_input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(500.0, 200.0),
+            )),
+            ..RawInput::default()
+        };
+        let mut sorted_result = None;
+        let mut linear_result = None;
+        let mut output = ctx.run_ui(raw_input, |ui| {
+            Plot::new("hover_test")
+                .width(500.0)
+                .height(200.0)
+                .default_x_bounds(0.0, 100.0)
+                .default_y_bounds(-10.0, 10.0)
+                .show(ui, |plot_ui| {
+                    // Midpoint between x = 50 and x = 51 forces a tie where the earlier point wins.
+                    let pointer = plot_ui.screen_from_plot(PlotPoint::new(50.5, 0.0));
+                    sorted_result = super::nearest_sorted_fix_under_pointer(
+                        plot_ui,
+                        &points,
+                        |point| *point,
+                        pointer,
+                        super::ANOMALY_HOVER_RADIUS_PX,
+                    )
+                    .map(|(distance, point)| (distance, point.x));
+                    linear_result = super::nearest_under_pointer(
+                        &points,
+                        |point| plot_ui.screen_from_plot(*point).distance(pointer),
+                        super::ANOMALY_HOVER_RADIUS_PX,
+                    )
+                    .map(|(distance, point)| (distance, point.x));
+                });
+        });
+        output.textures_delta.clear();
+        assert_eq!(sorted_result, linear_result);
+        assert_eq!(sorted_result.map(|(_, x)| x), Some(50.0));
     }
 }

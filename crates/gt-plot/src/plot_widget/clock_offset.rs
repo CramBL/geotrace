@@ -123,26 +123,6 @@ enum OffScaleCause<'a> {
     Excursion(&'a ClockOffsetExcursion),
 }
 
-/// One held-back sample, placed against the view the plot draws this frame.
-struct PlacedMarker<'a> {
-    placement: Placement,
-    at: PlotPoint,
-    sample: ExcursionSample,
-    cause: OffScaleCause<'a>,
-}
-
-impl<'a> PlacedMarker<'a> {
-    fn new(sample: ExcursionSample, cause: OffScaleCause<'a>, y: VisibleYRange) -> Self {
-        let (placement, at) = placed_point(&sample, y);
-        Self {
-            placement,
-            at,
-            sample,
-            cause,
-        }
-    }
-}
-
 /// One run of consecutive held-back samples against the view the plot draws
 /// this frame, and the clock offset line beside it.
 struct RunPlacement<'a> {
@@ -335,72 +315,69 @@ pub(super) fn add_off_scale_clock_offsets(
         min: bounds.min()[1],
         max: bounds.max()[1],
     };
-    let (title, sample_runs): (&str, Vec<(OffScaleCause<'_>, &[ExcursionSample])>) =
-        match &series.clock_offset_placement {
-            ClockOffsetPlacement::BaselineOffScale(off_scale) => (
-                OFF_SCALE_BASELINE_TITLE,
-                vec![(OffScaleCause::Baseline, off_scale.samples.as_slice())],
-            ),
-            ClockOffsetPlacement::BaselineOnScale(excursions) => (
-                EXCURSION_TITLE,
-                excursions
-                    .iter()
-                    .map(|excursion| {
-                        (
-                            OffScaleCause::Excursion(excursion),
-                            excursion.samples.as_slice(),
-                        )
-                    })
-                    .collect(),
-            ),
-        };
-
-    let mut placed: Vec<PlacedMarker<'_>> = Vec::new();
     let mut runs: Vec<DrawnRun> = Vec::new();
-    for (cause, samples) in sample_runs {
-        let mut add_run = |samples, line| {
-            let run = RunPlacement {
+    let mut add_run = |cause: OffScaleCause<'_>,
+                       samples: &[ExcursionSample],
+                       line: &[PlotPoint]| {
+        let run = RunPlacement {
+            samples,
+            visible: hover::visible_x_range(
                 samples,
-                visible: hover::visible_x_range(
-                    samples,
-                    |s: &ExcursionSample| s.t,
-                    viewport.x_min..=viewport.x_max,
-                ),
-                line,
-                y,
-            };
-            let markers: Vec<PlacedMarker<'_>> = run
-                .visible_samples()
-                .iter()
-                .map(|&sample| PlacedMarker::new(sample, cause, y))
-                .collect();
-            if !markers.is_empty() {
-                runs.push(DrawnRun {
-                    markers: spaced_markers(&markers, |at| plot_ui.screen_from_plot(at).x),
-                    entry: run.entry(),
-                    exit: run.exit(),
-                });
-                placed.extend(markers);
-            }
+                |s: &ExcursionSample| s.t,
+                viewport.x_min..=viewport.x_max,
+            ),
+            line,
+            y,
         };
-        if matches!(cause, OffScaleCause::Baseline) {
-            add_run(samples, &[]);
-        } else if let (Some(first), Some(last)) = (samples.first(), samples.last()) {
-            let fixed = &series.clock_delta_ms;
-            let start = fixed.partition_point(|run| run.fix_range.end <= first.index);
-            for run in fixed
-                .iter()
-                .skip(start)
-                .take_while(|run| run.fix_range.start <= last.index)
-            {
-                add_run(
-                    samples_in_fix_range(samples, &run.fix_range),
-                    run.mipmap.finest_level(),
-                );
-            }
+        let visible = run.visible_samples();
+        if visible.is_empty() {
+            return;
         }
-    }
-    if placed.is_empty() {
+        runs.push(DrawnRun {
+            markers: spaced_markers(visible, y, |t| plot_ui.transform().position_from_point_x(t)),
+            entry: run.entry(),
+            exit: run.exit(),
+        });
+        if let Some(pointer) = pointer
+            && let Some((distance, sample)) = hover::nearest_sorted_fix_under_pointer(
+                plot_ui,
+                visible,
+                |sample| placed_point(sample, y).1,
+                pointer,
+                ANOMALY_HOVER_RADIUS_PX,
+            )
+        {
+            nearest.offer(distance, || {
+                PlotHoverLabel::ClockOffset(ClockOffsetHover::new(track_label, *sample, cause))
+            });
+        }
+    };
+
+    let title = match &series.clock_offset_placement {
+        ClockOffsetPlacement::BaselineOffScale(off_scale) => {
+            for (_, run_samples) in
+                samples_by_fix_run(off_scale.samples.as_slice(), &series.clock_delta_ms)
+            {
+                add_run(OffScaleCause::Baseline, run_samples, &[]);
+            }
+            OFF_SCALE_BASELINE_TITLE
+        }
+        ClockOffsetPlacement::BaselineOnScale(excursions) => {
+            for excursion in excursions {
+                for (run, run_samples) in
+                    samples_by_fix_run(excursion.samples.as_slice(), &series.clock_delta_ms)
+                {
+                    add_run(
+                        OffScaleCause::Excursion(excursion),
+                        run_samples,
+                        run.mipmap.finest_level(),
+                    );
+                }
+            }
+            EXCURSION_TITLE
+        }
+    };
+    if runs.is_empty() {
         return;
     }
 
@@ -411,25 +388,6 @@ pub(super) fn add_off_scale_clock_offsets(
             color: gt_ui_theme::warning_amber(viewport.dark_mode),
         },
     ));
-
-    let Some(pointer) = pointer else {
-        return;
-    };
-    if let Some((distance, marker)) = hover::nearest_fix_under_pointer(
-        plot_ui,
-        &placed,
-        |marker| marker.at,
-        pointer,
-        ANOMALY_HOVER_RADIUS_PX,
-    ) {
-        nearest.offer(distance, || {
-            PlotHoverLabel::ClockOffset(ClockOffsetHover::new(
-                track_label,
-                marker.sample,
-                marker.cause,
-            ))
-        });
-    }
 }
 
 /// Pre-formatted tooltip contents for one off-scale clock offset sample.
@@ -596,10 +554,39 @@ fn held_back_times_within<'a>(
         .flat_map(|samples| samples.iter().map(|sample| sample.t))
 }
 
+pub(super) fn samples_by_fix_run<'a>(
+    samples: &'a [ExcursionSample],
+    fix_runs: &'a [FixMetricRun],
+) -> impl Iterator<Item = (&'a FixMetricRun, &'a [ExcursionSample])> {
+    let range = samples
+        .first()
+        .zip(samples.last())
+        .map(|(first, last)| (first.index, last.index));
+    let start = range.map_or(fix_runs.len(), |(first_index, _)| {
+        fix_runs.partition_point(|run| run.fix_range.end <= first_index)
+    });
+    let last_index = range.map_or(0, |(_, last)| last);
+    fix_runs
+        .iter()
+        .skip(start)
+        .take_while(move |run| run.fix_range.start <= last_index)
+        .filter_map(move |run| {
+            let slice = samples_in_fix_range(samples, &run.fix_range);
+            (!slice.is_empty()).then_some((run, slice))
+        })
+}
+
 fn samples_in_fix_range<'a>(
     samples: &'a [ExcursionSample],
     range: &Range<usize>,
 ) -> &'a [ExcursionSample] {
+    if samples
+        .first()
+        .zip(samples.last())
+        .is_some_and(|(first, last)| first.index >= range.start && last.index < range.end)
+    {
+        return samples;
+    }
     let start = samples.partition_point(|sample| sample.index < range.start);
     let end = samples.partition_point(|sample| sample.index < range.end);
     samples.get(start..end).unwrap_or_default()
@@ -636,25 +623,24 @@ fn glyph_center(transform: &PlotTransform, at: PlotPoint) -> Pos2 {
 }
 
 /// The first marker of every run of markers within [`MARKER_MIN_SPACING_PX`] of
-/// each other, given `screen_x` for one marker's position. `placed` is in
-/// ascending x.
+/// each other, given `screen_x` for one sample's plot x. `samples` is in
+/// ascending x and `screen_x` is monotonically non-decreasing in x.
 fn spaced_markers(
-    placed: &[PlacedMarker<'_>],
-    screen_x: impl Fn(PlotPoint) -> f32,
+    samples: &[ExcursionSample],
+    y: VisibleYRange,
+    screen_x: impl Fn(f64) -> f32,
 ) -> Vec<(Placement, PlotPoint)> {
-    let mut last_drawn_x: Option<f32> = None;
-    placed
-        .iter()
-        .filter(|marker| {
-            let x = screen_x(marker.at);
-            if last_drawn_x.is_some_and(|last| x - last < MARKER_MIN_SPACING_PX) {
-                return false;
-            }
-            last_drawn_x = Some(x);
-            true
-        })
-        .map(|marker| (marker.placement, marker.at))
-        .collect()
+    let mut drawn = Vec::new();
+    let mut cursor = 0;
+    while let Some(sample) = samples.get(cursor) {
+        let (placement, at) = placed_point(sample, y);
+        let last_x = screen_x(at.x);
+        drawn.push((placement, at));
+        let rest = samples.get(cursor + 1..).unwrap_or_default();
+        let step = rest.partition_point(|next| screen_x(next.t) - last_x < MARKER_MIN_SPACING_PX);
+        cursor += 1 + step;
+    }
+    drawn
 }
 
 /// Format a Unix-millisecond timestamp, or an empty string when it is out of
@@ -686,11 +672,15 @@ const OFF_SCALE_BASELINE_TITLE: &str = "Clock offset off the plot's scale";
 
 #[cfg(test)]
 mod tests {
-    use egui::{Rect, Vec2};
-    use egui_plot::PlotBounds;
+    use std::iter;
+
+    use egui::{RawInput, Rect, Vec2};
+    use egui_plot::{Plot, PlotBounds};
+    use jiff::SignedDuration;
     use vec1::{Vec1, vec1};
 
     use super::*;
+    use crate::{AnalysisConfig, series};
 
     /// The `gnss.h5.gtd` sample: a steady −234 ms offset, and this one carrying
     /// the whole 1 h 09 m recording gap.
@@ -931,29 +921,115 @@ mod tests {
 
     #[test]
     fn markers_closer_than_a_glyph_width_draw_as_one() {
-        let excursion = excursion();
-        let placed: Vec<PlacedMarker<'_>> = (0..10)
-            .map(|index| {
-                PlacedMarker::new(
-                    ExcursionSample {
-                        index,
-                        t: T + index as f64,
-                        offset_ms: 0,
-                    },
-                    OffScaleCause::Excursion(&excursion),
-                    VisibleYRange {
-                        min: -1.0,
-                        max: 1.0,
-                    },
-                )
+        let samples: Vec<ExcursionSample> = (0..10)
+            .map(|index| ExcursionSample {
+                index,
+                t: T + index as f64,
+                offset_ms: 0,
             })
             .collect();
 
         // Every third marker clears the spacing of eight, at three points of
         // screen per second.
-        let drawn = spaced_markers(&placed, |at| ((at.x - T) * 3.0) as f32);
+        let drawn = spaced_markers(
+            &samples,
+            VisibleYRange {
+                min: -1.0,
+                max: 1.0,
+            },
+            |t| ((t - T) * 3.0) as f32,
+        );
 
         assert_eq!(drawn.len(), 4);
+    }
+
+    #[test]
+    fn off_scale_baseline_splits_runs_and_hovers_after_a_backward_time_step() {
+        let base = Timestamp::from_second(T as i64).expect("valid timestamp");
+        let host_ahead = SignedDuration::from_hours(48);
+        let mut points = gt_test_utils::fixtures::nav_points_with_a_host_clock_from(
+            base + SignedDuration::from_secs(100),
+            5,
+            1,
+            host_ahead,
+        );
+        points.extend(gt_test_utils::fixtures::nav_points_with_a_host_clock_from(
+            base + SignedDuration::from_secs(10),
+            5,
+            1,
+            host_ahead,
+        ));
+        let file =
+            gt_test_utils::loaded_file_with_tracks(vec![gt_test_utils::loaded_track_with_points(
+                points,
+            )]);
+        let track_series = &series::build_file_series(&file, AnalysisConfig::default())[0];
+        let mut metric_vis = MetricVisibility::default();
+        metric_vis.set(MetricKind::ClockDeltaMs, true);
+        let available = MetricAvailability {
+            samples: iter::once(MetricKind::ClockDeltaMs).collect(),
+            snap_error: false,
+            jamming: false,
+            hp30: false,
+            kp: false,
+            tec: false,
+        };
+        let viewport = ClockOffsetViewport {
+            x_min: T,
+            x_max: T + 120.0,
+            available,
+            metric_vis: &metric_vis,
+            dark_mode: false,
+        };
+        let ctx = egui::Context::default();
+        let raw_input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, FRAME)),
+            ..RawInput::default()
+        };
+        let target_x = T + 12.0;
+        let edge_y = VISIBLE_Y.min + (VISIBLE_Y.max - VISIBLE_Y.min) * EDGE_MARKER_INSET;
+        let mut hovered = false;
+        let mut split_x = 0.0_f32;
+        let mut output = ctx.run_ui(raw_input, |ui| {
+            Plot::new("clock_offset_backward_step")
+                .width(FRAME.x)
+                .height(FRAME.y)
+                .default_x_bounds(T, T + 120.0)
+                .default_y_bounds(VISIBLE_Y.min, VISIBLE_Y.max)
+                .show(ui, |plot_ui| {
+                    let mut nearest = NearestHoverLabel::default();
+                    let pointer = Some(plot_ui.screen_from_plot(PlotPoint::new(target_x, edge_y)));
+                    split_x = plot_ui.screen_from_plot(PlotPoint::new(T + 50.0, edge_y)).x;
+                    add_off_scale_clock_offsets(
+                        plot_ui,
+                        track_series,
+                        None,
+                        viewport,
+                        pointer,
+                        &mut nearest,
+                    );
+                    hovered = nearest.has_candidate();
+                });
+        });
+        output.textures_delta.clear();
+
+        assert!(hovered, "hover must resolve samples after a backward step");
+        let glyph_xs: Vec<f32> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Path(path) => Some(Rect::from_points(&path.points).center().x),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            glyph_xs.iter().any(|&x| x < split_x),
+            "post-step run must draw glyphs left of {split_x}, got {glyph_xs:?}"
+        );
+        assert!(
+            glyph_xs.iter().any(|&x| x > split_x),
+            "pre-step run must draw glyphs right of {split_x}, got {glyph_xs:?}"
+        );
     }
 
     /// The hover reports the sample's real offset and the host stamp it implies,
