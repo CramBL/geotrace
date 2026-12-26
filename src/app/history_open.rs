@@ -19,6 +19,7 @@ use super::history::{self, HistoryWindowFrame};
 use super::history_db::{
     ListRequestId, OpenedRecording, RecordingUiStateError, SessionRestoration,
 };
+use super::keyboard_scope::KeyboardAccess;
 use super::load_failures::{LoadFailure, LoadFailureCause, LoadReadRequest, LoadSource};
 use super::loader::{
     AttachedLogRequester, CompletedLoad, LoadCompletion, LoadedRecordingPlacement,
@@ -805,6 +806,7 @@ impl App {
 
     pub(super) fn show_history_window(&mut self, ui: &egui::Ui) {
         if !self.history_window.open {
+            self.history_window.reset_keyboard_scope();
             return;
         }
         self.history_listing.request_if_missing(&self.history);
@@ -812,6 +814,11 @@ impl App {
         let loaded_metas: Vec<RecordingMeta> = {
             let s = self.shared.borrow();
             s.loaded_files.view().recording_metas()
+        };
+        let keyboard_access = if self.has_open_non_history_foreground_dialog() {
+            KeyboardAccess::Block
+        } else {
+            KeyboardAccess::Permit
         };
         self.history_window.show(
             ui.ctx(),
@@ -823,6 +830,7 @@ impl App {
                 storage: &mut self.storage_settings,
                 databases_opening: self.storage_open.databases_pending().is_some(),
                 write_access: self.pending_writes.write_access(),
+                keyboard_access,
             },
         );
         self.sync_db_path_if_auto_store_changed(storage_before_edit);

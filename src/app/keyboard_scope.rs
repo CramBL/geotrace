@@ -1,4 +1,5 @@
-use egui::{Event, Key, Popup};
+use egui::text_edit::TextEditState;
+use egui::{Event, Key, Modifiers, Popup};
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum KeyboardAccess {
@@ -24,6 +25,24 @@ impl KeyboardAccess {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct EscapeDismissalGuard {
+    popup_was_open: bool,
+    text_edit_had_focus_last_frame: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct LocalEscapeClaim {
+    pub(super) child_dialog: bool,
+    pub(super) local_editor: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WindowEscapeAction {
+    CloseWindow,
+    KeepOpen,
+}
+
 #[derive(Default)]
 pub(super) struct WindowKeyboardScope {
     activated: bool,
@@ -31,6 +50,62 @@ pub(super) struct WindowKeyboardScope {
 }
 
 impl WindowKeyboardScope {
+    pub(super) fn activate(&mut self) {
+        self.activated = true;
+    }
+
+    pub(super) fn begin_window_frame(
+        &mut self,
+        ctx: &egui::Context,
+        was_open: &mut bool,
+    ) -> EscapeDismissalGuard {
+        if !*was_open {
+            self.activated = true;
+            *was_open = true;
+        }
+        EscapeDismissalGuard {
+            popup_was_open: Popup::is_any_open(ctx),
+            text_edit_had_focus_last_frame: widget_had_text_edit_focus_last_frame(
+                ctx,
+                self.focused_widget,
+            ),
+        }
+    }
+
+    pub(super) fn finish_window_escape(
+        &mut self,
+        ctx: &egui::Context,
+        layer: egui::LayerId,
+        keyboard_access: KeyboardAccess,
+        EscapeDismissalGuard {
+            popup_was_open,
+            text_edit_had_focus_last_frame,
+        }: EscapeDismissalGuard,
+        LocalEscapeClaim {
+            child_dialog,
+            local_editor,
+        }: LocalEscapeClaim,
+    ) -> WindowEscapeAction {
+        let owns_keyboard = self.owns_keyboard(ctx, layer);
+        if !owns_keyboard || popup_was_open || child_dialog || !keyboard_access.available(ctx) {
+            return WindowEscapeAction::KeepOpen;
+        }
+        if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            return WindowEscapeAction::KeepOpen;
+        }
+        if local_editor || text_edit_had_focus_last_frame {
+            self.focused_widget = None;
+            WindowEscapeAction::KeepOpen
+        } else {
+            WindowEscapeAction::CloseWindow
+        }
+    }
+
+    pub(super) fn reset_closed(&mut self, was_open: &mut bool) {
+        *was_open = false;
+        *self = Self::default();
+    }
+
     pub(super) fn remember_focus(&mut self, ctx: &egui::Context, layer: egui::LayerId) {
         // egui can clear focus when `Context::read_response` evaluates a pointer click.
         if ctx.input(|input| input.pointer.any_pressed() || input.pointer.any_click()) {
@@ -45,18 +120,7 @@ impl WindowKeyboardScope {
                 .is_some_and(|response| response.layer_id == layer);
             self.focused_widget = owns_focus.then_some(focused);
             self.activated = owns_focus;
-        } else if ctx.input(|input| {
-            input.raw.events.iter().any(|event| {
-                matches!(
-                    event,
-                    Event::Key {
-                        key: Key::Escape,
-                        pressed: true,
-                        ..
-                    }
-                )
-            })
-        }) {
+        } else if escape_pressed_in_raw_events(ctx) {
             if self
                 .focused_widget
                 .is_some_and(|id| !ctx.memory(|memory| memory.had_focus_last_frame(id)))
@@ -83,4 +147,29 @@ impl WindowKeyboardScope {
                     .focused_widget
                     .is_none_or(|id| ctx.memory(|memory| memory.had_focus_last_frame(id))))
     }
+}
+
+pub(super) fn escape_pressed_in_raw_events(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        input.raw.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    })
+}
+
+pub(super) fn widget_had_text_edit_focus_last_frame(
+    ctx: &egui::Context,
+    widget: Option<egui::Id>,
+) -> bool {
+    widget.is_some_and(|id| {
+        ctx.memory(|memory| memory.had_focus_last_frame(id))
+            && TextEditState::load(ctx, id).is_some()
+    })
 }

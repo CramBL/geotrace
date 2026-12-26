@@ -44,6 +44,7 @@ mod storage;
 #[cfg(feature = "self-update")]
 mod update_prompt;
 mod window_fit;
+mod workspace_delete;
 
 /// Fails listing every captured tile the map requested while drawing the frame
 /// about to be snapshotted and did not get, so no fixture-backed snapshot is

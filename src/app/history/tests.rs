@@ -32,6 +32,7 @@ use super::{
 };
 use crate::app::history_db::{DeleteShelvedTracksScope, HistoryWorker, ListRequestId, Response};
 use crate::app::history_list::{HistoryListCache, RecordingListing};
+use crate::app::keyboard_scope::KeyboardAccess;
 use crate::app::read_only_session::READ_ONLY_RECORDING_HISTORY_HOVER;
 use crate::app::storage_controls::AUTO_STORE_LABEL;
 use crate::app::test_util::listing;
@@ -131,6 +132,7 @@ fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             storage: &mut s.storage,
             databases_opening: s.databases_opening,
             write_access: s.write_access,
+            keyboard_access: KeyboardAccess::Permit,
         },
     );
 }
