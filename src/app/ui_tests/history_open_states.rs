@@ -1,9 +1,10 @@
 use std::io;
 use std::sync::Arc;
 
-use egui::Role;
+use egui::{Event, Key, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
 use gt_loader::LoadError;
 use gt_side_panel::NodeKey;
 use gt_store::{
@@ -18,8 +19,9 @@ use tempfile::TempDir;
 use super::App;
 use crate::app::association_batches::RecordingOperationOrigin;
 use crate::app::history::{
-    ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX,
-    OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL, RETRY_LABEL,
+    ALREADY_LOADED_HOVER, AWAITING_CHOICE_LABEL, HISTORY_TABLE_FOCUS_ID, HISTORY_TABLE_LABEL,
+    LOADED_LABEL, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_LABEL,
+    RENAME_RECORDING_LABEL, RETRY_LABEL,
 };
 use crate::app::history_db::{HistoryWorker, Response, UNAVAILABLE_DATABASE_MESSAGE};
 use crate::app::load_failures::{LoadFailure, LoadFailureCause, LoadSource};
@@ -576,4 +578,83 @@ fn disk_load_matching_same_recording_marks_failed_row_loaded() {
             .query_by_role_and_label(Role::Button, RETRY_LABEL)
             .is_none()
     );
+}
+
+#[test]
+fn history_double_click_enter_rename_retarget_and_delete_scope_work_in_app() {
+    let (mut app, _dir, _alpha_ref, _beta_ref) =
+        seed_two_recordings_app(recordings::segmentation());
+
+    let beta_pos = app
+        .get_by_role_and_label(Role::Window, "History")
+        .get_by_label("beta.gtd")
+        .rect()
+        .center();
+    app.double_click_at(beta_pos);
+    assert!(app.step_until(|app| app.state().shared.borrow().loaded_files.len() == 1));
+    app.run_steps(3);
+
+    app.double_click_at(beta_pos);
+    app.run_steps(3);
+    assert_eq!(app.state().shared.borrow().loaded_files.len(), 1);
+
+    app.key_press(Key::ArrowDown);
+    app.run_steps(2);
+    assert_eq!(
+        app.state()
+            .history_window
+            .selected_recording()
+            .map(|db_ref| db_ref.identity.as_str()),
+        Some("auto:alpha.gtd")
+    );
+    assert!(
+        app.get_by_role_and_label(Role::Window, "History")
+            .get_by_label(HISTORY_TABLE_LABEL)
+            .accesskit_node()
+            .is_focused()
+    );
+    app.get_by_role_and_label(Role::Window, "History")
+        .get_by_label("alpha.gtd")
+        .click_secondary();
+    app.run_steps(2);
+    app.get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+        .click_accesskit();
+    app.run_steps(2);
+    app.event(Event::Text(" renamed".to_owned()));
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    assert!(app.step_until(|app| {
+        app.query_by_role_and_label(Role::Window, "History")
+            .is_some_and(|window| window.query_by_label("alpha.gtd renamed").is_some())
+    }));
+    app.run_steps(3);
+    assert_eq!(
+        app.state()
+            .history_window
+            .selected_recording()
+            .map(|db_ref| db_ref.identity.as_str()),
+        Some("alpha.gtd renamed")
+    );
+
+    app.ctx.memory_mut(|memory| {
+        memory.request_focus(egui::Id::unique(HISTORY_TABLE_FOCUS_ID));
+    });
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    assert!(app.step_until(|app| app.state().shared.borrow().loaded_files.len() == 2));
+    app.run_steps(3);
+
+    app.state_mut()
+        .shared
+        .borrow_mut()
+        .tree
+        .selection
+        .insert(NodeKey::File(FileIdx::new(0)));
+    app.key_press(Key::Delete);
+    app.run_steps(2);
+    assert_eq!(app.state().shared.borrow().loaded_files.len(), 2);
+
+    app.key_press(Key::Escape);
+    app.run_steps(2);
+    assert!(!app.state().history_window.open);
 }

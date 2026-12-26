@@ -22,6 +22,7 @@
 - **Plots:** The view of the plot animates as it follows the range of the map while the map moves, and settles on the range once the map stops.
 - **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
 - **Recordings:** History rows expose Rename, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
+- **Recordings:** History highlights full rows on hover, selects a recording on click, opens a recording on double-click, and supports keyboard navigation with Up, Down, Page Up, Page Down, Home, End, and Enter.
 
 ### Fixed
 

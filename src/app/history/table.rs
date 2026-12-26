@@ -1,5 +1,12 @@
-use egui::{Button, ComboBox, Grid, Label, RichText, Role, Spinner, TextEdit, WidgetInfo};
-use egui_extras::{Column, TableBuilder, TableRow};
+use std::ops::RangeInclusive;
+
+use egui::scroll_area::ScrollAreaOutput;
+use egui::style::TableStyle;
+use egui::{
+    Button, ComboBox, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense,
+    SetOpenCommand, Spinner, StrokeKind, TextEdit, WidgetInfo,
+};
+use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use egui_phosphor::regular::ARROW_CLOCKWISE as ICON_RETRY;
 use egui_phosphor::regular::CHECK as ICON_CHECK;
 use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
@@ -11,7 +18,8 @@ use egui_phosphor::regular::WARNING as ICON_WARNING;
 use gt_fmt::UTC_MINUTE_FORMAT;
 use gt_pending_writes::WriteAccess;
 use gt_store::{
-    ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, StoredTrackSnapshot, TrackState,
+    ChannelSummary, DatabaseRef, NavPointTimeRange, RecordingEntry, RecordingMeta,
+    StoredTrackSnapshot, TrackState,
 };
 use gt_ui_components::{
     ActionPresentation, ColumnBudget, ColumnFallback, ColumnPlan, ColumnRole, ColumnSpec,
@@ -25,6 +33,9 @@ use strum::IntoEnumIterator as _;
 
 use super::delete_recording_prompt::DeleteRecordingTarget;
 use super::row_actions::{self, RecordingSecondaryAction, RecordingSecondaryMenu};
+use super::selection::{
+    DoubleClickOrigin, ListingFocusScope, ListingKeyCommand, RecordingSelection, ResolvedSelection,
+};
 use super::shelf::{InitialShelfTracks, ShelfRefreshState, ShelfState, ShelfTracks};
 use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, RenameEdit, SortColumn};
 use crate::app::history_db::HistoryWorker;
@@ -42,6 +53,9 @@ pub(super) fn history_table(
         row_opens,
         worker,
         rename,
+        selection,
+        listing_viewport_rect_last_frame,
+        listing_keyboard_enabled,
         shelf,
         shelf_raised_the_delete,
         delete_recording_requested,
@@ -58,114 +72,521 @@ pub(super) fn history_table(
 
     let floors = metadata_column_floors(ui, entries, entries_revision);
     let plan = floors.column_plan(ui);
-    let sort_height = if plan
-        .columns
-        .iter()
-        .filter(|column| matches!(column.key, HistoryColumn::Sortable(_)))
-        .count()
-        < SortColumn::iter().count()
-    {
-        let response = ui.horizontal_wrapped(|ui| {
-            ComboBox::new(HIDDEN_SORT_ID, "Sort by")
-                .selected_text(sort.column.title())
-                .show_ui(ui, |ui| {
-                    for column in SortColumn::iter() {
-                        if ui
-                            .selectable_label(sort.column == column, column.title())
-                            .clicked()
-                        {
-                            sort.clicked(column);
-                        }
-                    }
-                });
-            if ui
-                .button(sort.column.order_hint(sort.direction))
-                .on_hover_text("Reverse sort order")
-                .clicked()
-            {
-                sort.clicked(sort.column);
-            }
-        });
-        response.response.rect.height() + ui.spacing().item_spacing.y
-    } else {
-        0.0
-    };
+    let sort_height = hidden_sort_controls_ui(ui, &plan, sort);
     if plan.fallback == ColumnFallback::HorizontalScroll {
         ui.set_min_width(plan.width + ui.spacing().scroll.allocated_width());
     }
+
+    let body_max_height = (max_scroll_height - sort_height).max(0.0);
+    let table_style = ui.visuals().table;
+    let vertical_metrics = RowVerticalMetrics::from_table(row_height, &table_style);
+    let viewport_height = listing_viewport_rect_last_frame
+        .as_ref()
+        .map_or(body_max_height, egui::Rect::height)
+        .max(vertical_metrics.stride);
+    let visible_rows = vertical_metrics.visible_page_rows(viewport_height);
+
+    let focus_scope = ListingFocusScope::new();
+    let listing_focused_before_body = listing_keyboard_enabled && focus_scope.has_focus(ui);
+    if listing_focused_before_body {
+        apply_listing_keyboard_commands(
+            ui.ctx(),
+            selection,
+            visible,
+            visible_rows,
+            loaded_metas,
+            row_opens,
+            open_requested,
+        );
+    }
+
+    let scroll_to_listing_row = selection.take_pending_scroll_to().and_then(|target| {
+        listing
+            .iter()
+            .position(|row| matches!(row, ListingRow::Recording(entry) if entry.db_ref == target))
+    });
+
     let mut table = TableBuilder::new(ui)
         .id_salt(HISTORY_TABLE_ID)
         .striped(true)
+        .sense(Sense::CLICK)
+        .animate_scrolling(false)
         .edge_margin(egui::Vec2b::FALSE)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .auto_shrink([false, true])
-        .max_scroll_height((max_scroll_height - sort_height).max(0.0))
+        .max_scroll_height(body_max_height)
         .min_scrolled_height(0.0);
+    if let Some(row_index) = scroll_to_listing_row {
+        table = table.scroll_to_row(row_index, None);
+    }
     for column in &plan.columns {
         table = table.column(Column::exact(column.width).clip(true));
     }
 
+    let mut table = table.header(row_height, |mut header| {
+        for column in &plan.columns {
+            header.col(|ui| {
+                if let HistoryColumn::Sortable(column) = column.key {
+                    let term = (column == SortColumn::Identity).then_some(crate::terms::IDENTITY);
+                    sort_header(ui, column, sort, term);
+                }
+            });
+        }
+    });
+
+    let focus_rect = {
+        let table_ui = table.ui_mut();
+        let fallback = table_ui.available_rect_before_wrap();
+        listing_viewport_rect_last_frame
+            .filter(|rect| rect.height() >= 1.0 && rect.width() >= 1.0)
+            .unwrap_or(fallback)
+            .intersect(table_ui.clip_rect())
+    };
+    let focus_response = focus_scope.register_ui(table.ui_mut(), focus_rect);
+    let double_click_origin = frame_double_click_origin(table.ui_mut().ctx());
+
+    let selected_db_ref = selection
+        .resolve(visible)
+        .visible()
+        .map(|selected| selected.entry().db_ref.clone());
+    let mut selected_row_focus_rect = None;
+    let mut row_events = BodyPointerEvents::default();
     let mut shelf_retry_requested = false;
-    table
-        .header(row_height, |mut header| {
-            for column in &plan.columns {
-                header.col(|ui| {
-                    if let HistoryColumn::Sortable(column) = column.key {
-                        let term =
-                            (column == SortColumn::Identity).then_some(crate::terms::IDENTITY);
-                        sort_header(ui, column, sort, term);
+
+    let body_output = table.body(|mut body| {
+        let geometry = BodyRowGeometry::from_body(&mut body, vertical_metrics, listing.len());
+        let ctx = body.ui_mut().ctx().clone();
+        let any_drag = ctx.dragged_id().is_some();
+
+        body.rows(row_height, listing.len(), |mut row| {
+            let row_index = row.index();
+            let Some(listing_row) = listing.get(row_index) else {
+                return;
+            };
+            let row_rect = geometry.row_rect(row_index);
+            let visible_row_rect = row_rect.intersect(geometry.clip_rect);
+
+            match listing_row {
+                ListingRow::Recording(entry) => {
+                    let open_state = open_state_for_entry(entry, loaded_metas, row_opens);
+                    let is_selected = selected_db_ref
+                        .as_ref()
+                        .is_some_and(|selected| *selected == entry.db_ref);
+                    let pointer_on_row_layer =
+                        ctx.rect_contains_pointer(geometry.layer_id, visible_row_rect);
+                    row.set_selected(is_selected);
+                    row.set_hovered(!any_drag && pointer_on_row_layer);
+
+                    let renaming_this_row = rename
+                        .as_ref()
+                        .is_some_and(|edit| edit.identity == entry.db_ref.identity);
+                    let secondary_menu = RecordingSecondaryMenu::for_entry(entry, write_access);
+                    let row_controls = render_row(
+                        &mut row,
+                        RecordingRowRender {
+                            entry,
+                            open_state,
+                            open_slot_width: floors.open_slot,
+                            open_requested,
+                            delete_recording_requested,
+                            secondary_menu: &secondary_menu,
+                            worker,
+                            rename,
+                            shelf,
+                            plan: &plan,
+                        },
+                    );
+                    let row_response = row.response();
+                    if is_selected {
+                        selected_row_focus_rect = Some(row_rect);
                     }
-                });
+                    handle_recording_row_interaction(RecordingRowInteraction {
+                        entry,
+                        open_state,
+                        row_rect,
+                        row_response: &row_response,
+                        row_controls,
+                        renaming_this_row,
+                        pointer_on_row_layer,
+                        listing_focused_before_body,
+                        double_click_origin,
+                        secondary_menu: &secondary_menu,
+                        selection,
+                        open_requested,
+                        delete_recording_requested,
+                        worker,
+                        rename,
+                        selected_row_focus_rect: &mut selected_row_focus_rect,
+                        events: &mut row_events,
+                    });
+                }
+                ListingRow::Shelf(shelf_row) => {
+                    row.set_selected(false);
+                    row.set_hovered(false);
+                    render_shelf_row(
+                        &mut row,
+                        ShelfRowRender {
+                            shelf_row,
+                            plan: &plan,
+                            recording: shelf.recording(),
+                            track_snapshot: shelf.snapshot(),
+                            error_message: shelf.error_message(),
+                            worker,
+                            raised_the_delete: shelf_raised_the_delete,
+                            retry_requested: &mut shelf_retry_requested,
+                            write_access,
+                        },
+                    );
+                }
             }
-        })
-        .body(|body| {
-            body.rows(row_height, listing.len(), |mut row| {
-                // In-range by construction. `get` guards anyway.
-                let Some(listing_row) = listing.get(row.index()) else {
-                    return;
-                };
-                match listing_row {
-                    ListingRow::Recording(entry) => {
-                        let already_loaded =
-                            loaded_metas.iter().any(|m| m.same_recording(&entry.meta));
-                        let open_state = row_opens.state_for(&entry.db_ref, already_loaded);
-                        render_row(
-                            &mut row,
-                            RecordingRowRender {
-                                entry,
-                                open_state,
-                                open_slot_width: floors.open_slot,
-                                open_requested,
-                                delete_recording_requested,
-                                worker,
-                                rename,
-                                shelf,
-                                write_access,
-                                plan: &plan,
-                            },
-                        );
+        });
+    });
+
+    if row_events.nested_control_clicked
+        || (ui.input(|input| input.pointer.primary_clicked()) && !row_events.row_primary_clicked)
+    {
+        selection.clear_primary_click();
+    }
+    if row_events.focus_requested {
+        focus_response.request_focus();
+    }
+    if listing_keyboard_enabled && focus_scope.has_focus(ui) {
+        focus_scope.lock_vertical_arrows(ui);
+    }
+
+    let viewport_rect = body_viewport_rect(&body_output, &table_style, row_height);
+    *listing_viewport_rect_last_frame = Some(viewport_rect);
+
+    let listing_focused =
+        listing_keyboard_enabled && (focus_scope.has_focus(ui) || row_events.focus_requested);
+    if listing_focused {
+        if let Some(row_rect) = selected_row_focus_rect {
+            ui.painter().with_clip_rect(viewport_rect).rect_stroke(
+                row_rect,
+                0,
+                ui.visuals().selection.stroke,
+                StrokeKind::Inside,
+            );
+        }
+        focus_scope.draw_focus(ui, viewport_rect.intersect(ui.clip_rect()));
+    }
+
+    if shelf_retry_requested {
+        shelf.retry(worker);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RowVerticalMetrics {
+    outer_height: f32,
+    stride: f32,
+}
+
+impl RowVerticalMetrics {
+    fn from_table(row_height: f32, table_style: &TableStyle) -> Self {
+        let outer_height = row_height + table_style.cell_margin.sum().y;
+        Self {
+            outer_height,
+            stride: outer_height + table_style.row_stroke.width,
+        }
+    }
+
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "The viewport height and row stride are positive"
+    )]
+    fn visible_page_rows(self, viewport_height: f32) -> usize {
+        if self.stride <= 0.0 {
+            return 1;
+        }
+        ((viewport_height / self.stride).floor() as usize).max(1)
+    }
+}
+
+struct BodyRowGeometry {
+    layer_id: egui::LayerId,
+    clip_rect: egui::Rect,
+    origin_y: f32,
+    row_x_range: RangeInclusive<f32>,
+    vertical: RowVerticalMetrics,
+    cell_margin_bottom: f32,
+    row_count: usize,
+}
+
+impl BodyRowGeometry {
+    fn from_body(body: &mut TableBody<'_>, vertical: RowVerticalMetrics, row_count: usize) -> Self {
+        let (layer_id, clip_rect, origin, margin, column_stroke_width) = {
+            let body_ui = body.ui_mut();
+            let style = body_ui.visuals().table;
+            (
+                body_ui.layer_id(),
+                body_ui.clip_rect(),
+                body_ui.available_rect_before_wrap().left_top(),
+                style.cell_margin,
+                style.column_stroke.width,
+            )
+        };
+        let widths = body.widths();
+        let outer_width = widths.iter().sum::<f32>()
+            + widths.len() as f32 * margin.sum().x
+            + widths.len().saturating_sub(1) as f32 * column_stroke_width;
+        let left = origin.x + f32::from(margin.left);
+        let right = origin.x + outer_width - f32::from(margin.right);
+        Self {
+            layer_id,
+            clip_rect,
+            origin_y: origin.y,
+            row_x_range: left..=right,
+            vertical,
+            cell_margin_bottom: f32::from(margin.bottom),
+            row_count,
+        }
+    }
+
+    fn row_rect(&self, row_index: usize) -> egui::Rect {
+        let row_top = self.origin_y + row_index as f32 * self.vertical.stride;
+        let row_bottom = row_top + self.vertical.outer_height;
+        let painted_bottom = if row_index + 1 == self.row_count {
+            row_bottom - self.cell_margin_bottom
+        } else {
+            row_bottom
+        };
+        egui::Rect::from_x_y_ranges(self.row_x_range.clone(), row_top..=painted_bottom)
+    }
+}
+
+fn body_viewport_rect(
+    body_output: &ScrollAreaOutput<()>,
+    table_style: &TableStyle,
+    min_height: f32,
+) -> egui::Rect {
+    let painted_content_bottom = body_output.inner_rect.top()
+        - body_output.state.clamped_offset().y
+        + body_output.content_size.y
+        - f32::from(table_style.cell_margin.bottom);
+    let body_bottom = painted_content_bottom.min(body_output.inner_rect.bottom());
+    if body_bottom - body_output.inner_rect.top() >= 1.0 {
+        egui::Rect::from_x_y_ranges(
+            body_output.inner_rect.x_range(),
+            body_output.inner_rect.top()..=body_bottom,
+        )
+    } else {
+        egui::Rect::from_min_size(
+            body_output.inner_rect.left_top(),
+            egui::vec2(body_output.inner_rect.width().max(1.0), min_height),
+        )
+    }
+}
+
+fn frame_double_click_origin(ctx: &egui::Context) -> DoubleClickOrigin {
+    let primary_releases = ctx.input(|input| {
+        input
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        ..
                     }
-                    ListingRow::Shelf(shelf_row) => {
-                        render_shelf_row(
-                            &mut row,
-                            ShelfRowRender {
-                                shelf_row,
-                                plan: &plan,
-                                recording: shelf.recording(),
-                                track_snapshot: shelf.snapshot(),
-                                error_message: shelf.error_message(),
-                                worker,
-                                raised_the_delete: shelf_raised_the_delete,
-                                retry_requested: &mut shelf_retry_requested,
-                                write_access,
-                            },
-                        );
+                )
+            })
+            .count()
+    });
+    if primary_releases >= 2 {
+        DoubleClickOrigin::SameFrame
+    } else {
+        DoubleClickOrigin::CrossFrame
+    }
+}
+
+fn hidden_sort_controls_ui(
+    ui: &mut egui::Ui,
+    plan: &ColumnPlan<HistoryColumn>,
+    sort: &mut HistorySort,
+) -> f32 {
+    let visible_sort_columns = plan
+        .columns
+        .iter()
+        .filter(|column| matches!(column.key, HistoryColumn::Sortable(_)))
+        .count();
+    if visible_sort_columns >= SortColumn::iter().count() {
+        return 0.0;
+    }
+    let response = ui.horizontal_wrapped(|ui| {
+        ComboBox::new(HIDDEN_SORT_ID, "Sort by")
+            .selected_text(sort.column.title())
+            .show_ui(ui, |ui| {
+                for column in SortColumn::iter() {
+                    if ui
+                        .selectable_label(sort.column == column, column.title())
+                        .clicked()
+                    {
+                        sort.clicked(column);
                     }
                 }
             });
+        if ui
+            .button(sort.column.order_hint(sort.direction))
+            .on_hover_text("Reverse sort order")
+            .clicked()
+        {
+            sort.clicked(sort.column);
+        }
+    });
+    response.response.rect.height() + ui.spacing().item_spacing.y
+}
+
+fn apply_listing_keyboard_commands(
+    ctx: &egui::Context,
+    selection: &mut RecordingSelection,
+    visible: &[&RecordingEntry],
+    visible_rows: usize,
+    loaded_metas: &[RecordingMeta],
+    row_opens: &HistoryRowOpens,
+    open_requested: &mut Option<DatabaseRef>,
+) {
+    for command in ListingFocusScope::consume_commands(ctx) {
+        match command {
+            ListingKeyCommand::Navigate(step) => {
+                selection.navigate(step, visible, visible_rows);
+            }
+            ListingKeyCommand::OpenSelected => {
+                if let ResolvedSelection::Visible(selected) = selection.resolve(visible) {
+                    let open_state =
+                        open_state_for_entry(selected.entry(), loaded_metas, row_opens);
+                    if let Some(recording) = selected.open_command(open_state) {
+                        *open_requested = Some(recording);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct BodyPointerEvents {
+    focus_requested: bool,
+    nested_control_clicked: bool,
+    row_primary_clicked: bool,
+}
+
+struct RecordingRowInteraction<'a> {
+    entry: &'a RecordingEntry,
+    open_state: RowOpenState<'a>,
+    row_rect: egui::Rect,
+    row_response: &'a egui::Response,
+    row_controls: NestedControlInteraction,
+    renaming_this_row: bool,
+    pointer_on_row_layer: bool,
+    listing_focused_before_body: bool,
+    double_click_origin: DoubleClickOrigin,
+    secondary_menu: &'a RecordingSecondaryMenu<'a>,
+    selection: &'a mut RecordingSelection,
+    open_requested: &'a mut Option<DatabaseRef>,
+    delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    worker: &'a HistoryWorker,
+    rename: &'a mut Option<RenameEdit>,
+    selected_row_focus_rect: &'a mut Option<egui::Rect>,
+    events: &'a mut BodyPointerEvents,
+}
+
+fn handle_recording_row_interaction(
+    RecordingRowInteraction {
+        entry,
+        open_state,
+        row_rect,
+        row_response,
+        row_controls,
+        renaming_this_row,
+        pointer_on_row_layer,
+        listing_focused_before_body,
+        double_click_origin,
+        secondary_menu,
+        selection,
+        open_requested,
+        delete_recording_requested,
+        worker,
+        rename,
+        selected_row_focus_rect,
+        events,
+    }: RecordingRowInteraction<'_>,
+) {
+    let blocked_by_nested_control =
+        renaming_this_row || row_controls.contains_pointer || row_controls.clicked;
+    if row_controls.clicked {
+        events.nested_control_clicked = true;
+    } else if !blocked_by_nested_control && pointer_on_row_layer {
+        if row_response.clicked() || row_response.double_clicked() {
+            let can_open = row_response.double_clicked()
+                && selection.can_open_on_double_click(&entry.db_ref, double_click_origin);
+            events.row_primary_clicked = true;
+            selection.record_primary_click(entry.db_ref.clone());
+            events.focus_requested = true;
+            *selected_row_focus_rect = Some(row_rect);
+            if can_open && open_state.allows_open() {
+                *open_requested = Some(entry.db_ref.clone());
+            }
+        } else if listing_focused_before_body && row_response.is_pointer_button_down_on() {
+            events.focus_requested = true;
+        }
+    }
+
+    if renaming_this_row {
+        return;
+    }
+    let open_command =
+        if row_response.secondary_clicked() && pointer_on_row_layer && !blocked_by_nested_control {
+            Some(SetOpenCommand::Bool(true))
+        } else if row_response.clicked() {
+            Some(SetOpenCommand::Bool(false))
+        } else {
+            None
+        };
+    Popup::context_menu(row_response)
+        .id(row_context_menu_id(&entry.db_ref))
+        .open_memory(open_command)
+        .show(|ui| {
+            if let Some(action) = secondary_menu.menu_ui(ui) {
+                apply_secondary_action(action, entry, worker, rename, delete_recording_requested);
+            }
         });
-    if shelf_retry_requested {
-        shelf.retry(worker);
+}
+
+fn open_state_for_entry<'a>(
+    entry: &RecordingEntry,
+    loaded_metas: &[RecordingMeta],
+    row_opens: &'a HistoryRowOpens,
+) -> RowOpenState<'a> {
+    let already_loaded = loaded_metas
+        .iter()
+        .any(|meta| meta.same_recording(&entry.meta));
+    row_opens.state_for(&entry.db_ref, already_loaded)
+}
+
+fn row_context_menu_id(db_ref: &DatabaseRef) -> egui::Id {
+    egui::Id::unique((ROW_CONTEXT_MENU_ID, db_ref))
+}
+
+#[derive(Clone, Copy, Default)]
+struct NestedControlInteraction {
+    clicked: bool,
+    contains_pointer: bool,
+}
+
+impl NestedControlInteraction {
+    fn from_response(response: &egui::Response) -> Self {
+        Self {
+            clicked: response.clicked(),
+            contains_pointer: response.contains_pointer(),
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.clicked |= other.clicked;
+        self.contains_pointer |= other.contains_pointer;
     }
 }
 
@@ -485,7 +906,11 @@ fn listing_rows<'a>(visible: &'a [&'a RecordingEntry], shelf: &ShelfState) -> Ve
 
 /// The caret that opens a recording's shelf, grayed out for a recording whose
 /// tracks are all live.
-fn shelf_caret(ui: &mut egui::Ui, entry: &RecordingEntry, shelf: &mut ShelfState) {
+fn shelf_caret(
+    ui: &mut egui::Ui,
+    entry: &RecordingEntry,
+    shelf: &mut ShelfState,
+) -> NestedControlInteraction {
     let open = shelf.is_open_on(&entry.db_ref);
     let has_shelved_tracks = entry.shelved_tracks > 0;
     let hover = match (has_shelved_tracks, open) {
@@ -493,13 +918,13 @@ fn shelf_caret(ui: &mut egui::Ui, entry: &RecordingEntry, shelf: &mut ShelfState
         (true, false) => SHOW_SHELVED_TRACKS_HOVER,
         (true, true) => HIDE_SHELVED_TRACKS_HOVER,
     };
-    let clicked = FramelessIconButton::new(gt_ui_theme::expand_arrow(open))
+    let response = FramelessIconButton::new(gt_ui_theme::expand_arrow(open))
         .enabled(has_shelved_tracks)
-        .hover_text_ui(ui, hover)
-        .clicked();
-    if clicked {
+        .hover_text_ui(ui, hover);
+    if response.clicked() {
         shelf.toggle(entry.db_ref.clone());
     }
+    NestedControlInteraction::from_response(&response)
 }
 
 /// What one line of the open shelf draws, and where it reports a press.
@@ -704,10 +1129,13 @@ pub(super) struct HistoryTable<'a> {
     pub entries_revision: u64,
     /// The recordings already in the window, whose rows cannot be opened
     /// again.
-    pub loaded_metas: &'a [gt_store::RecordingMeta],
+    pub loaded_metas: &'a [RecordingMeta],
     pub row_opens: &'a HistoryRowOpens,
     pub worker: &'a HistoryWorker,
     pub rename: &'a mut Option<RenameEdit>,
+    pub selection: &'a mut RecordingSelection,
+    pub listing_viewport_rect_last_frame: &'a mut Option<egui::Rect>,
+    pub listing_keyboard_enabled: bool,
     pub shelf: &'a mut ShelfState,
     /// Set to the shelf's recording when the closing line's delete is pressed.
     pub shelf_raised_the_delete: &'a mut Option<DatabaseRef>,
@@ -723,11 +1151,16 @@ struct RecordingRowRender<'a> {
     open_slot_width: f32,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
+    secondary_menu: &'a RecordingSecondaryMenu<'a>,
     worker: &'a HistoryWorker,
     rename: &'a mut Option<RenameEdit>,
     shelf: &'a mut ShelfState,
-    write_access: WriteAccess,
     plan: &'a ColumnPlan<HistoryColumn>,
+}
+
+struct RowOpenSlotOutcome {
+    open_clicked: bool,
+    interaction: NestedControlInteraction,
 }
 
 struct RowOpenSlot<'a> {
@@ -736,16 +1169,20 @@ struct RowOpenSlot<'a> {
 }
 
 impl RowOpenSlot<'_> {
-    fn ui(self, ui: &mut egui::Ui) -> bool {
+    fn ui(self, ui: &mut egui::Ui) -> RowOpenSlotOutcome {
         let Self { state, width } = self;
         match state {
-            RowOpenState::Available => ui
-                .add(
+            RowOpenState::Available => {
+                let response = ui.add(
                     Button::new(OPEN_RECORDING_LABEL)
                         .small()
                         .min_size(egui::vec2(width, 0.0)),
-                )
-                .clicked(),
+                );
+                RowOpenSlotOutcome {
+                    open_clicked: response.clicked(),
+                    interaction: NestedControlInteraction::from_response(&response),
+                }
+            }
             RowOpenState::Opening => {
                 let slot_height = ui.available_height();
                 let spinner_size = ui
@@ -762,7 +1199,10 @@ impl RowOpenSlot<'_> {
                 slot_response.widget_info(|| {
                     WidgetInfo::labeled(Role::ProgressIndicator, true, OPENING_RECORDING_LABEL)
                 });
-                false
+                RowOpenSlotOutcome {
+                    open_clicked: false,
+                    interaction: NestedControlInteraction::from_response(&slot_response),
+                }
             }
             RowOpenState::AwaitingChoice => {
                 let waiting = ui
@@ -776,7 +1216,10 @@ impl RowOpenSlot<'_> {
                 waiting.widget_info(|| {
                     WidgetInfo::labeled(Role::Button, false, AWAITING_CHOICE_LABEL)
                 });
-                false
+                RowOpenSlotOutcome {
+                    open_clicked: false,
+                    interaction: NestedControlInteraction::from_response(&waiting),
+                }
             }
             RowOpenState::Loaded => {
                 let loaded = ui
@@ -788,10 +1231,13 @@ impl RowOpenSlot<'_> {
                     )
                     .on_disabled_hover_text(ALREADY_LOADED_HOVER);
                 loaded.widget_info(|| WidgetInfo::labeled(Role::Button, false, LOADED_LABEL));
-                false
+                RowOpenSlotOutcome {
+                    open_clicked: false,
+                    interaction: NestedControlInteraction::from_response(&loaded),
+                }
             }
             RowOpenState::Failed(message) => {
-                ui.allocate_ui_with_layout(
+                let inner = ui.allocate_ui_with_layout(
                     egui::vec2(width, ui.available_height()),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
@@ -824,8 +1270,14 @@ impl RowOpenSlot<'_> {
                         retry.widget_info(|| WidgetInfo::labeled(Role::Button, true, RETRY_LABEL));
                         retry.clicked()
                     },
-                )
-                .inner
+                );
+                RowOpenSlotOutcome {
+                    open_clicked: inner.inner,
+                    interaction: NestedControlInteraction {
+                        clicked: inner.inner,
+                        contains_pointer: inner.response.container_contains_pointer(),
+                    },
+                }
             }
         }
     }
@@ -839,34 +1291,26 @@ fn render_row(
         open_slot_width,
         open_requested,
         delete_recording_requested,
+        secondary_menu,
         worker,
         rename,
         shelf,
-        write_access,
         plan,
     }: RecordingRowRender<'_>,
-) {
-    let secondary_menu = RecordingSecondaryMenu::for_entry(entry, write_access);
+) -> NestedControlInteraction {
+    let mut controls = NestedControlInteraction::default();
     for column in &plan.columns {
         match column.key {
             HistoryColumn::Sortable(SortColumn::Identity) => {
                 row.col(|ui| {
-                    shelf_caret(ui, entry, shelf);
+                    controls.merge(shelf_caret(ui, entry, shelf));
                     if rename
                         .as_ref()
                         .is_some_and(|r| r.identity == entry.db_ref.identity)
                     {
-                        render_rename_editor(ui, rename, worker);
+                        controls.merge(render_rename_editor(ui, rename, worker));
                     } else {
-                        identity_cell(
-                            ui,
-                            entry,
-                            &secondary_menu,
-                            worker,
-                            rename,
-                            delete_recording_requested,
-                            write_access,
-                        );
+                        identity_cell(ui, entry, open_state);
                     }
                 });
             }
@@ -896,20 +1340,25 @@ fn render_row(
             }
             HistoryColumn::Sortable(SortColumn::Logs) => {
                 row.col(|ui| {
-                    attached_logs_cell(ui, entry, worker);
+                    controls.merge(attached_logs_cell(ui, entry, worker));
                 });
             }
             HistoryColumn::Actions => {
                 row.col(|ui| {
-                    if (RowOpenSlot {
+                    let slot = (RowOpenSlot {
                         state: open_state,
                         width: open_slot_width,
                     })
-                    .ui(ui)
-                    {
+                    .ui(ui);
+                    controls.merge(slot.interaction);
+                    if slot.open_clicked {
                         *open_requested = Some(entry.db_ref.clone());
                     }
-                    if let Some(action) = secondary_menu.overflow_button_ui(ui) {
+                    let overflow = secondary_menu.overflow_button_ui(ui);
+                    controls.merge(NestedControlInteraction::from_response(
+                        &overflow.button_response,
+                    ));
+                    if let Some(action) = overflow.action {
                         apply_secondary_action(
                             action,
                             entry,
@@ -922,6 +1371,7 @@ fn render_row(
             }
         }
     }
+    controls
 }
 
 fn apply_secondary_action(
@@ -945,13 +1395,19 @@ fn apply_secondary_action(
 /// The Logs column of a History row: how many logs the recording stores, and
 /// the menu listing them by name with an action that loads one. A recording
 /// storing no log shows an empty cell.
-fn attached_logs_cell(ui: &mut egui::Ui, entry: &RecordingEntry, worker: &HistoryWorker) {
+fn attached_logs_cell(
+    ui: &mut egui::Ui,
+    entry: &RecordingEntry,
+    worker: &HistoryWorker,
+) -> NestedControlInteraction {
     let Some(label) = attached_logs_label(entry) else {
-        return;
+        return NestedControlInteraction::default();
     };
-    if let Some(open) = row_actions::attached_logs_menu_ui(ui, entry, &label) {
+    let outcome = row_actions::attached_logs_menu_ui(ui, entry, &label);
+    if let Some(open) = outcome.open {
         worker.load_attached_log(open.attachment, open.name);
     }
+    NestedControlInteraction::from_response(&outcome.button_response)
 }
 
 /// What the Points cell of a recording row states: the recording's nav-point
@@ -1180,9 +1636,9 @@ fn render_rename_editor(
     ui: &mut egui::Ui,
     rename: &mut Option<RenameEdit>,
     worker: &HistoryWorker,
-) {
+) -> NestedControlInteraction {
     let Some(edit) = rename.as_mut() else {
-        return;
+        return NestedControlInteraction::default();
     };
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     let resp = ui.add(
@@ -1190,6 +1646,7 @@ fn render_rename_editor(
             .desired_width(f32::INFINITY)
             .hint_text("Identity"),
     );
+    let interaction = NestedControlInteraction::from_response(&resp);
     if resp.lost_focus() {
         let old = std::mem::take(&mut edit.identity);
         let new = edit.buffer.trim().to_owned();
@@ -1203,6 +1660,7 @@ fn render_rename_editor(
         // clicks away.
         resp.request_focus();
     }
+    interaction
 }
 
 /// Open the inline rename editor for a recording's identity.
@@ -1212,16 +1670,7 @@ fn begin_rename(rename: &mut Option<RenameEdit>, entry: &RecordingEntry) {
     *rename = Some(RenameEdit { identity, buffer });
 }
 
-fn identity_cell(
-    ui: &mut egui::Ui,
-    entry: &RecordingEntry,
-    secondary_menu: &RecordingSecondaryMenu<'_>,
-    worker: &HistoryWorker,
-    rename: &mut Option<RenameEdit>,
-    delete_recording_requested: &mut Option<DeleteRecordingTarget>,
-    write_access: WriteAccess,
-) {
-    let writes_recordings = write_access.allows_writing();
+fn identity_cell(ui: &mut egui::Ui, entry: &RecordingEntry, open_state: RowOpenState<'_>) {
     let identity = entry.db_ref.identity.as_str();
     let (display_name, is_auto) = super::identity_display_parts(identity);
     // The full identity is the hover's first line, so leave it out of the view:
@@ -1256,24 +1705,23 @@ fn identity_cell(
                         .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
                 );
             }
-            // The label itself senses clicks: it is the rename target. Its
-            // elided-text tooltip is off: the cell's hover already leads with
-            // the full identity.
+            // The elided-text tooltip is off because the hover leads with the
+            // full identity.
             ui.add(
                 Label::new(display_name)
                     .truncate()
                     .show_tooltip_when_elided(false)
-                    .sense(egui::Sense::click()),
+                    .sense(Sense::hover()),
             )
         })
-        .inner
-        // Right-click always offers the menu, and a session that may write
-        // also renames on a double-click, so the cell reads as interactive.
-        .on_hover_cursor(if writes_recordings {
-            egui::CursorIcon::PointingHand
-        } else {
-            egui::CursorIcon::Default
-        });
+        .inner;
+    let action_hint = match open_state {
+        RowOpenState::Available => DOUBLE_CLICK_TO_OPEN_HOVER,
+        RowOpenState::Failed(_) => DOUBLE_CLICK_TO_RETRY_OPEN_HOVER,
+        RowOpenState::Opening => OPENING_RECORDING_HOVER,
+        RowOpenState::AwaitingChoice => AWAITING_CHOICE_HOVER,
+        RowOpenState::Loaded => ALREADY_LOADED_HOVER,
+    };
     DetailsTooltip::new(&label).show(|ui| {
         ui.label(identity);
         meta.show_ui(ui);
@@ -1281,22 +1729,10 @@ fn identity_cell(
         data_breakdown_ui(ui, entry);
         ui.separator();
         ui.label(
-            RichText::new(if writes_recordings {
-                "Double-click to rename"
-            } else {
-                READ_ONLY_RECORDING_HISTORY_HOVER
-            })
-            .small()
-            .color(ui.visuals().weak_text_color()),
+            RichText::new(action_hint)
+                .small()
+                .color(ui.visuals().weak_text_color()),
         );
-    });
-    if label.double_clicked() && writes_recordings {
-        begin_rename(rename, entry);
-    }
-    label.context_menu(|ui| {
-        if let Some(action) = secondary_menu.menu_ui(ui) {
-            apply_secondary_action(action, entry, worker, rename, delete_recording_requested);
-        }
     });
 }
 
@@ -1335,6 +1771,10 @@ pub(in crate::app) const OPEN_FAILED_ACCESSIBLE_PREFIX: &str = "Failed to open";
 
 pub(super) const RETRY_OPEN_HOVER: &str = "Retry opening this recording";
 
+pub(super) const DOUBLE_CLICK_TO_OPEN_HOVER: &str = "Double-click to open";
+
+pub(super) const DOUBLE_CLICK_TO_RETRY_OPEN_HOVER: &str = "Double-click to retry opening";
+
 const FAILED_INDICATOR_GAP: f32 = 2.0;
 
 pub(super) const UNSHELVE_LABEL: &str = "Unshelve";
@@ -1360,6 +1800,7 @@ const RETRY_SHELF_HOVER: &str = "Reload this recording's shelved tracks";
 const IDENTITY_MIN_EMS: f32 = 14.0;
 const HISTORY_TABLE_ID: &str = "history_list";
 const HIDDEN_SORT_ID: &str = "history_hidden_sort";
+const ROW_CONTEXT_MENU_ID: &str = "history_row_context_menu";
 
 /// How many channels the hover lists before summarizing the rest, so a
 /// recording carrying dozens of them still produces a readable tooltip.

@@ -36,19 +36,20 @@ use super::row_actions::{
     ATTACHED_LOGS_LABEL, DELETE_RECORDING_LABEL, OPEN_LOG_LABEL, RECORDING_ACTIONS_LABEL,
     RENAME_RECORDING_LABEL,
 };
+use super::selection::ResolvedSelection;
 use super::table::{
-    self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL,
-    MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL,
-    OPENING_RECORDING_HOVER, OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL,
-    UNSHELVE_LABEL,
+    self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL,
+    DOUBLE_CLICK_TO_OPEN_HOVER, LOADED_LABEL, MAX_HOVER_CHANNELS, OPEN_FAILED_ACCESSIBLE_PREFIX,
+    OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER, OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER,
+    UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
 };
 use super::{
     HISTORY_WINDOW_SIZING, HistorySort, HistoryWindow, HistoryWindowAction, HistoryWindowFrame,
     LOADING_HISTORY_LABEL, REFRESHING_LABEL, RETRY_LABEL, SortColumn, SortDirection,
 };
 use crate::app::history_db::{
-    DeleteReason, DeleteShelvedTracksScope, HistoryWorker, ListRequestId, PrunePreviewRequestId,
-    Response,
+    DbOp, DeleteReason, DeleteShelvedTracksScope, HistoryWorker, ListRequestId,
+    PrunePreviewRequestId, Response,
 };
 use crate::app::history_list::{HistoryListCache, RecordingListing};
 use crate::app::history_row_opens::{HistoryRowOpens, RowOpenTestState};
@@ -59,6 +60,8 @@ use crate::app::test_util::listing;
 use crate::app::test_util::listing::{ShelvedTracks, TotalTracks};
 use crate::app::test_util::recordings;
 use crate::settings::StorageSettings;
+
+mod selection_and_keyboard;
 
 /// Harness state for driving the History window: the window, a live (empty)
 /// worker so the list branch renders, and the settings toggles `show` needs.
@@ -76,8 +79,10 @@ struct HistoryHarness {
     databases_opening: bool,
     /// What the session may write, which is what grays the controls that do.
     write_access: WriteAccess,
+    keyboard_access: KeyboardAccess,
     /// The log the worker last read back for the Logs menu's "Open log".
     opened_log: Option<gt_store::AttachedLog>,
+    opened_recordings: Vec<DatabaseRef>,
     _dir: tempfile::TempDir,
 }
 
@@ -138,7 +143,9 @@ fn history_harness(entries: Vec<RecordingEntry>) -> HistoryHarness {
         },
         databases_opening: false,
         write_access: WriteAccess::Owner,
+        keyboard_access: KeyboardAccess::Permit,
         opened_log: None,
+        opened_recordings: Vec::new(),
         _dir: dir,
     };
     harness.set_entries(entries);
@@ -160,10 +167,11 @@ fn show_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
             storage: &mut s.storage,
             databases_opening: s.databases_opening,
             write_access: s.write_access,
-            keyboard_access: KeyboardAccess::Permit,
+            keyboard_access: s.keyboard_access,
         },
     ) {
         Some(HistoryWindowAction::OpenRecording(db_ref)) => {
+            s.opened_recordings.push(db_ref.clone());
             s.row_opens.begin(&s.worker, db_ref);
         }
         Some(HistoryWindowAction::RetryListing) => {
@@ -220,7 +228,9 @@ fn history_harness_with_recording(identity: &str, stored_logs: &[&str]) -> Histo
         },
         databases_opening: false,
         write_access: WriteAccess::Owner,
+        keyboard_access: KeyboardAccess::Permit,
         opened_log: None,
+        opened_recordings: Vec::new(),
         _dir: dir,
     }
 }
@@ -240,6 +250,19 @@ fn pump_history(ui: &mut egui::Ui, s: &mut HistoryHarness) {
         match resp {
             Response::Listed { request, entries } => {
                 s.accept_listing_response(request, entries);
+            }
+            Response::Mutated {
+                op:
+                    DbOp::IdentityRenamed {
+                        outcome: Some(outcome),
+                        ..
+                    },
+                result: Ok(()),
+            } => {
+                if let Some(moves) = outcome.moves() {
+                    s.row_opens.apply_identity_moves(moves);
+                    s.window.apply_identity_moves(moves);
+                }
             }
             Response::AttachedLogLoaded { log: Ok(log), .. } => s.opened_log = Some(log),
             Response::PrunePreview {
@@ -414,8 +437,6 @@ fn the_row_actions_that_write_are_grayed_in_a_read_only_session() {
         .get_by_label_contains(READ_ONLY_RECORDING_HISTORY_HOVER);
 }
 
-/// The rename a double click opens is a write too: a read-only session ignores
-/// the double click, and the context menu's Rename is grayed.
 #[test]
 fn no_rename_editor_opens_in_a_read_only_session() {
     let mut harness = history_harness(vec![listing::entry_with_identity("auto:ride.gtd")]);
@@ -428,7 +449,7 @@ fn no_rename_editor_opens_in_a_read_only_session() {
 
     h.inner.get_by_label_contains("ride.gtd").click();
     h.inner.get_by_label_contains("ride.gtd").click();
-    h.run();
+    h.inner.run_steps(2);
     h.inner.event(egui::Event::Text(" v2".to_owned()));
     h.step();
     h.step();
@@ -494,27 +515,23 @@ fn snapshot_history_window_table() {
 }
 
 #[test]
-fn double_clicking_identity_opens_inline_editor() {
+fn rename_menu_item_opens_inline_editor() {
     let harness = history_harness(vec![listing::entry_with_identity("auto:ride.gtd")]);
-    // Frames at 60 fps: kittest's default 0.25 s/frame clock (one frame
-    // per queued event) spaces the two clicks beyond egui's 0.3 s
-    // double-click window.
     let mut h = TestHarness::builder()
         .size(egui::vec2(900.0, 500.0))
-        .step_dt(1.0 / 60.0)
         .ui_state(show_history, harness);
     h.run();
-    // Two quick clicks on the identity label register as a double click
-    // and swap the cell for the inline text editor (seeded with the
-    // `auto:`-stripped name).
-    h.inner.get_by_label_contains("ride.gtd").click();
-    h.inner.get_by_label_contains("ride.gtd").click();
-    h.run();
+    h.inner.get_by_label(RECORDING_ACTIONS_LABEL).click();
+    h.inner.run_steps(2);
+    h.inner
+        .get_by_label(format!("{ICON_PENCIL_SIMPLE} {RENAME_RECORDING_LABEL}").as_str())
+        .click_accesskit();
+    h.step();
+    h.step();
     assert!(
         h.inner.query_all_by_value("ride.gtd").next().is_some(),
         "inline editor should show the stripped identity as its value"
     );
-    // The editor holds keyboard focus: typing extends its buffer.
     h.step();
     h.inner.event(egui::Event::Text(" v2".to_owned()));
     h.step();
@@ -575,7 +592,9 @@ fn history_harness_with_stored_tracks(tracks: &[TrackRange]) -> HistoryHarness {
         },
         databases_opening: false,
         write_access: WriteAccess::Owner,
+        keyboard_access: KeyboardAccess::Permit,
         opened_log: None,
+        opened_recordings: Vec::new(),
         _dir: dir,
     }
 }
@@ -1068,7 +1087,9 @@ fn history_harness_with_a_shelf_over_more_recordings() -> HistoryHarness {
         },
         databases_opening: false,
         write_access: WriteAccess::Owner,
+        keyboard_access: KeyboardAccess::Permit,
         opened_log: None,
+        opened_recordings: Vec::new(),
         _dir: dir,
     }
 }
@@ -2208,8 +2229,7 @@ fn cursor_icon(h: &TestHarness<HistoryHarness>) -> egui::CursorIcon {
 // Sortable headers act on click.
 #[case::points_header(point_at_header, "Points", egui::CursorIcon::PointingHand)]
 #[case::identity_header(point_at_header, "Identity", egui::CursorIcon::PointingHand)]
-// The identity cell renames on double-click and has a context menu.
-#[case::identity_cell(point_at_widget, "sensors.gtd", egui::CursorIcon::PointingHand)]
+#[case::identity_cell(point_at_widget, "sensors.gtd", egui::CursorIcon::Default)]
 // The toolbar's "Identity" is a term with an explanation, not a control.
 #[case::term_label(point_at_widget, "Identity", egui::CursorIcon::Help)]
 // Values and captions do nothing on click.
@@ -2335,13 +2355,18 @@ fn hovering_the_identity_cell_shows_metadata_and_the_breakdown() {
     for expected in [
         "Morning ride",
         "2 custom channels",
-        "Double-click to rename",
+        DOUBLE_CLICK_TO_OPEN_HOVER,
     ] {
         assert!(
             h.inner.query_by_label_contains(expected).is_some(),
             "the identity hover should mention {expected:?}",
         );
     }
+    assert!(
+        h.inner
+            .query_by_label_contains("Double-click to rename")
+            .is_none()
+    );
 }
 
 #[rstest::rstest]
@@ -2401,7 +2426,7 @@ fn identity_tooltip_first_hover_matches_reopen_with_long_metadata(#[case] pixels
     );
     assert!(
         h.inner
-            .query_by_label_contains("Double-click to rename")
+            .query_by_label_contains(DOUBLE_CLICK_TO_OPEN_HOVER)
             .is_some()
     );
 
@@ -2445,7 +2470,7 @@ fn hovering_a_truncated_identity_opens_a_single_tooltip() {
 
     assert!(
         h.inner
-            .query_by_label_contains("Double-click to rename")
+            .query_by_label_contains(DOUBLE_CLICK_TO_OPEN_HOVER)
             .is_some(),
         "probe: the identity hover should be open",
     );
@@ -2685,7 +2710,9 @@ fn history_harness_with_recordings(
             },
             databases_opening: false,
             write_access: WriteAccess::Owner,
+            keyboard_access: KeyboardAccess::Permit,
             opened_log: None,
+            opened_recordings: Vec::new(),
             _dir: dir,
         },
         refs,
@@ -3982,7 +4009,9 @@ fn stale_shelf_track_table_replies_from_earlier_opens_and_generations_are_ignore
         },
         databases_opening: false,
         write_access: WriteAccess::Owner,
+        keyboard_access: KeyboardAccess::Permit,
         opened_log: None,
+        opened_recordings: Vec::new(),
         _dir: dir,
     };
     harness.load_recordings_before_first_frame();

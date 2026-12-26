@@ -23,6 +23,16 @@ pub(super) enum RecordingSecondaryAction {
     Rename,
 }
 
+pub(super) struct OverflowMenuOutcome {
+    pub(super) action: Option<RecordingSecondaryAction>,
+    pub(super) button_response: egui::Response,
+}
+
+pub(super) struct AttachedLogsMenuOutcome {
+    pub(super) open: Option<OpenAttachedLog>,
+    pub(super) button_response: egui::Response,
+}
+
 pub(super) struct RecordingSecondaryMenu<'a> {
     entry: &'a RecordingEntry,
     rename: SecondaryActionSpec,
@@ -56,7 +66,7 @@ impl<'a> RecordingSecondaryMenu<'a> {
         }
     }
 
-    pub(super) fn overflow_button_ui(&self, ui: &mut egui::Ui) -> Option<RecordingSecondaryAction> {
+    pub(super) fn overflow_button_ui(&self, ui: &mut egui::Ui) -> OverflowMenuOutcome {
         let mut action = None;
         let (button_response, _) =
             MenuButton::from_button(Button::new(ICON_MORE).small()).ui(ui, |ui| {
@@ -65,7 +75,10 @@ impl<'a> RecordingSecondaryMenu<'a> {
         let button_response = button_response.on_hover_text(RECORDING_ACTIONS_LABEL);
         button_response
             .widget_info(|| WidgetInfo::labeled(Role::Button, true, RECORDING_ACTIONS_LABEL));
-        action
+        OverflowMenuOutcome {
+            action,
+            button_response,
+        }
     }
 
     pub(super) fn menu_ui(&self, ui: &mut egui::Ui) -> Option<RecordingSecondaryAction> {
@@ -79,7 +92,7 @@ impl<'a> RecordingSecondaryMenu<'a> {
                 "{ICON_PAPERCLIP} {ATTACHED_LOGS_LABEL} ({})",
                 self.entry.log_attachments.len()
             );
-            if let Some(open) = attached_logs_menu_ui(ui, self.entry, &label) {
+            if let Some(open) = attached_logs_menu_ui(ui, self.entry, &label).open {
                 action = Some(RecordingSecondaryAction::OpenAttachedLog(open));
                 ui.close();
             }
@@ -97,33 +110,37 @@ pub(super) fn attached_logs_menu_ui(
     ui: &mut egui::Ui,
     entry: &RecordingEntry,
     label: &str,
-) -> Option<OpenAttachedLog> {
+) -> AttachedLogsMenuOutcome {
     let mut open = None;
-    ui.menu_button(label, |ui| {
-        for listed in &entry.log_attachments {
-            ui.horizontal(|ui| {
-                let name = listed.display_name();
-                ui.add(Label::new(name.as_ref()).truncate());
-                if ui
-                    .button(OPEN_LOG_LABEL)
-                    .on_hover_text(OPEN_LOG_HOVER)
-                    .clicked()
-                {
-                    open = Some(OpenAttachedLog {
-                        attachment: LogAttachmentRef {
-                            recording: entry.db_ref.clone(),
-                            id: listed.id,
-                        },
-                        name: name.into_owned(),
-                    });
-                    ui.close();
-                }
-            });
-        }
-    })
-    .response
-    .on_hover_text(ATTACHED_LOGS_HOVER);
-    open
+    let button_response = ui
+        .menu_button(label, |ui| {
+            for listed in &entry.log_attachments {
+                ui.horizontal(|ui| {
+                    let name = listed.display_name();
+                    ui.add(Label::new(name.as_ref()).truncate());
+                    if ui
+                        .button(OPEN_LOG_LABEL)
+                        .on_hover_text(OPEN_LOG_HOVER)
+                        .clicked()
+                    {
+                        open = Some(OpenAttachedLog {
+                            attachment: LogAttachmentRef {
+                                recording: entry.db_ref.clone(),
+                                id: listed.id,
+                            },
+                            name: name.into_owned(),
+                        });
+                        ui.close();
+                    }
+                });
+            }
+        })
+        .response
+        .on_hover_text(ATTACHED_LOGS_HOVER);
+    AttachedLogsMenuOutcome {
+        open,
+        button_response,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

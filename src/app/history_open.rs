@@ -525,6 +525,7 @@ impl App {
                     } => {
                         if let Some(moves) = outcome.moves() {
                             self.history_opens.apply_identity_moves(moves);
+                            self.history_window.apply_identity_moves(moves);
                         }
                     }
                     history_db::DbOp::TracksShelved { .. }
