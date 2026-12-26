@@ -8,7 +8,6 @@
 //! threads, which open the database by path. The global database lock keeps the
 //! two paths safe.
 //!
-#[cfg(test)]
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -31,9 +30,10 @@ use gt_store::{
     HistoryOpenSelection, HistoryRenameOutcome, IdentityRename, LogAttachmentEntry,
     LogAttachmentError, LogAttachmentId, LogAttachmentListingEntry, LogAttachments as _,
     LogContentHash, LogToAttach, PruneMode, ReadOnlyHistoryDatabase, ReadOnlyLogAttachments as _,
-    ReadOnlyRecordings, RecordingUiState, Recordings, RecordingsHandle, StoredLayoutRevision,
-    StoredLogSettings, StoredRecording, StoredTrackSnapshot, StoredTrackSnapshotUpdate,
-    StoredTrackTable, TrackRange, TrackState, UiStateVersionReporter, UiStateVersionTooNew,
+    ReadOnlyRecordings, RecordingIdentityMove, RecordingUiState, Recordings, RecordingsHandle,
+    StoredLayoutRevision, StoredLogSettings, StoredRecording, StoredTrackSnapshot,
+    StoredTrackSnapshotUpdate, StoredTrackTable, TrackRange, TrackState, UiStateVersionReporter,
+    UiStateVersionTooNew,
 };
 use gt_track_builder::SegmentationConfig;
 use gt_ui_types::LoadedLogId;
@@ -151,7 +151,9 @@ pub enum StoredTrackAction {
 /// A completed mutation, carried back so the UI can show the right toast.
 pub enum DbOp {
     IdentityRenamed {
+        old: String,
         new: String,
+        rename_epoch: Option<u64>,
         outcome: Option<HistoryRenameOutcome>,
     },
     RecordingsDeleted {
@@ -225,6 +227,7 @@ enum ReadRequest {
         target: OpenTarget,
         placement: LoadedRecordingPlacement,
         settings: Option<Box<StoredHistoryLoadSettings>>,
+        known_rename_epoch: u64,
     },
     PrunePreview {
         request: PrunePreviewRequestId,
@@ -562,6 +565,73 @@ impl PrunePreviewRequestId {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct IdentityRenameTargets<'a> {
+    source: &'a str,
+    destination: &'a str,
+    outcome: Option<&'a HistoryRenameOutcome>,
+}
+
+impl<'a> IdentityRenameTargets<'a> {
+    pub(super) fn new(
+        source: &'a str,
+        destination: &'a str,
+        outcome: Option<&'a HistoryRenameOutcome>,
+    ) -> Self {
+        Self {
+            source,
+            destination,
+            outcome,
+        }
+    }
+
+    pub(super) fn retarget_ref(self, db_ref: &DatabaseRef) -> Option<DatabaseRef> {
+        if let Some(moves) = self.outcome.and_then(HistoryRenameOutcome::moves) {
+            return moves
+                .iter()
+                .find(|movement| movement.before() == db_ref)
+                .map(|movement| movement.after().clone());
+        }
+        if self.source != self.destination
+            && !self.destination.trim().is_empty()
+            && db_ref.identity == self.source
+        {
+            return Some(DatabaseRef {
+                identity: self.destination.to_owned(),
+                group_name: db_ref.group_name.clone(),
+            });
+        }
+        None
+    }
+
+    pub(super) fn retarget_ref_in_place(self, db_ref: &mut DatabaseRef) -> bool {
+        if let Some(after) = self.retarget_ref(db_ref) {
+            *db_ref = after;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn snapshot_updates(self) -> &'a [StoredTrackSnapshotUpdate] {
+        self.outcome
+            .map_or(&[], HistoryRenameOutcome::snapshot_updates)
+    }
+
+    pub(super) fn retarget_snapshot(
+        self,
+        snapshot: &StoredTrackSnapshot,
+    ) -> Option<StoredTrackSnapshot> {
+        self.snapshot_updates()
+            .iter()
+            .find(|update| {
+                update.before().recording() == snapshot.recording()
+                    && snapshot.same_layout_and_payload(update.before())
+            })
+            .map(|update| update.after().clone())
+    }
+}
+
 /// A result delivered back to the UI thread, drained via [`HistoryWorker::poll`].
 pub enum Response {
     /// The one log the viewer requested out of a recording.
@@ -679,6 +749,7 @@ pub struct HistoryWorker {
     path: Option<PathBuf>,
     ui_state_versions: Arc<UiStateVersionReporter>,
     writable_registry: Option<PendingWrites>,
+    acknowledged_rename_epoch: Cell<u64>,
     #[cfg(test)]
     session_restore_count: Cell<usize>,
 }
@@ -696,6 +767,7 @@ impl HistoryWorker {
             path: None,
             ui_state_versions: Arc::default(),
             writable_registry: None,
+            acknowledged_rename_epoch: Cell::new(0),
             #[cfg(test)]
             session_restore_count: Cell::new(0),
         }
@@ -720,6 +792,7 @@ impl HistoryWorker {
             path,
             ui_state_versions,
             writable_registry,
+            acknowledged_rename_epoch: Cell::new(0),
             #[cfg(test)]
             session_restore_count: Cell::new(0),
         }
@@ -842,6 +915,7 @@ impl HistoryWorker {
                 target: OpenTarget::Address(db_ref),
                 placement: LoadedRecordingPlacement::AddAnEntry,
                 settings: None,
+                known_rename_epoch: self.acknowledged_rename_epoch.get(),
             }))
             .ok()?;
         Some(request)
@@ -853,6 +927,7 @@ impl HistoryWorker {
             target: OpenTarget::Address(db_ref),
             placement: LoadedRecordingPlacement::AddAnEntry,
             settings: None,
+            known_rename_epoch: self.acknowledged_rename_epoch.get(),
         });
     }
 
@@ -871,6 +946,7 @@ impl HistoryWorker {
                 }),
                 placement: LoadedRecordingPlacement::AddAnEntry,
                 settings: None,
+                known_rename_epoch: self.acknowledged_rename_epoch.get(),
             }))
             .is_ok()
         })
@@ -910,6 +986,7 @@ impl HistoryWorker {
             target: OpenTarget::Address(db_ref),
             placement: LoadedRecordingPlacement::ReplaceTheLoadedEntry,
             settings: None,
+            known_rename_epoch: self.acknowledged_rename_epoch.get(),
         });
     }
 
@@ -926,6 +1003,7 @@ impl HistoryWorker {
                 target: OpenTarget::Address(recording),
                 placement,
                 settings: Some(Box::new(settings)),
+                known_rename_epoch: self.acknowledged_rename_epoch.get(),
             }))
             .is_ok()
         })
@@ -972,6 +1050,12 @@ impl HistoryWorker {
 
     pub fn delete_recordings(&self, refs: Vec<DatabaseRef>, reason: DeleteReason) {
         self.send_write(WriteRequest::DeleteRecordings { refs, reason });
+    }
+
+    pub(super) fn acknowledge_rename_epoch(&self, epoch: u64) {
+        if epoch > self.acknowledged_rename_epoch.get() {
+            self.acknowledged_rename_epoch.set(epoch);
+        }
     }
 
     pub fn rename_identity(&self, old: String, new: String) {
@@ -1104,6 +1188,7 @@ impl HistoryWorker {
                 target: OpenTarget::Address(recording),
                 placement,
                 settings: None,
+                known_rename_epoch: self.acknowledged_rename_epoch.get(),
             }))
             .is_ok()
         })
@@ -1295,6 +1380,93 @@ impl Drop for HistoryWorker {
     }
 }
 
+struct AppliedRename {
+    epoch: u64,
+    mapping: WorkerRenameMapping,
+}
+
+enum WorkerRenameMapping {
+    ExactMoves(Vec<RecordingIdentityMove>),
+    IdentityFallback { source: String, destination: String },
+}
+
+impl AppliedRename {
+    fn from_outcome(
+        epoch: u64,
+        source: &str,
+        destination: &str,
+        outcome: &HistoryRenameOutcome,
+    ) -> Option<Self> {
+        let mapping = match outcome.moves() {
+            Some([]) => return None,
+            Some(moves) => WorkerRenameMapping::ExactMoves(moves.to_vec()),
+            None if source != destination && !destination.trim().is_empty() => {
+                WorkerRenameMapping::IdentityFallback {
+                    source: source.to_owned(),
+                    destination: destination.to_owned(),
+                }
+            }
+            None => return None,
+        };
+        Some(Self { epoch, mapping })
+    }
+
+    fn apply_to_ref(&self, db_ref: &mut DatabaseRef) {
+        match &self.mapping {
+            WorkerRenameMapping::ExactMoves(moves) => {
+                if let Some(movement) = moves.iter().find(|movement| movement.before() == db_ref) {
+                    *db_ref = movement.after().clone();
+                }
+            }
+            WorkerRenameMapping::IdentityFallback {
+                source,
+                destination,
+            } => {
+                if db_ref.identity == *source {
+                    db_ref.identity.clone_from(destination);
+                }
+            }
+        }
+    }
+}
+
+struct WorkerRenameLog {
+    next_epoch: u64,
+    applied: Vec<AppliedRename>,
+}
+
+impl WorkerRenameLog {
+    fn new() -> Self {
+        Self {
+            next_epoch: 0,
+            applied: Vec::new(),
+        }
+    }
+
+    fn record(
+        &mut self,
+        source: &str,
+        destination: &str,
+        outcome: &HistoryRenameOutcome,
+    ) -> Option<u64> {
+        let epoch = self.next_epoch.wrapping_add(1);
+        let applied = AppliedRename::from_outcome(epoch, source, destination, outcome)?;
+        self.next_epoch = epoch;
+        self.applied.push(applied);
+        Some(epoch)
+    }
+
+    fn apply_since(&self, known_epoch: u64, db_ref: &mut DatabaseRef) {
+        for rename in self
+            .applied
+            .iter()
+            .filter(|rename| rename.epoch > known_epoch)
+        {
+            rename.apply_to_ref(db_ref);
+        }
+    }
+}
+
 fn worker_loop(
     mut db: RecordingsHandle,
     req_rx: &Receiver<Request>,
@@ -1304,9 +1476,12 @@ fn worker_loop(
     ui_state_versions: &UiStateVersionReporter,
 ) {
     let mut ui_connected = true;
+    let mut rename_log = WorkerRenameLog::new();
     while let Ok(req) = req_rx.recv() {
         let resp = match req {
-            Request::Read(req) if ui_connected => handle_read_request(&db, req, ui_state_versions),
+            Request::Read(req) if ui_connected => {
+                handle_read_request(&db, req, ui_state_versions, &rename_log)
+            }
             Request::Write { request, admission } if ui_connected || admission.is_some() => {
                 run_write_request(
                     &mut db,
@@ -1314,6 +1489,7 @@ fn worker_loop(
                     admission,
                     pending_writes,
                     ui_state_versions,
+                    &mut rename_log,
                 )
             }
             Request::ShutdownBarrier(barrier) if ui_connected => Response::ShutdownBarrier(barrier),
@@ -1333,6 +1509,7 @@ fn run_write_request(
     admission: Option<PendingWriteGuard>,
     pending_writes: &PendingWrites,
     ui_state_versions: &UiStateVersionReporter,
+    rename_log: &mut WorkerRenameLog,
 ) -> Response {
     let label = req.database_write_label();
     let Some(db) = db.writer() else {
@@ -1343,7 +1520,7 @@ fn run_write_request(
         Ok,
     );
     match admission {
-        Ok(_write) => handle_write_request(db, req, ui_state_versions),
+        Ok(_write) => handle_write_request(db, req, ui_state_versions, rename_log),
         Err(rejection) => req.reject(rejection),
     }
 }
@@ -1352,6 +1529,7 @@ fn handle_read_request(
     history: &RecordingsHandle,
     req: ReadRequest,
     ui_state_versions: &UiStateVersionReporter,
+    rename_log: &WorkerRenameLog,
 ) -> Response {
     let db = history.read();
     match req {
@@ -1364,14 +1542,18 @@ fn handle_read_request(
             placement,
             origin,
             settings,
+            known_rename_epoch,
         } => {
-            let db_ref = target.recording().clone();
+            let mut db_ref = target.recording().clone();
             let result = (|| {
                 let access = HistoryAccess::lock();
                 let checked = match target {
                     OpenTarget::Checked(read) => Some(read),
                     OpenTarget::Address(_) => None,
                 };
+                if checked.is_none() && !db.contains(&db_ref)? {
+                    rename_log.apply_since(known_rename_epoch, &mut db_ref);
+                }
                 if checked.is_some() && !db.contains(&db_ref)? {
                     return Err(DbError::StoredTrackLayoutChanged);
                 }
@@ -1528,6 +1710,7 @@ fn handle_write_request(
     db: &mut Recordings,
     req: WriteRequest,
     ui_state_versions: &UiStateVersionReporter,
+    rename_log: &mut WorkerRenameLog,
 ) -> Response {
     match req {
         WriteRequest::SetTracksShelved { removal, shelved } => {
@@ -1588,12 +1771,20 @@ fn handle_write_request(
                 source: &old,
                 destination: &new,
             };
-            let (outcome, result) = match access.rename_identity(db, rename) {
-                Ok(outcome) => (Some(outcome), Ok(())),
-                Err(error) => (None, Err(error)),
+            let (outcome, rename_epoch, result) = match access.rename_identity(db, rename) {
+                Ok(outcome) => {
+                    let rename_epoch = rename_log.record(&old, &new, &outcome);
+                    (Some(outcome), rename_epoch, Ok(()))
+                }
+                Err(error) => (None, None, Err(error)),
             };
             Response::Mutated {
-                op: DbOp::IdentityRenamed { new, outcome },
+                op: DbOp::IdentityRenamed {
+                    old,
+                    new,
+                    rename_epoch,
+                    outcome,
+                },
                 result,
             }
         }
@@ -2799,12 +2990,14 @@ mod tests {
         if matches!(failure, SettingsWriteFailure::RegistryDowngrade) {
             registry.become_read_only_for_the_rest_of_the_run();
         }
+        let mut rename_log = WorkerRenameLog::new();
         let Response::AttachedLogSettingsStored(completion) = run_write_request(
             &mut db,
             WriteRequest::StoreAttachedLogSettings(write),
             None,
             &registry,
             &UiStateVersionReporter::default(),
+            &mut rename_log,
         ) else {
             panic!("settings completion");
         };

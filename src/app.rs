@@ -22,6 +22,7 @@ use gt_plot::PlotState;
 use gt_session_bridge::test_util::TestEndpoint;
 use gt_side_panel::{FilterPanelState, TreeState};
 use gt_snap::wire::Costing;
+use gt_store::DatabaseRef;
 use gt_track_builder::SegmentationConfig;
 use gt_types::{
     AssociationConfig, Latitude, LoadWarning, Longitude, TimeRange, TrackRef, Versioned,
@@ -54,6 +55,7 @@ use snap_state::{PendingSnapRequest, SnapErrorCache, SnapReplacePrompt, SnapScop
 use strum::IntoEnumIterator;
 
 use crate::app::frame::PendingTrackDataDetach;
+use crate::app::history_db::IdentityRenameTargets;
 use crate::app::history_list::HistoryListCache;
 use crate::app::history_row_opens::HistoryRowOpens;
 use crate::settings::InitialPositionSourcePolicy;
@@ -224,6 +226,7 @@ enum ParsedLogOrigin<'a> {
 /// with.
 struct ResegmentPrompt {
     origin: RecordingOperationOrigin,
+    recording: DatabaseRef,
     filename: String,
     bytes: std::sync::Arc<[u8]>,
     /// Settings the stored tracks were built with.
@@ -235,6 +238,26 @@ struct ResegmentPrompt {
     mode: loader::GtdLoadMode,
     /// Where the app puts the recording once the user's choice has loaded it.
     placement: loader::LoadedRecordingPlacement,
+}
+
+impl ResegmentPrompt {
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
+        if self.origin.session_history().is_some() {
+            return;
+        }
+        let moved = if let Some(updated) = targets.retarget_snapshot(&self.track_snapshot) {
+            self.recording = updated.recording().clone();
+            self.track_snapshot = updated;
+            true
+        } else {
+            targets.retarget_ref_in_place(&mut self.recording)
+        };
+        if moved {
+            self.filename = gt_loaded_files::display_identity(&self.recording.identity)
+                .0
+                .to_owned();
+        }
+    }
 }
 
 fn transport_source(offline: bool) -> TransportSource {

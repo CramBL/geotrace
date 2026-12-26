@@ -14,7 +14,7 @@ use egui::{Button, Label, RichText};
 use gt_store::RecordingEntry;
 
 use crate::app::anchored_dialog::AnchoredDialogKind;
-use crate::app::history_db::DeleteShelvedTracksScope;
+use crate::app::history_db::{DeleteShelvedTracksScope, IdentityRenameTargets};
 use crate::app::modals::{self, CountdownToTheClose, PointerOverTheDialog, TimeUntilTheClose};
 
 use super::DESTRUCTIVE_DELETE_HOVER;
@@ -93,6 +93,16 @@ impl DeleteShelvedTracksPrompt {
     pub(super) fn open(&mut self, scope: DeleteShelvedTracksScope, listing: &[RecordingEntry]) {
         let shelved = ShelvedTracksToDelete::of(&scope, listing);
         *self = Self::ConfirmingTheDelete { scope, shelved };
+    }
+
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
+        if let Self::ConfirmingTheDelete {
+            scope: DeleteShelvedTracksScope::OneRecording(recording),
+            ..
+        } = self
+        {
+            targets.retarget_ref_in_place(recording);
+        }
     }
 
     pub(super) fn is_up(&self) -> bool {

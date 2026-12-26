@@ -715,6 +715,7 @@ fn resegment_prompt_named(filename: &str) -> crate::app::ResegmentPrompt {
     };
     crate::app::ResegmentPrompt {
         origin: RecordingOperationOrigin::Independent,
+        recording: db_ref.clone(),
         filename: filename.to_owned(),
         bytes: std::sync::Arc::from(Vec::<u8>::new()),
         stored: gt_store::StoredSegmentation {

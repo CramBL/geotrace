@@ -89,6 +89,10 @@ impl LoadFailure {
         self.input.original_read.as_ref()
     }
 
+    pub(super) fn original_read_mut(&mut self) -> Option<&mut LoadReadRequest> {
+        self.input.original_read.as_mut()
+    }
+
     pub(super) fn recovery(&self) -> LoadRecovery<'_> {
         match self.cause.kind() {
             LoadFailureKind::ReportUnreadableAttachment

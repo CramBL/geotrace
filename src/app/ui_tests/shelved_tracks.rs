@@ -338,7 +338,7 @@ fn the_tree_uses_cached_visibility_for_a_late_history_load(#[case] purge_reply_f
     assert!(app.shared.borrow().loaded_files.is_empty());
 
     let reopened = wait_for_load(app);
-    let settings = reopened.stored_history.as_ref().unwrap().settings;
+    let settings = reopened.stored_history.as_ref().unwrap().settings.unwrap();
     assert_eq!(settings.config, original_config);
     assert_eq!(settings.mode, loader::GtdLoadMode::Regular);
     assert!(settings.applied_current_marker_settings);

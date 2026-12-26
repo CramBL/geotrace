@@ -1,7 +1,8 @@
 use egui::{Event, EventFilter, FocusDirection, Key, Role, Sense, StrokeKind, WidgetInfo};
-use gt_store::{DatabaseRef, RecordingEntry, RecordingIdentityMove};
+use gt_store::{DatabaseRef, RecordingEntry};
 
 use super::presentation::PresentedRecording;
+use crate::app::history_db::IdentityRenameTargets;
 use crate::app::history_row_opens::RowOpenState;
 
 #[derive(Clone, Copy)]
@@ -179,10 +180,10 @@ impl RecordingSelection {
         }
     }
 
-    pub(super) fn apply_identity_moves(&mut self, moves: &[RecordingIdentityMove]) {
-        retarget_ref(&mut self.selected, moves);
-        retarget_ref(&mut self.pending_scroll_to, moves);
-        retarget_ref(&mut self.last_primary_click, moves);
+    pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
+        retarget_ref(&mut self.selected, targets);
+        retarget_ref(&mut self.pending_scroll_to, targets);
+        retarget_ref(&mut self.last_primary_click, targets);
     }
 
     pub(super) fn resolve<'a>(
@@ -314,11 +315,9 @@ impl ListingFocusScope {
     }
 }
 
-fn retarget_ref(target: &mut Option<DatabaseRef>, moves: &[RecordingIdentityMove]) {
-    if let Some(current) = target.as_mut()
-        && let Some(movement) = moves.iter().find(|movement| movement.before() == current)
-    {
-        *current = movement.after().clone();
+fn retarget_ref(target: &mut Option<DatabaseRef>, targets: IdentityRenameTargets<'_>) {
+    if let Some(current) = target.as_mut() {
+        targets.retarget_ref_in_place(current);
     }
 }
 
