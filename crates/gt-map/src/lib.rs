@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use egui::{
     Area, Button, Context, DragPanButtons, Frame, Grid, Label, PointerButton, Popup, RichText,
@@ -212,58 +213,84 @@ fn sticky_uses_point_layout(category: DataCategory) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HoverFadeStep {
+    progress: f32,
+    repaint_after: Option<Duration>,
+}
+
 /// Manages the smooth fade animation for the hover-focus overlay.
 ///
 /// Applies a hysteresis delay before starting the fade, and resets the delay
 /// whenever the focused track changes, so fast cursor movement across many
 /// tracks never triggers the overlay.
 struct HoverFadeState {
-    /// Current overlay progress in [0.0, 1.0]. 0 = no overlay, 1 = full overlay.
     progress: f32,
-    /// egui clock time when the current focused track was first established.
-    /// Cleared when hover ends or the focused track changes.
     hover_since: Option<f64>,
-    /// egui clock time of the previous `tick` call, used to compute `dt`.
     prev_time: f64,
-    /// The focused track at the last `tick`, used to detect changes.
     focused_track: Option<TrackRef>,
 }
 
 impl HoverFadeState {
-    fn tick(&mut self, now: f64, hover_active: bool, current_focused: Option<TrackRef>) -> f32 {
+    fn tick(
+        &mut self,
+        now: f64,
+        hover_active: bool,
+        current_focused: Option<TrackRef>,
+    ) -> HoverFadeStep {
         let dt = (now - self.prev_time).clamp(0.0, 0.1) as f32;
         self.prev_time = now;
 
         if hover_active {
-            if current_focused != self.focused_track {
-                // Track changed: restart delay but freeze progress so the
-                // overlay does not oscillate while the cursor is moving.
+            let since = if current_focused != self.focused_track {
+                // Restart the hysteresis delay without lowering progress so
+                // rapid cursor movement across tracks leaves the overlay steady.
                 self.focused_track = current_focused;
                 self.hover_since = Some(now);
-            } else if self.hover_since.is_none() {
-                self.hover_since = Some(now);
+                now
+            } else {
+                *self.hover_since.get_or_insert(now)
+            };
+
+            if self.progress >= 1.0 {
+                return HoverFadeStep {
+                    progress: self.progress,
+                    repaint_after: None,
+                };
             }
 
-            let delay_expired = self
-                .hover_since
-                .is_some_and(|t| now - t >= HOVER_HYSTERESIS_SEC);
-            if delay_expired {
-                self.progress = (self.progress + dt * HOVER_FADE_IN_RATE).min(1.0);
+            let fade_start = since + HOVER_HYSTERESIS_SEC;
+            if now >= fade_start {
+                // Cap the first step after hysteresis sleep so wake latency
+                // cannot jump progress across the fade curve.
+                let fade_dt = dt.min((now - fade_start) as f32);
+                self.progress = (self.progress + fade_dt * HOVER_FADE_IN_RATE).min(1.0);
+                let repaint_after = (self.progress < 1.0).then_some(ANIMATION_FRAME_INTERVAL);
+                return HoverFadeStep {
+                    progress: self.progress,
+                    repaint_after,
+                };
+            }
+
+            let remaining = (fade_start - now).max(0.0);
+            HoverFadeStep {
+                progress: self.progress,
+                repaint_after: Duration::try_from_secs_f64(remaining).ok(),
             }
         } else {
             self.focused_track = None;
             self.hover_since = None;
-            // Variable-rate ease-in: slow start → fast end over ≈ 2 s.
-            let rate = HOVER_FADE_OUT_SLOW
-                + (HOVER_FADE_OUT_FAST - HOVER_FADE_OUT_SLOW) * (1.0 - self.progress);
-            self.progress = (self.progress - dt * rate).max(0.0);
+            if self.progress > 0.0 {
+                let rate = HOVER_FADE_OUT_SLOW
+                    + (HOVER_FADE_OUT_FAST - HOVER_FADE_OUT_SLOW) * (1.0 - self.progress);
+                self.progress = (self.progress - dt * rate).max(0.0);
+            }
+            let repaint_after = (self.progress > 0.0).then_some(ANIMATION_FRAME_INTERVAL);
+            HoverFadeStep {
+                progress: self.progress,
+                repaint_after,
+            }
         }
-
-        self.progress
-    }
-
-    fn is_animating(&self) -> bool {
-        self.progress > 0.0 || self.hover_since.is_some()
     }
 }
 
@@ -1305,13 +1332,13 @@ impl NavMap {
             request_animation_frame(ui);
         }
         let hover_fade = if ctx.highlight.fading_enabled {
-            let progress =
+            let step =
                 self.hover_fade
                     .tick(now, highlight.hover_is_active(), highlight.focused_track());
-            if self.hover_fade.is_animating() {
-                request_animation_frame(ui);
+            if let Some(delay) = step.repaint_after {
+                ui.ctx().request_repaint_after(delay);
             }
-            progress
+            step.progress
         } else {
             0.0
         };
@@ -1929,8 +1956,7 @@ fn default_map_center() -> walkers::Position {
 }
 
 fn request_animation_frame(ui: &egui::Ui) {
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(16));
+    ui.ctx().request_repaint_after(ANIMATION_FRAME_INTERVAL);
 }
 
 /// The clicked-point window body: the deselect hint pinned to the window floor
@@ -2137,6 +2163,8 @@ pub const SATELLITE_LAYER_NEEDS_TOKEN: &str = "Enter a Mapbox token to use the s
 const DOUBLE_CLICK_ZOOM_INCREMENT: f64 = 1.0;
 const MAP_ZOOM_SPEED: f64 = 2.0;
 pub(crate) const MAX_MAP_ZOOM: f64 = 26.0;
+
+const ANIMATION_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 const BLINK_DURATION_SEC: f32 = 3.0;
 const BLINK_PULSE_HZ: f32 = 2.0;
