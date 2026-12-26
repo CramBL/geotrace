@@ -103,17 +103,48 @@ impl<'a> ResolvedSelection<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PendingScrollAlign {
+    Minimal,
+    Reveal,
+}
+
+impl PendingScrollAlign {
+    fn egui_align(self) -> Option<egui::Align> {
+        match self {
+            Self::Minimal => None,
+            Self::Reveal => Some(egui::Align::Center),
+        }
+    }
+}
+
+struct PendingScroll {
+    recording: DatabaseRef,
+    align: PendingScrollAlign,
+}
+
 #[derive(Default)]
 pub(super) struct RecordingSelection {
     selected: Option<DatabaseRef>,
-    pending_scroll_to: Option<DatabaseRef>,
+    pending_scroll: Option<PendingScroll>,
     last_primary_click: Option<DatabaseRef>,
 }
 
 impl RecordingSelection {
     pub(super) fn select(&mut self, recording: DatabaseRef) {
         self.selected = Some(recording.clone());
-        self.pending_scroll_to = Some(recording);
+        self.pending_scroll = Some(PendingScroll {
+            recording,
+            align: PendingScrollAlign::Minimal,
+        });
+    }
+
+    pub(super) fn reveal(&mut self, recording: DatabaseRef) {
+        self.selected = Some(recording.clone());
+        self.pending_scroll = Some(PendingScroll {
+            recording,
+            align: PendingScrollAlign::Reveal,
+        });
     }
 
     pub(super) fn record_primary_click(&mut self, recording: DatabaseRef) {
@@ -126,15 +157,25 @@ impl RecordingSelection {
     }
 
     pub(super) fn clear_pending_scroll(&mut self) {
-        self.pending_scroll_to = None;
+        self.pending_scroll = None;
     }
 
     pub(super) fn request_scroll_to_selected(&mut self) {
-        self.pending_scroll_to = self.selected.clone();
+        self.pending_scroll = self.selected.clone().map(|recording| PendingScroll {
+            recording,
+            align: PendingScrollAlign::Minimal,
+        });
     }
 
-    pub(super) fn take_pending_scroll_to(&mut self) -> Option<DatabaseRef> {
-        self.pending_scroll_to.take()
+    pub(super) fn take_pending_scroll_if(
+        &mut self,
+        find_row: impl FnOnce(&DatabaseRef) -> Option<usize>,
+    ) -> Option<(usize, Option<egui::Align>)> {
+        let pending = self.pending_scroll.as_ref()?;
+        let row_index = find_row(&pending.recording)?;
+        let align = pending.align.egui_align();
+        self.pending_scroll = None;
+        Some((row_index, align))
     }
 
     pub(super) fn navigate(
@@ -162,7 +203,10 @@ impl RecordingSelection {
         };
         let target = visible.get(target_index)?.entry.db_ref.clone();
         self.selected = Some(target.clone());
-        self.pending_scroll_to = Some(target);
+        self.pending_scroll = Some(PendingScroll {
+            recording: target,
+            align: PendingScrollAlign::Minimal,
+        });
         self.selected.as_ref()
     }
 
@@ -176,11 +220,11 @@ impl RecordingSelection {
             self.selected = None;
         }
         if self
-            .pending_scroll_to
+            .pending_scroll
             .as_ref()
-            .is_some_and(|db_ref| !present(db_ref))
+            .is_some_and(|pending| !present(&pending.recording))
         {
-            self.pending_scroll_to = None;
+            self.pending_scroll = None;
         }
         if self
             .last_primary_click
@@ -193,7 +237,9 @@ impl RecordingSelection {
 
     pub(super) fn apply_identity_rename(&mut self, targets: IdentityRenameTargets<'_>) {
         retarget_ref(&mut self.selected, targets);
-        retarget_ref(&mut self.pending_scroll_to, targets);
+        if let Some(pending) = self.pending_scroll.as_mut() {
+            targets.retarget_ref_in_place(&mut pending.recording);
+        }
         retarget_ref(&mut self.last_primary_click, targets);
     }
 

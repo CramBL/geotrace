@@ -28,6 +28,8 @@
 - **Recordings:** History uses a compact wrapping toolbar with recording search, a Filters popover with an active-filter count, a compact sort control when columns hide, a Read-only indicator in read-only sessions, a Storage and settings menu with the database path and maintenance actions, and matching counts beside the search bar.
 - **Recordings:** History validates point count and UTC start-date filter ranges with synchronized calendar pickers, keeps the previous applied range while a draft is incomplete or invalid, and shows a no-matches state with a Clear filters action when active filters match no recordings.
 - **Recordings:** History renames identities through a scoped dialog opened from row menus or F2, showing the stored identity, affected recording count across history, exact-identity merge cues, pending progress, and error feedback while keeping the draft open.
+- **Recordings:** History marks recordings with shelved tracks beside the recording name and shows disclosure carets only when tracks are shelved.
+  Expanded shelved tracks appear in an indented group with track numbers, point counts, UTC time spans, and inline Unshelve progress and retry actions, and opening a recording's shelf from Track data reveals its row.
 
 ### Fixed
 

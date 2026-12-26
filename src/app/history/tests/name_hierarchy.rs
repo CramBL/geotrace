@@ -445,18 +445,17 @@ fn numeric_columns_and_headers_right_align_and_started_utc_labels_times() {
     assert!((size_header_right - size_value_right).abs() < 2.0);
 
     let points_header_right = super::header_node(&h, "Points").rect().right();
-    let shelved_note_right = h.inner.get_by_label("(2/3 shelved)").rect().right();
     let points_count_right = h.inner.get_by_label("8.9k").rect().right();
-    let shelf_points_right = h
-        .inner
-        .get_all_by_label("15")
+    assert!((points_header_right - points_count_right).abs() < 2.0);
+    assert!(
+        h.inner.query_by_label_contains("(2/3 shelved)").is_none(),
+        "Points column should not append shelved track counts"
+    );
+    h.inner.get_by_label("2 shelved tracks");
+    h.inner
+        .get_all_by_label("15 points")
         .next()
-        .expect("shelf point count")
-        .rect()
-        .right();
-    assert!(points_count_right < shelved_note_right);
-    assert!((points_header_right - shelved_note_right).abs() < 2.0);
-    assert!((points_header_right - shelf_points_right).abs() < 2.0);
+        .expect("shelf point count");
 }
 
 #[test]

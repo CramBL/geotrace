@@ -5,8 +5,6 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Modifiers, Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use egui_phosphor::regular::CARET_RIGHT as ICON_CARET_RIGHT;
-use egui_phosphor::regular::DOTS_THREE as ICON_MORE;
 use egui_phosphor::regular::NOTE as ICON_NOTE;
 use egui_phosphor::regular::PAPERCLIP as ICON_PAPERCLIP;
 use egui_phosphor::regular::PENCIL_SIMPLE as ICON_PENCIL_SIMPLE;
@@ -25,7 +23,6 @@ use gt_test_utils::{
 };
 use gt_ui_theme::EM_DASH;
 use gt_ui_theme::buttons::SortCaret;
-use gt_ui_theme::labels;
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use super::delete_recording_prompt::{
@@ -44,11 +41,15 @@ use super::row_actions::{
     RECORDING_ACTIONS_LABEL, RENAME_IDENTITY_LABEL,
 };
 use super::selection::ResolvedSelection;
+use super::shelf_ui::{
+    DELETE_SHELVED_TRACKS_ACTION_LABEL, SHOW_SHELVED_TRACKS_LABEL, UNSHELVE_ALL_LABEL,
+    UNSHELVE_LABEL,
+};
 use super::table::{
     self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL,
     DOUBLE_CLICK_TO_OPEN_HOVER, HAS_NOTES_ACCESSIBLE_LABEL, LOADED_LABEL, MAX_HOVER_CHANNELS,
     OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER,
-    OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER, UNSHELVE_ALL_LABEL, UNSHELVE_LABEL,
+    OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER,
 };
 use super::{
     CLEAR_FILTERS_LABEL, CLEAR_SEARCH_LABEL, DATE_FROM_LABEL, DATE_FROM_PICKER_LABEL,
@@ -76,6 +77,7 @@ mod details;
 mod filters;
 mod name_hierarchy;
 mod selection_and_keyboard;
+mod shelved_group;
 mod toolbar;
 
 /// Harness state for driving the History window: the window, a live (empty)
@@ -799,7 +801,7 @@ fn open_the_shelf_at_the_window_size_it_is_shown_at(h: &mut TestHarness<HistoryH
     for _ in 0..4 {
         h.run();
     }
-    h.inner.get_by_label(ICON_CARET_RIGHT).click();
+    h.inner.get_by_label(SHOW_SHELVED_TRACKS_LABEL).click();
     assert!(
         h.inner
             .step_until(|h| h.state().window.shelf.has_loaded_tracks()),
@@ -908,21 +910,6 @@ fn unshelving_from_the_shelf_leaves_the_tracks_live(
     open_the_shelf(&mut h);
     h.inner.run_steps(8);
 
-    if compact {
-        let more = if button == UNSHELVE_LABEL {
-            h.inner
-                .get_all_by_label(ICON_MORE)
-                .next()
-                .expect("first shelf actions")
-        } else {
-            h.inner
-                .get_all_by_label(ICON_MORE)
-                .last()
-                .expect("shelf closing actions")
-        };
-        more.click();
-        h.inner.run_steps(2);
-    }
     h.inner.nth_matching(By::new().label(button), 0).click();
 
     assert!(
@@ -967,7 +954,7 @@ fn the_write_controls_of_the_shelf_are_grayed_in_a_read_only_session() {
             .accesskit_node()
             .is_disabled()
     );
-    let delete_shelved = h.inner.get_by_label(ICON_TRASH);
+    let delete_shelved = h.inner.get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL);
     assert!(delete_shelved.accesskit_node().is_disabled());
     let delete_shelved_center = delete_shelved.rect().center();
 
@@ -1006,15 +993,9 @@ fn deleting_the_shelved_tracks_from_the_shelf_leaves_the_recording_its_live_trac
     open_the_shelf(&mut h);
     h.inner.run_steps(8);
 
-    if compact {
-        h.inner
-            .get_all_by_label(ICON_MORE)
-            .last()
-            .expect("shelf closing actions")
-            .click();
-        h.inner.run_steps(2);
-    }
-    h.inner.get_by_label(ICON_TRASH).click();
+    h.inner
+        .get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL)
+        .click();
     // The confirmation is laid out over two passes, and egui reports a click
     // on its buttons from the second pass on.
     for _ in 0..4 {
@@ -1100,7 +1081,12 @@ fn scrolling_to_the_closing_line_of_the_shelf_keeps_every_column_width() {
         "the shelf's closing line should still be below the fold"
     );
     let window = window_rect(&h);
-    let action_column = action_column_left(&h);
+    let settled = SettledListing::read(&h);
+    let shelf_action_left = h
+        .inner
+        .nth_matching(By::new().label(UNSHELVE_LABEL), 0)
+        .rect()
+        .left();
 
     for _ in 0..LISTING_SCROLL_STEPS {
         if h.inner.query_by_label(UNSHELVE_ALL_LABEL).is_some() {
@@ -1114,11 +1100,17 @@ fn scrolling_to_the_closing_line_of_the_shelf_keeps_every_column_width() {
     }
     h.inner.get_by_label(UNSHELVE_ALL_LABEL);
 
-    let action_column_with_the_closing_line = action_column_left(&h);
+    settled
+        .assert_the_columns_stand_where_they_settled(&h, "with the shelf's closing line in view");
+    let shelf_action_left_with_closing_line = h
+        .inner
+        .nth_matching(By::new().label(UNSHELVE_LABEL), 0)
+        .rect()
+        .left();
     assert!(
-        (action_column_with_the_closing_line - action_column).abs() < 1.0,
-        "the action column starts at {action_column_with_the_closing_line:.1}px with the \
-         shelf's closing line in view, where it started at {action_column:.1}px with the \
+        (shelf_action_left_with_closing_line - shelf_action_left).abs() < 1.0,
+        "the shelf action starts at {shelf_action_left_with_closing_line:.1}px with the \
+         shelf's closing line in view, where it started at {shelf_action_left:.1}px with the \
          line below the fold",
     );
     let window_with_the_closing_line = window_rect(&h);
@@ -1284,7 +1276,11 @@ impl SettledListing {
         h: &TestHarness<HistoryHarness>,
         moment: &str,
     ) {
-        for ((column, settled), (_, now)) in self.column_lefts.iter().zip(column_lefts(h)) {
+        let current = column_lefts(h);
+        for (column, settled) in &self.column_lefts {
+            let Some((_, now)) = current.iter().find(|(name, _)| name == column) else {
+                continue;
+            };
             assert!(
                 (now - settled).abs() < 1.0,
                 "the {column} column starts at {now:.1}px {moment}, where it settled at \
@@ -1295,23 +1291,21 @@ impl SettledListing {
 }
 
 /// Where every column of the listing starts: the sortable columns from their
-/// header cells, and the action column from a row's own controls.
+/// header cells, and the action column from a recording row's Open control when
+/// a recording row is visible.
 fn column_lefts(h: &TestHarness<HistoryHarness>) -> Vec<(&'static str, f32)> {
-    SortColumn::iter()
+    let mut lefts: Vec<_> = SortColumn::iter()
         .map(|column| (column.title(), header_node(h, column.title()).rect().left()))
-        .chain(std::iter::once((ACTION_COLUMN, action_column_left(h))))
-        .collect()
-}
-
-/// Where the action column starts. A cell lays its controls out from its left
-/// edge. The first Open or Unshelve button on screen starts the column.
-fn action_column_left(h: &TestHarness<HistoryHarness>) -> f32 {
-    [table::OPEN_RECORDING_LABEL, UNSHELVE_LABEL]
-        .into_iter()
-        .filter_map(|label| h.inner.query_all_by_label(label).next())
-        .map(|button| button.rect().left())
+        .collect();
+    if let Some(open_left) = h
+        .inner
+        .query_all_by_label(table::OPEN_RECORDING_LABEL)
         .next()
-        .expect("a row of the listing draws its actions")
+        .map(|button| button.rect().left())
+    {
+        lefts.push((ACTION_COLUMN, open_left));
+    }
+    lefts
 }
 
 /// Scroll the listing one wheel step at a time until `reached` holds, and
@@ -1365,7 +1359,7 @@ fn every_column_keeps_its_width_through_the_shelf_the_scroll_and_the_sort() {
 
     // The listing's first row is the recording with the shelved tracks.
     h.inner
-        .topmost_matching(By::new().label(ICON_CARET_RIGHT))
+        .topmost_matching(By::new().label(SHOW_SHELVED_TRACKS_LABEL))
         .click();
     assert!(
         h.inner
@@ -1461,45 +1455,6 @@ fn every_column_keeps_its_width_while_a_filter_narrows_the_listing() {
         "the filter should leave the listing one recording"
     );
     settled.assert_the_columns_stand_where_they_settled(&h, "with a filter on the listing");
-}
-
-/// The Points column holds every count a shelf line under a recording states.
-///
-/// The column cannot be measured from a recording's own count alone, because
-/// [`gt_store::format_count_suffix`] does not widen with the count: a track of
-/// 999_900 points states "999.9k" under a recording of a million, which states
-/// "1m".
-#[rstest::rstest]
-#[case(999)]
-#[case(1_000)]
-#[case(999_999)]
-#[case(1_000_000)]
-#[case(12_345_678)]
-fn the_points_column_holds_every_count_a_shelf_line_states(#[case] nav_points: u64) {
-    let mut entry = listing::entry_with_identity("auto:ride.gtd");
-    entry.meta.nav_point_count = nav_points;
-    let mut h = TestHarness::builder().ui(move |ui| {
-        let floor = table::points_cell_width(ui, &entry);
-        for count in scanned_counts_up_to(nav_points) {
-            let text = gt_store::format_count_suffix(count);
-            let width = labels::text_width(ui, text.as_str(), egui::TextStyle::Body);
-            assert!(
-                width <= floor,
-                "a shelf line stating {text:?} is {width:.1}px wide, past the {floor:.1}px the \
-                 Points column of a recording of {nav_points} points holds",
-            );
-        }
-    });
-    // The harness installs the app's fonts after the frame it builds on: this
-    // one measures in them.
-    h.run();
-}
-
-/// Counts spread from zero to `n`, close enough together to land in every form
-/// [`gt_store::format_count_suffix`] writes on the way.
-fn scanned_counts_up_to(n: u64) -> impl Iterator<Item = u64> {
-    let step = (n / SCANNED_COUNTS_PER_RECORDING).max(1);
-    (0..=n).step_by(usize::try_from(step).unwrap_or(usize::MAX))
 }
 
 /// The shelf open on a recording: one line per shelved track with its number
@@ -2029,7 +1984,7 @@ fn a_window_narrower_than_the_metadata_columns_keeps_the_shelf_caret() {
         h.run();
     }
 
-    let caret = h.inner.get_by_label(ICON_CARET_RIGHT).rect();
+    let caret = h.inner.get_by_label(SHOW_SHELVED_TRACKS_LABEL).rect();
     // The Recording column ends where the Started UTC column starts.
     let recording_right = header_node(&h, SortColumn::Started.title()).rect().left();
     assert!(
@@ -3733,15 +3688,12 @@ fn responsive_columns_preserve_identity_and_header_row_alignment(
         .read_response(points_id)
         .expect("recording points cell")
         .rect;
-    let shelf_points = h
-        .inner
-        .get_all_by_label("15")
-        .next()
-        .expect("shelf count")
-        .rect();
-    assert!((points.right() - shelf_points.right()).abs() < 2.0);
     let header_points = header_node(&h, "Points").rect();
     assert!((header_points.right() - points.right()).abs() < 2.0);
+    h.inner
+        .get_all_by_label("15 points")
+        .next()
+        .expect("shelf count");
     h.inner.get_by_label("Open");
     if size_visible {
         h.inner.get_by_label("Size");
@@ -3902,16 +3854,9 @@ fn compact_shelf_actions_preserve_read_only_recovery_and_delete_controls() {
         .size(egui::vec2(900.0, 700.0))
         .ui_state(show_history, harness);
     h.inner.run_steps(8);
-    let more = h
-        .inner
-        .get_all_by_label(ICON_MORE)
-        .last()
-        .expect("shelf closing actions");
-    more.click();
-    h.inner.run_steps(2);
     let unshelve = h.inner.get_by_label(UNSHELVE_ALL_LABEL);
     assert!(unshelve.accesskit_node().is_disabled());
-    let delete = h.inner.get_by_label(ICON_TRASH);
+    let delete = h.inner.get_by_label(DELETE_SHELVED_TRACKS_ACTION_LABEL);
     assert!(delete.accesskit_node().is_disabled());
     let center = delete.rect().center();
     h.inner.hover_at_and_settle(center, 4);
@@ -3953,7 +3898,7 @@ fn invalidation_retains_content_expanded_shelf_scroll_sort_filter_and_focus_duri
     h.inner.run_steps(4);
 
     h.inner
-        .topmost_matching(By::new().label(ICON_CARET_RIGHT))
+        .topmost_matching(By::new().label(SHOW_SHELVED_TRACKS_LABEL))
         .click();
     assert!(
         h.inner
@@ -4982,10 +4927,6 @@ const SHELVED_TRACKS_OVER_A_WINDOW: usize = 25;
 /// What a failure calls the column of a row's actions, which has no header of
 /// its own.
 const ACTION_COLUMN: &str = "action";
-
-/// Counts [`scanned_counts_up_to`] takes from a recording's range. The forms
-/// the formatter writes hold over runs far longer than the step this leaves.
-const SCANNED_COUNTS_PER_RECORDING: u64 = 2_000;
 
 /// Size given to each of [`crowded_history_harness`]'s recordings, so the footer
 /// states a total.
