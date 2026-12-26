@@ -431,7 +431,10 @@ impl<'a> PreparedTrackEligibility<'a> {
             .filter(move |_| self.is_in_scope())
             .into_iter()
             .flat_map(move |track| {
-                gt_filter::time_filtered_range(&track.points, self.eligibility.filter)
+                self.eligibility
+                    .filter
+                    .time_window()
+                    .enclosing_fix_range(track)
                     .map(PointIdx::new)
                     .filter(move |&point| self.fix_is_available(point))
             })

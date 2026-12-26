@@ -145,17 +145,15 @@ fn bench_time_filter(criterion: &mut Criterion) {
             });
 
             let enclosing_case = benchmark_case_name!("enclosing_fix_range", window, size);
+            let time_window = filter.time_window();
             assert_eq!(
-                gt_filter::time_filtered_range(&track.points, &filter),
+                time_window.enclosing_fix_range(&track),
                 expected,
                 "{enclosing_case}"
             );
             group.bench_function(&enclosing_case, |bencher| {
                 bencher.iter(|| {
-                    gt_filter::time_filtered_range(
-                        hint::black_box(&track.points),
-                        hint::black_box(&filter),
-                    )
+                    hint::black_box(time_window).enclosing_fix_range(hint::black_box(&track))
                 });
             });
         }

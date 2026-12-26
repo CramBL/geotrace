@@ -227,3 +227,66 @@ fn an_inverted_window_rejects_a_track_no_fix_of_which_it_keeps() {
         "the track passes a window that keeps none of its fixes"
     );
 }
+
+#[test]
+fn enclosing_fix_range_agrees_with_time_filtered_range_on_chunked_and_unchunked_tracks() {
+    let points = fixtures::nav_points_from(epoch(), 400, 1);
+    let file = gt_test_utils::build_file("chunked.gtd", &points, FileParts::default());
+    let [chunked] = file.tracks.as_slice() else {
+        panic!("expected one chunked track");
+    };
+    assert!(chunked.lod.full_point_chunks().len() >= 3);
+    let unchunked = track_over(points);
+    assert!(unchunked.lod.full_point_chunks().is_empty());
+
+    let filters = [
+        GlobalFilter::default(),
+        GlobalFilter::default().with_time_window(TimeWindow::Empty),
+        window(Some(at(100)), Some(at(300))),
+        window(Some(at(130)), Some(at(135))),
+        window(Some(at(128)), Some(at(255))),
+        window(Some(at(350)), None),
+        window(None, Some(at(10))),
+        window(Some(at(500)), Some(at(600))),
+    ];
+    for filter in filters {
+        let expected = gt_filter::time_filtered_range(&chunked.points, &filter);
+        assert_eq!(
+            filter.time_window().enclosing_fix_range(chunked),
+            expected,
+            "chunked {filter:?}"
+        );
+        assert_eq!(
+            filter.time_window().enclosing_fix_range(&unchunked),
+            expected,
+            "unchunked {filter:?}"
+        );
+    }
+}
+
+#[test]
+fn enclosing_fix_range_handles_chunk_gap_and_backward_time_step() {
+    // Build a single chunked track whose first chunk spans a gap [0..10] -> [200..317]
+    // and whose later chunk steps backward into [50..200].
+    let mut times: Vec<Timestamp> = (0..10).map(at).collect();
+    times.extend((200..320).map(at));
+    times.extend((50..200).map(at));
+    let file =
+        gt_test_utils::build_file("gap_backward.gtd", &fixes_at(&times), FileParts::default());
+    let [track] = file.tracks.as_slice() else {
+        panic!("expected one track");
+    };
+    assert!(track.lod.full_point_chunks().len() >= 2);
+
+    // Window [55, 65] overlaps chunk 0's extent (0..=317) via its gap without
+    // matching any fix in chunk 0, and matches fixes in the later chunk.
+    let inside_later = window(Some(at(55)), Some(at(65)));
+    assert_eq!(
+        inside_later.time_window().enclosing_fix_range(track),
+        gt_filter::time_filtered_range(&track.points, &inside_later)
+    );
+
+    // Window [20, 30] sits inside chunk 0's gap and matches no fix anywhere.
+    let inside_gap = window(Some(at(20)), Some(at(30)));
+    assert_eq!(inside_gap.time_window().enclosing_fix_range(track), 0..0);
+}
