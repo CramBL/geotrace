@@ -40,17 +40,6 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install --profile minimal
 
-      - name: Install and select mold
-        id: mold
-        uses: $/.github/actions/setup-mold
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ${{ format('app-dev-{0}', steps.mold.outputs.identity) }}
-          cache-bin: false
-          save-if: false
-
       - name: Install tools
         uses: $/.github/actions/install-tools
         with:
