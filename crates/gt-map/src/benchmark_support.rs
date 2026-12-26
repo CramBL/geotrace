@@ -3,8 +3,6 @@
 //! Benchmarks need to exercise the production implementation without making
 //! its internal plan types public.
 
-use std::hint;
-
 use gt_filter::GlobalFilter;
 use gt_loaded_files::LoadedFilesView;
 use gt_types::{GeoBounds, LoadedFile, SpatialPoint};
@@ -64,7 +62,7 @@ impl<'a> FramePlanInputs<'a> {
 /// Compile the production frame plan and keep its private representation behind
 /// a narrow benchmark-only wrapper.
 pub fn compile_frame_plan<'a>(inputs: FramePlanInputs<'a>, zoom: f64) -> FramePlanBench<'a> {
-    FramePlanBench(hint::black_box(MapFramePlan::compute(
+    FramePlanBench(MapFramePlan::compute(
         MapFrameInputs::new(
             inputs.files,
             inputs.visibility,
@@ -75,7 +73,7 @@ pub fn compile_frame_plan<'a>(inputs: FramePlanInputs<'a>, zoom: f64) -> FramePl
             inputs.display_mask,
         ),
         zoom,
-    )))
+    ))
 }
 
 #[derive(Default)]

@@ -61,6 +61,7 @@ postcard.workspace = true
 allocation-counter.workspace = true
 criterion.workspace = true
 egui_kittest.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-loader = { path = "../gt-loader" }
 # The crate's own harness, which the integration test binaries draw through.
 gt-map = { path = ".", features = ["test-util"] }
@@ -78,10 +79,12 @@ rstest.workspace = true
 tempfile.workspace = true
 vec1.workspace = true
 
+# Measures CPU icon mesh transformation and collection throughput.
 [[bench]]
 name = "icon_batch"
 harness = false
 
+# Measures frame policy compilation, candidate resolution, counts, and fit scans.
 [[bench]]
 name = "map_policy"
 harness = false

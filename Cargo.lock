@@ -2906,6 +2906,7 @@ name = "gt-log-view"
 version = "0.20.0"
 dependencies = [
  "criterion",
+ "gt-bench-util",
  "gt-fmt",
  "gt-history-types",
  "gt-loaded-files",
@@ -2933,6 +2934,7 @@ name = "gt-logfile"
 version = "0.20.0"
 dependencies = [
  "criterion",
+ "gt-bench-util",
  "gt-fmt",
  "gt-geo-math",
  "gt-loaded-files",
@@ -2961,6 +2963,7 @@ dependencies = [
  "egui-phosphor",
  "egui-wgpu",
  "egui_kittest",
+ "gt-bench-util",
  "gt-callout",
  "gt-filter",
  "gt-fmt",
