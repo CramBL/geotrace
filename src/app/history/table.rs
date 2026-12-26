@@ -4,7 +4,7 @@ use egui::scroll_area::ScrollAreaOutput;
 use egui::style::TableStyle;
 use egui::{
     Button, ComboBox, Event, Grid, Label, PointerButton, Popup, RichText, Role, Sense,
-    SetOpenCommand, Spinner, StrokeKind, TextEdit, WidgetInfo,
+    SetOpenCommand, Spinner, StrokeKind, TextEdit, TextWrapMode, WidgetInfo,
 };
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use egui_phosphor::regular::ARROW_CLOCKWISE as ICON_RETRY;
@@ -32,9 +32,11 @@ use jiff::{SignedDuration, Timestamp};
 use strum::IntoEnumIterator as _;
 
 use super::delete_recording_prompt::DeleteRecordingTarget;
+use super::presentation::PresentedRecording;
 use super::row_actions::{self, RecordingSecondaryAction, RecordingSecondaryMenu};
 use super::selection::{
-    DoubleClickOrigin, ListingFocusScope, ListingKeyCommand, RecordingSelection, ResolvedSelection,
+    DoubleClickOrigin, ListingFocusScope, ListingKeyCommand, PageViewport, RecordingSelection,
+    ResolvedSelection,
 };
 use super::shelf::{InitialShelfTracks, ShelfRefreshState, ShelfState, ShelfTracks};
 use super::{HistorySort, REFRESHING_LABEL, RETRY_LABEL, RenameEdit, SortColumn};
@@ -66,9 +68,14 @@ pub(super) fn history_table(
 ) {
     shelf.request_if_needed(worker);
     let listing = listing_rows(visible, shelf);
-    let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+    let row_heights = RowHeightSpec::measure(ui);
+    let listing_row_heights: Vec<f32> = listing
+        .iter()
+        .map(|row| row_heights.for_listing_row(row))
+        .collect();
+    let header_height = row_heights.single_line;
     // Reserve the header row before sizing the scrolling body.
-    let max_scroll_height = (max_listing_height - row_height).max(0.0);
+    let max_scroll_height = (max_listing_height - header_height).max(0.0);
 
     let floors = metadata_column_floors(ui, entries, entries_revision);
     let plan = floors.column_plan(ui);
@@ -79,12 +86,16 @@ pub(super) fn history_table(
 
     let body_max_height = (max_scroll_height - sort_height).max(0.0);
     let table_style = ui.visuals().table;
-    let vertical_metrics = RowVerticalMetrics::from_table(row_height, &table_style);
+    let row_overhead = table_style.cell_margin.sum().y + table_style.row_stroke.width;
+    let visible_strides: Vec<f32> = visible
+        .iter()
+        .map(|presented| row_heights.for_recording(*presented) + row_overhead)
+        .collect();
+    let min_stride = row_heights.single_line + row_overhead;
     let viewport_height = listing_viewport_rect_last_frame
         .as_ref()
         .map_or(body_max_height, egui::Rect::height)
-        .max(vertical_metrics.stride);
-    let visible_rows = vertical_metrics.visible_page_rows(viewport_height);
+        .max(min_stride);
 
     let focus_scope = ListingFocusScope::new();
     let listing_focused_before_body = listing_keyboard_enabled && focus_scope.has_focus(ui);
@@ -93,7 +104,10 @@ pub(super) fn history_table(
             ui.ctx(),
             selection,
             visible,
-            visible_rows,
+            PageViewport {
+                visible_strides: &visible_strides,
+                viewport_height,
+            },
             loaded_metas,
             row_opens,
             open_requested,
@@ -101,9 +115,12 @@ pub(super) fn history_table(
     }
 
     let scroll_to_listing_row = selection.take_pending_scroll_to().and_then(|target| {
-        listing
-            .iter()
-            .position(|row| matches!(row, ListingRow::Recording(entry) if entry.db_ref == target))
+        listing.iter().position(|row| {
+            matches!(
+                row,
+                ListingRow::Recording(presented) if presented.entry.db_ref == target
+            )
+        })
     });
 
     let mut table = TableBuilder::new(ui)
@@ -123,12 +140,11 @@ pub(super) fn history_table(
         table = table.column(Column::exact(column.width).clip(true));
     }
 
-    let mut table = table.header(row_height, |mut header| {
+    let mut table = table.header(header_height, |mut header| {
         for column in &plan.columns {
             header.col(|ui| {
                 if let HistoryColumn::Sortable(column) = column.key {
-                    let term = (column == SortColumn::Identity).then_some(crate::terms::IDENTITY);
-                    sort_header(ui, column, sort, term);
+                    sort_header(ui, column, sort);
                 }
             });
         }
@@ -154,20 +170,24 @@ pub(super) fn history_table(
     let mut shelf_retry_requested = false;
 
     let body_output = table.body(|mut body| {
-        let geometry = BodyRowGeometry::from_body(&mut body, vertical_metrics, listing.len());
+        let geometry = BodyRowGeometry::from_body(&mut body, &listing_row_heights);
         let ctx = body.ui_mut().ctx().clone();
         let any_drag = ctx.dragged_id().is_some();
 
-        body.rows(row_height, listing.len(), |mut row| {
+        let render_listing_row = |mut row: TableRow<'_, '_>| {
             let row_index = row.index();
             let Some(listing_row) = listing.get(row_index) else {
                 return;
             };
-            let row_rect = geometry.row_rect(row_index);
+            let Some(row_rect) = geometry.row_rect(row_index) else {
+                return;
+            };
             let visible_row_rect = row_rect.intersect(geometry.clip_rect);
 
             match listing_row {
-                ListingRow::Recording(entry) => {
+                ListingRow::Recording(presented) => {
+                    let presented = *presented;
+                    let entry = presented.entry;
                     let open_state = open_state_for_entry(entry, loaded_metas, row_opens);
                     let is_selected = selected_db_ref
                         .as_ref()
@@ -184,9 +204,10 @@ pub(super) fn history_table(
                     let row_controls = render_row(
                         &mut row,
                         RecordingRowRender {
-                            entry,
+                            presented,
                             open_state,
                             open_slot_width: floors.open_slot,
+                            row_heights,
                             open_requested,
                             delete_recording_requested,
                             secondary_menu: &secondary_menu,
@@ -239,7 +260,18 @@ pub(super) fn history_table(
                     );
                 }
             }
+        };
+
+        let uniform_height = listing_row_heights.first().copied().filter(|&first| {
+            listing_row_heights
+                .iter()
+                .all(|height| height.to_bits() == first.to_bits())
         });
+        if let Some(height) = uniform_height {
+            body.rows(height, listing.len(), render_listing_row);
+        } else {
+            body.heterogeneous_rows(listing_row_heights.iter().copied(), render_listing_row);
+        }
     });
 
     if row_events.nested_control_clicked
@@ -254,7 +286,11 @@ pub(super) fn history_table(
         focus_scope.lock_vertical_arrows(ui);
     }
 
-    let viewport_rect = body_viewport_rect(&body_output, &table_style, row_height);
+    let min_viewport_height = listing_row_heights
+        .first()
+        .copied()
+        .unwrap_or(row_heights.single_line);
+    let viewport_rect = body_viewport_rect(&body_output, &table_style, min_viewport_height);
     *listing_viewport_rect_last_frame = Some(viewport_rect);
 
     let listing_focused =
@@ -277,45 +313,62 @@ pub(super) fn history_table(
 }
 
 #[derive(Clone, Copy)]
-struct RowVerticalMetrics {
-    outer_height: f32,
-    stride: f32,
+struct RowHeightSpec {
+    body_height: f32,
+    single_line: f32,
+    two_line_content: f32,
+    two_line: f32,
 }
 
-impl RowVerticalMetrics {
-    fn from_table(row_height: f32, table_style: &TableStyle) -> Self {
-        let outer_height = row_height + table_style.cell_margin.sum().y;
+impl RowHeightSpec {
+    fn measure(ui: &egui::Ui) -> Self {
+        let body_height = ui.text_style_height(&egui::TextStyle::Body);
+        let small_height = ui.text_style_height(&egui::TextStyle::Small);
+        let single_line = body_height + ROW_VERTICAL_PADDING;
+        let two_line_content = body_height + SECONDARY_LINE_GAP + small_height;
+        let two_line = (two_line_content + ROW_VERTICAL_PADDING).max(single_line);
         Self {
-            outer_height,
-            stride: outer_height + table_style.row_stroke.width,
+            body_height,
+            single_line,
+            two_line_content,
+            two_line,
         }
     }
 
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "The viewport height and row stride are positive"
-    )]
-    fn visible_page_rows(self, viewport_height: f32) -> usize {
-        if self.stride <= 0.0 {
-            return 1;
+    fn content_height(self, presented: PresentedRecording<'_>) -> f32 {
+        if presented.presentation.secondary_line().is_some() {
+            self.two_line_content
+        } else {
+            self.body_height
         }
-        ((viewport_height / self.stride).floor() as usize).max(1)
+    }
+
+    fn for_recording(self, presented: PresentedRecording<'_>) -> f32 {
+        if presented.presentation.secondary_line().is_some() {
+            self.two_line
+        } else {
+            self.single_line
+        }
+    }
+
+    fn for_listing_row(self, row: &ListingRow<'_>) -> f32 {
+        match row {
+            ListingRow::Recording(presented) => self.for_recording(*presented),
+            ListingRow::Shelf(_) => self.single_line,
+        }
     }
 }
 
 struct BodyRowGeometry {
     layer_id: egui::LayerId,
     clip_rect: egui::Rect,
-    origin_y: f32,
     row_x_range: RangeInclusive<f32>,
-    vertical: RowVerticalMetrics,
-    cell_margin_bottom: f32,
-    row_count: usize,
+    row_y_ranges: Vec<RangeInclusive<f32>>,
 }
 
 impl BodyRowGeometry {
-    fn from_body(body: &mut TableBody<'_>, vertical: RowVerticalMetrics, row_count: usize) -> Self {
-        let (layer_id, clip_rect, origin, margin, column_stroke_width) = {
+    fn from_body(body: &mut TableBody<'_>, row_heights: &[f32]) -> Self {
+        let (layer_id, clip_rect, origin, margin, column_stroke_width, row_stroke_width) = {
             let body_ui = body.ui_mut();
             let style = body_ui.visuals().table;
             (
@@ -324,6 +377,7 @@ impl BodyRowGeometry {
                 body_ui.available_rect_before_wrap().left_top(),
                 style.cell_margin,
                 style.column_stroke.width,
+                style.row_stroke.width,
             )
         };
         let widths = body.widths();
@@ -332,26 +386,41 @@ impl BodyRowGeometry {
             + widths.len().saturating_sub(1) as f32 * column_stroke_width;
         let left = origin.x + f32::from(margin.left);
         let right = origin.x + outer_width - f32::from(margin.right);
+
+        // Accumulate row positions in f64 to match TableBody::heterogeneous_rows.
+        let margin_y = f64::from(margin.sum().y);
+        let margin_bottom = f64::from(margin.bottom);
+        let line_width = f64::from(row_stroke_width);
+        let mut next_top = f64::from(origin.y);
+        let mut row_y_ranges = Vec::with_capacity(row_heights.len());
+        let last_index = row_heights.len().saturating_sub(1);
+        for (index, &height) in row_heights.iter().enumerate() {
+            let top = next_top;
+            let bottom = top + f64::from(height) + margin_y;
+            let is_last = index == last_index;
+            let painted_bottom = if is_last {
+                bottom - margin_bottom
+            } else {
+                bottom
+            };
+            row_y_ranges.push((top as f32)..=(painted_bottom as f32));
+            next_top = if is_last { bottom } else { bottom + line_width };
+        }
+
         Self {
             layer_id,
             clip_rect,
-            origin_y: origin.y,
             row_x_range: left..=right,
-            vertical,
-            cell_margin_bottom: f32::from(margin.bottom),
-            row_count,
+            row_y_ranges,
         }
     }
 
-    fn row_rect(&self, row_index: usize) -> egui::Rect {
-        let row_top = self.origin_y + row_index as f32 * self.vertical.stride;
-        let row_bottom = row_top + self.vertical.outer_height;
-        let painted_bottom = if row_index + 1 == self.row_count {
-            row_bottom - self.cell_margin_bottom
-        } else {
-            row_bottom
-        };
-        egui::Rect::from_x_y_ranges(self.row_x_range.clone(), row_top..=painted_bottom)
+    fn row_rect(&self, row_index: usize) -> Option<egui::Rect> {
+        let y_range = self.row_y_ranges.get(row_index)?.clone();
+        Some(egui::Rect::from_x_y_ranges(
+            self.row_x_range.clone(),
+            y_range,
+        ))
     }
 }
 
@@ -442,8 +511,8 @@ fn hidden_sort_controls_ui(
 fn apply_listing_keyboard_commands(
     ctx: &egui::Context,
     selection: &mut RecordingSelection,
-    visible: &[&RecordingEntry],
-    visible_rows: usize,
+    visible: &[PresentedRecording<'_>],
+    page: PageViewport<'_>,
     loaded_metas: &[RecordingMeta],
     row_opens: &HistoryRowOpens,
     open_requested: &mut Option<DatabaseRef>,
@@ -451,7 +520,7 @@ fn apply_listing_keyboard_commands(
     for command in ListingFocusScope::consume_commands(ctx) {
         match command {
             ListingKeyCommand::Navigate(step) => {
-                selection.navigate(step, visible, visible_rows);
+                selection.navigate(step, visible, page);
             }
             ListingKeyCommand::OpenSelected => {
                 if let ResolvedSelection::Visible(selected) = selection.resolve(visible) {
@@ -600,7 +669,7 @@ enum HistoryColumn {
 /// scrolling and filtering.
 #[derive(Clone, Copy)]
 struct MetadataColumnFloors {
-    date: f32,
+    started: f32,
     duration: f32,
     points: f32,
     size: f32,
@@ -620,7 +689,7 @@ impl MetadataColumnFloors {
         };
         let open_slot = open_action_slot_width(ui);
         Self {
-            date: widest(SortColumn::Date, |ui, entry| {
+            started: widest(SortColumn::Started, |ui, entry| {
                 label_width(ui, &started_at_text(entry.meta.time_range))
             }),
             duration: widest(SortColumn::Duration, |ui, entry| {
@@ -642,8 +711,8 @@ impl MetadataColumnFloors {
         let mut specs: Vec<_> = SortColumn::iter()
             .map(|column| {
                 let role = match column {
-                    SortColumn::Identity => ColumnRole::Primary,
-                    SortColumn::Date | SortColumn::Points => ColumnRole::Required,
+                    SortColumn::Recording => ColumnRole::Primary,
+                    SortColumn::Started | SortColumn::Points => ColumnRole::Required,
                     SortColumn::Logs => ColumnRole::Optional { priority: 0 },
                     SortColumn::Duration => ColumnRole::Optional { priority: 1 },
                     SortColumn::Size => ColumnRole::Optional { priority: 2 },
@@ -652,7 +721,7 @@ impl MetadataColumnFloors {
                     key: HistoryColumn::Sortable(column),
                     role,
                     minimum_width: self.of_sortable_column(column).unwrap_or_else(|| {
-                        ui.text_style_height(&egui::TextStyle::Body) * IDENTITY_MIN_EMS
+                        ui.text_style_height(&egui::TextStyle::Body) * RECORDING_MIN_EMS
                     }),
                 }
             })
@@ -675,8 +744,8 @@ impl MetadataColumnFloors {
 
     fn of_sortable_column(self, column: SortColumn) -> Option<f32> {
         match column {
-            SortColumn::Identity => None,
-            SortColumn::Date => Some(self.date),
+            SortColumn::Recording => None,
+            SortColumn::Started => Some(self.started),
             SortColumn::Duration => Some(self.duration),
             SortColumn::Points => Some(self.points),
             SortColumn::Size => Some(self.size),
@@ -817,7 +886,7 @@ fn whole_pixels(ui: &egui::Ui, width: f32) -> f32 {
 /// One line of the History listing: a stored recording, or a line of the shelf
 /// open under it.
 enum ListingRow<'a> {
-    Recording(&'a RecordingEntry),
+    Recording(PresentedRecording<'a>),
     Shelf(ShelfRow),
 }
 
@@ -855,11 +924,11 @@ enum ShelfRow {
 
 /// The listing's lines: every visible recording, each followed by the lines of
 /// its shelf while the shelf is open on it.
-fn listing_rows<'a>(visible: &'a [&'a RecordingEntry], shelf: &ShelfState) -> Vec<ListingRow<'a>> {
+fn listing_rows<'a>(visible: &[PresentedRecording<'a>], shelf: &ShelfState) -> Vec<ListingRow<'a>> {
     let mut listing = Vec::with_capacity(visible.len());
-    for entry in visible {
-        listing.push(ListingRow::Recording(entry));
-        let Some(open) = shelf.open_for(&entry.db_ref) else {
+    for &presented in visible {
+        listing.push(ListingRow::Recording(presented));
+        let Some(open) = shelf.open_for(&presented.entry.db_ref) else {
             continue;
         };
         match &open.tracks {
@@ -961,7 +1030,7 @@ fn render_shelf_row(
 ) {
     for column in &plan.columns {
         row.col(|ui| match column.key {
-            HistoryColumn::Sortable(SortColumn::Identity) => {
+            HistoryColumn::Sortable(SortColumn::Recording) => {
                 ui.add_space(ui.spacing().indent);
                 match shelf_row {
                     ShelfRow::Error(kind) => {
@@ -1007,7 +1076,12 @@ fn render_shelf_row(
                     nav_point_count, ..
                 } = shelf_row
                 {
-                    ui.label(gt_store::format_count_suffix(*nav_point_count));
+                    ui.with_layout(SortColumn::Points.cell_layout(), |ui| {
+                        ui.add(
+                            Label::new(gt_store::format_count_suffix(*nav_point_count))
+                                .wrap_mode(TextWrapMode::Extend),
+                        );
+                    });
                 }
             }
             HistoryColumn::Sortable(_) => {}
@@ -1080,12 +1154,7 @@ fn render_shelf_row(
     }
 }
 
-/// A clickable table header that orders the list by `column`.
-///
-/// The active column shows a caret pointing the way its values run. Clicking
-/// it reverses that, clicking any other column switches to it. `term`, when
-/// given, is the column's glossary explanation.
-fn sort_header(ui: &mut egui::Ui, column: SortColumn, sort: &mut HistorySort, term: Option<&str>) {
+fn sort_header(ui: &mut egui::Ui, column: SortColumn, sort: &mut HistorySort) {
     let active = sort.column == column;
     let next = if active {
         sort.direction.reversed()
@@ -1093,20 +1162,13 @@ fn sort_header(ui: &mut egui::Ui, column: SortColumn, sort: &mut HistorySort, te
         column.initial_direction()
     };
 
-    let mut header = SortHeaderButton::new(column.title());
+    let mut header = SortHeaderButton::new(column.title()).wrap_mode(TextWrapMode::Extend);
     if active {
         header = header.active_direction_caret(sort.direction.caret());
     }
-    if let Some(term) = term {
-        header = header.term_explanation(term);
-    }
 
     let clicked = header
-        .show(
-            ui,
-            egui::Layout::left_to_right(egui::Align::Center),
-            column.order_hint(next),
-        )
+        .show(ui, column.cell_layout(), column.order_hint(next))
         .clicked();
 
     if clicked {
@@ -1121,7 +1183,7 @@ pub(super) struct HistoryTable<'a> {
     /// after the header bounds the scrolling body.
     pub max_listing_height: f32,
     /// The rows the filters left, in the order the sort put them.
-    pub visible: &'a [&'a RecordingEntry],
+    pub visible: &'a [PresentedRecording<'a>],
     /// Every stored recording, whether the filters left it in `visible` or not.
     /// Filtering moves no column: the floors are measured from all of them.
     pub entries: &'a [RecordingEntry],
@@ -1146,9 +1208,10 @@ pub(super) struct HistoryTable<'a> {
 }
 
 struct RecordingRowRender<'a> {
-    entry: &'a RecordingEntry,
+    presented: PresentedRecording<'a>,
     open_state: RowOpenState<'a>,
     open_slot_width: f32,
+    row_heights: RowHeightSpec,
     open_requested: &'a mut Option<DatabaseRef>,
     delete_recording_requested: &'a mut Option<DeleteRecordingTarget>,
     secondary_menu: &'a RecordingSecondaryMenu<'a>,
@@ -1286,9 +1349,10 @@ impl RowOpenSlot<'_> {
 fn render_row(
     row: &mut TableRow<'_, '_>,
     RecordingRowRender {
-        entry,
+        presented,
         open_state,
         open_slot_width,
+        row_heights,
         open_requested,
         delete_recording_requested,
         secondary_menu,
@@ -1298,10 +1362,11 @@ fn render_row(
         plan,
     }: RecordingRowRender<'_>,
 ) -> NestedControlInteraction {
+    let entry = presented.entry;
     let mut controls = NestedControlInteraction::default();
     for column in &plan.columns {
         match column.key {
-            HistoryColumn::Sortable(SortColumn::Identity) => {
+            HistoryColumn::Sortable(SortColumn::Recording) => {
                 row.col(|ui| {
                     controls.merge(shelf_caret(ui, entry, shelf));
                     if rename
@@ -1310,32 +1375,43 @@ fn render_row(
                     {
                         controls.merge(render_rename_editor(ui, rename, worker));
                     } else {
-                        identity_cell(ui, entry, open_state);
+                        recording_cell(ui, presented, open_state, row_heights);
                     }
                 });
             }
-            HistoryColumn::Sortable(SortColumn::Date) => {
-                breakdown_cell(row, entry, SortColumn::Date, |ui| {
-                    ui.label(started_at_text(entry.meta.time_range));
+            HistoryColumn::Sortable(SortColumn::Started) => {
+                breakdown_cell(row, entry, SortColumn::Started, |ui| {
+                    ui.add(
+                        Label::new(started_at_text(entry.meta.time_range))
+                            .wrap_mode(TextWrapMode::Extend),
+                    );
                 });
             }
             HistoryColumn::Sortable(SortColumn::Duration) => {
                 breakdown_cell(row, entry, SortColumn::Duration, |ui| {
-                    ui.label(duration_text(entry.meta.time_range));
+                    ui.add(
+                        Label::new(duration_text(entry.meta.time_range))
+                            .wrap_mode(TextWrapMode::Extend),
+                    );
                 });
             }
             HistoryColumn::Sortable(SortColumn::Points) => {
                 breakdown_cell(row, entry, SortColumn::Points, |ui| {
                     let (count, shelved_note) = points_cell_texts(entry);
-                    ui.label(count);
                     if let Some(note) = shelved_note {
-                        ui.weak(note);
+                        ui.add(
+                            Label::new(RichText::new(note).weak()).wrap_mode(TextWrapMode::Extend),
+                        );
                     }
+                    ui.add(Label::new(count).wrap_mode(TextWrapMode::Extend));
                 });
             }
             HistoryColumn::Sortable(SortColumn::Size) => {
                 breakdown_cell(row, entry, SortColumn::Size, |ui| {
-                    ui.label(gt_fmt::format_bytes(entry.meta.gtd_size_bytes));
+                    ui.add(
+                        Label::new(gt_fmt::format_bytes(entry.meta.gtd_size_bytes))
+                            .wrap_mode(TextWrapMode::Extend),
+                    );
                 });
             }
             HistoryColumn::Sortable(SortColumn::Logs) => {
@@ -1473,7 +1549,7 @@ fn breakdown_cell(
 ) {
     row.col(|ui| {
         let cell = ui.max_rect();
-        content(ui);
+        ui.with_layout(column.cell_layout(), content);
         ui.interact(cell, breakdown_cell_id(entry, column), egui::Sense::hover())
             .on_hover_ui(|ui| data_breakdown_ui(ui, entry));
     });
@@ -1650,7 +1726,7 @@ fn render_rename_editor(
     if resp.lost_focus() {
         let old = std::mem::take(&mut edit.identity);
         let new = edit.buffer.trim().to_owned();
-        let unchanged = new == super::identity_display_parts(&old).0;
+        let unchanged = new == gt_loaded_files::display_identity(&old).0;
         *rename = None;
         if enter && !new.is_empty() && !unchanged {
             worker.rename_identity(old, new);
@@ -1666,55 +1742,162 @@ fn render_rename_editor(
 /// Open the inline rename editor for a recording's identity.
 fn begin_rename(rename: &mut Option<RenameEdit>, entry: &RecordingEntry) {
     let identity = entry.db_ref.identity.clone();
-    let buffer = super::identity_display_parts(&identity).0.to_owned();
+    let buffer = gt_loaded_files::display_identity(&identity).0.to_owned();
     *rename = Some(RenameEdit { identity, buffer });
 }
 
-fn identity_cell(ui: &mut egui::Ui, entry: &RecordingEntry, open_state: RowOpenState<'_>) {
-    let identity = entry.db_ref.identity.as_str();
-    let (display_name, is_auto) = super::identity_display_parts(identity);
-    // The full identity is the hover's first line, so leave it out of the view:
-    // the note icon and rows are for the SDK's title/device/notes only. Every
-    // recording has an identity, so including it would badge every row.
-    let travel_mode = entry.travel_mode.as_deref().map(super::travel_mode_display);
-    let meta = MetadataView {
-        title: entry.title.as_deref(),
-        device: entry.device.as_deref(),
-        travel_mode: travel_mode.as_deref(),
-        identity: None,
-        notes: entry.notes.as_deref(),
-        debug_time_repair_threshold: None,
-    };
-    let has_metadata = meta.has_details();
-    let label = ui
-        .horizontal(|ui| {
-            if is_auto {
-                ui.label(
-                    RichText::new("auto")
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
-            }
-            if has_metadata {
-                ui.label(RichText::new(ICON_NOTE).weak());
-            }
-            if let Some(debug_tag) = entry.meta.debug_tag {
-                ui.label(
-                    RichText::new(debug_tag.label())
-                        .small()
-                        .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
-                );
-            }
-            // The elided-text tooltip is off because the hover leads with the
-            // full identity.
-            ui.add(
-                Label::new(display_name)
+struct NotesIndicatorState {
+    hovered: bool,
+    tooltip_open: bool,
+}
+
+fn recording_cell(
+    ui: &mut egui::Ui,
+    presented: PresentedRecording<'_>,
+    open_state: RowOpenState<'_>,
+    row_heights: RowHeightSpec,
+) {
+    let presentation = presented.presentation;
+    let avail_width = ui.available_width().max(0.0);
+    let stack_height = row_heights.content_height(presented);
+
+    let cell = ui.allocate_ui_with_layout(
+        egui::vec2(avail_width, stack_height),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = SECONDARY_LINE_GAP;
+            let note_state = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(avail_width, row_heights.body_height),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| primary_line_ui(ui, presented),
+                )
+                .inner;
+            if let Some(secondary) = presentation.secondary_line() {
+                ui.add(
+                    Label::new(
+                        RichText::new(secondary)
+                            .small()
+                            .color(ui.visuals().weak_text_color()),
+                    )
                     .truncate()
                     .show_tooltip_when_elided(false)
                     .sense(Sense::hover()),
+                );
+            }
+            note_state
+        },
+    );
+
+    if !cell.inner.tooltip_open && !cell.inner.hovered {
+        DetailsTooltip::new(&cell.response).show(|ui| {
+            recording_details_tooltip_ui(ui, presented, open_state);
+        });
+    }
+}
+
+fn primary_line_ui(ui: &mut egui::Ui, presented: PresentedRecording<'_>) -> NotesIndicatorState {
+    let presentation = presented.presentation;
+    let debug_tag = presented.entry.meta.debug_tag;
+    let spacing = ui.spacing().item_spacing.x;
+    let note_slot = presentation
+        .notes()
+        .map_or(0.0, |_| label_width(ui, ICON_NOTE) + spacing);
+    let debug_slot = debug_tag.map_or(0.0, |tag| {
+        labels::text_width(ui, tag.label(), egui::TextStyle::Small) + spacing
+    });
+    let primary_text = presentation.primary_name();
+
+    if note_slot > 0.0 || debug_slot > 0.0 {
+        let primary_max = (ui.available_width() - note_slot - debug_slot).max(0.0);
+        let primary_width = (whole_pixels(ui, label_width(ui, primary_text))
+            + PRIMARY_LABEL_WIDTH_SLACK)
+            .min(primary_max);
+        let line_height = ui.available_height();
+        ui.allocate_ui_with_layout(
+            egui::vec2(primary_width, line_height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add(
+                    Label::new(primary_text)
+                        .truncate()
+                        .show_tooltip_when_elided(false)
+                        .sense(Sense::hover()),
+                );
+            },
+        );
+    } else {
+        ui.add(
+            Label::new(primary_text)
+                .truncate()
+                .show_tooltip_when_elided(false)
+                .sense(Sense::hover()),
+        );
+    }
+
+    let note_state = match presentation.notes() {
+        Some(notes) => notes_indicator_ui(ui, notes),
+        None => NotesIndicatorState {
+            hovered: false,
+            tooltip_open: false,
+        },
+    };
+
+    if let Some(debug_tag) = debug_tag {
+        ui.add(
+            Label::new(
+                RichText::new(debug_tag.label())
+                    .small()
+                    .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
             )
+            .wrap_mode(TextWrapMode::Extend)
+            .sense(Sense::hover()),
+        );
+    }
+
+    note_state
+}
+
+fn notes_indicator_ui(ui: &mut egui::Ui, notes: &str) -> NotesIndicatorState {
+    let response = ui.add(
+        Label::new(RichText::new(ICON_NOTE).weak())
+            .wrap_mode(TextWrapMode::Extend)
+            .sense(Sense::hover()),
+    );
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, HAS_NOTES_ACCESSIBLE_LABEL));
+    let tooltip_open = DetailsTooltip::new(&response)
+        .show(|ui| {
+            ui.label(RichText::new(NOTES_TOOLTIP_TITLE).strong());
+            ui.add(Label::new(notes).wrap());
         })
-        .inner;
+        .is_some();
+    NotesIndicatorState {
+        hovered: response.hovered(),
+        tooltip_open,
+    }
+}
+
+fn recording_details_tooltip_ui(
+    ui: &mut egui::Ui,
+    presented: PresentedRecording<'_>,
+    open_state: RowOpenState<'_>,
+) {
+    let entry = presented.entry;
+    let presentation = presented.presentation;
+    let raw_identity = entry.db_ref.identity.as_str();
+    let identity_detail = if presentation.is_auto_identity() {
+        format!("{raw_identity} (auto-generated)")
+    } else {
+        raw_identity.to_owned()
+    };
+    let meta = MetadataView {
+        title: None,
+        device: presentation.device(),
+        travel_mode: presentation.travel_mode(),
+        identity: Some(identity_detail.as_str()),
+        notes: presentation.notes(),
+        debug_time_repair_threshold: None,
+    };
     let action_hint = match open_state {
         RowOpenState::Available => DOUBLE_CLICK_TO_OPEN_HOVER,
         RowOpenState::Failed(_) => DOUBLE_CLICK_TO_RETRY_OPEN_HOVER,
@@ -1722,18 +1905,17 @@ fn identity_cell(ui: &mut egui::Ui, entry: &RecordingEntry, open_state: RowOpenS
         RowOpenState::AwaitingChoice => AWAITING_CHOICE_HOVER,
         RowOpenState::Loaded => ALREADY_LOADED_HOVER,
     };
-    DetailsTooltip::new(&label).show(|ui| {
-        ui.label(identity);
-        meta.show_ui(ui);
-        ui.separator();
-        data_breakdown_ui(ui, entry);
-        ui.separator();
-        ui.label(
-            RichText::new(action_hint)
-                .small()
-                .color(ui.visuals().weak_text_color()),
-        );
-    });
+
+    ui.add(Label::new(RichText::new(presentation.primary_name()).strong()).wrap());
+    meta.show_ui(ui);
+    ui.separator();
+    data_breakdown_ui(ui, entry);
+    ui.separator();
+    ui.label(
+        RichText::new(action_hint)
+            .small()
+            .color(ui.visuals().weak_text_color()),
+    );
 }
 
 /// The three forms [`gt_store::format_count_suffix`] writes: plain digits under
@@ -1797,7 +1979,17 @@ const LOADING_SHELF_LABEL: &str = "Loading shelved tracks";
 
 const RETRY_SHELF_HOVER: &str = "Reload this recording's shelved tracks";
 
-const IDENTITY_MIN_EMS: f32 = 14.0;
+pub(super) const HAS_NOTES_ACCESSIBLE_LABEL: &str = "Recording has notes";
+
+const NOTES_TOOLTIP_TITLE: &str = "Notes";
+
+const PRIMARY_LABEL_WIDTH_SLACK: f32 = 1.0;
+
+const ROW_VERTICAL_PADDING: f32 = 6.0;
+
+const SECONDARY_LINE_GAP: f32 = 2.0;
+
+const RECORDING_MIN_EMS: f32 = 14.0;
 const HISTORY_TABLE_ID: &str = "history_list";
 const HIDDEN_SORT_ID: &str = "history_hidden_sort";
 const ROW_CONTEXT_MENU_ID: &str = "history_row_context_menu";

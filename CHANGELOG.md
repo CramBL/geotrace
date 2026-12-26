@@ -23,6 +23,7 @@
 - **Plots:** The plot follows the time range of the fixes that the map draws, and a time window narrows the range it follows to the fixes that the window keeps.
 - **Recordings:** History rows expose Rename, attached logs, and Delete… in one action menu at every width, and permanent recording deletion requires confirmation.
 - **Recordings:** History highlights full rows on hover, selects a recording on click, opens a recording on double-click, and supports keyboard navigation with Up, Down, Page Up, Page Down, Home, End, and Enter.
+- **Recordings:** History lists recordings under a Recording column showing titles with secondary identity and device metadata, searches and sorts by the displayed name, right-aligns numeric columns, and labels start times as Started UTC.
 
 ### Fixed
 
