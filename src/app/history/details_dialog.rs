@@ -20,7 +20,7 @@ use super::row_actions::{self, OpenAttachedLog, SecondaryActionAvailability};
 use super::table::{
     self, ALREADY_LOADED_HOVER, AWAITING_CHOICE_HOVER, AWAITING_CHOICE_LABEL, LOADED_LABEL,
     OPEN_FAILED_ACCESSIBLE_PREFIX, OPEN_RECORDING_LABEL, OPENING_RECORDING_HOVER,
-    OPENING_RECORDING_LABEL, RETRY_OPEN_HOVER,
+    OPENING_RECORDING_LABEL,
 };
 use super::{CHILD_MODAL_OPEN_HOVER, ChildModalState, RETRY_LABEL};
 use crate::app::history_db::IdentityRenameTargets;
@@ -837,9 +837,9 @@ fn render_open_control_ui(
             loaded.widget_info(|| WidgetInfo::labeled(Role::Button, false, LOADED_LABEL));
             false
         }
-        RowOpenState::Failed(_) => ui
+        RowOpenState::Failed(message) => ui
             .add_enabled(enabled, Button::new(format!("{ICON_RETRY} {RETRY_LABEL}")))
-            .on_hover_text(RETRY_OPEN_HOVER)
+            .on_hover_text(table::retry_open_hover(message))
             .on_disabled_hover_text(CHILD_MODAL_OPEN_HOVER)
             .clicked(),
     }

@@ -14,29 +14,25 @@ pub struct HistoryRowOpens {
 }
 
 impl HistoryRowOpens {
-    pub(super) fn begin(
-        &mut self,
-        worker: &HistoryWorker,
-        db_ref: DatabaseRef,
-    ) -> Option<HistoryOpenRequestId> {
+    pub(super) fn begin(&mut self, worker: &HistoryWorker, db_ref: DatabaseRef) -> BeginRowOpen {
         if self.has_active(&db_ref) {
-            return None;
+            return BeginRowOpen::AlreadyActive;
         }
         match worker.open_history_recording(self.generation, db_ref.clone()) {
             Some(request) => {
                 self.operations
                     .insert(db_ref, TrackedOpen::Reading(request));
-                Some(request)
+                BeginRowOpen::Started(request)
             }
             None => {
                 log::error!(
                     "Failed to open recording {db_ref} from history: history database is unavailable"
                 );
                 self.operations.insert(
-                    db_ref,
+                    db_ref.clone(),
                     TrackedOpen::Failed(UNAVAILABLE_DATABASE_MESSAGE.to_owned()),
                 );
-                None
+                BeginRowOpen::Unavailable(db_ref)
             }
         }
     }
@@ -67,21 +63,34 @@ impl HistoryRowOpens {
         self.remove_active(request);
     }
 
-    pub(super) fn fail(&mut self, request: HistoryOpenRequestId, message: String) {
-        if let Some(state) = self.active_state_mut(request) {
-            *state = TrackedOpen::Failed(message);
+    pub(super) fn fail(
+        &mut self,
+        request: HistoryOpenRequestId,
+        message: String,
+    ) -> Option<DatabaseRef> {
+        if request.generation() != self.generation {
+            return None;
         }
+        let (db_ref, state) = self
+            .operations
+            .iter_mut()
+            .find(|(_, state)| state.active_request() == Some(request))?;
+        *state = TrackedOpen::Failed(message);
+        Some(db_ref.clone())
     }
 
-    pub(super) fn fail_pending_reads(&mut self) {
+    pub(super) fn fail_pending_reads(&mut self) -> Vec<DatabaseRef> {
+        let mut failed = Vec::new();
         for (db_ref, state) in &mut self.operations {
             if matches!(state, TrackedOpen::Reading(_)) {
                 log::error!(
                     "Failed to open recording {db_ref} from history: history database is unavailable"
                 );
                 *state = TrackedOpen::Failed(UNAVAILABLE_DATABASE_MESSAGE.to_owned());
+                failed.push(db_ref.clone());
             }
         }
+        failed
     }
 
     pub(super) fn clear_failed_for(&mut self, db_ref: &DatabaseRef) {
@@ -188,6 +197,13 @@ impl HistoryRowOpens {
         self.operations
             .retain(|_, state| state.active_request() != Some(request));
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum BeginRowOpen {
+    AlreadyActive,
+    Started(HistoryOpenRequestId),
+    Unavailable(DatabaseRef),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1273,7 +1273,7 @@ impl App {
                         failure.source.to_string(),
                         failure.cause
                     );
-                    self.history_opens.fail(request, failure.cause.to_string());
+                    self.fail_history_window_open(request, &failure.cause.to_string());
                     return;
                 }
                 if let RecordingOperationOrigin::Arrival(arrival) = &origin {

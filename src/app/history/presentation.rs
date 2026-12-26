@@ -197,15 +197,18 @@ impl NamedRecording {
         &self.display_label
     }
 
+    pub(in crate::app) fn primary_name(&self) -> &str {
+        self.title
+            .as_deref()
+            .unwrap_or_else(|| gt_loaded_files::display_identity(&self.db_ref.identity).0)
+    }
+
     pub(super) fn into_db_ref(self) -> DatabaseRef {
         self.db_ref
     }
 
     fn refresh_display_label(&mut self) {
-        let primary = self
-            .title
-            .as_deref()
-            .unwrap_or_else(|| gt_loaded_files::display_identity(&self.db_ref.identity).0);
+        let primary = self.primary_name();
         self.display_label = match &self.started_at {
             Some(started) => format!("{primary} ({started})"),
             None => primary.to_owned(),

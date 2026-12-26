@@ -581,8 +581,19 @@ fn details_shared_actions_route_open_states_attached_logs_rename_and_delete() {
         .inner
         .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE);
     details.get_by_label_contains("corrupt chunk");
-    details
-        .get_by_label(format!("{ICON_RETRY} {RETRY_LABEL}").as_str())
+    let retry_label = format!("{ICON_RETRY} {RETRY_LABEL}");
+    let retry_center = details.get_by_label(retry_label.as_str()).rect().center();
+    harness.inner.hover_at_and_settle(retry_center, 4);
+    harness
+        .inner
+        .run_steps(gt_test_utils::TOOLTIP_LAYOUT_FRAMES);
+    harness
+        .inner
+        .get_by_label(table::retry_open_hover("corrupt chunk").as_str());
+    harness
+        .inner
+        .get_by_role_and_label(Role::Window, RECORDING_DETAILS_WINDOW_TITLE)
+        .get_by_label(retry_label.as_str())
         .click();
     harness.inner.run_steps(2);
     assert_eq!(harness.state().opened_recordings.len(), 2);
