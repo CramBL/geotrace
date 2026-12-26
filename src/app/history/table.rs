@@ -32,7 +32,7 @@ use super::presentation::PresentedRecording;
 use super::row_actions::{self, RecordingSecondaryAction, RecordingSecondaryMenu};
 use super::selection::{
     DoubleClickOrigin, ListingFocusScope, ListingKeyCommand, PageViewport, RecordingSelection,
-    ResolvedSelection,
+    ResolvedSelection, SelectedRecording,
 };
 use super::shelf::ShelfState;
 use super::shelf_ui::{
@@ -94,18 +94,7 @@ pub(super) fn history_table(
         child_modal,
     }: HistoryTable<'_>,
 ) {
-    shelf.request_if_needed(worker);
-    let caret_slot_width = if has_shelved_tracks {
-        shelf_caret_slot_width(ui)
-    } else {
-        0.0
-    };
-    let (listing, shelf_metrics) = listing_rows(ui, visible, shelf, caret_slot_width);
     let row_heights = RowHeightSpec::measure(ui);
-    let listing_row_heights: Vec<f32> = listing
-        .iter()
-        .map(|row| row_heights.for_listing_row(row))
-        .collect();
     let header_height = row_heights.single_line;
     // Reserve the header row before sizing the scrolling body.
     let body_max_height = (max_listing_height - header_height).max(0.0);
@@ -128,10 +117,11 @@ pub(super) fn history_table(
     let focus_scope = ListingFocusScope::new();
     let listing_focused_before_body = listing_keyboard_enabled && focus_scope.has_focus(ui);
     if listing_focused_before_body {
-        let actions = apply_listing_keyboard_commands(
+        apply_listing_keyboard_commands(
             ui.ctx(),
             ListingKeyboardContext {
                 selection,
+                shelf,
                 visible,
                 page: PageViewport {
                     visible_strides: &visible_strides,
@@ -141,17 +131,26 @@ pub(super) fn history_table(
                 row_opens,
                 write_access,
             },
-        );
-        if let Some(recording) = actions.open {
-            *open_requested = Some(recording);
-        }
-        if let Some(recording) = actions.rename_identity {
-            *rename_identity_requested = Some(recording);
-        }
-        if let Some(recording) = actions.show_details {
-            *details_requested = Some(recording);
-        }
+        )
+        .apply(ListingKeyboardTargets {
+            delete_recording: delete_recording_requested,
+            details: details_requested,
+            open: open_requested,
+            rename_identity: rename_identity_requested,
+        });
     }
+
+    shelf.request_if_needed(worker);
+    let caret_slot_width = if has_shelved_tracks {
+        shelf_caret_slot_width(ui)
+    } else {
+        0.0
+    };
+    let (listing, shelf_metrics) = listing_rows(ui, visible, shelf, caret_slot_width);
+    let listing_row_heights: Vec<f32> = listing
+        .iter()
+        .map(|row| row_heights.for_listing_row(row))
+        .collect();
 
     let scroll_to_listing_row = selection.take_pending_scroll_if(|target| {
         listing.iter().position(|row| {
@@ -331,8 +330,14 @@ pub(super) fn history_table(
         focus_response.request_focus();
     }
     if listing_keyboard_enabled && focus_scope.has_focus(ui) {
-        focus_scope.lock_vertical_arrows(ui);
+        focus_scope.lock_arrow_keys(ui);
     }
+
+    let selection_summary = selection
+        .resolve(visible)
+        .visible()
+        .map(|selected| selected_row_summary(selected, visible.len(), shelf));
+    focus_scope.set_selection_summary(ui.ctx(), selection_summary.as_deref());
 
     let min_viewport_height = listing_row_heights
         .first()
@@ -528,6 +533,7 @@ fn frame_double_click_origin(ctx: &egui::Context) -> DoubleClickOrigin {
 
 struct ListingKeyboardContext<'a> {
     selection: &'a mut RecordingSelection,
+    shelf: &'a mut ShelfState,
     visible: &'a [PresentedRecording<'a>],
     page: PageViewport<'a>,
     loaded_metas: &'a [RecordingMeta],
@@ -535,17 +541,51 @@ struct ListingKeyboardContext<'a> {
     write_access: WriteAccess,
 }
 
+struct ListingKeyboardTargets<'a> {
+    delete_recording: &'a mut Option<DeleteRecordingTarget>,
+    details: &'a mut Option<DatabaseRef>,
+    open: &'a mut Option<DatabaseRef>,
+    rename_identity: &'a mut Option<DatabaseRef>,
+}
+
 #[derive(Default)]
 struct ListingKeyboardActions {
+    delete_recording: Option<DeleteRecordingTarget>,
     open: Option<DatabaseRef>,
     rename_identity: Option<DatabaseRef>,
     show_details: Option<DatabaseRef>,
+}
+
+impl ListingKeyboardActions {
+    fn apply(
+        self,
+        ListingKeyboardTargets {
+            delete_recording,
+            details,
+            open,
+            rename_identity,
+        }: ListingKeyboardTargets<'_>,
+    ) {
+        if let Some(target) = self.delete_recording {
+            *delete_recording = Some(target);
+        }
+        if let Some(recording) = self.open {
+            *open = Some(recording);
+        }
+        if let Some(recording) = self.rename_identity {
+            *rename_identity = Some(recording);
+        }
+        if let Some(recording) = self.show_details {
+            *details = Some(recording);
+        }
+    }
 }
 
 fn apply_listing_keyboard_commands(
     ctx: &egui::Context,
     ListingKeyboardContext {
         selection,
+        shelf,
         visible,
         page,
         loaded_metas,
@@ -556,6 +596,29 @@ fn apply_listing_keyboard_commands(
     let mut actions = ListingKeyboardActions::default();
     for command in ListingFocusScope::consume_commands(ctx) {
         match command {
+            ListingKeyCommand::CollapseSelectedShelf => {
+                if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && shelf.is_open_on(&selected.entry().db_ref)
+                {
+                    shelf.close();
+                }
+            }
+            ListingKeyCommand::DeleteSelectedRecording => {
+                if write_access.allows_writing()
+                    && let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                {
+                    actions.delete_recording =
+                        Some(DeleteRecordingTarget::from_entry(selected.entry()));
+                }
+            }
+            ListingKeyCommand::ExpandSelectedShelf => {
+                if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && selected.entry().shelved_tracks > 0
+                    && !shelf.is_open_on(&selected.entry().db_ref)
+                {
+                    shelf.open(selected.entry().db_ref.clone());
+                }
+            }
             ListingKeyCommand::Navigate(step) => {
                 selection.navigate(step, visible, page);
             }
@@ -580,9 +643,43 @@ fn apply_listing_keyboard_commands(
                     actions.show_details = Some(selected.entry().db_ref.clone());
                 }
             }
+            ListingKeyCommand::ToggleSelectedShelf => {
+                if let ResolvedSelection::Visible(selected) = selection.resolve(visible)
+                    && selected.entry().shelved_tracks > 0
+                {
+                    shelf.toggle(selected.entry().db_ref.clone());
+                }
+            }
         }
     }
     actions
+}
+
+fn selected_row_summary(
+    selected: SelectedRecording<'_>,
+    total_visible: usize,
+    shelf: &ShelfState,
+) -> String {
+    let presented = selected.presented();
+    let entry = presented.entry;
+    let row_number = selected.visible_index() + 1;
+    let mut parts = vec![presented.presentation.primary_name().to_owned()];
+    if entry.meta.time_range.is_some() {
+        parts.push(format!("{} UTC", started_at_text(entry.meta.time_range)));
+    }
+    parts.push(format!("row {row_number} of {total_visible}"));
+    if entry.shelved_tracks > 0 {
+        let state = if shelf.is_open_on(&entry.db_ref) {
+            "expanded"
+        } else {
+            "collapsed"
+        };
+        parts.push(format!(
+            "{}, {state}",
+            shelf_ui::shelved_tracks_count_label(entry.shelved_tracks)
+        ));
+    }
+    parts.join(", ")
 }
 
 #[derive(Default)]
@@ -652,14 +749,20 @@ fn handle_recording_row_interaction(
         }
     }
 
-    let open_command =
-        if row_response.secondary_clicked() && pointer_on_row_layer && !blocked_by_nested_control {
-            Some(SetOpenCommand::Bool(true))
-        } else if row_response.clicked() {
-            Some(SetOpenCommand::Bool(false))
-        } else {
-            None
-        };
+    let opening_context_menu =
+        row_response.secondary_clicked() && pointer_on_row_layer && !blocked_by_nested_control;
+    if opening_context_menu {
+        selection.select_without_scroll(entry.db_ref.clone());
+        *selected_row_focus_rect = Some(row_rect);
+        row_response.ctx.request_repaint();
+    }
+    let open_command = if opening_context_menu {
+        Some(SetOpenCommand::Bool(true))
+    } else if row_response.clicked() {
+        Some(SetOpenCommand::Bool(false))
+    } else {
+        None
+    };
     Popup::context_menu(row_response)
         .id(row_context_menu_id(&entry.db_ref))
         .open_memory(open_command)
@@ -970,6 +1073,9 @@ fn shelf_caret(
                 let response = FramelessIconButton::new(gt_ui_theme::expand_arrow(open))
                     .hover_text_ui(ui, hover);
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                response.ctx.accesskit_node_builder(response.id, |node| {
+                    node.set_expanded(open);
+                });
                 response
             },
         )
@@ -1803,9 +1909,9 @@ fn recording_details_tooltip_ui(
     let action_hint = match open_state {
         RowOpenState::Available => DOUBLE_CLICK_TO_OPEN_HOVER,
         RowOpenState::Failed(_) => DOUBLE_CLICK_TO_RETRY_OPEN_HOVER,
-        RowOpenState::Opening => OPENING_RECORDING_HOVER,
-        RowOpenState::AwaitingChoice => AWAITING_CHOICE_HOVER,
-        RowOpenState::Loaded => ALREADY_LOADED_HOVER,
+        RowOpenState::Opening => OPENING_RECORDING_TOOLTIP_HINT,
+        RowOpenState::AwaitingChoice => AWAITING_CHOICE_TOOLTIP_HINT,
+        RowOpenState::Loaded => ALREADY_LOADED_TOOLTIP_HINT,
     };
 
     ui.add(Label::new(RichText::new(presentation.primary_name()).strong()).wrap());
@@ -1838,9 +1944,18 @@ pub(in crate::app) const OPEN_FAILED_ACCESSIBLE_PREFIX: &str = "Failed to open";
 
 pub(super) const RETRY_OPEN_HOVER: &str = "Retry opening this recording";
 
-pub(super) const DOUBLE_CLICK_TO_OPEN_HOVER: &str = "Double-click to open";
+pub(super) const DOUBLE_CLICK_TO_OPEN_HOVER: &str =
+    "Double-click or press Enter to open. Press I for details.";
 
-pub(super) const DOUBLE_CLICK_TO_RETRY_OPEN_HOVER: &str = "Double-click to retry opening";
+pub(super) const DOUBLE_CLICK_TO_RETRY_OPEN_HOVER: &str =
+    "Double-click or press Enter to retry opening. Press I for details.";
+
+const OPENING_RECORDING_TOOLTIP_HINT: &str = "Opening recording. Press I for details.";
+
+const AWAITING_CHOICE_TOOLTIP_HINT: &str =
+    "Choose track settings in the prompt. Press I for details.";
+
+const ALREADY_LOADED_TOOLTIP_HINT: &str = "Already loaded. Press I for details.";
 
 const FAILED_INDICATOR_GAP: f32 = 2.0;
 

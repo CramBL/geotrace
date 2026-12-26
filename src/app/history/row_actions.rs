@@ -58,12 +58,13 @@ impl<'a> RecordingSecondaryMenu<'a> {
             details: SecondaryActionSpec {
                 icon: ICON_INFO,
                 label: DETAILS_LABEL,
+                shortcut: Some(DETAILS_SHORTCUT),
                 hover: DETAILS_HOVER,
                 availability: SecondaryActionAvailability::Enabled,
                 tone: SecondaryActionTone::Standard,
             },
-            rename: rename_action_spec(write_availability),
-            delete: delete_action_spec(write_availability),
+            rename: rename_action_spec(write_availability).with_shortcut(RENAME_IDENTITY_SHORTCUT),
+            delete: delete_action_spec(write_availability).with_shortcut(DELETE_RECORDING_SHORTCUT),
         }
     }
 
@@ -152,6 +153,7 @@ pub(super) fn rename_action_spec(availability: SecondaryActionAvailability) -> S
     SecondaryActionSpec {
         icon: ICON_PENCIL_SIMPLE,
         label: RENAME_IDENTITY_LABEL,
+        shortcut: None,
         hover: RENAME_IDENTITY_HOVER,
         availability,
         tone: SecondaryActionTone::Standard,
@@ -162,6 +164,7 @@ pub(super) fn delete_action_spec(availability: SecondaryActionAvailability) -> S
     SecondaryActionSpec {
         icon: ICON_TRASH,
         label: DELETE_RECORDING_LABEL,
+        shortcut: None,
         hover: DELETE_RECORDING_HOVER,
         availability,
         tone: SecondaryActionTone::Destructive,
@@ -203,6 +206,7 @@ enum SecondaryActionTone {
 pub(super) struct SecondaryActionSpec {
     icon: &'static str,
     label: &'static str,
+    shortcut: Option<&'static str>,
     hover: &'static str,
     availability: SecondaryActionAvailability,
     tone: SecondaryActionTone,
@@ -213,20 +217,32 @@ impl SecondaryActionSpec {
         let enabled = self.availability.is_enabled();
         let text = format!("{} {}", self.icon, self.label);
         let rich = match (self.tone, enabled) {
-            (SecondaryActionTone::Destructive, true) => {
-                RichText::new(text).color(gt_ui_theme::warning_amber(ui.visuals().dark_mode))
-            }
+            (SecondaryActionTone::Destructive, true) => RichText::new(text.as_str())
+                .color(gt_ui_theme::warning_amber(ui.visuals().dark_mode)),
             (SecondaryActionTone::Destructive, false) | (SecondaryActionTone::Standard, _) => {
-                RichText::new(text)
+                RichText::new(text.as_str())
             }
         };
-        let mut response = ui
-            .add_enabled(enabled, Button::new(rich))
-            .on_hover_text(self.hover);
+        let mut button = Button::new(rich);
+        if let Some(shortcut) = self.shortcut {
+            button = button.shortcut_text(shortcut);
+        }
+        let mut response = ui.add_enabled(enabled, button).on_hover_text(self.hover);
+        if let Some(shortcut) = self.shortcut {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_label(text.as_str());
+                node.set_keyboard_shortcut(shortcut);
+            });
+        }
         if let Some(disabled_hover) = self.availability.disabled_hover() {
             response = response.on_disabled_hover_text(disabled_hover);
         }
         response.clicked()
+    }
+
+    fn with_shortcut(mut self, shortcut: &'static str) -> Self {
+        self.shortcut = Some(shortcut);
+        self
     }
 }
 
@@ -243,6 +259,12 @@ pub(in crate::app) const ATTACHED_LOGS_LABEL: &str = "Attached logs";
 pub(in crate::app) const OPEN_LOG_LABEL: &str = "Open log";
 
 pub(super) const OPEN_LOG_HOVER: &str = "Load this log into the log viewer";
+
+pub(super) const DETAILS_SHORTCUT: &str = "I";
+
+pub(super) const RENAME_IDENTITY_SHORTCUT: &str = "F2";
+
+pub(super) const DELETE_RECORDING_SHORTCUT: &str = "Delete";
 
 const DETAILS_HOVER: &str = "Inspect complete metadata and custom channels";
 
