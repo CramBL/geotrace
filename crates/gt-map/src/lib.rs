@@ -19,7 +19,7 @@ use gt_loaded_files::{LoadedFilesView, RecordingNames};
 use gt_track_builder::SpatialIndex;
 use gt_types::{
     DataCategory, FileIdx, GeoBounds, Latitude, LoadedFile, Longitude, SpatialPoint, TimeRange,
-    TrackRef,
+    TrackRef, mercator,
 };
 use gt_ui_types::log_matches::LogMatchScope;
 use gt_ui_types::reference::ReferenceDocument;
@@ -44,6 +44,7 @@ use crate::event_marker_renderer::EventMarkerRenderer;
 use crate::generated_marker_renderer::GeneratedMarkerRenderer;
 use crate::hover_candidates::HoverCandidates;
 use crate::hover_labels::{HoverLabelEntry, HoverLabelSources, HoverLabelStack, OpenPopups};
+use crate::log_jump_indicator::{IndicatorFrame, LogJumpIndicator};
 use crate::marker_renderer::MarkerRenderer;
 use crate::match_reveal::MatchRevealState;
 use crate::recording_labels::RecordingLabels;
@@ -79,6 +80,7 @@ mod hover_candidates;
 mod hover_labels;
 pub mod icon_mesh;
 mod jamming_renderer;
+mod log_jump_indicator;
 mod log_match_renderer;
 pub mod mapbox_tiles;
 pub mod marker_renderer;
@@ -356,6 +358,7 @@ pub struct MapDrawContext<'a> {
     pub sky_glyph_variant: &'a mut SkyGlyphVariant,
     pub point_window_folds: &'a mut PointWindowFolds,
     pub center_request: Option<(f64, f64)>,
+    pub log_jump_request: Option<(Latitude, Longitude)>,
     pub zoom_to_visible: bool,
     /// The bounds the map frames without touching the query-match halos.
     pub frame_bounds: Option<GeoBounds>,
@@ -553,6 +556,7 @@ pub struct NavMap {
     fit_notice: Option<String>,
     /// The callouts the map draws, and when each of them landed.
     callout_renderer: CalloutRenderer,
+    log_jump_indicator: LogJumpIndicator,
 }
 
 impl NavMap {
@@ -586,6 +590,7 @@ impl NavMap {
             last_viewport_bounds: None,
             fit_notice: None,
             callout_renderer: CalloutRenderer::default(),
+            log_jump_indicator: LogJumpIndicator::default(),
             right_click_ref: None,
             context_menu_area: None,
             an_egui_popup_was_open_last_frame: false,
@@ -867,7 +872,7 @@ impl NavMap {
         if self.camera_transition.is_active()
             && MapCameraSnapshot::of(&self.map_memory) != camera_before_input
         {
-            self.camera_transition.abort();
+            self.abort_camera_transition();
         }
         let response_camera = self.map_memory.clone();
         ctx.log_hover.glyph = self.hovered_log_glyph.take();
@@ -879,6 +884,16 @@ impl NavMap {
         let scope = plan.presence();
         let hover = self.detect_hover(ui, &map_response, map_center, &plan);
         let transform = self.map_transform(map_rect, map_center);
+        self.log_jump_indicator.draw(
+            ui,
+            &transform,
+            IndicatorFrame {
+                map_rect,
+                now,
+                reduce_motion,
+                view_moving: self.camera_transition.is_active(),
+            },
+        );
         let callouts = gt_callout::renderer::draw_callouts(
             ui,
             &mut self.callout_renderer,
@@ -1030,7 +1045,7 @@ impl NavMap {
                 MapPresentationInput::Ready
             )
         {
-            self.camera_transition.abort();
+            self.abort_camera_transition();
         }
         self.apply_camera_requests(ui, ctx, now, reduce_motion);
         self.adopt_new_files(ui, ctx, now, reduce_motion);
@@ -1099,6 +1114,18 @@ impl NavMap {
             };
             self.transition_camera_to(target, ui.max_rect(), now, reduce_motion);
         }
+        if let Some((latitude, longitude)) = ctx.log_jump_request {
+            let target = CameraPose {
+                center: walkers::lat_lon(
+                    latitude.clamped_to_the_mercator_limit().as_degrees(),
+                    longitude.as_degrees(),
+                ),
+                zoom: self.target_or_current_zoom(),
+            };
+            self.transition_camera_to(target, ui.max_rect(), now, reduce_motion);
+            self.log_jump_indicator
+                .request(mercator::normalize(latitude, longitude));
+        }
         if let Some(pos) = ctx.sticky_pos_override {
             self.sticky_pos = pos;
         }
@@ -1145,6 +1172,11 @@ impl NavMap {
         }
     }
 
+    fn abort_camera_transition(&mut self) {
+        self.camera_transition.abort();
+        self.log_jump_indicator.cancel_pending();
+    }
+
     fn transition_camera_to(
         &mut self,
         target: CameraPose,
@@ -1152,6 +1184,7 @@ impl NavMap {
         now: f64,
         reduce_motion: bool,
     ) {
+        self.log_jump_indicator.cancel_pending();
         let start = CameraPose::from_memory(&self.map_memory, default_map_center());
         self.camera_transition.start_or_snap(
             &mut self.map_memory,
@@ -1188,6 +1221,7 @@ impl NavMap {
     }
 
     fn snap_fit_to_bounds(&mut self, viewport: egui::Rect, bounds: GeoBounds) {
+        self.log_jump_indicator.cancel_pending();
         let fit = viewport::compute_fit_target(viewport, bounds);
         self.fit_notice = fit.outcome.notice();
         self.camera_transition.snap(

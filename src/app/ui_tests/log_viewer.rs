@@ -3,8 +3,8 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration as StdDuration;
 
-use egui::MissingGlyphPolicy;
 use egui::accesskit::Role;
+use egui::{Color32, MissingGlyphPolicy, Shape, Vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::{Harness, OsThreshold, SnapshotOptions};
 use egui_phosphor::regular::ARTICLE as ICON_ARTICLE;
@@ -14,7 +14,10 @@ use gt_test_utils::{
     By, CROSS_BACKEND_COLOR_TOLERANCE, HarnessInteraction as _, SyntheticGtdSpec, SyntheticLogSpec,
     SyntheticLogTimestamps, TestHarness,
 };
-use gt_types::FileIdx;
+use gt_types::{FileIdx, Latitude, Longitude};
+use gt_ui_types::{
+    Callout, CalloutBadge, CalloutLifetime, CalloutPane, CalloutTarget, DisplayCategory,
+};
 use jiff::SignedDuration;
 
 use crate::app::App;
@@ -878,6 +881,134 @@ fn load_problem_input_and_dismissal_preserve_reading_and_return_table_focus() {
     harness.run_steps(3);
     assert!(harness.state().load_failures.is_empty());
     assert!(!harness.state().log_viewer.open);
+}
+
+#[test]
+fn clicking_a_log_line_centres_the_map_and_animates_without_touching_callouts() {
+    let mut harness = Harness::builder()
+        .with_context_setup(gt_ui_theme::install_app_style)
+        .with_wait_for_pending_images(false)
+        .build_eframe(test_util::harness::transient_app);
+    test_util::harness::drop_file_and_wait_for_load(
+        &mut harness,
+        ui_tests::recording_alongside_the_log("walk.gtd", 55.0),
+    );
+    drop_log_and_associate_it(&mut harness, &synthetic_log(8 * 1024), "navsyncd.log");
+    harness.run_steps(3);
+
+    let (target_lat, target_lon, timestamp_label) = {
+        let log = harness.state().shown_log().expect("associated log");
+        assert!(log.associated_entry_count() > 0);
+        let (entry_index, placement) = (0..log.parsed().entries().len())
+            .find_map(|index| Some((index, log.entry_placement(index)?)))
+            .expect("an associated log entry");
+        let resolved = log.parsed().chronology().resolved().expect("resolved");
+        let timestamp = format!(
+            " {}",
+            resolved
+                .eligible_time(entry_index)
+                .expect("eligible timestamp")
+                .timestamp()
+                .strftime("%Y-%m-%d %H:%M:%S")
+        );
+        (placement.position.0, placement.position.1, timestamp)
+    };
+
+    let existing_callout = {
+        let mut shared = harness.state_mut().shared.borrow_mut();
+        shared
+            .display_mask
+            .set_visible(DisplayCategory::LogMatches, false);
+        let id = shared.callouts.add(
+            CalloutTarget::MapPosition {
+                latitude: Latitude::new(48.0),
+                longitude: Longitude::new(2.0),
+            },
+            CalloutBadge::DismissOnly,
+            CalloutLifetime::Persistent,
+        );
+        shared.map_center_request = Some((48.0, 2.0));
+        id
+    };
+    harness.run_steps(3);
+    harness
+        .ctx
+        .all_styles_mut(|style| style.animation_time = 0.2);
+
+    let step_by = |harness: &mut Harness<App>, dt_sec: f64| {
+        let now = harness.ctx.input(|input| input.time);
+        harness.input_mut().time = Some(now + dt_sec);
+        harness.step();
+        harness.input_mut().time = None;
+    };
+    let gold = gt_ui_theme::LOG_LIVE_FILTER.dark().to_srgba_unmultiplied();
+    let indicator_ring_radius = |harness: &Harness<App>| {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Circle(circle) => {
+                    let rgba = circle.stroke.color.to_srgba_unmultiplied();
+                    (circle.fill == Color32::TRANSPARENT
+                        && circle.stroke.width > 0.0
+                        && rgba[..3] == gold[..3]
+                        && rgba[3] > 0)
+                        .then_some(circle.radius)
+                }
+                _ => None,
+            })
+    };
+
+    let row_center = harness
+        .topmost_matching(By::new().label(timestamp_label.as_str()))
+        .rect()
+        .center();
+    harness.press_drag_release(row_center, Vec2::ZERO, 1);
+    step_by(&mut harness, 0.05);
+
+    assert!(harness.state().map.is_camera_transitioning());
+    assert_eq!(indicator_ring_radius(&harness), None);
+
+    let mut settled = false;
+    for _ in 0..30 {
+        step_by(&mut harness, 0.05);
+        if !harness.state().map.is_camera_transitioning() {
+            settled = true;
+            break;
+        }
+    }
+    assert!(settled, "camera transition settled on the log position");
+    let bounds = harness
+        .state()
+        .map
+        .viewport_geo_bounds()
+        .expect("map viewport bounds");
+    assert!((bounds.lat_min..=bounds.lat_max).contains(&target_lat.as_degrees()));
+    assert!((bounds.lon_min..=bounds.lon_max).contains(&target_lon.as_degrees()));
+    let initial_radius = indicator_ring_radius(&harness).expect("arrival ring appeared");
+
+    step_by(&mut harness, 0.25);
+    let contracted_radius = indicator_ring_radius(&harness).expect("arrival ring still active");
+    assert!(
+        contracted_radius < initial_radius,
+        "arrival ring contracted from {initial_radius} to {contracted_radius}"
+    );
+
+    step_by(&mut harness, 1.0);
+    assert_eq!(indicator_ring_radius(&harness), None);
+    let shared = harness.state().shared.borrow();
+    let callout_ids: Vec<_> = shared
+        .callouts
+        .visible(
+            CalloutPane::Map,
+            shared.loaded_files.files(),
+            shared.tree.visibility(),
+            &shared.filter,
+        )
+        .map(Callout::id)
+        .collect();
+    assert_eq!(callout_ids, vec![existing_callout]);
 }
 
 /// A log line whose timestamp the pasted-log name is taken from.

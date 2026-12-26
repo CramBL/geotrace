@@ -167,6 +167,7 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                     };
                 let GuiCameraRequests {
                     center,
+                    log_jump,
                     zoom_to_visible,
                     frame_bounds,
                     reveal,
@@ -204,6 +205,7 @@ impl egui_tiles::Behavior<MainPane> for MainBehavior<'_> {
                         sky_glyph_variant: &mut s.sky_glyph_variant,
                         point_window_folds: &mut s.point_window_folds,
                         center_request: center,
+                        log_jump_request: log_jump,
                         zoom_to_visible,
                         frame_bounds,
                         reveal_query_matches: reveal,

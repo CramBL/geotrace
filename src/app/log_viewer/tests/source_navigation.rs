@@ -124,7 +124,7 @@ fn structural_source_rows_remain_visible_when_entry_conditions_hide_every_entry(
     assert_eq!(harness.state().log_hover.row_placement, None);
     harness.click_at(tail.center());
     harness.step();
-    assert_eq!(harness.state().map_center, None);
+    assert_eq!(harness.state().log_jump, None);
     assert_eq!(harness.state_mut().map_matches().match_count(), 0);
 }
 

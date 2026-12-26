@@ -68,7 +68,7 @@ struct ViewerState {
     /// What the loaded recordings hold in history, as a recording load lists
     /// it.
     attachments: SessionLogAttachments,
-    map_center: Option<(f64, f64)>,
+    log_jump: Option<(Latitude, Longitude)>,
     log_hover: LogMatchHover,
     /// The hexagon the map was clicked on, which the viewer opens on.
     clicked_glyph: Option<LogMatchGlyph>,
@@ -924,7 +924,7 @@ fn viewer_ui(ui: &mut egui::Ui, state: &mut ViewerState) {
             recordings: state.recordings.view(),
             recording_names: &names,
             attachments: &state.attachments,
-            map_center_request: &mut state.map_center,
+            log_jump_request: &mut state.log_jump,
             log_hover: &mut state.log_hover,
             clicked_glyph: &mut state.clicked_glyph,
             requests: &mut state.requests,
@@ -970,7 +970,7 @@ fn viewer_state(recordings: Vec<gt_types::LoadedFile>, logs: &[(&str, &str)]) ->
         logs,
         recordings: loaded_recordings,
         attachments: SessionLogAttachments::default(),
-        map_center: None,
+        log_jump: None,
         log_hover: LogMatchHover::default(),
         clicked_glyph: None,
         requests: LogViewerRequests::default(),
@@ -1381,9 +1381,9 @@ fn clicking_a_line_with_a_position_asks_the_map_to_centre_on_it() {
 
     click_line(&mut harness, FIRST_ENTRY_TIMESTAMP);
 
-    let centred = harness.state().map_center;
+    let centred = harness.state().log_jump;
     assert!(
-        centred.is_some_and(|(lat, _)| (lat - 55.0).abs() < 0.1),
+        centred.is_some_and(|(lat, _)| (lat.as_degrees() - 55.0).abs() < 0.1),
         "the map centres on the line's position, got {centred:?}"
     );
 }
@@ -1402,7 +1402,7 @@ fn clicking_a_line_with_no_fix_within_the_window_leaves_the_map_where_it_was() {
 
     click_line(&mut harness, FIRST_ENTRY_TIMESTAMP);
 
-    assert_eq!(harness.state().map_center, None);
+    assert_eq!(harness.state().log_jump, None);
 }
 
 /// A drag across a line selects its text for the clipboard. The row keeps the
@@ -1430,7 +1430,7 @@ fn dragging_across_a_line_copies_its_text_and_leaves_the_map_where_it_was() {
     assert_eq!(words, ["2026-05-29", "18:48:25", "navsyncd:", "starting"]);
     table_focus::assert_table_focused(&harness);
     assert_eq!(
-        harness.state().map_center,
+        harness.state().log_jump,
         None,
         "the drag selects text: the row reports no click"
     );

@@ -56,7 +56,7 @@ fn short_table_harness(text: &str) -> Harness<'static, ViewerState> {
                         log,
                         id,
                         &mut line_table::LineTableRequests {
-                            map_center: &mut state.map_center,
+                            log_jump: &mut state.log_jump,
                             hover: &mut state.log_hover,
                         },
                     );
@@ -388,7 +388,7 @@ fn a_short_drag_reports_primary_on_release(#[case] move_before_release: bool) {
     harness.step();
     assert_eq!(settled_selection(&harness), Some("a"));
     assert!(harness.copied_text().is_none());
-    assert!(harness.state().map_center.is_none());
+    assert!(harness.state().log_jump.is_none());
     harness.step();
     assert!(settled_selection(&harness).is_none());
     harness.input_mut().events.push(Event::Copy);
@@ -426,12 +426,12 @@ fn a_row_click_centres_the_map_and_preserves_caret_keyboard_focus(
         if pressed && !batched {
             harness.step();
             table_focus::assert_table_focused(&harness);
-            assert!(harness.state().map_center.is_none());
+            assert!(harness.state().log_jump.is_none());
         }
     }
     harness.step();
     table_focus::assert_table_focused(&harness);
-    assert!(harness.state().map_center.is_some());
+    assert!(harness.state().log_jump.is_some());
     assert!(settled_selection(&harness).is_none());
     harness
         .input_mut()
@@ -1019,7 +1019,7 @@ fn vertical_selection_keeps_its_rendered_column_across_filtered_offscreen_rows()
     harness.step();
     assert_eq!(harness.copied_text().as_deref(), Some(through_last));
     assert!(harness.query_by_label("abcdef fourteen").is_none());
-    assert!(harness.state().map_center.is_none());
+    assert!(harness.state().log_jump.is_none());
 
     harness.run_steps(2);
     let (last, viewport) = label_shape(&harness, "abcdef fourteen").unwrap();
@@ -1180,7 +1180,7 @@ fn copy_between_batched_clicks_copies_the_word_and_allows_the_row_click() {
     harness.step();
     assert_eq!(harness.copied_text().as_deref(), Some("beta"));
     assert!(settled_selection(&harness).is_none());
-    assert!(harness.state().map_center.is_some());
+    assert!(harness.state().log_jump.is_some());
     harness.input_mut().events.push(Event::Copy);
     harness.step();
     assert!(harness.copied_text().is_none());
