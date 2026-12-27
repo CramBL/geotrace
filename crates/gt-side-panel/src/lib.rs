@@ -19,5 +19,6 @@ mod render;
 pub mod test_util;
 mod track_columns;
 pub mod tree;
+mod virtual_list;
 mod visibility_store;
 pub mod widgets;
