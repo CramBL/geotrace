@@ -1,7 +1,7 @@
 //! Narrow entry points used by Criterion benchmarks in `gt-map`.
 
 use egui::epaint::ClippedShape;
-use egui::{Context, Mesh, Pos2, RawInput, Shape, Vec2};
+use egui::{Context, Mesh, Pos2, RawInput, Shape, Stroke, Vec2};
 use gt_filter::GlobalFilter;
 use gt_jam::dataset::JamDataset;
 use gt_loaded_files::LoadedFilesView;
@@ -19,7 +19,7 @@ use crate::MapFiles;
 use crate::collision_grid::{self, PaddedViewport};
 use crate::display_counts::{DisplayCounts, DisplayCountsCache, SuppliedCounts};
 use crate::icon_mesh::IconMeshLibrary;
-use crate::jamming_renderer;
+use crate::jamming_renderer::{self, JammingGeometryCache};
 use crate::log_match_renderer::LogMatchClusterCache;
 use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
@@ -312,14 +312,12 @@ pub struct JammingFrameOutput {
     pub hover: Option<JammingHoverHit>,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct JammingBench;
+#[derive(Default)]
+pub struct JammingBench {
+    cache: JammingGeometryCache,
+}
 
 impl JammingBench {
-    pub fn new() -> Self {
-        Self
-    }
-
     pub fn frame(
         &mut self,
         dataset: &JamDataset,
@@ -329,21 +327,32 @@ impl JammingBench {
     ) -> JammingFrameOutput {
         let rect = view.rect();
         let transform = view.transform();
-        let frame = jamming_renderer::collect_frame_for_bench(
-            dataset, &transform, rect, pointer, dark_mode,
-        );
+        let geometry = self.cache.geometry_for(dataset);
+        let mut hatch_segments = 0_usize;
+        let mut shapes = Vec::new();
+        let rendered = geometry.render_frame(&transform, rect, dark_mode, |segment, color| {
+            shapes.push(Shape::line_segment(
+                segment,
+                Stroke::new(jamming_renderer::HATCH_STROKE_WIDTH, color),
+            ));
+            hatch_segments += 1;
+        });
+        if !rendered.solid_mesh.is_empty() {
+            shapes.push(Shape::mesh(rendered.solid_mesh));
+        }
+        let hover = pointer
+            .and_then(|pos| geometry.cell_at_pointer(&transform, pos))
+            .map(|cell| JammingHoverHit {
+                cell: cell.observation.cell,
+                good: cell.observation.good,
+                bad: cell.observation.bad,
+                low_sample: cell.low_sample,
+            });
         JammingFrameOutput {
-            solid_cells: frame.solid_cells,
-            hatch_segments: frame.hatch_segments,
-            shapes: frame.shapes,
-            hover: frame
-                .hover
-                .map(|(observation, low_sample)| JammingHoverHit {
-                    cell: observation.cell,
-                    good: observation.good,
-                    bad: observation.bad,
-                    low_sample,
-                }),
+            solid_cells: rendered.solid_cells,
+            hatch_segments,
+            shapes,
+            hover,
         }
     }
 }
