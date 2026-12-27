@@ -18,8 +18,8 @@ use crate::types::{
 };
 use crate::variant_path::EventKind;
 use crate::{
-    Angle, EventTime, PositionProvenance, SatelliteEvidence, SatelliteObservation,
-    SatelliteObservationReport, SatelliteUsageReport,
+    Angle, EventTime, PositionProvenance, SatelliteObservation, SatelliteObservationReport,
+    SatelliteUsageReport,
 };
 
 use self::satellite_association::InternalSatReport;
@@ -57,17 +57,6 @@ impl NavFix {
         self.time
             .sys_time()
             .unwrap_or_else(|| self.time.effective())
-    }
-}
-
-struct InternalPoint {
-    fix: NavFix,
-    evidence: SatelliteEvidence,
-}
-
-impl InternalPoint {
-    fn into_nav_point(self) -> NavPoint {
-        NavPoint::new(self.fix, self.evidence)
     }
 }
 
@@ -497,10 +486,16 @@ impl NavRecorder {
         if let Some(source) = self.first_event_variant_path_rejection {
             return Err(BuildError::InvalidEventMarkerVariantPath { source });
         }
-        validate_satellite_data(&self.satellite_reports);
+        if !self.satellite_reports.is_empty() {
+            validate_satellite_data(&self.satellite_reports);
+        }
 
-        self.fixes.sort_by_key(NavFix::effective_time);
-        self.annotations.sort_by_key(|a| a.time);
+        if !self.fixes.is_sorted_by_key(NavFix::effective_time) {
+            self.fixes.sort_by_key(NavFix::effective_time);
+        }
+        if !self.annotations.is_sorted_by_key(|a| a.time) {
+            self.annotations.sort_by_key(|a| a.time);
+        }
 
         let records_need_a_position = !self.satellite_reports.is_empty()
             || !self.annotations.is_empty()
@@ -513,21 +508,26 @@ impl NavRecorder {
             }));
         }
 
-        let (sat_assignments, unassociated) = satellite_association::associate_satellites(
-            &self.fixes,
-            self.satellite_reports,
-            self.satellite_window,
-        )?;
+        let (sat_assignments, ghost_points) = if self.satellite_reports.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let (sat_assignments, unassociated) = satellite_association::associate_satellites(
+                &self.fixes,
+                self.satellite_reports,
+                self.satellite_window,
+            )?;
 
-        // Build ghost nav fixes for orphaned satellite reports.
-        let ghost_points = satellite_association::ghost_nav_points_for(&self.fixes, unassociated)?;
-        if !ghost_points.is_empty() {
-            log::debug!(
-                "{} ghost nav fix(es) created for satellite reports outside the {}ms association window",
-                ghost_points.len(),
-                self.satellite_window.as_millis(),
-            );
-        }
+            let ghost_points =
+                satellite_association::ghost_nav_points_for(&self.fixes, unassociated)?;
+            if !ghost_points.is_empty() {
+                log::debug!(
+                    "{} ghost nav fix(es) created for satellite reports outside the {}ms association window",
+                    ghost_points.len(),
+                    self.satellite_window.as_millis(),
+                );
+            }
+            (sat_assignments, ghost_points)
+        };
 
         let (resolved_markers, out_of_range) =
             interpolate_annotations(&self.fixes, self.annotations, self.continue_on_error);
@@ -539,18 +539,27 @@ impl NavRecorder {
             });
         }
 
-        // Merge real nav points and ghost nav points, sorted by time.
-        let mut internal_points: Vec<InternalPoint> = self
-            .fixes
-            .into_iter()
-            .zip(sat_assignments)
-            .map(|(fix, evidence)| InternalPoint { fix, evidence })
-            .collect();
-        internal_points.extend(ghost_points);
-        internal_points.sort_by_key(|p| p.fix.effective_time());
+        let mut nav_points: Vec<NavPoint> = if sat_assignments.is_empty() {
+            self.fixes
+                .into_iter()
+                .map(|fix| NavPoint::from_legacy(fix, None))
+                .collect()
+        } else {
+            self.fixes
+                .into_iter()
+                .zip(sat_assignments)
+                .map(|(fix, evidence)| NavPoint::new(fix, evidence))
+                .collect()
+        };
+        if !ghost_points.is_empty() {
+            nav_points.extend(ghost_points);
+            if !nav_points.is_sorted_by_key(|p| p.fix.effective_time()) {
+                nav_points.sort_by_key(|p| p.fix.effective_time());
+            }
+        }
 
         let placed_event_markers = interpolate_event_markers(
-            &internal_points,
+            &nav_points,
             self.pending_event_markers,
             self.continue_on_error,
         );
@@ -559,12 +568,6 @@ impl NavRecorder {
                 count: placed_event_markers.outside_the_fix_time_range,
             });
         }
-
-        // Convert to public output types at the output boundary.
-        let nav_points: Vec<NavPoint> = internal_points
-            .into_iter()
-            .map(InternalPoint::into_nav_point)
-            .collect();
 
         let markers = resolved_markers
             .into_iter()
@@ -579,7 +582,9 @@ impl NavRecorder {
         // independent of the order they were added. Names become HDF5 group
         // names, so a duplicate would silently collide - reject it loudly.
         let mut channels = self.channels;
-        channels.sort_by(|a, b| a.name.cmp(&b.name));
+        if !channels.is_sorted_by(|a, b| a.name <= b.name) {
+            channels.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         if let Some(name) = channels.windows(2).find_map(|pair| match pair {
             [a, b] if a.name == b.name => Some(a.name.clone()),
             _ => None,
@@ -588,7 +593,9 @@ impl NavRecorder {
         }
 
         let mut bundled_logs = self.bundled_logs;
-        bundled_logs.sort_by(|a, b| a.name().cmp(b.name()));
+        if !bundled_logs.is_sorted_by(|a, b| a.name() <= b.name()) {
+            bundled_logs.sort_by(|a, b| a.name().cmp(b.name()));
+        }
         if let Some(name) = bundled_logs.windows(2).find_map(|pair| match pair {
             [a, b] if a.name() == b.name() => Some(a.name().to_owned()),
             _ => None,
@@ -738,7 +745,9 @@ struct FixTimeline(Vec<TimelineFix>);
 impl FixTimeline {
     fn from_fixes<'a>(fixes: impl Iterator<Item = &'a NavFix>) -> Self {
         let mut timeline: Vec<TimelineFix> = fixes.map(TimelineFix::from_internal_fix).collect();
-        timeline.sort_by_key(|fix| fix.time);
+        if !timeline.is_sorted_by_key(|fix| fix.time) {
+            timeline.sort_by_key(|fix| fix.time);
+        }
         Self(timeline)
     }
 
@@ -787,6 +796,9 @@ fn interpolate_annotations(
     annotations: Vec<Annotation>,
     lenient: bool,
 ) -> (Vec<(Annotation, TimelinePosition)>, Vec<Annotation>) {
+    if annotations.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
     let timeline = FixTimeline::from_fixes(fixes.iter());
     let mut resolved = Vec::new();
     let mut out_of_range = Vec::new();
@@ -829,10 +841,16 @@ struct PlacedEventMarkers {
 /// clamped to that endpoint and logged as a warning. In strict mode it is
 /// counted in `outside_the_fix_time_range` and left out of `markers`.
 fn interpolate_event_markers(
-    points: &[InternalPoint],
+    points: &[NavPoint],
     pending: Vec<PendingEventMarker>,
     lenient: bool,
 ) -> PlacedEventMarkers {
+    if pending.is_empty() {
+        return PlacedEventMarkers {
+            markers: Vec::new(),
+            outside_the_fix_time_range: 0,
+        };
+    }
     let timeline = FixTimeline::from_fixes(points.iter().map(|p| &p.fix));
 
     let mut markers = Vec::new();
@@ -1210,6 +1228,7 @@ pub(crate) const ABSENT_TIMESTAMP_MICROS: u64 = u64::MAX;
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
     use rstest::rstest;
 
     use crate::Satellite;
@@ -1441,5 +1460,37 @@ mod tests {
         ];
         let issues = collect_satellite_issues(&reports);
         assert_eq!(issues.reports_with_duplicate_prn, 1);
+    }
+
+    #[test]
+    fn associate_satellites_breaks_equal_timestamp_ties_to_earliest_fix_index() {
+        let t0 = Timestamp::from_second(1_748_000_000).expect("valid");
+        let t1 = t0 + SignedDuration::from_secs(1);
+        let mut recorder = NavFileBuilder::new().open();
+        for (time, lat) in [(t0, 55.0), (t0, 55.1), (t1, 55.2), (t1, 55.3)] {
+            recorder.add_nav_fix(
+                NavFix::builder()
+                    .time(NavFixTime::Receiver(time))
+                    .lat(Angle::degrees(lat))
+                    .lon(Angle::degrees(12.0))
+                    .build(),
+            );
+        }
+        recorder.add_satellite_report(SatelliteReport {
+            time: NavFixTime::Receiver(t0 + SignedDuration::from_millis(500)),
+            tracked: vec![sat(Constellation::Gps, 1)],
+        });
+        recorder.add_satellite_report(SatelliteReport {
+            time: NavFixTime::Receiver(t1),
+            tracked: vec![sat(Constellation::Gps, 2)],
+        });
+
+        let file = recorder.finish().expect("recording finishes");
+        let counts: Vec<usize> = file
+            .nav_points()
+            .iter()
+            .map(|point| point.satellite_evidence().observations.len())
+            .collect();
+        assert_eq!(counts, vec![1, 0, 1, 0]);
     }
 }

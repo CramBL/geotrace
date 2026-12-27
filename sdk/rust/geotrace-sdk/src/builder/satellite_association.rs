@@ -6,11 +6,11 @@ use jiff::Timestamp;
 use crate::error::{BuildError, UnplacedRecordCounts};
 use crate::time_types::GpsTime;
 use crate::{
-    NavFixTime, SatelliteEvidence, SatelliteObservation, SatelliteObservationReport,
+    NavFixTime, NavPoint, SatelliteEvidence, SatelliteObservation, SatelliteObservationReport,
     SatelliteReport, SatelliteReportPlacement, SatelliteUsageReport,
 };
 
-use super::{InternalPoint, NavFix, TimelinePosition};
+use super::{NavFix, TimelinePosition};
 
 pub(super) struct InternalSatReport {
     pub(super) time: NavFixTime,
@@ -77,10 +77,11 @@ impl InternalSatReport {
         target.observations.extend(self.evidence.observations);
     }
 
-    fn estimated_time_us(&self, anchors: &ClockDeltaAnchors) -> i64 {
+    fn estimated_time_us(&self, anchors: &mut Option<ClockDeltaAnchors>, fixes: &[NavFix]) -> i64 {
         match self.time {
             NavFixTime::Receiver(gps) | NavFixTime::Both { gps, .. } => gps.as_microsecond(),
             NavFixTime::Host(sys) => {
+                let anchors = anchors.get_or_insert_with(|| ClockDeltaAnchors::from_fixes(fixes));
                 let host_us = sys.as_microsecond();
                 let delta = anchors.nearest_delta(host_us);
                 host_us.saturating_add(delta)
@@ -96,23 +97,23 @@ struct ClockDeltaAnchors {
 
 impl ClockDeltaAnchors {
     fn from_fixes(fixes: &[NavFix]) -> Self {
-        let anchors: Vec<_> = fixes
-            .iter()
-            .filter_map(|fix| {
-                Some((
-                    fix.host_clock_time()?.timestamp_micros(),
-                    fix.gps_sys_clock_delta_us()?,
-                ))
-            })
-            .collect();
-        Self {
-            timeline: FixTimeline::new(anchors.iter().enumerate().map(|(index, (time_us, _))| {
-                TimedFix {
-                    time_us: *time_us,
+        let mut timed = Vec::new();
+        let mut deltas = Vec::new();
+        for fix in fixes {
+            if let (Some(host_time), Some(delta)) =
+                (fix.host_clock_time(), fix.gps_sys_clock_delta_us())
+            {
+                let index = deltas.len();
+                timed.push(TimedFix {
+                    time_us: host_time.timestamp_micros(),
                     index,
-                }
-            })),
-            deltas: anchors.into_iter().map(|(_, delta)| delta).collect(),
+                });
+                deltas.push(delta);
+            }
+        }
+        Self {
+            timeline: FixTimeline::from_vec(timed),
+            deltas,
         }
     }
 
@@ -136,28 +137,72 @@ struct FixTimeline {
 
 impl FixTimeline {
     fn new(fixes: impl Iterator<Item = TimedFix>) -> Self {
-        let mut fixes: Vec<_> = fixes.collect();
-        fixes.sort_by_key(|fix| (fix.time_us, fix.index));
+        Self::from_vec(fixes.collect())
+    }
+
+    fn from_vec(mut fixes: Vec<TimedFix>) -> Self {
+        if !fixes.is_sorted_by_key(|fix| (fix.time_us, fix.index)) {
+            fixes.sort_by_key(|fix| (fix.time_us, fix.index));
+        }
         Self { fixes }
     }
 
     fn nearest(&self, time_us: i64) -> Option<(u64, usize)> {
-        let next = self.fixes.partition_point(|fix| fix.time_us < time_us);
-        let preceding = next
-            .checked_sub(1)
-            .and_then(|index| self.fixes.get(index))
-            .map(|fix| {
-                self.fixes
-                    .partition_point(|earlier| earlier.time_us < fix.time_us)
-            });
-        [
-            preceding.and_then(|index| self.fixes.get(index)),
-            self.fixes.get(next),
-        ]
+        nearest_in_sorted(&self.fixes, time_us, |fix| fix.time_us, |_, fix| fix.index)
+    }
+}
+
+fn nearest_in_sorted<T>(
+    sorted: &[T],
+    time_us: i64,
+    item_time_us: impl Fn(&T) -> i64,
+    item_index: impl Fn(usize, &T) -> usize,
+) -> Option<(u64, usize)> {
+    let next = sorted.partition_point(|item| item_time_us(item) < time_us);
+    let preceding = next
+        .checked_sub(1)
+        .and_then(|pos| sorted.get(pos))
+        .map(|item| {
+            let prev_time = item_time_us(item);
+            sorted.partition_point(|earlier| item_time_us(earlier) < prev_time)
+        });
+    [preceding, Some(next)]
         .into_iter()
         .flatten()
-        .map(|fix| (fix.time_us.abs_diff(time_us), fix.index))
+        .filter_map(|pos| {
+            let item = sorted.get(pos)?;
+            Some((item_time_us(item).abs_diff(time_us), item_index(pos, item)))
+        })
         .min()
+}
+
+struct HostAssociationContext {
+    host: FixTimeline,
+    receiver_only: FixTimeline,
+    anchors: ClockDeltaAnchors,
+}
+
+impl HostAssociationContext {
+    fn from_fixes(fixes: &[NavFix]) -> Self {
+        Self {
+            host: FixTimeline::new(fixes.iter().enumerate().filter_map(|(index, fix)| {
+                Some(TimedFix {
+                    time_us: fix.host_clock_time()?.timestamp_micros(),
+                    index,
+                })
+            })),
+            receiver_only: FixTimeline::new(
+                fixes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, fix)| fix.sys_time().is_none())
+                    .map(|(index, fix)| TimedFix {
+                        time_us: fix.effective_time().timestamp_micros(),
+                        index,
+                    }),
+            ),
+            anchors: ClockDeltaAnchors::from_fixes(fixes),
+        }
     }
 }
 
@@ -166,42 +211,42 @@ pub(super) fn associate_satellites(
     reports: Vec<InternalSatReport>,
     window: Duration,
 ) -> Result<(Vec<SatelliteEvidence>, Vec<InternalSatReport>), BuildError> {
+    if reports.is_empty() {
+        return Ok((vec![SatelliteEvidence::default(); fixes.len()], Vec::new()));
+    }
+    debug_assert!(fixes.is_sorted_by_key(NavFix::effective_time));
     let window_us = u64::try_from(window.as_micros())
         .unwrap_or(u64::MAX)
         .min(i64::MAX as u64);
-    let effective = FixTimeline::new(fixes.iter().enumerate().map(|(index, fix)| TimedFix {
-        time_us: fix.effective_time().timestamp_micros(),
-        index,
-    }));
-    let host = FixTimeline::new(fixes.iter().enumerate().filter_map(|(index, fix)| {
-        Some(TimedFix {
-            time_us: fix.host_clock_time()?.timestamp_micros(),
-            index,
-        })
-    }));
-    let receiver_only = FixTimeline::new(
-        fixes
-            .iter()
-            .enumerate()
-            .filter(|(_, fix)| fix.sys_time().is_none())
-            .map(|(index, fix)| TimedFix {
-                time_us: fix.effective_time().timestamp_micros(),
-                index,
-            }),
-    );
-    let anchors = ClockDeltaAnchors::from_fixes(fixes);
+    let mut host_context: Option<HostAssociationContext> = None;
     let mut assignments = vec![SatelliteEvidence::default(); fixes.len()];
     let mut orphans = Vec::new();
     for (ordinal, mut report) in reports.into_iter().enumerate() {
         report.input_order = ordinal as u64;
-        let estimated_us = report.estimated_time_us(&anchors);
-        let nearest = match report.time {
-            NavFixTime::Host(time) => host
-                .nearest(time.as_microsecond())
-                .into_iter()
-                .chain(receiver_only.nearest(estimated_us))
-                .min(),
-            NavFixTime::Receiver(_) | NavFixTime::Both { .. } => effective.nearest(estimated_us),
+        let (estimated_us, nearest) = match report.time {
+            NavFixTime::Host(time) => {
+                let context =
+                    host_context.get_or_insert_with(|| HostAssociationContext::from_fixes(fixes));
+                let host_us = time.as_microsecond();
+                let estimated_us = host_us.saturating_add(context.anchors.nearest_delta(host_us));
+                let nearest = context
+                    .host
+                    .nearest(host_us)
+                    .into_iter()
+                    .chain(context.receiver_only.nearest(estimated_us))
+                    .min();
+                (estimated_us, nearest)
+            }
+            NavFixTime::Receiver(gps) | NavFixTime::Both { gps, .. } => {
+                let estimated_us = gps.as_microsecond();
+                let nearest = nearest_in_sorted(
+                    fixes,
+                    estimated_us,
+                    |fix| fix.effective_time().timestamp_micros(),
+                    |pos, _| pos,
+                );
+                (estimated_us, nearest)
+            }
         };
         if let Some((_, index)) = nearest.filter(|(distance, _)| *distance <= window_us)
             && let (Some(fix), Some(target)) = (fixes.get(index), assignments.get_mut(index))
@@ -231,21 +276,21 @@ pub(super) fn associate_satellites(
 pub(super) fn ghost_nav_points_for(
     fixes: &[NavFix],
     orphans: Vec<InternalSatReport>,
-) -> Result<Vec<InternalPoint>, BuildError> {
+) -> Result<Vec<NavPoint>, BuildError> {
+    if orphans.is_empty() {
+        return Ok(Vec::new());
+    }
     let (Some(first), Some(last)) = (fixes.first(), fixes.last()) else {
-        if orphans.is_empty() {
-            return Ok(Vec::new());
-        }
         return Err(BuildError::NoNavFixes(UnplacedRecordCounts {
             satellite_reports: orphans.len(),
             annotations: 0,
             event_markers: 0,
         }));
     };
-    let anchors = ClockDeltaAnchors::from_fixes(fixes);
+    let mut anchors: Option<ClockDeltaAnchors> = None;
     let mut batches: BTreeMap<i64, Vec<InternalSatReport>> = BTreeMap::new();
     for report in orphans {
-        let estimated_us = report.estimated_time_us(&anchors);
+        let estimated_us = report.estimated_time_us(&mut anchors, fixes);
         let segment =
             fixes.partition_point(|fix| fix.effective_time().timestamp_micros() < estimated_us);
         let corrected_us = match (
@@ -328,15 +373,15 @@ pub(super) fn ghost_nav_points_for(
             for report in reports {
                 report.append_at(&mut evidence, normalized);
             }
-            points.push(InternalPoint {
-                fix: NavFix::ghost(
+            points.push(NavPoint::new(
+                NavFix::ghost(
                     GpsTime::from_utc(normalized),
                     position.lat,
                     position.lon,
                     heading,
                 ),
                 evidence,
-            });
+            ));
         }
     }
     Ok(points)
