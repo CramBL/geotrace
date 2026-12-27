@@ -2681,8 +2681,10 @@ dependencies = [
 name = "gt-geo-math"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "geo",
  "geo-types",
+ "gt-bench-util",
  "gt-types",
  "nalgebra",
  "smallvec",
@@ -3337,8 +3339,10 @@ dependencies = [
 name = "gt-track-builder"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "geotrace-sdk-units",
  "gt-analysis",
+ "gt-bench-util",
  "gt-geo-math",
  "gt-track-builder",
  "gt-types",

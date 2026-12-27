@@ -27,6 +27,8 @@ uom.workspace = true
 vec1.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 # The crate's own fixtures and assertions, which the integration test binaries
 # check their positions with.
 gt-track-builder = { path = ".", features = ["test-util"] }
@@ -35,6 +37,11 @@ gt-track-builder = { path = ".", features = ["test-util"] }
 gt-types = { path = "../gt-types", features = ["fixtures"] }
 proptest.workspace = true
 rstest.workspace = true
+
+# Measures track assembly, LOD generation, satellite label selection, and spatial index building.
+[[bench]]
+name = "track_build"
+harness = false
 
 [lints]
 workspace = true
