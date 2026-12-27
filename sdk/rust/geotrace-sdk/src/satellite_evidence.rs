@@ -233,78 +233,30 @@ impl SatelliteEvidence {
             || observations.scope != SatelliteScope::Global
             || usage.coverage != SatelliteCoverage::Complete
             || observations.coverage != SatelliteCoverage::Complete
-            || usage
-                .satellites
-                .iter()
-                .any(|satellite| satellite.membership == SatelliteMembership::Unknown)
-            || usage.satellites.iter().any(|satellite| {
-                satellite.membership == SatelliteMembership::Used
-                    && !observations
-                        .satellites
-                        .iter()
-                        .any(|observation| observation.identity == satellite.identity)
-            })
         {
             return None;
         }
 
-        let seen_identities: HashSet<_> = observations
-            .satellites
-            .iter()
-            .map(|observation| observation.identity)
-            .collect();
-        let used_identities: HashSet<_> = usage
-            .satellites
-            .iter()
-            .filter(|satellite| satellite.membership == SatelliteMembership::Used)
-            .map(|satellite| satellite.identity)
-            .collect();
-        if usage
-            .reported_count
-            .is_some_and(|count| usize::try_from(count).ok() != Some(used_identities.len()))
-            || observations
-                .reported_count
-                .is_some_and(|count| usize::try_from(count).ok() != Some(seen_identities.len()))
-        {
-            return None;
+        let mut paired_rows = usage.satellites.len() == observations.satellites.len();
+        for (row, satellite) in usage.satellites.iter().enumerate() {
+            if satellite.membership == SatelliteMembership::Unknown {
+                return None;
+            }
+            if paired_rows
+                && observations
+                    .satellites
+                    .get(row)
+                    .is_none_or(|observation| observation.identity != satellite.identity)
+            {
+                paired_rows = false;
+            }
         }
 
-        // Legacy conversion preserves row correspondence for repeated identities.
-        let paired_rows = usage.satellites.len() == observations.satellites.len()
-            && usage
-                .satellites
-                .iter()
-                .zip(&observations.satellites)
-                .all(|(satellite, observation)| satellite.identity == observation.identity);
-        let tracked = observations
-            .satellites
-            .iter()
-            .enumerate()
-            .map(|(row, observation)| {
-                let membership = if paired_rows {
-                    usage.satellites.get(row)?.membership
-                } else {
-                    let mut memberships = usage
-                        .satellites
-                        .iter()
-                        .filter(|satellite| satellite.identity == observation.identity)
-                        .map(|satellite| satellite.membership);
-                    let membership = memberships.next().unwrap_or(SatelliteMembership::Unused);
-                    if memberships.any(|other| other != membership) {
-                        return None;
-                    }
-                    membership
-                };
-                Some(Satellite {
-                    constellation: observation.identity.constellation,
-                    prn: observation.identity.prn,
-                    in_fix: membership == SatelliteMembership::Used,
-                    elevation: observation.elevation,
-                    azimuth: observation.azimuth,
-                    snr: observation.snr,
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let tracked = if paired_rows {
+            project_paired_rows(usage, observations)?
+        } else {
+            project_unpaired_rows(usage, observations)?
+        };
         Some(SatelliteReport {
             time: observations.time,
             tracked,
@@ -351,5 +303,227 @@ impl From<&SatelliteReport> for SatelliteEvidence {
                     .collect(),
             }],
         }
+    }
+}
+
+fn project_paired_rows(
+    usage: &SatelliteUsageReport,
+    observations: &SatelliteObservationReport,
+) -> Option<Vec<Satellite>> {
+    if let Some(count) = usage.reported_count {
+        let mut used = SatelliteIdentitySet::default();
+        for satellite in &usage.satellites {
+            if satellite.membership == SatelliteMembership::Used {
+                used.insert(satellite.identity);
+            }
+        }
+        if usize::try_from(count).ok() != Some(used.len()) {
+            return None;
+        }
+    }
+    if let Some(count) = observations.reported_count {
+        let mut seen = SatelliteIdentitySet::default();
+        for observation in &observations.satellites {
+            seen.insert(observation.identity);
+        }
+        if usize::try_from(count).ok() != Some(seen.len()) {
+            return None;
+        }
+    }
+    Some(
+        observations
+            .satellites
+            .iter()
+            .zip(&usage.satellites)
+            .map(|(observation, satellite)| Satellite {
+                constellation: observation.identity.constellation,
+                prn: observation.identity.prn,
+                in_fix: satellite.membership == SatelliteMembership::Used,
+                elevation: observation.elevation,
+                azimuth: observation.azimuth,
+                snr: observation.snr,
+            })
+            .collect(),
+    )
+}
+
+fn project_unpaired_rows(
+    usage: &SatelliteUsageReport,
+    observations: &SatelliteObservationReport,
+) -> Option<Vec<Satellite>> {
+    let mut seen = SatelliteIdentitySet::default();
+    for observation in &observations.satellites {
+        seen.insert(observation.identity);
+    }
+    if observations
+        .reported_count
+        .is_some_and(|count| usize::try_from(count).ok() != Some(seen.len()))
+    {
+        return None;
+    }
+
+    let mut used = SatelliteIdentitySet::default();
+    let mut unused = SatelliteIdentitySet::default();
+    for satellite in &usage.satellites {
+        match satellite.membership {
+            SatelliteMembership::Used => {
+                if !seen.contains(satellite.identity) {
+                    return None;
+                }
+                used.insert(satellite.identity);
+            }
+            SatelliteMembership::Unused => {
+                unused.insert(satellite.identity);
+            }
+            SatelliteMembership::Unknown => return None,
+        }
+    }
+    if usage
+        .reported_count
+        .is_some_and(|count| usize::try_from(count).ok() != Some(used.len()))
+    {
+        return None;
+    }
+
+    let mut tracked = Vec::with_capacity(observations.satellites.len());
+    for observation in &observations.satellites {
+        let is_used = used.contains(observation.identity);
+        if is_used && unused.contains(observation.identity) {
+            return None;
+        }
+        tracked.push(Satellite {
+            constellation: observation.identity.constellation,
+            prn: observation.identity.prn,
+            in_fix: is_used,
+            elevation: observation.elevation,
+            azimuth: observation.azimuth,
+            snr: observation.snr,
+        });
+    }
+    Some(tracked)
+}
+
+// Tracks PRNs 0..=255 on the stack per constellation (covering QZSS 193..=202) and overflows
+// higher PRNs to a lazily allocated set.
+#[derive(Default)]
+pub(crate) struct SatelliteIdentitySet {
+    gps: PrnBitSet,
+    glonass: PrnBitSet,
+    galileo: PrnBitSet,
+    beidou: PrnBitSet,
+    navic: PrnBitSet,
+    qzss: PrnBitSet,
+    overflow: Option<HashSet<SatelliteIdentity>>,
+    len: usize,
+}
+
+impl SatelliteIdentitySet {
+    pub(crate) fn clear(&mut self) {
+        let Self {
+            gps,
+            glonass,
+            galileo,
+            beidou,
+            navic,
+            qzss,
+            overflow,
+            len,
+        } = self;
+        *gps = PrnBitSet::default();
+        *glonass = PrnBitSet::default();
+        *galileo = PrnBitSet::default();
+        *beidou = PrnBitSet::default();
+        *navic = PrnBitSet::default();
+        *qzss = PrnBitSet::default();
+        if let Some(overflow) = overflow {
+            overflow.clear();
+        }
+        *len = 0;
+    }
+
+    pub(crate) fn insert(&mut self, identity: SatelliteIdentity) -> bool {
+        let inserted = self
+            .bits_mut(identity.constellation)
+            .insert(identity.prn)
+            .unwrap_or_else(|| {
+                self.overflow
+                    .get_or_insert_with(HashSet::new)
+                    .insert(identity)
+            });
+        if inserted {
+            self.len += 1;
+        }
+        inserted
+    }
+
+    pub(crate) fn contains(&self, identity: SatelliteIdentity) -> bool {
+        self.bits(identity.constellation)
+            .contains(identity.prn)
+            .unwrap_or_else(|| {
+                self.overflow
+                    .as_ref()
+                    .is_some_and(|overflow| overflow.contains(&identity))
+            })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    fn bits_mut(&mut self, constellation: Constellation) -> &mut PrnBitSet {
+        match constellation {
+            Constellation::Gps => &mut self.gps,
+            Constellation::Glonass => &mut self.glonass,
+            Constellation::Galileo => &mut self.galileo,
+            Constellation::Beidou => &mut self.beidou,
+            Constellation::Navic => &mut self.navic,
+            Constellation::Qzss => &mut self.qzss,
+        }
+    }
+
+    fn bits(&self, constellation: Constellation) -> &PrnBitSet {
+        match constellation {
+            Constellation::Gps => &self.gps,
+            Constellation::Glonass => &self.glonass,
+            Constellation::Galileo => &self.galileo,
+            Constellation::Beidou => &self.beidou,
+            Constellation::Navic => &self.navic,
+            Constellation::Qzss => &self.qzss,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct PrnBitSet {
+    word_0: u64,
+    word_1: u64,
+    word_2: u64,
+    word_3: u64,
+}
+
+impl PrnBitSet {
+    fn insert(&mut self, prn: u32) -> Option<bool> {
+        let word = match prn / u64::BITS {
+            0 => &mut self.word_0,
+            1 => &mut self.word_1,
+            2 => &mut self.word_2,
+            3 => &mut self.word_3,
+            _ => return None,
+        };
+        let mask = 1_u64 << (prn % u64::BITS);
+        let is_new = *word & mask == 0;
+        *word |= mask;
+        Some(is_new)
+    }
+
+    fn contains(&self, prn: u32) -> Option<bool> {
+        let word = match prn / u64::BITS {
+            0 => self.word_0,
+            1 => self.word_1,
+            2 => self.word_2,
+            3 => self.word_3,
+            _ => return None,
+        };
+        Some(word & (1_u64 << (prn % u64::BITS)) != 0)
     }
 }

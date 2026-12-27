@@ -43,21 +43,23 @@ impl InternalSatReport {
         }
     }
 
-    pub(super) fn diagnostic_rows(&self) -> Vec<SatelliteObservation> {
-        if let Some(report) = self.evidence.observations.first() {
-            report.satellites.clone()
-        } else {
-            self.evidence
-                .usage
-                .iter()
-                .flat_map(|report| &report.satellites)
-                .map(|row| {
-                    SatelliteObservation::builder()
-                        .identity(row.identity)
-                        .build()
-                })
-                .collect()
-        }
+    pub(super) fn observation_rows(&self) -> Option<&[SatelliteObservation]> {
+        self.evidence
+            .observations
+            .first()
+            .map(|report| report.satellites.as_slice())
+    }
+
+    pub(super) fn usage_diagnostic_rows(&self) -> impl Iterator<Item = SatelliteObservation> + '_ {
+        self.evidence
+            .usage
+            .iter()
+            .flat_map(|report| &report.satellites)
+            .map(|row| {
+                SatelliteObservation::builder()
+                    .identity(row.identity)
+                    .build()
+            })
     }
 
     fn append_at(mut self, target: &mut SatelliteEvidence, normalized_time: Timestamp) {
