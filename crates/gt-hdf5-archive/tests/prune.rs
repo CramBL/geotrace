@@ -761,6 +761,52 @@ fn deleting_days_rebases_the_maps_and_the_values_they_name() {
     );
 }
 
+#[test]
+fn deleting_days_handles_empty_days_and_contiguous_runs() {
+    let archive = TestArchive::create().expect("archive");
+    archive
+        .insert_days(&[
+            (test_util::day(0), 4),
+            (test_util::day(1), 0),
+            (test_util::day(2), 5),
+            (test_util::day(3), 0),
+            (test_util::day(4), 6),
+        ])
+        .expect("insert");
+
+    let removed = archive
+        .with_layout(|layout| layout.delete_days_before(test_util::day(1), None))
+        .expect("delete");
+
+    assert_eq!(removed, 1);
+    assert_eq!(
+        archive.archived_days().expect("days"),
+        [
+            test_util::day(1),
+            test_util::day(2),
+            test_util::day(3),
+            test_util::day(4)
+        ]
+    );
+    assert_eq!(
+        archive.day_rows(test_util::day(1)).expect("day 1"),
+        Some(StoredRows::of(test_util::day(1), 0))
+    );
+    assert_eq!(
+        archive.day_rows(test_util::day(2)).expect("day 2"),
+        Some(StoredRows::of(test_util::day(2), 5))
+    );
+    assert_eq!(
+        archive.day_rows(test_util::day(3)).expect("day 3"),
+        Some(StoredRows::of(test_util::day(3), 0))
+    );
+    assert_eq!(
+        archive.day_rows(test_util::day(4)).expect("day 4"),
+        Some(StoredRows::of(test_util::day(4), 6))
+    );
+    assert_eq!(archive.stored_rows().expect("row count"), 11);
+}
+
 const FORMAT: ColumnFormat = ColumnFormat {
     chunk_rows: 4_096,
     deflate_level: 6,
