@@ -50,7 +50,8 @@ pub use gt_solar_store::{ArchivedIndexDay, ReadOnlySolarStore, SolarStore, Solar
 pub use archive_handle::ArchiveHandle;
 pub use day_archive::{EnvironmentArchive, StoredDayArchive};
 pub use log_attachments::{
-    AttachedLog, LogAttachmentError, LogAttachments, LogToAttach, ReadOnlyLogAttachments,
+    AttachedLog, LoadedAttachedLog, LogAttachmentError, LogAttachments, LogToAttach,
+    ReadOnlyLogAttachments,
 };
 pub use per_archive::PerArchive;
 pub use recordings_handle::RecordingsHandle;

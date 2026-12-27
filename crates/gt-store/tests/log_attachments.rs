@@ -1036,6 +1036,61 @@ fn attaching_a_log_leaves_the_recording_itself_unchanged() {
     assert_eq!(after, before);
 }
 
+#[test_log::test]
+fn load_attached_logs_restores_all_entries_and_reports_unreadable_siblings() {
+    let MixedAttachmentMetadata {
+        mut recorded,
+        readable,
+        failures,
+        ..
+    } = MixedAttachmentMetadata::new();
+    let second_id = recorded.attach("hal-powerd.log", OTHER_LOG_TEXT);
+    let recording = recorded.recording;
+
+    let loaded = recorded
+        .recordings
+        .load_attached_logs(&recording)
+        .expect("load all attached logs");
+    assert_eq!(loaded.len(), failures.len() + 2);
+
+    let first = loaded
+        .iter()
+        .find(|loaded| loaded.entry.id == readable.id)
+        .expect("first readable log");
+    let first_log = first.log.as_ref().expect("first log decoded");
+    assert_eq!(first_log.text, LOG_TEXT);
+    assert_eq!(
+        first_log.parse_year_reference.as_microsecond(),
+        1_000_000_019
+    );
+
+    let second = loaded
+        .iter()
+        .find(|loaded| loaded.entry.id == second_id)
+        .expect("second readable log");
+    let second_log = second.log.as_ref().expect("second log decoded");
+    assert_eq!(second_log.text, OTHER_LOG_TEXT);
+    assert_eq!(
+        second_log.parse_year_reference.as_microsecond(),
+        1_000_000_019
+    );
+
+    for (id, _, _) in &failures {
+        let failed = loaded
+            .iter()
+            .find(|loaded| loaded.entry.id == *id)
+            .expect("unreadable entry listed");
+        assert!(matches!(
+            &failed.log,
+            Err(LogAttachmentError::Database(DbError::UnreadableLogAttachment {
+                recording: found,
+                id: found_id,
+                ..
+            })) if found == &recording && found_id == id
+        ));
+    }
+}
+
 /// A journald-shaped log, long enough that its stored copy is visibly
 /// compressed.
 const LOG_TEXT: &str = concat!(

@@ -5766,6 +5766,10 @@ fn pure_backend_operations_under_a_live_writer_report_busy_and_keep_the_database
             ReadOnlyDatabase::open_existing_read_only(&fixture.path).err(),
         ),
         ("list_recordings", fixture.db.list_recordings().err()),
+        (
+            "recording_meta",
+            fixture.db.recording_meta(&fixture.db_ref).err(),
+        ),
         ("is_duplicate", fixture.db.is_duplicate(&fixture.meta).err()),
         ("contains", fixture.db.contains(&fixture.db_ref).err()),
         ("load", fixture.db.load(&fixture.db_ref).err()),
@@ -5813,6 +5817,13 @@ fn pure_backend_operations_under_a_live_reader_allow_reads_and_report_busy_on_wr
     assert_eq!(
         fixture.db.list_recordings().expect("list_recordings").len(),
         1
+    );
+    assert_eq!(
+        fixture
+            .db
+            .recording_meta(&fixture.db_ref)
+            .expect("recording_meta"),
+        Some(fixture.meta)
     );
     assert!(
         fixture
@@ -5882,16 +5893,19 @@ fn a_read_only_database_file_opens_and_reads_without_write_permission() {
 
     let opened = ReadOnlyDatabase::open_existing_read_only(&path).and_then(|db| {
         let listed = db.list_recordings()?;
+        let found_meta = db.recording_meta(&db_ref)?;
         let contains = db.contains(&db_ref)?;
         let duplicate = db.is_duplicate(&meta)?;
         let loaded = db.load(&db_ref)?;
-        Ok((listed, contains, duplicate, loaded))
+        Ok((listed, found_meta, contains, duplicate, loaded))
     });
 
     fs::set_permissions(&path, original_permissions).expect("restore writable permissions");
 
-    let (listed, contains, duplicate, loaded) = opened.expect("read-only access succeeds");
+    let (listed, found_meta, contains, duplicate, loaded) =
+        opened.expect("read-only access succeeds");
     assert_eq!(listed.len(), 1);
+    assert_eq!(found_meta, Some(meta));
     assert!(contains);
     assert!(duplicate);
     assert_eq!(loaded.meta, Some(meta));
@@ -6999,4 +7013,101 @@ fn native_database_without_persistent_fsm_opens_through_the_write_probe_without_
     db.insert_simple("dev", &meta, &bytes)
         .expect("insert into legacy native database");
     assert_eq!(db.list_recordings().expect("list").len(), 1);
+}
+
+#[test_log::test]
+fn recording_meta_returns_stored_metadata_and_none_when_missing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("geotrace.h5");
+    let mut db = Database::open_or_create(&path).expect("open_or_create");
+
+    let regular_bytes = make_gtd_bytes(1_000_000, 7);
+    let regular_meta = gt_history::extract_meta(&regular_bytes).expect("regular meta");
+    let regular_ref = db
+        .insert_simple("device/with/slashes", &regular_meta, &regular_bytes)
+        .expect("insert regular");
+
+    let debug_bytes = make_gtd_bytes(2_000_000, 4);
+    let mut debug_meta = gt_history::extract_meta(&debug_bytes).expect("debug meta");
+    debug_meta.debug_tag = Some(RecordingDebugTag::TimeRepair);
+    let debug_ref = db
+        .insert_simple("dev-b", &debug_meta, &debug_bytes)
+        .expect("insert debug");
+
+    assert_eq!(
+        db.recording_meta(&regular_ref).expect("regular lookup"),
+        Some(regular_meta)
+    );
+    assert_eq!(
+        db.recording_meta(&debug_ref).expect("debug lookup"),
+        Some(debug_meta)
+    );
+    assert_eq!(
+        db.recording_meta(&DatabaseRef {
+            identity: regular_ref.identity.clone(),
+            group_name: "missing-group".to_owned(),
+        })
+        .expect("missing group"),
+        None
+    );
+    assert_eq!(
+        db.recording_meta(&DatabaseRef {
+            identity: "missing-identity".to_owned(),
+            group_name: regular_ref.group_name.clone(),
+        })
+        .expect("missing identity"),
+        None
+    );
+    assert_eq!(
+        db.recording_meta(&DatabaseRef {
+            identity: regular_ref.identity.clone(),
+            group_name: "invalid/group".to_owned(),
+        })
+        .expect("invalid group name"),
+        None
+    );
+
+    let read_only = ReadOnlyDatabase::open_existing_read_only(&path).expect("open read-only");
+    assert_eq!(
+        read_only
+            .recording_meta(&regular_ref)
+            .expect("read-only lookup"),
+        Some(regular_meta)
+    );
+}
+
+#[test_log::test]
+fn recording_meta_reads_legacy_raw_identity_and_returns_none_for_malformed_recording() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("legacy_meta.h5");
+    write_pure_db_with_recording(&path, "auto:legacy.gtd", "2024-01-01T00:00:00Z", 5);
+    let malformed = DatabaseRef {
+        identity: "auto:legacy.gtd".to_owned(),
+        group_name: "malformed".to_owned(),
+    };
+    {
+        let file = File::open_rw(&path).expect("open rw");
+        file.root()
+            .group("by_identity/auto:legacy.gtd")
+            .expect("identity group")
+            .create_group(&malformed.group_name)
+            .expect("create malformed recording");
+        file.commit().expect("commit");
+    }
+
+    let db = Database::open_or_create(&path).expect("open_or_create");
+    let existing = DatabaseRef {
+        identity: "auto:legacy.gtd".to_owned(),
+        group_name: "2024-01-01T00:00:00Z".to_owned(),
+    };
+    let listed = db.list_recordings().expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        db.recording_meta(&existing).expect("legacy lookup"),
+        Some(listed[0].meta)
+    );
+    assert_eq!(
+        db.recording_meta(&malformed).expect("malformed lookup"),
+        None
+    );
 }

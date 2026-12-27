@@ -1046,6 +1046,26 @@ pub(crate) fn contains_recording(
     Ok(find_recording_group(&by_id, identity, RecordingGroupName(group_name))?.is_some())
 }
 
+pub(crate) fn recording_meta(
+    db_path: &Path,
+    db_ref: &DatabaseRef,
+) -> Result<Option<RecordingMeta>, InternalError> {
+    let file = File::open(db_path)?;
+    let Ok(by_id) = file.root().group("by_identity") else {
+        return Ok(None);
+    };
+    let Some((_, rec_grp)) = find_recording_group(
+        &by_id,
+        &db_ref.identity,
+        RecordingGroupName(&db_ref.group_name),
+    )?
+    else {
+        return Ok(None);
+    };
+    let attrs = rec_grp.decodable_attrs()?;
+    Ok(crate::recording_meta_from_attrs(&attrs))
+}
+
 /// The stored snap run bytes of a recording, `None` when it carries none.
 pub(crate) fn snap_blob(
     db_path: &std::path::Path,

@@ -188,6 +188,11 @@ impl ReadOnlyHistoryDatabase for ReadOnlySysDb {
         copy::list_recordings(&self.path).map_err(Into::into)
     }
 
+    fn recording_meta(&self, db_ref: &DatabaseRef) -> Result<Option<RecordingMeta>, DbError> {
+        let _guard = DB_LOCK.lock();
+        crate::copy::recording_meta(&self.path, db_ref).map_err(Into::into)
+    }
+
     fn contains(&self, db_ref: &DatabaseRef) -> Result<bool, DbError> {
         let _guard = DB_LOCK.lock();
         crate::copy::contains_recording(&self.path, &db_ref.identity, &db_ref.group_name)
@@ -286,6 +291,10 @@ impl ReadOnlyHistoryDatabase for SysDb {
 
     fn list_recordings(&self) -> Result<Vec<RecordingEntry>, DbError> {
         self.read_only.list_recordings()
+    }
+
+    fn recording_meta(&self, db_ref: &DatabaseRef) -> Result<Option<RecordingMeta>, DbError> {
+        self.read_only.recording_meta(db_ref)
     }
 
     fn contains(&self, db_ref: &DatabaseRef) -> Result<bool, DbError> {

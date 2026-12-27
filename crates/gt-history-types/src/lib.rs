@@ -923,6 +923,9 @@ pub trait ReadOnlyHistoryDatabase {
 
     fn list_recordings(&self) -> Result<Vec<RecordingEntry>, DbError>;
 
+    /// Returns `None` when `db_ref` is absent or missing required metadata attributes.
+    fn recording_meta(&self, db_ref: &DatabaseRef) -> Result<Option<RecordingMeta>, DbError>;
+
     /// Whether the database holds a recording group named
     /// `db_ref.group_name` under the identity `db_ref.identity`. Tests that
     /// group's link alone: one lookup, whatever the database holds.
