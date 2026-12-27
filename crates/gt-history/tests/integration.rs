@@ -2945,12 +2945,14 @@ fn a_database_with_an_older_schema_version_opens() {
 
     // Rewrite `schema_version` to -1 to simulate an older file.
     {
-        let existing = hdf5_pure::File::open(&db_path).expect("open");
-        let by_id = existing.root().group("by_identity").expect("by_identity");
-        let id_grp = by_id
-            .group(&gt_history::identity_group_name("dev"))
-            .expect("id_grp");
-        let rec_names = id_grp.groups().expect("groups");
+        let rec_names = {
+            let existing = File::open(&db_path).expect("open");
+            let by_id = existing.root().group("by_identity").expect("by_identity");
+            let id_grp = by_id
+                .group(&gt_history::identity_group_name("dev"))
+                .expect("id_grp");
+            id_grp.groups().expect("groups")
+        };
 
         let mut fb = hdf5_pure::FileBuilder::new();
         fb.set_attr("schema_version", hdf5_pure::AttrValue::I64(-1));
