@@ -2,26 +2,76 @@
 //! over a track, drawn as a polyline that brightens around the scrubbed
 //! instant, with a scrubber marker and a per-constellation filter/focus.
 
-use egui::{Color32, Pos2, Sense, Stroke, Vec2};
+use std::mem;
+use std::ops::Range;
 
+use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use gt_types::satellites::{Constellation, ConstellationSet, SatSample};
 use gt_types::{GpsTime, SatelliteIdentity, SkySatellite};
 use gt_ui_theme::SatelliteMembershipMark;
 
 use crate::style;
-use crate::trails::{SkyTrail, SkyTrails, SlipMark, TrailMembershipFilter, TrailSample};
+use crate::trails::{
+    SkyTrail, SkyTrails, SkyTrailsId, SlipMark, TrailMembershipFilter, TrailSample,
+};
 use crate::{grid, heatmap, plot_common};
 
-/// The per-frame plot geometry shared by the trail and marker painting.
-#[derive(Clone, Copy)]
-struct Frame {
-    center: Pos2,
-    radius: f32,
+/// Decimated unit-disc runs cached across frames for one [`SkyTrails`],
+/// plot radius, and `in_fix_only` mode. Independent of the plot center so
+/// moving the window reuses the cached vertices.
+#[derive(Debug, Default)]
+pub struct TrailRunCache {
+    key: Option<TrailRunCacheKey>,
+    vertices: Vec<UnitDiscVertex>,
+    runs: Vec<Range<usize>>,
+    trail_runs: Vec<Range<usize>>,
+    #[cfg(test)]
+    rebuilds: u64,
 }
 
-impl Frame {
-    fn project_unit_disc(self, unit_disc: Vec2) -> Pos2 {
-        self.center + unit_disc * self.radius
+impl TrailRunCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn ensure_populated(&mut self, trails: &SkyTrails, radius: f32, in_fix_only: bool) {
+        let key = TrailRunCacheKey {
+            trails_id: trails.id(),
+            radius_bits: radius.to_bits(),
+            in_fix_only,
+        };
+        if self.key == Some(key) {
+            return;
+        }
+        self.vertices.clear();
+        self.runs.clear();
+        self.trail_runs.clear();
+        self.trail_runs.reserve(trails.trails().len());
+        for trail in trails.trails() {
+            let runs_start = self.runs.len();
+            collect_trail_runs_into(
+                trail,
+                radius,
+                in_fix_only,
+                &mut self.vertices,
+                &mut self.runs,
+            );
+            self.trail_runs.push(runs_start..self.runs.len());
+        }
+        self.key = Some(key);
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
+    }
+
+    fn runs_for(&self, trail_index: usize) -> impl Iterator<Item = &[UnitDiscVertex]> {
+        self.trail_runs
+            .get(trail_index)
+            .and_then(|run_range| self.runs.get(run_range.clone()))
+            .into_iter()
+            .flatten()
+            .filter_map(|vertex_range| self.vertices.get(vertex_range.clone()))
     }
 }
 
@@ -152,6 +202,11 @@ impl<'a> SkyTrailsPlot<'a> {
     }
 
     pub fn ui(&self, ui: &mut egui::Ui) -> egui::Response {
+        let mut cache = TrailRunCache::new();
+        self.cached_ui(ui, &mut cache)
+    }
+
+    pub fn cached_ui(&self, ui: &mut egui::Ui, cache: &mut TrailRunCache) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(self.diameter), Sense::hover());
         if !ui.is_rect_visible(rect) {
             return response;
@@ -181,7 +236,6 @@ impl<'a> SkyTrailsPlot<'a> {
         }
         let frame = Frame { center, radius };
         let dark_mode = ui.visuals().dark_mode;
-        let panel = ui.visuals().panel_fill;
 
         // The signal-strength field, beneath the trails and markers so they
         // read over it. From the current-instant in-fix satellites, so it moves
@@ -191,10 +245,28 @@ impl<'a> SkyTrailsPlot<'a> {
             heatmap::paint_signal_field(ui.painter(), center, radius, &sources);
         }
 
-        // The scrub markers drawn this frame, kept for hover: each satellite at
-        // the scrubbed instant, with its position matching the drawn dot.
-        let mut markers: Vec<(MarkerHover, Pos2)> = Vec::new();
-        for trail in self.trails.trails() {
+        if self.show_trails {
+            cache.ensure_populated(self.trails, radius, self.in_fix_now);
+        }
+
+        let markers = self.paint_trails_and_markers(ui, frame, cache);
+        self.paint_slips(ui, frame, dark_mode);
+        self.show_hover_tooltip(ui, &response, frame, &markers, hovered_mask_deg);
+
+        response
+    }
+
+    fn paint_trails_and_markers(
+        &self,
+        ui: &egui::Ui,
+        frame: Frame,
+        cache: &TrailRunCache,
+    ) -> Vec<(MarkerHover, Pos2)> {
+        let dark_mode = ui.visuals().dark_mode;
+        let panel = ui.visuals().panel_fill;
+        let painter = ui.painter();
+        let mut markers = Vec::new();
+        for (trail_index, trail) in self.trails.trails().iter().enumerate() {
             if !self.shown.contains(trail.constellation) {
                 continue;
             }
@@ -210,18 +282,15 @@ impl<'a> SkyTrailsPlot<'a> {
             // The trail is drawn independently of the satellite's fix state at
             // the current instant: `in_fix_now` trims the polyline instead.
             if self.show_trails {
-                paint_trail(
-                    ui,
-                    frame,
-                    trail,
-                    TrailPaint {
-                        color: base,
-                        focus_factor,
-                        opacity: self.trail_opacity,
-                        scrub: self.scrub,
-                        in_fix_only: self.in_fix_now,
-                    },
-                );
+                let paint = TrailPaint {
+                    color: base,
+                    focus_factor,
+                    opacity: self.trail_opacity,
+                    scrub: self.scrub,
+                };
+                for run in cache.runs_for(trail_index) {
+                    paint_run(painter, run, frame, paint);
+                }
             }
 
             let Some(marker) = self
@@ -234,7 +303,6 @@ impl<'a> SkyTrailsPlot<'a> {
             let report = marker.sample;
             let pos = frame.project_unit_disc(marker.unit_disc());
             paint_marker(ui, pos, base.gamma_multiply(focus_factor), panel, report);
-            // Every drawn marker is a hover target.
             markers.push((
                 MarkerHover {
                     satellite: trail.satellite_from_sample(report),
@@ -243,7 +311,10 @@ impl<'a> SkyTrailsPlot<'a> {
                 pos,
             ));
         }
+        markers
+    }
 
+    fn paint_slips(&self, ui: &egui::Ui, frame: Frame, dark_mode: bool) {
         // Slip marks on top of the trails they annotate. A slip on a hidden
         // (never-in-fix) satellite is hidden too, so the toggle never leaves an
         // orphan mark with no trail behind it.
@@ -255,6 +326,16 @@ impl<'a> SkyTrailsPlot<'a> {
                 .gamma_multiply(self.focus_factor(slip.constellation));
             paint_slip_mark(ui, frame.project_unit_disc(slip.unit_disc()), color);
         }
+    }
+
+    fn show_hover_tooltip(
+        &self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        frame: Frame,
+        markers: &[(MarkerHover, Pos2)],
+        hovered_mask_deg: Option<f32>,
+    ) {
         // Hover precedence, most to least specific: a satellite's scrub marker
         // (the moving current-instant dot, the window's primary target), then a
         // slip mark, then the mask ring. At most one tooltip shows, so they
@@ -270,14 +351,12 @@ impl<'a> SkyTrailsPlot<'a> {
             })
         });
         if let Some(satellite) = hovered_marker {
-            show_marker_tooltip(ui, &response, satellite);
+            show_marker_tooltip(ui, response, satellite);
         } else if let Some(slip) = hovered_slip {
-            show_slip_tooltip(ui, &response, slip);
+            show_slip_tooltip(ui, response, slip);
         } else if let Some(mask_deg) = hovered_mask_deg {
-            mask_tooltip(ui, &response, mask_deg);
+            mask_tooltip(ui, response, mask_deg);
         }
-
-        response
     }
 
     /// The heat sources for the signal field: each shown satellite in the fix
@@ -333,29 +412,50 @@ impl<'a> SkyTrailsPlot<'a> {
     }
 }
 
-/// How one trail is painted: its colour, the three factors that scale it (the
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TrailRunCacheKey {
+    trails_id: SkyTrailsId,
+    radius_bits: u32,
+    in_fix_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct UnitDiscVertex {
+    unit_disc: Vec2,
+    time: GpsTime,
+}
+
+impl UnitDiscVertex {
+    fn from_sample(sample: &TrailSample) -> Self {
+        Self {
+            unit_disc: sample.unit_disc(),
+            time: sample.time,
+        }
+    }
+}
+
+/// The per-frame plot geometry shared by the trail and marker painting.
+#[derive(Clone, Copy)]
+struct Frame {
+    center: Pos2,
+    radius: f32,
+}
+
+impl Frame {
+    fn project_unit_disc(self, unit_disc: Vec2) -> Pos2 {
+        self.center + unit_disc * self.radius
+    }
+}
+
+/// How one trail is painted: its colour and the three factors that scale it (the
 /// constellation focus, the user's opacity setting, and the tail fade from the
-/// scrubbed instant), and whether to trim it to its in-fix stretches.
+/// scrubbed instant).
 #[derive(Clone, Copy)]
 struct TrailPaint {
     color: Color32,
     focus_factor: f32,
     opacity: f32,
     scrub: Option<GpsTime>,
-    in_fix_only: bool,
-}
-
-/// Paint one trail: its gap-free runs, each drawn as connected polylines that
-/// fade into a tail behind the satellite's position at the scrubbed instant, so
-/// the direction of travel reads at a glance. Broken wherever an epoch falls
-/// between two samples (the satellite dropped out there), and - when
-/// `in_fix_only` is set - wherever the satellite was tracked but not in the fix,
-/// trimming the path to the stretches it actually contributed to.
-fn paint_trail(ui: &egui::Ui, frame: Frame, trail: &SkyTrail, paint: TrailPaint) {
-    let painter = ui.painter();
-    for run in trail_runs(trail, frame, paint.in_fix_only) {
-        paint_run(painter, &run, paint);
-    }
 }
 
 /// Paint one gap-free run of a trail. The run is split into maximal stretches
@@ -363,14 +463,14 @@ fn paint_trail(ui: &egui::Ui, frame: Frame, trail: &SkyTrail, paint: TrailPaint)
 /// polyline tessellates as one stroke with proper joins, so overlapping parts
 /// never stack opacity where the path is dense or doubles back. Adjacent steps
 /// share their boundary vertex so the line is unbroken.
-fn paint_run(painter: &egui::Painter, run: &[TrailVertex], paint: TrailPaint) {
-    for (points, step) in fade_stretches(run, paint.scrub) {
+fn paint_run(painter: &egui::Painter, run: &[UnitDiscVertex], frame: Frame, paint: TrailPaint) {
+    for_each_fade_stretch(run, frame, paint.scrub, |points, step| {
         let alpha = trail_stroke_alpha(step, paint.focus_factor, paint.opacity);
         painter.add(egui::Shape::line(
             points,
             Stroke::new(style::TRAIL_WIDTH_PX, paint.color.gamma_multiply(alpha)),
         ));
-    }
+    });
 }
 
 /// The alpha a trail stretch draws at: its quantized fade step's alpha, scaled
@@ -385,8 +485,8 @@ fn trail_stroke_alpha(step: i32, focus_factor: f32, opacity: f32) -> f32 {
     (fade_step_alpha(step) * focus_factor * opacity).min(1.0)
 }
 
-/// Split a run into maximal stretches of one quantized fade step, each a
-/// polyline to draw at that step's alpha.
+/// Split a run into maximal stretches of one quantized fade step, projecting
+/// each kept unit-disc vertex into `frame`.
 ///
 /// A segment spans two vertices that may fall on different steps, and a polyline
 /// takes one stroke, so a segment is shaded by its *later* end, the one nearer
@@ -397,8 +497,12 @@ fn trail_stroke_alpha(step: i32, focus_factor: f32, opacity: f32) -> f32 {
 /// Adjacent stretches share their boundary vertex, so the drawn line is unbroken
 /// across a step change. A stretch left with a single vertex has no line to
 /// draw and is dropped.
-fn fade_stretches(run: &[TrailVertex], scrub: Option<GpsTime>) -> Vec<(Vec<Pos2>, i32)> {
-    let mut stretches = Vec::new();
+fn for_each_fade_stretch(
+    run: &[UnitDiscVertex],
+    frame: Frame,
+    scrub: Option<GpsTime>,
+    mut emit: impl FnMut(Vec<Pos2>, i32),
+) {
     let mut points: Vec<Pos2> = Vec::new();
     let mut step = 0i32;
     for pair in run.windows(2) {
@@ -407,20 +511,19 @@ fn fade_stretches(run: &[TrailVertex], scrub: Option<GpsTime>) -> Vec<(Vec<Pos2>
         };
         let segment_step = fade_step(b.time, scrub);
         if points.is_empty() {
-            points.push(a.pos);
+            points.push(frame.project_unit_disc(a.unit_disc));
         } else if segment_step != step {
             // Close the current stretch at the shared boundary vertex, then
             // start the next one from it so the line stays continuous.
-            stretches.push((std::mem::take(&mut points), step));
-            points.push(a.pos);
+            emit(mem::take(&mut points), step);
+            points.push(frame.project_unit_disc(a.unit_disc));
         }
-        points.push(b.pos);
+        points.push(frame.project_unit_disc(b.unit_disc));
         step = segment_step;
     }
     if points.len() >= 2 {
-        stretches.push((points, step));
+        emit(points, step);
     }
-    stretches
 }
 
 /// The quantized fade step for a point in time, `0` at the faint floor up to
@@ -462,61 +565,49 @@ fn trail_fade(time: GpsTime, scrub: Option<GpsTime>) -> f32 {
     1.0 - tail_share * tail_share
 }
 
-/// One kept vertex of a trail run: where it projects and when, so the fade can
-/// alpha it by distance from the scrubbed instant.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TrailVertex {
-    pos: Pos2,
-    time: GpsTime,
-}
-
-/// The gap-free runs to draw for `trail`, each a polyline of kept vertices,
-/// collapsing samples that project less than [`MIN_SEGMENT_PX`] from the run's
-/// current anchor. When `in_fix_only` is set, only the samples where the
-/// satellite was in the fix are drawn through. Runs of a single vertex are
-/// dropped.
-///
-/// Collapsing bounds the vertex count by the trail's length in pixels.
-///
-/// Gaps survive the collapse: the pair bracketing an absence always ends the
-/// run, so a satellite that dropped out still shows a break. Dropping the
-/// not-in-fix samples leaves the same kind of break, since the surviving
-/// neighbours are no longer consecutive. The final drawn sample always ends the
-/// last run.
-fn trail_runs(trail: &SkyTrail, frame: Frame, in_fix_only: bool) -> Vec<Vec<TrailVertex>> {
-    let vertex = |sample: &TrailSample| TrailVertex {
-        pos: frame.project_unit_disc(sample.unit_disc()),
-        time: sample.time,
+/// Append the gap-free runs of `trail` in unit-disc coordinates into `vertices`
+/// and `runs`, collapsing samples closer than [`MIN_SEGMENT_PX`] at `radius`.
+/// When `in_fix_only` is set, only samples in the fix are kept. Runs of a
+/// single vertex are dropped.
+fn collect_trail_runs_into(
+    trail: &SkyTrail,
+    radius: f32,
+    in_fix_only: bool,
+    vertices: &mut Vec<UnitDiscVertex>,
+    runs: &mut Vec<Range<usize>>,
+) {
+    let min_unit_dist_sq = if radius != 0.0 && radius.is_finite() {
+        let min_unit_dist = MIN_SEGMENT_PX / radius.abs();
+        min_unit_dist * min_unit_dist
+    } else {
+        f32::INFINITY
     };
-    let mut runs = Vec::new();
     let mut samples = trail
         .samples()
         .iter()
         .filter(|sample| !in_fix_only || sample.in_fix());
     let Some(first) = samples.next() else {
-        return runs;
+        return;
     };
-    let mut run = vec![vertex(first)];
-    // The last kept vertex, against which the next sample's distance is judged.
-    let mut anchor = vertex(first);
-    // The last drawn-through sample, so a gap can close the run at it and the
-    // trailing collapse can reach it, even when it was collapsed sub-pixel.
+    let mut run_start = vertices.len();
+    let first_vertex = UnitDiscVertex::from_sample(first);
+    vertices.push(first_vertex);
+    let mut anchor = first_vertex;
     let mut prev = first;
     let mut pending = false;
     for sample in samples {
-        let sample_vertex = vertex(sample);
+        let sample_vertex = UnitDiscVertex::from_sample(sample);
         if !sample.epoch.follows(prev.epoch) || sample.time < prev.time {
-            // An absence (or a trimmed not-in-fix stretch) sits between these
-            // two samples. Close the run at `prev`, then restart at `sample`.
             if pending {
-                run.push(vertex(prev));
+                vertices.push(UnitDiscVertex::from_sample(prev));
             }
-            close_run(&mut run, &mut runs);
-            run.push(sample_vertex);
+            finish_run(run_start, vertices, runs);
+            run_start = vertices.len();
+            vertices.push(sample_vertex);
             anchor = sample_vertex;
             pending = false;
-        } else if anchor.pos.distance(sample_vertex.pos) >= MIN_SEGMENT_PX {
-            run.push(sample_vertex);
+        } else if (anchor.unit_disc - sample_vertex.unit_disc).length_sq() >= min_unit_dist_sq {
+            vertices.push(sample_vertex);
             anchor = sample_vertex;
             pending = false;
         } else {
@@ -524,22 +615,17 @@ fn trail_runs(trail: &SkyTrail, frame: Frame, in_fix_only: bool) -> Vec<Vec<Trai
         }
         prev = sample;
     }
-    // Whatever was collapsed at the end still has to reach the last sample.
     if pending {
-        run.push(vertex(prev));
+        vertices.push(UnitDiscVertex::from_sample(prev));
     }
-    close_run(&mut run, &mut runs);
-    runs
+    finish_run(run_start, vertices, runs);
 }
 
-/// Finish the run under construction: keep it if it has a line to draw, and
-/// leave it empty either way so the next run starts clean. A single vertex
-/// draws nothing and is dropped.
-fn close_run(run: &mut Vec<TrailVertex>, runs: &mut Vec<Vec<TrailVertex>>) {
-    if run.len() >= 2 {
-        runs.push(std::mem::take(run));
+fn finish_run(run_start: usize, vertices: &mut Vec<UnitDiscVertex>, runs: &mut Vec<Range<usize>>) {
+    if vertices.len() - run_start >= 2 {
+        runs.push(run_start..vertices.len());
     } else {
-        run.clear();
+        vertices.truncate(run_start);
     }
 }
 
@@ -675,6 +761,8 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    use egui::epaint::ClippedShape;
+    use egui::{Pos2, RawInput};
     use gt_test_utils::{HarnessInteraction as _, Queryable as _, TestHarness};
     use gt_types::fixtures::SatelliteDrift;
     use gt_types::satellites::{Constellation, ConstellationSet, Prn, SlipCause, Snr};
@@ -685,13 +773,46 @@ mod tests {
     use jiff::SignedDuration;
     use rstest::rstest;
 
-    use super::{SkyTrail, SkyTrailsPlot, SlipMark};
+    use super::{SkyTrail, SkyTrailsPlot, SlipMark, TrailRunCache};
     use crate::projection;
     use crate::test_util::{self, Azimuth, Elevation};
     use crate::trails::{
         EpochIdx, SkyTrails, SlipMarkInit, TrailEpoch, TrailMembershipFilter, TrailSample,
         TrailSampleInit,
     };
+
+    fn collected_runs(trail: &SkyTrail, frame: super::Frame, in_fix_only: bool) -> Vec<Vec<Pos2>> {
+        let mut vertices = Vec::new();
+        let mut ranges = Vec::new();
+        super::collect_trail_runs_into(
+            trail,
+            frame.radius,
+            in_fix_only,
+            &mut vertices,
+            &mut ranges,
+        );
+        ranges
+            .into_iter()
+            .map(|range| {
+                vertices[range]
+                    .iter()
+                    .map(|vertex| frame.project_unit_disc(vertex.unit_disc))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn collected_fade_stretches(
+        run: &[super::UnitDiscVertex],
+        frame: super::Frame,
+        scrub: Option<GpsTime>,
+    ) -> Vec<(Vec<Pos2>, i32)> {
+        let mut stretches = Vec::new();
+        super::for_each_fade_stretch(run, frame, scrub, |points, step| {
+            stretches.push((points, step));
+        });
+        stretches
+    }
 
     /// A frame big enough that the test's coordinates are unambiguous.
     fn frame_of_180_px() -> super::Frame {
@@ -836,11 +957,11 @@ mod tests {
             trail_sample(3, Azimuth(90.0), Elevation(45.03)),
         ]);
 
-        let runs = super::trail_runs(&trail, frame, false);
+        let runs = collected_runs(&trail, frame, false);
         assert_eq!(runs.len(), 1, "sub-pixel samples collapse into one run");
         let last = trail.samples().last().expect("has samples");
         assert_eq!(
-            runs[0].last().expect("run has vertices").pos,
+            *runs[0].last().expect("run has vertices"),
             frame.project_unit_disc(last.unit_disc()),
             "the run must reach the trail's final sample"
         );
@@ -859,13 +980,13 @@ mod tests {
             trail_sample(4, Azimuth(90.0), Elevation(45.03)),
         ]);
 
-        let runs = super::trail_runs(&trail, frame, false);
+        let runs = collected_runs(&trail, frame, false);
         // One run each side of the gap, and nothing bridging it.
         assert_eq!(runs.len(), 2, "the gap splits the trail in two");
         let before_gap = frame.project_unit_disc(projection::unit_disc_position(90.0, 45.01));
         let after_gap = frame.project_unit_disc(projection::unit_disc_position(90.0, 45.02));
-        assert_eq!(runs[0].last().expect("run has vertices").pos, before_gap);
-        assert_eq!(runs[1].first().expect("run has vertices").pos, after_gap);
+        assert_eq!(*runs[0].last().expect("run has vertices"), before_gap);
+        assert_eq!(*runs[1].first().expect("run has vertices"), after_gap);
     }
 
     /// Hovering a scrub marker must work wherever the scrubber is parked, not
@@ -1547,7 +1668,7 @@ mod tests {
             .elevation = None;
         let trails = crate::extract_trails(&gt_test_utils::loaded_track_with_points(points));
         let trail = &trails.trails()[0];
-        let runs = super::trail_runs(trail, frame_of_180_px(), false);
+        let runs = collected_runs(trail, frame_of_180_px(), false);
         assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
         assert_eq!(
             trails.display_counts_at(
@@ -1594,13 +1715,13 @@ mod tests {
         ]);
 
         // Untrimmed: one run through all four samples.
-        let full = super::trail_runs(&trail, frame, false);
+        let full = collected_runs(&trail, frame, false);
         assert_eq!(full.len(), 1);
         assert_eq!(full[0].len(), 4);
 
         // Trimmed: the not-in-fix sample at epoch 2 is dropped, so epoch 3 no
         // longer follows the run and only the 0->1 in-fix stretch survives.
-        let trimmed = super::trail_runs(&trail, frame, true);
+        let trimmed = collected_runs(&trail, frame, true);
         assert_eq!(
             trimmed.len(),
             1,
@@ -1613,7 +1734,7 @@ mod tests {
             sample(0, Elevation(20.0), false),
             sample(1, Elevation(40.0), false),
         ]);
-        assert!(super::trail_runs(&never, frame, true).is_empty());
+        assert!(collected_runs(&never, frame, true).is_empty());
     }
 
     /// Splitting a run into fade stretches must leave a continuous line: each
@@ -1624,16 +1745,20 @@ mod tests {
     /// the end of every trail.
     #[test]
     fn fade_stretches_stay_continuous_without_duplicated_vertices() {
+        let frame = super::Frame {
+            center: Pos2::ZERO,
+            radius: 10.0,
+        };
         // Vertices half a minute apart, with the satellite's current position on
         // the last of them, so the whole run is tail and the fade steps change
         // repeatedly along it.
-        let run: Vec<super::TrailVertex> = (0..=10)
-            .map(|i| super::TrailVertex {
-                pos: egui::pos2(i as f32 * 10.0, 0.0),
+        let run: Vec<super::UnitDiscVertex> = (0..=10)
+            .map(|i| super::UnitDiscVertex {
+                unit_disc: egui::vec2(i as f32, 0.0),
                 time: test_util::at(i * 30),
             })
             .collect();
-        let stretches = super::fade_stretches(&run, Some(test_util::at(300)));
+        let stretches = collected_fade_stretches(&run, frame, Some(test_util::at(300)));
 
         assert!(stretches.len() > 1, "the fade must change along the run");
         for (points, _) in &stretches {
@@ -1661,7 +1786,10 @@ mod tests {
             let skip = usize::from(walked.last() == points.first());
             walked.extend(points.iter().skip(skip));
         }
-        let expected: Vec<egui::Pos2> = run.iter().map(|v| v.pos).collect();
+        let expected: Vec<egui::Pos2> = run
+            .iter()
+            .map(|v| frame.project_unit_disc(v.unit_disc))
+            .collect();
         assert_eq!(walked, expected, "the stretches must cover the whole run");
     }
 
@@ -1781,23 +1909,27 @@ mod tests {
     /// ones arriving at the head.
     #[test]
     fn a_segment_takes_its_later_end_so_the_tail_sits_behind_the_head() {
+        let frame = super::Frame {
+            center: Pos2::ZERO,
+            radius: 10.0,
+        };
         // Vertices a minute apart, with the satellite's current position - the
         // head - on the middle one.
-        let run: Vec<super::TrailVertex> = (0..5)
-            .map(|i| super::TrailVertex {
-                pos: egui::pos2(i as f32 * 10.0, 0.0),
+        let run: Vec<super::UnitDiscVertex> = (0..5)
+            .map(|i| super::UnitDiscVertex {
+                unit_disc: egui::vec2(i as f32, 0.0),
                 time: test_util::at(i * 60),
             })
             .collect();
         let head = test_util::at(120);
-        let stretches = super::fade_stretches(&run, Some(head));
+        let stretches = collected_fade_stretches(&run, frame, Some(head));
 
         // The brightest stretch must end at the head, not start from it.
         let brightest = stretches
             .iter()
             .max_by_key(|(_, step)| *step)
             .expect("stretches drawn");
-        let head_pos = run[2].pos;
+        let head_pos = frame.project_unit_disc(run[2].unit_disc);
         assert_eq!(
             brightest.0.last(),
             Some(&head_pos),
@@ -1809,6 +1941,117 @@ mod tests {
                 assert_eq!(*step, 0, "the path ahead of the satellite stays a ghost");
             }
         }
+    }
+
+    #[test]
+    fn trail_run_cache_reuses_unit_disc_runs_across_scrub_and_center_shifts() {
+        #[derive(Clone, Copy)]
+        struct CacheTestFrame<'a> {
+            trails: &'a SkyTrails,
+            diameter: f32,
+            offset: f32,
+            scrub: GpsTime,
+            in_fix_now: bool,
+            shown: ConstellationSet,
+            focus: Option<Constellation>,
+            opacity: f32,
+        }
+
+        impl CacheTestFrame<'_> {
+            fn render(
+                self,
+                egui_ctx: &egui::Context,
+                mut cache: Option<&mut TrailRunCache>,
+            ) -> Vec<ClippedShape> {
+                let raw_input = RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(600.0, 600.0),
+                    )),
+                    ..RawInput::default()
+                };
+                let mut output = egui_ctx.run_ui(raw_input, |ui| {
+                    ui.add_space(self.offset);
+                    let plot = SkyTrailsPlot::new(self.trails, self.diameter)
+                        .scrub(Some(self.scrub))
+                        .in_fix_now(self.in_fix_now)
+                        .shown(self.shown)
+                        .focus(self.focus)
+                        .trail_opacity(self.opacity);
+                    match cache.as_deref_mut() {
+                        Some(cache) => plot.cached_ui(ui, cache),
+                        None => plot.ui(ui),
+                    };
+                });
+                output.textures_delta.clear();
+                output.shapes
+            }
+        }
+
+        let trails = fix_state_trails();
+        let reloaded = fix_state_trails();
+        let mut cache = TrailRunCache::new();
+        let cached_ctx = egui::Context::default();
+        let uncached_ctx = egui::Context::default();
+
+        let base = CacheTestFrame {
+            trails: &trails,
+            diameter: 300.0,
+            offset: 0.0,
+            scrub: test_util::at(0),
+            in_fix_now: false,
+            shown: ConstellationSet::all(),
+            focus: None,
+            opacity: 1.0,
+        };
+        assert_eq!(
+            base.render(&cached_ctx, Some(&mut cache)),
+            base.render(&uncached_ctx, None)
+        );
+        assert_eq!(cache.rebuilds, 1);
+
+        let moved_and_scrubbed = CacheTestFrame {
+            offset: 24.0,
+            scrub: test_util::at(1),
+            shown: ConstellationSet::single(Constellation::Gps),
+            focus: Some(Constellation::Gps),
+            opacity: 1.5,
+            ..base
+        };
+        assert_eq!(
+            moved_and_scrubbed.render(&cached_ctx, Some(&mut cache)),
+            moved_and_scrubbed.render(&uncached_ctx, None)
+        );
+        assert_eq!(cache.rebuilds, 1);
+
+        let resized = CacheTestFrame {
+            diameter: 340.0,
+            offset: 24.0,
+            scrub: test_util::at(1),
+            ..base
+        };
+        assert_eq!(
+            resized.render(&cached_ctx, Some(&mut cache)),
+            resized.render(&uncached_ctx, None)
+        );
+        assert_eq!(cache.rebuilds, 2);
+
+        let in_fix_only = CacheTestFrame {
+            in_fix_now: true,
+            ..resized
+        };
+        assert_eq!(
+            in_fix_only.render(&cached_ctx, Some(&mut cache)),
+            in_fix_only.render(&uncached_ctx, None)
+        );
+        assert_eq!(cache.rebuilds, 3);
+
+        let _ = CacheTestFrame {
+            trails: &reloaded,
+            ..in_fix_only
+        }
+        .render(&cached_ctx, Some(&mut cache));
+        assert_eq!(cache.rebuilds, 4);
     }
 
     /// Snapshot: the signal heat field glows beneath the trails at the

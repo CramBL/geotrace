@@ -3,8 +3,9 @@
 use std::hint;
 
 use criterion::{Criterion, Throughput};
+use egui::{FullOutput, Pos2, RawInput, Shape};
 use gt_bench_util::{WorkloadAxis, benchmark_case_name, benchmark_entry_point};
-use gt_sky::{SkyTrails, SkyTrailsPlot, TrailMembershipFilter};
+use gt_sky::{SkyTrails, SkyTrailsPlot, TrailMembershipFilter, TrailRunCache};
 use gt_types::fixtures;
 use gt_types::satellites::{
     Constellation, Prn, SatSample, Satellite, Satellites, Slip, SlipCause, SlipEvent, Snr,
@@ -91,6 +92,7 @@ impl WorkloadAxis for PlotFrameMode {
 
 struct PlotBenchState {
     egui_ctx: egui::Context,
+    run_cache: TrailRunCache,
     step: usize,
 }
 
@@ -98,10 +100,14 @@ impl PlotBenchState {
     fn new() -> Self {
         let egui_ctx = egui::Context::default();
         gt_ui_theme::install_app_style(&egui_ctx);
-        Self { egui_ctx, step: 0 }
+        Self {
+            egui_ctx,
+            run_cache: TrailRunCache::new(),
+            step: 0,
+        }
     }
 
-    fn run_frame(&mut self, trails: &SkyTrails, mode: PlotFrameMode) -> egui::FullOutput {
+    fn run_frame(&mut self, trails: &SkyTrails, mode: PlotFrameMode) -> FullOutput {
         let step = self.step;
         self.step = self.step.wrapping_add(1);
         let diameter = match mode {
@@ -128,19 +134,19 @@ impl PlotBenchState {
             GpsTime::from_utc(range.start.utc() + SignedDuration::from_millis(offset_ms))
         });
 
-        let raw_input = egui::RawInput {
+        let raw_input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
+                Pos2::ZERO,
                 egui::vec2(SCREEN_SIZE_PX, SCREEN_SIZE_PX),
             )),
-            ..egui::RawInput::default()
+            ..RawInput::default()
         };
         let mut output = self.egui_ctx.run_ui(raw_input, |ui| {
             ui.add_space(origin_shift);
             SkyTrailsPlot::new(trails, diameter)
                 .scrub(scrub)
                 .with_elevation_mask_deg(ELEVATION_MASK_DEG)
-                .ui(ui);
+                .cached_ui(ui, &mut self.run_cache);
         });
         output.textures_delta.clear();
         output
@@ -326,7 +332,7 @@ fn bench_plot_frames(criterion: &mut Criterion, fixtures: &[(EpochCount, SkyTrai
             let path_count = first
                 .shapes
                 .iter()
-                .filter(|clipped| matches!(clipped.shape, egui::Shape::Path(_)))
+                .filter(|clipped| matches!(clipped.shape, Shape::Path(_)))
                 .count();
             assert!(path_count >= SATELLITE_COUNT, "{case} rendered trail paths");
 

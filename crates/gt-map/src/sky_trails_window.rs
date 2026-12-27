@@ -5,7 +5,9 @@
 use egui::{Align, Layout, RichText, Window};
 use egui_phosphor::regular::PAUSE as ICON_PAUSE;
 use egui_phosphor::regular::PLAY as ICON_PLAY;
-use gt_sky::{SkyTrails, SkyTrailsPlot, TrailDisplayCount, TrailEpoch, TrailMembershipFilter};
+use gt_sky::{
+    SkyTrails, SkyTrailsPlot, TrailDisplayCount, TrailEpoch, TrailMembershipFilter, TrailRunCache,
+};
 use gt_types::satellites::{Constellation, ConstellationSet};
 use gt_types::{FixRef, GpsTime, LoadedFile, TrackRef};
 use gt_ui_types::{MapHighlight, SkyTrailsRequest};
@@ -49,10 +51,9 @@ pub struct SkyTrailsWindow {
     /// Requests arrive before the trails are extracted, so the scrub position
     /// cannot be resolved at request time.
     pending_scrub_to: Option<GpsTime>,
-    /// The extracted trails for `track`, kept while the window stays on one
-    /// track. Tracks are immutable once loaded, so a per-track cache needs no
-    /// invalidation. Re-extracted only when the shown track changes.
-    cache: Option<(TrackRef, SkyTrails)>,
+    /// Replaced only when `track` changes: loaded tracks are immutable, and
+    /// `TrailRunCache` invalidates itself on radius or filter changes.
+    cache: Option<CachedTrackTrails>,
 }
 
 impl Default for SkyTrailsWindow {
@@ -161,12 +162,17 @@ impl SkyTrailsWindow {
             self.open = false;
             return;
         };
-        if self.cache.as_ref().map(|(t, _)| *t) != Some(track_ref) {
-            self.cache = Some((track_ref, gt_sky::extract_trails(track)));
+        if self.cache.as_ref().map(|cached| cached.track) != Some(track_ref) {
+            self.cache = Some(CachedTrackTrails {
+                track: track_ref,
+                trails: gt_sky::extract_trails(track),
+                run_cache: TrailRunCache::new(),
+            });
         }
-        let Some((_, trails)) = &self.cache else {
+        let Some(cached) = &mut self.cache else {
             return;
         };
+        let trails = &cached.trails;
 
         // Resolve a requested instant now that the track's span is known.
         if let Some(at) = self.pending_scrub_to.take()
@@ -180,6 +186,7 @@ impl SkyTrailsWindow {
 
         let body = WindowBody {
             trails,
+            run_cache: &mut cached.run_cache,
             scrub_secs: &mut self.scrub_secs,
             playing: &mut self.playing,
             speed: &mut self.speed,
@@ -218,10 +225,17 @@ impl SkyTrailsWindow {
 
 const SKY_TRAILS_WINDOW_TITLE: &str = "Sky trails";
 
+struct CachedTrackTrails {
+    track: TrackRef,
+    trails: SkyTrails,
+    run_cache: TrailRunCache,
+}
+
 /// The window's per-frame render inputs: the extracted trails, the mutable
 /// scrubber/filter state, and where the scrubbed point is written.
 struct WindowBody<'a> {
     trails: &'a SkyTrails,
+    run_cache: &'a mut TrailRunCache,
     scrub_secs: &'a mut f64,
     playing: &'a mut bool,
     speed: &'a mut f32,
@@ -249,6 +263,7 @@ impl WindowBody<'_> {
     fn body_ui(self, ui: &mut egui::Ui) {
         let Self {
             trails,
+            run_cache,
             scrub_secs,
             playing,
             speed,
@@ -360,7 +375,7 @@ impl WindowBody<'_> {
                 .show_heatmap(*show_heatmap)
                 .trail_opacity(gt_sky::trail_opacity_multiplier(*trail_opacity_percent))
                 .with_elevation_mask_deg(elevation_mask_deg)
-                .ui(ui);
+                .cached_ui(ui, run_cache);
         });
         // Measured across the gap as well as the transport, so next frame's
         // plot is sized against the space the content actually occupies.
@@ -1030,7 +1045,7 @@ mod tests {
         ConstellationSet, DEFAULT_WINDOW_SIZE, MAX_PLAYBACK_FRAME_SECS, MIN_PLOT_DIAMETER_PX,
         MIN_WINDOW_HEIGHT_PX, MIN_WINDOW_WIDTH_PX, MapHighlight, SEEK_TAP_SECS, STATS_COL_WIDTH_PX,
         SkyTrails, SkyTrailsRequest, SkyTrailsWindow, TrackRef, TrailDisplayCount,
-        TrailMembershipFilter, Window, WindowBody,
+        TrailMembershipFilter, TrailRunCache, Window, WindowBody,
     };
     use crate::test_util;
 
@@ -1048,6 +1063,7 @@ mod tests {
         show_heatmap: bool,
         trail_opacity_percent: f32,
         highlight: MapHighlight,
+        run_cache: TrailRunCache,
     }
 
     impl Default for BodyInputs {
@@ -1063,6 +1079,7 @@ mod tests {
                 show_heatmap: false,
                 trail_opacity_percent: gt_sky::TRAIL_OPACITY_PERCENT_DEFAULT,
                 highlight: MapHighlight::default(),
+                run_cache: TrailRunCache::new(),
             }
         }
     }
@@ -1072,6 +1089,7 @@ mod tests {
     fn body<'a>(trails: &'a SkyTrails, inputs: &'a mut BodyInputs) -> WindowBody<'a> {
         WindowBody {
             trails,
+            run_cache: &mut inputs.run_cache,
             scrub_secs: &mut inputs.scrub_secs,
             playing: &mut inputs.playing,
             speed: &mut inputs.speed,
