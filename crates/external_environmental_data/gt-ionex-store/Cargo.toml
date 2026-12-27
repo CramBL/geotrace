@@ -22,10 +22,17 @@ parking_lot.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../../gt-bench-util" }
 gt-test-utils = { path = "../../gt-test-utils", features = ["archive"] }
 gt-types = { path = "../../gt-types" }
 rstest.workspace = true
 tempfile.workspace = true
+
+# Measures IONEX store day-index listing, product lookup, day map reads, and quiet-time sampling.
+[[bench]]
+name = "ionex_store_ops"
+harness = false
 
 [lints]
 workspace = true

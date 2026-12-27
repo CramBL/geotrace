@@ -2823,6 +2823,8 @@ dependencies = [
 name = "gt-ionex-store"
 version = "0.20.0"
 dependencies = [
+ "criterion",
+ "gt-bench-util",
  "gt-hdf5-archive",
  "gt-ionex",
  "gt-test-utils",
