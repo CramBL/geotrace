@@ -11,7 +11,7 @@ use jiff::civil::Date;
 use crate::prune::{
     DeclinedRecovery, InterruptedDelete, InterruptedDeleteRecovery, PruneProgressSink,
 };
-use crate::{ArchiveError, ArchiveFile};
+use crate::{ArchiveError, ArchiveFile, OpenArchive};
 
 /// Implements [`DayArchiveError`] for an archive error with a
 /// `HeldByAnotherProcess`, a `SchemaTooNew { found, supported }` and a
@@ -78,10 +78,10 @@ pub trait ReadOnlyDayArchive: Sized {
 
     fn from_archive_file(archive: ArchiveFileBeingOpened) -> Self;
 
-    /// What an interrupted delete left in `archive`, or [`None`] when there is
-    /// nothing to recover. The file is opened read-only.
+    /// What an interrupted delete left in `file`, or [`None`] when there is
+    /// nothing to recover.
     fn interrupted_delete_in(
-        archive: &mut ArchiveFile,
+        file: &OpenArchive<'_>,
     ) -> Result<Option<InterruptedDelete>, Self::Error>;
 
     /// Open the archive at `path` without writing to it: it is not created
@@ -111,7 +111,8 @@ pub trait ReadOnlyDayArchive: Sized {
         if !archive.exists() {
             return Ok(None);
         }
-        Self::interrupted_delete_in(&mut archive)
+        let file = archive.open_read_only()?;
+        Self::interrupted_delete_in(&file)
     }
 }
 
@@ -128,6 +129,10 @@ pub trait WritableDayArchive: Sized {
     /// Bring the day index and the rows back into agreement after a delete
     /// that was interrupted, discarding the days it left behind.
     fn recover_interrupted_delete(archive: &mut ArchiveFileBeingOpened) -> Result<(), Self::Error>;
+
+    /// Returns `Ok(true)` when any column has rows past the end of the day
+    /// index, or `Err` when a column has fewer rows than the day index reaches.
+    fn has_unindexed_rows(file: &OpenArchive<'_>) -> Result<bool, Self::Error>;
 
     /// Cut the rows an interrupted insert left behind, which no day index
     /// entry reaches.
@@ -170,19 +175,37 @@ pub trait WritableDayArchive: Sized {
     ) -> Result<Self, Self::Error> {
         let mut archive = ArchiveFileBeingOpened(ArchiveFile::new(path));
         if archive.0.exists() {
-            if recovery == InterruptedDeleteRecovery::Decline
-                && let Some(interrupted) =
-                    <Self::ReadOnly as ReadOnlyDayArchive>::interrupted_delete_in(&mut archive.0)?
-            {
-                return Err(DeclinedRecovery(interrupted).into());
+            let (interrupted, needs_migration, needs_drop_unindexed) = {
+                let file = archive.0.open_read_only()?;
+                file.validate_schema_version(
+                    <Self::ReadOnly as ReadOnlyDayArchive>::SCHEMA_VERSION_ATTR,
+                    <Self::ReadOnly as ReadOnlyDayArchive>::CURRENT_SCHEMA_VERSION,
+                )?;
+                let interrupted =
+                    <Self::ReadOnly as ReadOnlyDayArchive>::interrupted_delete_in(&file)?;
+                if recovery == InterruptedDeleteRecovery::Decline
+                    && let Some(interrupted) = interrupted
+                {
+                    return Err(DeclinedRecovery(interrupted).into());
+                }
+                let needs_migration = file.needs_file_space_migration()?;
+                let needs_drop_unindexed = if interrupted.is_none() {
+                    Self::has_unindexed_rows(&file)?
+                } else {
+                    false
+                };
+                (interrupted, needs_migration, needs_drop_unindexed)
+            };
+            archive.0.remove_rebuilding_file_if_present()?;
+            if needs_migration {
+                archive.0.rebuild_with_paged_file_space()?;
             }
-            archive.0.migrate_file_space_if_needed()?;
-            archive.0.validate_schema_version(
-                <Self::ReadOnly as ReadOnlyDayArchive>::SCHEMA_VERSION_ATTR,
-                <Self::ReadOnly as ReadOnlyDayArchive>::CURRENT_SCHEMA_VERSION,
-            )?;
-            Self::recover_interrupted_delete(&mut archive)?;
-            Self::drop_unindexed_rows(&mut archive)?;
+            if interrupted.is_some() {
+                Self::recover_interrupted_delete(&mut archive)?;
+                Self::drop_unindexed_rows(&mut archive)?;
+            } else if needs_drop_unindexed {
+                Self::drop_unindexed_rows(&mut archive)?;
+            }
         } else {
             Self::create_with_empty_columns(&mut archive)?;
         }

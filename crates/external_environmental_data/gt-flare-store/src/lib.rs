@@ -113,10 +113,9 @@ impl ReadOnlyDayArchive for ReadOnlyFlareStore {
     }
 
     fn interrupted_delete_in(
-        archive: &mut ArchiveFile,
+        file: &OpenArchive<'_>,
     ) -> Result<Option<InterruptedDelete>, FlareStoreError> {
-        let file = archive.open_read_only()?;
-        with_layout(&file, |layout| layout.interrupted_delete())
+        with_layout(file, |layout| layout.interrupted_delete())
     }
 }
 
@@ -236,6 +235,16 @@ impl WritableDayArchive for FlareStore {
         with_layout(&file, |layout| {
             layout.recover_interrupted_delete(ARCHIVE_NAME)
         })
+    }
+
+    fn has_unindexed_rows(file: &OpenArchive<'_>) -> Result<bool, FlareStoreError> {
+        let days = file.group(schema::DAYS_GROUP)?;
+        let events = file.group(schema::EVENTS_GROUP)?;
+        Ok(DayIndex::new(&days).has_unindexed_rows(
+            &events,
+            &schema::EVENT_COLUMNS,
+            ARCHIVE_NAME,
+        )?)
     }
 
     fn drop_unindexed_rows(archive: &mut ArchiveFileBeingOpened) -> Result<(), FlareStoreError> {

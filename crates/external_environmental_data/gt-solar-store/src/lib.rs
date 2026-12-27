@@ -121,13 +121,12 @@ impl ReadOnlyDayArchive for ReadOnlySolarStore {
     /// of them hold counting once: recovery discards the interrupted indices
     /// whole while a settled index keeps its days.
     fn interrupted_delete_in(
-        archive: &mut ArchiveFile,
+        file: &OpenArchive<'_>,
     ) -> Result<Option<InterruptedDelete>, SolarStoreError> {
-        let file = archive.open_read_only()?;
         let mut interrupted = false;
         let mut discarded_epoch_days: BTreeSet<i32> = BTreeSet::new();
         for index in GeomagneticIndex::iter() {
-            if with_layout(&file, index, |layout| layout.interrupted_delete())?.is_none() {
+            if with_layout(file, index, |layout| layout.interrupted_delete())?.is_none() {
                 continue;
             }
             interrupted = true;
@@ -270,6 +269,20 @@ impl WritableDayArchive for SolarStore {
             })?;
         }
         Ok(())
+    }
+
+    fn has_unindexed_rows(file: &OpenArchive<'_>) -> Result<bool, SolarStoreError> {
+        let mut has_extra = false;
+        for index in GeomagneticIndex::iter() {
+            let days = file.group(&index.days_group_path())?;
+            let samples = file.group(&index.samples_group_path())?;
+            has_extra |= DayIndex::new(&days).has_unindexed_rows(
+                &samples,
+                index.sample_columns(),
+                &archive_name(index),
+            )?;
+        }
+        Ok(has_extra)
     }
 
     fn drop_unindexed_rows(archive: &mut ArchiveFileBeingOpened) -> Result<(), SolarStoreError> {

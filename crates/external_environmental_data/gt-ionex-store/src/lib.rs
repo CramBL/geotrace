@@ -122,10 +122,9 @@ impl ReadOnlyDayArchive for ReadOnlyIonexStore {
     }
 
     fn interrupted_delete_in(
-        archive: &mut ArchiveFile,
+        file: &OpenArchive<'_>,
     ) -> Result<Option<InterruptedDelete>, IonexStoreError> {
-        let file = archive.open_read_only()?;
-        with_layout(&file, |layout| layout.interrupted_delete())
+        with_layout(file, |layout| layout.interrupted_delete())
     }
 }
 
@@ -312,6 +311,22 @@ impl WritableDayArchive for IonexStore {
         })
     }
 
+    fn has_unindexed_rows(file: &OpenArchive<'_>) -> Result<bool, IonexStoreError> {
+        let days = file.group(schema::DAYS_GROUP)?;
+        let maps = file.group(schema::MAPS_GROUP)?;
+        let values = file.group(schema::VALUES_GROUP)?;
+
+        if DayIndex::new(&days).has_unindexed_rows(&maps, &schema::MAP_COLUMNS, ARCHIVE_NAME)? {
+            return Ok(true);
+        }
+
+        let reached = values_reached(&maps)?;
+        let has_extra_values = !find_excess_value_columns(&values, reached)?.is_empty();
+        let indexed_days = Column::new(&days, day_index::DAY).rows()?;
+        let has_extra_days = !find_excess_day_columns(&days, indexed_days)?.is_empty();
+        Ok(has_extra_values || has_extra_days)
+    }
+
     /// Cut the rows an interrupted store left behind, outermost group first:
     /// map rows no day names, then value rows no surviving map names, then the
     /// per-day columns down to the day index.
@@ -324,35 +339,18 @@ impl WritableDayArchive for IonexStore {
         DayIndex::new(&days).drop_unindexed_rows(&maps, &schema::MAP_COLUMNS, ARCHIVE_NAME)?;
 
         let reached = values_reached(&maps)?;
-        for name in schema::VALUE_COLUMNS {
-            let column = Column::new(&values, name);
-            let rows = column.rows()?;
-            if rows < reached {
-                return Err(IonexStoreError::Corrupt(format!(
-                    "TEC map archive column {name} holds {rows} rows but the maps reach {reached}"
-                )));
-            }
-            if rows > reached {
-                log::warn!(
-                    "Dropping {} unindexed rows from TEC column {name:?}",
-                    rows - reached
-                );
-                column.truncate(reached)?;
-            }
+        for column in find_excess_value_columns(&values, reached)? {
+            log::warn!(
+                "Dropping {} unindexed rows from TEC column {:?}",
+                column.extra_rows,
+                column.name
+            );
+            Column::new(&values, column.name).truncate(reached)?;
         }
 
         let indexed_days = Column::new(&days, day_index::DAY).rows()?;
-        for name in schema::DAY_COLUMNS {
-            let column = Column::new(&days, name);
-            let rows = column.rows()?;
-            if rows < indexed_days {
-                return Err(IonexStoreError::Corrupt(format!(
-                    "TEC map archive column {name} holds {rows} rows but {indexed_days} days are indexed"
-                )));
-            }
-            if rows > indexed_days {
-                column.truncate(indexed_days)?;
-            }
+        for column in find_excess_day_columns(&days, indexed_days)? {
+            Column::new(&days, column.name).truncate(indexed_days)?;
         }
         Ok(())
     }
@@ -624,6 +622,53 @@ fn read_latitude_bands(
         bands.push(band);
     }
     Ok(bands)
+}
+
+struct ExcessColumn<'a> {
+    name: &'a str,
+    extra_rows: usize,
+}
+
+fn find_excess_columns<'a>(
+    group: &Group,
+    columns: &[&'a str],
+    expected_rows: usize,
+    short_column_message: impl Fn(&str, usize) -> String,
+) -> Result<Vec<ExcessColumn<'a>>, IonexStoreError> {
+    let mut excess = Vec::new();
+    for &name in columns {
+        let rows = Column::new(group, name).rows()?;
+        if rows < expected_rows {
+            return Err(IonexStoreError::Corrupt(short_column_message(name, rows)));
+        }
+        if rows > expected_rows {
+            excess.push(ExcessColumn {
+                name,
+                extra_rows: rows - expected_rows,
+            });
+        }
+    }
+    Ok(excess)
+}
+
+fn find_excess_value_columns(
+    values: &Group,
+    reached: usize,
+) -> Result<Vec<ExcessColumn<'static>>, IonexStoreError> {
+    find_excess_columns(values, &schema::VALUE_COLUMNS, reached, |name, rows| {
+        format!("TEC map archive column {name} holds {rows} rows but the maps reach {reached}")
+    })
+}
+
+fn find_excess_day_columns(
+    days: &Group,
+    indexed_days: usize,
+) -> Result<Vec<ExcessColumn<'static>>, IonexStoreError> {
+    find_excess_columns(days, &schema::DAY_COLUMNS, indexed_days, |name, rows| {
+        format!(
+            "TEC map archive column {name} holds {rows} rows but {indexed_days} days are indexed"
+        )
+    })
 }
 
 /// How far into the value columns the map rows reach.

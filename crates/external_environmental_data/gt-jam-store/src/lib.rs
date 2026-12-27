@@ -112,10 +112,9 @@ impl ReadOnlyDayArchive for ReadOnlyJamStore {
     }
 
     fn interrupted_delete_in(
-        archive: &mut ArchiveFile,
+        file: &OpenArchive<'_>,
     ) -> Result<Option<InterruptedDelete>, JamStoreError> {
-        let file = archive.open_read_only()?;
-        with_layout(&file, |layout| layout.interrupted_delete())
+        with_layout(file, |layout| layout.interrupted_delete())
     }
 }
 
@@ -244,6 +243,16 @@ impl WritableDayArchive for JamStore {
         with_layout(&file, |layout| {
             layout.recover_interrupted_delete(ARCHIVE_NAME)
         })
+    }
+
+    fn has_unindexed_rows(file: &OpenArchive<'_>) -> Result<bool, JamStoreError> {
+        let days = file.group(schema::DAYS_GROUP)?;
+        let observations = file.group(schema::OBSERVATIONS_GROUP)?;
+        Ok(DayIndex::new(&days).has_unindexed_rows(
+            &observations,
+            &schema::OBSERVATION_COLUMNS,
+            ARCHIVE_NAME,
+        )?)
     }
 
     fn drop_unindexed_rows(archive: &mut ArchiveFileBeingOpened) -> Result<(), JamStoreError> {

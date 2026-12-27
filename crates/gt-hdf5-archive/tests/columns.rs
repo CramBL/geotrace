@@ -1,6 +1,6 @@
 //! The column primitives, against a real HDF5 file in a temp directory.
 
-use gt_hdf5_archive::day_index::{DayIndex, RowPlacement};
+use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::{Column, ColumnFormat, attributes, dates};
 use hdf5::{File, Group};
 use jiff::civil::Date;
@@ -46,10 +46,16 @@ fn a_column_holds_everything_appended_to_it() {
 
     column.append(&[1_u32, 2, 3]).expect("first append");
     column.append(&[4_u32]).expect("second append");
+    column.append(&[0_u32; 0]).expect("empty append");
 
     assert_eq!(column.rows().expect("rows"), 4);
     assert_eq!(column.read::<u32>().expect("read"), [1, 2, 3, 4]);
+    assert_eq!(
+        column.read_slice::<u32>(0..4).expect("full slice"),
+        [1, 2, 3, 4]
+    );
     assert_eq!(column.read_slice::<u32>(1..3).expect("slice"), [2, 3]);
+    assert_eq!(column.read_slice::<u32>(2..2).expect("empty slice"), []);
 }
 
 /// HDF5 returns fewer values than requested for an out-of-range slice, which
@@ -135,6 +141,90 @@ fn a_day_stored_again_is_repointed_in_place() {
 
     assert_eq!(index.extent_of(day(0)).expect("extent"), Some(3..5));
     assert_eq!(index.entries().expect("entries").len(), 1);
+}
+
+#[test]
+fn extent_of_reads_across_chunks_and_rejects_a_truncated_extent_column() {
+    let (_dir, file) = archive().unwrap();
+    let group = day_index(&file).unwrap();
+    let index = DayIndex::new(&group);
+
+    let total_days = FORMAT.chunk_rows * 2 + 3;
+    for offset in 0..total_days {
+        index
+            .insert_or_replace(
+                day(offset as i64),
+                RowPlacement {
+                    offset: (offset * 10) as u64,
+                    rows: (offset + 1) as u32,
+                },
+                Timestamp::UNIX_EPOCH,
+                HOST,
+            )
+            .expect("insert");
+    }
+
+    let target = total_days - 2;
+    assert_eq!(
+        index.extent_of(day(target as i64)).expect("extent"),
+        Some(target * 10..target * 10 + target + 1)
+    );
+
+    Column::new(&group, day_index::COUNT)
+        .truncate(target)
+        .expect("truncate counts");
+    let err = index
+        .extent_of(day(target as i64))
+        .expect_err("truncated count column");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "archive is inconsistent: {} is indexed at row {target} but has no extent",
+            day(target as i64)
+        )
+    );
+}
+
+#[test]
+fn has_unindexed_rows_reports_clean_extra_and_truncated_columns() {
+    let (_dir, file) = archive().unwrap();
+    let days = day_index(&file).unwrap();
+    let data = value_column(&file).unwrap();
+    let index = DayIndex::new(&days);
+    let column = Column::new(&data, VALUES);
+
+    column.append(&[10_u32, 20, 30]).expect("append");
+    index
+        .insert_or_replace(
+            day(0),
+            RowPlacement { offset: 0, rows: 3 },
+            Timestamp::UNIX_EPOCH,
+            HOST,
+        )
+        .expect("insert");
+
+    assert!(
+        !index
+            .has_unindexed_rows(&data, &[VALUES], "test")
+            .expect("clean")
+    );
+
+    column.append(&[40_u32]).expect("append extra");
+    assert!(
+        index
+            .has_unindexed_rows(&data, &[VALUES], "test")
+            .expect("extra")
+    );
+
+    column.truncate(2).expect("truncate short");
+    let err = index
+        .has_unindexed_rows(&data, &[VALUES], "test")
+        .expect_err("short column");
+    assert!(
+        err.to_string()
+            .contains("holds 2 rows but the day index reaches 3"),
+        "{err}"
+    );
 }
 
 #[test]

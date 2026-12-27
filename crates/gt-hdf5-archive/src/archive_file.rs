@@ -94,22 +94,11 @@ impl ArchiveFile {
     /// rebuild therefore leaves the archive as it was, next to a file the
     /// following call removes before rebuilding again.
     pub fn migrate_file_space_if_needed(&mut self) -> Result<FileSpaceMigration, ArchiveError> {
-        let rebuilding = self.rebuilding_path();
-        if rebuilding.exists() {
-            fs::remove_file(&rebuilding)?;
-        }
+        self.remove_rebuilding_file_if_present()?;
         if self.file_space_strategy()? == Self::FILE_SPACE_STRATEGY {
             return Ok(FileSpaceMigration::NotNeeded);
         }
-
-        let bytes = fs::metadata(&self.path)?.len();
-        log::info!(
-            "Rebuilding the archive {:?} of {bytes} bytes: it was created without the paged free \
-             space record, and a delete on it frees no space later days are written into",
-            self.path
-        );
-        self.copy_into_new_archive(&rebuilding)?;
-        fs::rename(&rebuilding, &self.path)?;
+        self.rebuild_with_paged_file_space()?;
         Ok(FileSpaceMigration::Rebuilt)
     }
 
@@ -121,17 +110,18 @@ impl ArchiveFile {
     /// [`DeclinedRecovery`].
     pub fn check_readable_without_writing<E>(
         &mut self,
-        interrupted_delete: impl FnOnce(&mut Self) -> Result<Option<InterruptedDelete>, E>,
+        interrupted_delete: impl FnOnce(&OpenArchive<'_>) -> Result<Option<InterruptedDelete>, E>,
         schema_attribute: &str,
         supported_schema_version: i64,
     ) -> Result<(), E>
     where
         E: From<ArchiveError> + From<DeclinedRecovery>,
     {
-        if let Some(interrupted) = interrupted_delete(self)? {
+        let file = self.open_read_only()?;
+        file.validate_schema_version(schema_attribute, supported_schema_version)?;
+        if let Some(interrupted) = interrupted_delete(&file)? {
             return Err(DeclinedRecovery(interrupted).into());
         }
-        self.validate_schema_version(schema_attribute, supported_schema_version)?;
         Ok(())
     }
 
@@ -142,12 +132,8 @@ impl ArchiveFile {
         attribute: &str,
         supported: i64,
     ) -> Result<(), ArchiveError> {
-        let file = self.open_read_only()?;
-        let found = attributes::read_i64(&file, attribute).unwrap_or_default();
-        if found > supported {
-            return Err(ArchiveError::SchemaTooNew { found, supported });
-        }
-        Ok(())
+        self.open_read_only()?
+            .validate_schema_version(attribute, supported)
     }
 
     /// Path of the file a rebuild fills, which is left behind when the
@@ -164,6 +150,27 @@ impl ArchiveFile {
     pub fn file_space_strategy(&mut self) -> Result<FileSpaceStrategy, ArchiveError> {
         let file = self.open_read_only()?;
         Ok(file.fcpl()?.file_space_strategy())
+    }
+
+    pub(crate) fn remove_rebuilding_file_if_present(&self) -> Result<(), ArchiveError> {
+        let rebuilding = self.rebuilding_path();
+        if rebuilding.exists() {
+            fs::remove_file(&rebuilding)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rebuild_with_paged_file_space(&self) -> Result<(), ArchiveError> {
+        let rebuilding = self.rebuilding_path();
+        let bytes = fs::metadata(&self.path)?.len();
+        log::info!(
+            "Rebuilding the archive {:?} of {bytes} bytes: it was created without the paged free \
+             space record, and a delete on it frees no space later days are written into",
+            self.path
+        );
+        self.copy_into_new_archive(&rebuilding)?;
+        fs::rename(&rebuilding, &self.path)?;
+        Ok(())
     }
 
     /// Write everything the archive holds into a new file at `target`,
@@ -194,6 +201,22 @@ impl OpenArchive<'_> {
             file,
             access: PhantomData,
         }
+    }
+
+    pub(crate) fn needs_file_space_migration(&self) -> Result<bool, ArchiveError> {
+        Ok(self.file.fcpl()?.file_space_strategy() != ArchiveFile::FILE_SPACE_STRATEGY)
+    }
+
+    pub(crate) fn validate_schema_version(
+        &self,
+        attribute: &str,
+        supported: i64,
+    ) -> Result<(), ArchiveError> {
+        let found = attributes::read_i64(&self.file, attribute).unwrap_or_default();
+        if found > supported {
+            return Err(ArchiveError::SchemaTooNew { found, supported });
+        }
+        Ok(())
     }
 }
 
