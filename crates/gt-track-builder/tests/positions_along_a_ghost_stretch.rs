@@ -104,7 +104,7 @@ fn build_under(
 ) -> LoadedFile {
     gt_track_builder::build_loaded_file(
         "ghost_stretch.gtd".to_owned(),
-        points,
+        points.to_vec(),
         &[],
         event_markers,
         vec![],

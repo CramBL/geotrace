@@ -38,7 +38,7 @@ fn channels_partition_to_tracks_by_timestamp() {
     };
     let f = segment::build_loaded_file(
         "ride.gtd".to_owned(),
-        &pts,
+        pts,
         &[],
         vec![],
         vec![],
@@ -108,7 +108,7 @@ fn a_vector_channel_partitions_and_reassembles_with_columns_aligned() {
     };
     let f = segment::build_loaded_file(
         "ride.gtd".to_owned(),
-        &pts,
+        pts,
         &[],
         vec![],
         vec![],
@@ -163,7 +163,7 @@ fn a_channel_absent_from_a_track_is_not_attached() {
     };
     let f = segment::build_loaded_file(
         "ride.gtd".to_owned(),
-        &pts,
+        pts,
         &[],
         vec![],
         vec![],

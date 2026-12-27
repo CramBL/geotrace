@@ -64,7 +64,7 @@ pub fn one_track_file() -> Vec<LoadedFile> {
     );
     vec![gt_track_builder::build_loaded_file(
         "scope.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![event_marker],
         Vec::new(),

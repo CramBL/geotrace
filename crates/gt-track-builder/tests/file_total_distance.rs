@@ -23,7 +23,7 @@ fn fix(seconds: i64, longitude: Longitude, kind: FixKind) -> NavPoint {
 fn total_distance_of(points: &[NavPoint]) -> TotalDistance {
     segment::build_loaded_file(
         "recording.gtd".to_owned(),
-        points,
+        points.to_vec(),
         &[],
         vec![],
         vec![],

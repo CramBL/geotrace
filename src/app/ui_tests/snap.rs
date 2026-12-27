@@ -732,7 +732,7 @@ fn snapshot_snap_auto_prompt() {
     let points = gt_test_utils::nav_test_data();
     let file = gt_track_builder::build_loaded_file(
         "ride.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![],
         vec![],

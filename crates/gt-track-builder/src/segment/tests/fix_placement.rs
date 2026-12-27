@@ -191,7 +191,7 @@ fn a_track_without_a_position_is_placed_from_the_rest_of_the_recording() {
 
     let file = segment::build_loaded_file(
         "out_of_range.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![],
         vec![],

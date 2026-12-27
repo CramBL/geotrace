@@ -97,7 +97,7 @@ fn a_recording_that_turns_at_the_end_of_a_cul_de_sac(evidence: TurnEvidence) -> 
     let points: Vec<NavPoint> = eastbound.chain(turn).chain(westbound).collect();
     vec![gt_track_builder::build_loaded_file(
         "cul_de_sac.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![],
         vec![],

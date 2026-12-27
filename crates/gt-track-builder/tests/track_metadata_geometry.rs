@@ -48,7 +48,7 @@ fn geometry_of_a_track_with_a_ghost_fix() -> Option<MeasuredTrackGeometry> {
     ];
     let file = gt_track_builder::build_loaded_file(
         "ghost.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![],
         vec![],

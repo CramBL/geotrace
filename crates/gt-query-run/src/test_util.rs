@@ -286,7 +286,7 @@ pub fn loaded_file() -> LoadedFile {
     let points = gt_test_utils::nav_test_data();
     gt_track_builder::build_loaded_file(
         "ride.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![],
         vec![],

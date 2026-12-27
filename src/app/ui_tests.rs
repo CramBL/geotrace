@@ -410,7 +410,7 @@ fn push_points_as(
 ) -> gt_types::FileIdx {
     let file = gt_track_builder::build_loaded_file(
         name.to_owned(),
-        points,
+        points.to_vec(),
         &[],
         vec![],
         vec![],

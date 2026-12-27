@@ -93,7 +93,7 @@ mod tests {
         let lon = Longitude::new(12.0);
         vec![segment::build_loaded_file(
             "index.gtd".to_owned(),
-            &[
+            vec![
                 measured_fix(0, 12.0),
                 measured_fix(1, 12.001),
                 measured_fix(2, 12.002),

@@ -106,7 +106,7 @@ fn bench_track_build(criterion: &mut Criterion) {
         let case = benchmark_case_name!("build_loaded_file", layout);
         let built = gt_track_builder::build_loaded_file(
             "bench.gtd".to_owned(),
-            &points,
+            points.clone(),
             &[],
             Vec::new(),
             Vec::new(),
@@ -135,9 +135,9 @@ fn bench_track_build(criterion: &mut Criterion) {
             bencher.iter_batched(
                 || points.clone(),
                 |owned_points| {
-                    let loaded = gt_track_builder::build_loaded_file(
+                    gt_track_builder::build_loaded_file(
                         "bench.gtd".to_owned(),
-                        &owned_points,
+                        owned_points,
                         &[],
                         Vec::new(),
                         Vec::new(),
@@ -146,8 +146,7 @@ fn bench_track_build(criterion: &mut Criterion) {
                         FileSource::GtdPath(PathBuf::from("bench.gtd")),
                         FileMeta::default(),
                         Vec::new(),
-                    );
-                    (loaded, owned_points)
+                    )
                 },
                 BatchSize::PerIteration,
             );
@@ -166,7 +165,7 @@ fn bench_track_substeps(criterion: &mut Criterion) {
     let points = TrackLayout::SingleTrack.build_points();
     let built = gt_track_builder::build_loaded_file(
         "bench.gtd".to_owned(),
-        &points,
+        points,
         &[],
         Vec::new(),
         Vec::new(),

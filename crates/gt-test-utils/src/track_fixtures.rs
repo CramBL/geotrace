@@ -139,7 +139,7 @@ pub fn build_file(
 ) -> LoadedFile {
     gt_track_builder::build_loaded_file(
         name.to_owned(),
-        points,
+        points.to_vec(),
         &custom_markers,
         event_markers,
         event_marker_styles,

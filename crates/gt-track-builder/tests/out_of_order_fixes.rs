@@ -27,7 +27,7 @@ fn measured_fix_at(millis: i64) -> NavPoint {
 fn build(points: &[NavPoint], event_markers: Vec<EventMarker>) -> LoadedFile {
     gt_track_builder::build_loaded_file(
         "out_of_order.gtd".to_owned(),
-        points,
+        points.to_vec(),
         &[],
         event_markers,
         vec![],

@@ -73,7 +73,7 @@ pub(in crate::app) fn recording(
     );
     gt_track_builder::build_loaded_file(
         filename.to_owned(),
-        &points,
+        points,
         &[],
         Vec::new(),
         Vec::new(),

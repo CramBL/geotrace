@@ -70,7 +70,7 @@ fn a_recording_with_dead_reckoned_fixes_with_headings() -> Vec<LoadedFile> {
         .collect();
     vec![gt_track_builder::build_loaded_file(
         "heading_ghost_stretch.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![],
         vec![],
@@ -98,7 +98,7 @@ fn a_recording_with_an_event_marker_among_dead_reckoned_fixes() -> Vec<LoadedFil
     );
     vec![gt_track_builder::build_loaded_file(
         "ghost_stretch.gtd".to_owned(),
-        &points,
+        points,
         &[],
         vec![marker],
         vec![],
