@@ -809,6 +809,11 @@ impl NavPoint {
         self.legacy_satellites = satellite_evidence.legacy_report();
         self.satellite_evidence = satellite_evidence;
     }
+
+    pub(crate) fn set_legacy_satellites(&mut self, report: SatelliteReport) {
+        self.satellite_evidence = SatelliteEvidence::from(&report);
+        self.legacy_satellites = Some(report);
+    }
 }
 
 /// A map annotation with its interpolated position on the nav track.

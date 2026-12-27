@@ -106,7 +106,6 @@ impl Columns {
     }
 }
 
-#[derive(Default)]
 struct ReportColumns {
     nav_point_idx: Vec<u64>,
     gps: Vec<u64>,
@@ -129,6 +128,20 @@ struct ReportMetadata<'a> {
 }
 
 impl ReportColumns {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            nav_point_idx: Vec::with_capacity(capacity),
+            gps: Vec::with_capacity(capacity),
+            sys: Vec::with_capacity(capacity),
+            scope: Vec::with_capacity(capacity),
+            coverage: Vec::with_capacity(capacity),
+            count: Vec::with_capacity(capacity),
+            count_present: Vec::with_capacity(capacity),
+            normalized_time: Vec::with_capacity(capacity),
+            input_order: Vec::with_capacity(capacity),
+        }
+    }
+
     fn push(
         &mut self,
         name: &'static str,
@@ -234,7 +247,6 @@ impl ReportColumns {
     }
 }
 
-#[derive(Default)]
 struct IdentityColumns {
     report_idx: Vec<u64>,
     constellation: Vec<u8>,
@@ -242,6 +254,14 @@ struct IdentityColumns {
 }
 
 impl IdentityColumns {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            report_idx: Vec::with_capacity(capacity),
+            constellation: Vec::with_capacity(capacity),
+            prn: Vec::with_capacity(capacity),
+        }
+    }
+
     fn push(&mut self, report: usize, identity: SatelliteIdentity) {
         self.report_idx.push(report as u64);
         self.constellation.push(identity.constellation.wire_code());
@@ -277,14 +297,33 @@ impl IdentityColumns {
 }
 
 pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Error> {
-    let mut usage_reports = ReportColumns::default();
-    let mut observation_reports = ReportColumns::default();
-    let mut usage_rows = IdentityColumns::default();
-    let mut observation_rows = IdentityColumns::default();
-    let mut memberships = Vec::new();
-    let mut elevations = Vec::new();
-    let mut azimuths = Vec::new();
-    let mut signals = Vec::new();
+    let mut usage_report_count = 0_usize;
+    let mut observation_report_count = 0_usize;
+    let mut usage_row_count = 0_usize;
+    let mut observation_row_count = 0_usize;
+    for point in file.nav_points() {
+        let evidence = point.satellite_evidence();
+        usage_report_count += evidence.usage.len();
+        observation_report_count += evidence.observations.len();
+        for report in &evidence.usage {
+            usage_row_count += report.satellites.len();
+        }
+        for report in &evidence.observations {
+            observation_row_count += report.satellites.len();
+        }
+    }
+    if usage_report_count == 0 && observation_report_count == 0 {
+        return Ok(());
+    }
+
+    let mut usage_reports = ReportColumns::with_capacity(usage_report_count);
+    let mut observation_reports = ReportColumns::with_capacity(observation_report_count);
+    let mut usage_rows = IdentityColumns::with_capacity(usage_row_count);
+    let mut observation_rows = IdentityColumns::with_capacity(observation_row_count);
+    let mut memberships = Vec::with_capacity(usage_row_count);
+    let mut elevations = Vec::with_capacity(observation_row_count);
+    let mut azimuths = Vec::with_capacity(observation_row_count);
+    let mut signals = Vec::with_capacity(observation_row_count);
     for (point_index, point) in file.nav_points().iter().enumerate() {
         for report in &point.satellite_evidence().usage {
             let report_index = usage_reports.nav_point_idx.len();
@@ -401,12 +440,10 @@ impl Columns {
         let orders = self
             .column("input_order", NumericType::U64)?
             .read::<u64>()?;
-        times
-            .into_iter()
-            .zip(orders)
-            .enumerate()
-            .map(|(record, (time, order))| {
-                Ok(read::decode_optional_timestamp(
+        let mut placements = Vec::with_capacity(self.rows);
+        for (record, (time, order)) in times.into_iter().zip(orders).enumerate() {
+            placements.push(
+                read::decode_optional_timestamp(
                     FieldLocation {
                         group: self.name,
                         dataset: "normalized_time_us",
@@ -414,9 +451,10 @@ impl Columns {
                     record,
                     time,
                 )?
-                .map(|time| SatelliteReportPlacement::new(time, order)))
-            })
-            .collect()
+                .map(|time| SatelliteReportPlacement::new(time, order)),
+            );
+        }
+        Ok(placements)
     }
 
     fn reports(&self) -> Result<Vec<DecodedReport>, Error> {
@@ -441,100 +479,92 @@ impl Columns {
         let supported_scope = Constellation::iter().fold(0_u32, |mask, constellation| {
             mask | (1 << constellation.wire_code())
         });
-        points
-            .into_iter()
-            .zip(gps)
-            .zip(sys)
-            .zip(scopes)
-            .zip(coverage)
-            .zip(counts)
-            .zip(count_presence)
-            .enumerate()
-            .map(
-                |(record, ((((((point, gps), sys), scope), coverage), count), present))| {
-                    let recorded = RecordedFixTimestamps {
-                        gps: read::decode_optional_timestamp(
-                            FieldLocation {
-                                group: self.name,
-                                dataset: "gps_time_us",
-                            },
-                            record,
-                            gps,
-                        )?,
-                        sys: read::decode_optional_timestamp(
-                            FieldLocation {
-                                group: self.name,
-                                dataset: "sys_time_us",
-                            },
-                            record,
-                            sys,
-                        )?,
-                    };
-                    let time = NavFixTime::from_recorded(recorded).ok_or(
-                        Error::SatelliteReportWithoutTimestamp {
-                            group: self.name,
-                            report: record,
-                        },
-                    )?;
-                    let scope = if scope == 0 {
-                        SatelliteScope::Global
-                    } else {
-                        if scope & !supported_scope != 0 {
-                            return Err(self.invalid_tag("scope", record, scope));
-                        }
-                        let mut constellations = Constellation::iter()
-                            .filter(|constellation| scope & (1 << constellation.wire_code()) != 0);
-                        let first = constellations
-                            .next()
-                            .ok_or_else(|| self.invalid_tag("scope", record, scope))?;
-                        SatelliteScope::Constellations(ConstellationSet::new(first, constellations))
-                    };
-                    let coverage = match coverage {
-                        0 => SatelliteCoverage::Complete,
-                        1 => SatelliteCoverage::Partial,
-                        code => return Err(self.invalid_tag("coverage", record, u32::from(code))),
-                    };
-                    let count = match present {
-                        0 => None,
-                        1 => Some(count),
-                        code => {
-                            return Err(self.invalid_tag(
-                                "reported_count_present",
-                                record,
-                                u32::from(code),
-                            ));
-                        }
-                    };
-                    Ok(DecodedReport {
-                        point,
-                        time,
-                        scope,
-                        coverage,
-                        count,
-                        placement: placements.get(record).copied().flatten(),
-                    })
+        let mut decoded = Vec::with_capacity(self.rows);
+        for (record, (((((((point, gps), sys), scope), coverage), count), present), placement)) in
+            points
+                .into_iter()
+                .zip(gps)
+                .zip(sys)
+                .zip(scopes)
+                .zip(coverage)
+                .zip(counts)
+                .zip(count_presence)
+                .zip(placements)
+                .enumerate()
+        {
+            let recorded = RecordedFixTimestamps {
+                gps: read::decode_optional_timestamp(
+                    FieldLocation {
+                        group: self.name,
+                        dataset: "gps_time_us",
+                    },
+                    record,
+                    gps,
+                )?,
+                sys: read::decode_optional_timestamp(
+                    FieldLocation {
+                        group: self.name,
+                        dataset: "sys_time_us",
+                    },
+                    record,
+                    sys,
+                )?,
+            };
+            let time = NavFixTime::from_recorded(recorded).ok_or(
+                Error::SatelliteReportWithoutTimestamp {
+                    group: self.name,
+                    report: record,
                 },
-            )
-            .collect()
+            )?;
+            let scope = if scope == 0 {
+                SatelliteScope::Global
+            } else {
+                if scope & !supported_scope != 0 {
+                    return Err(self.invalid_tag("scope", record, scope));
+                }
+                let mut constellations = Constellation::iter()
+                    .filter(|constellation| scope & (1 << constellation.wire_code()) != 0);
+                let first = constellations
+                    .next()
+                    .ok_or_else(|| self.invalid_tag("scope", record, scope))?;
+                SatelliteScope::Constellations(ConstellationSet::new(first, constellations))
+            };
+            let coverage = match coverage {
+                0 => SatelliteCoverage::Complete,
+                1 => SatelliteCoverage::Partial,
+                code => return Err(self.invalid_tag("coverage", record, u32::from(code))),
+            };
+            let count = match present {
+                0 => None,
+                1 => Some(count),
+                code => {
+                    return Err(self.invalid_tag(
+                        "reported_count_present",
+                        record,
+                        u32::from(code),
+                    ));
+                }
+            };
+            decoded.push(DecodedReport {
+                point,
+                time,
+                scope,
+                coverage,
+                count,
+                placement,
+            });
+        }
+        Ok(decoded)
     }
 
-    fn identities(&self) -> Result<Vec<(u64, SatelliteIdentity)>, Error> {
-        let reports = self.column("report_idx", NumericType::U64)?.read::<u64>()?;
-        let constellations = self
-            .column("constellation", NumericType::U8)?
-            .read::<u8>()?;
-        let prns = self.column("prn", NumericType::U32)?.read::<u32>()?;
-        reports
-            .into_iter()
-            .zip(constellations)
-            .zip(prns)
-            .enumerate()
-            .map(|(record, ((report, code), prn))| {
-                let constellation = Constellation::from_wire_code(code, self.name)
-                    .map_err(|_error| self.invalid_tag("constellation", record, u32::from(code)))?;
-                Ok((report, SatelliteIdentity::new(constellation, prn)))
-            })
-            .collect()
+    fn read_identity_columns(&self) -> Result<IdentityColumns, Error> {
+        Ok(IdentityColumns {
+            report_idx: self.column("report_idx", NumericType::U64)?.read::<u64>()?,
+            constellation: self
+                .column("constellation", NumericType::U8)?
+                .read::<u8>()?,
+            prn: self.column("prn", NumericType::U32)?.read::<u32>()?,
+        })
     }
 }
 
@@ -582,23 +612,33 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
     let mut evidence = vec![SatelliteEvidence::default(); points.len()];
     if let Some(columns) = usage {
         let metadata = columns.reports()?;
-        let mut reports: Vec<_> = metadata
-            .iter()
-            .map(|report| SatelliteUsageReport {
+        let rows = usage_rows.ok_or(Error::MissingSatelliteGroup { group: USAGE_ROWS })?;
+        let identity_columns = rows.read_identity_columns()?;
+        let memberships = rows.column("membership", NumericType::U8)?.read::<u8>()?;
+        let row_counts = read::count_rows_per_slot(&identity_columns.report_idx, metadata.len());
+        let mut report_points = Vec::with_capacity(metadata.len());
+        let mut reports = Vec::with_capacity(metadata.len());
+        for (report, row_count) in metadata.into_iter().zip(row_counts) {
+            report_points.push(report.point);
+            reports.push(SatelliteUsageReport {
                 time: report.time,
                 placement: report.placement,
-                scope: report.scope.clone(),
+                scope: report.scope,
                 coverage: report.coverage,
                 reported_count: report.count,
-                satellites: Vec::new(),
-            })
-            .collect();
-        let rows = usage_rows.ok_or(Error::MissingSatelliteGroup { group: USAGE_ROWS })?;
-        let identities = rows.identities()?;
-        let memberships = rows.column("membership", NumericType::U8)?.read::<u8>()?;
-        for (record, ((report, identity), membership)) in
-            identities.into_iter().zip(memberships).enumerate()
+                satellites: Vec::with_capacity(row_count),
+            });
+        }
+        for (record, (((report, code), prn), membership)) in identity_columns
+            .report_idx
+            .into_iter()
+            .zip(identity_columns.constellation)
+            .zip(identity_columns.prn)
+            .zip(memberships)
+            .enumerate()
         {
+            let constellation = Constellation::from_wire_code(code, rows.name)
+                .map_err(|_error| rows.invalid_tag("constellation", record, u32::from(code)))?;
             let membership = match membership {
                 0 => SatelliteMembership::Unknown,
                 1 => SatelliteMembership::Unused,
@@ -616,9 +656,18 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
                 report,
             )?
             .satellites
-            .push(SatelliteUsage::new(identity, membership));
+            .push(SatelliteUsage::new(
+                SatelliteIdentity::new(constellation, prn),
+                membership,
+            ));
         }
-        for (record, (metadata, report)) in metadata.into_iter().zip(reports).enumerate() {
+        for (point_evidence, report_count) in evidence
+            .iter_mut()
+            .zip(read::count_rows_per_slot(&report_points, points.len()))
+        {
+            point_evidence.usage.reserve_exact(report_count);
+        }
+        for (record, (point, report)) in report_points.into_iter().zip(reports).enumerate() {
             read::row_addressed_by_index(
                 &mut evidence,
                 "nav_points",
@@ -627,7 +676,7 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
                     dataset: "nav_point_idx",
                 },
                 record,
-                metadata.point,
+                point,
             )?
             .usage
             .push(report);
@@ -639,31 +688,39 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
     }
     if let Some(columns) = observations {
         let metadata = columns.reports()?;
-        let mut reports: Vec<_> = metadata
-            .iter()
-            .map(|report| SatelliteObservationReport {
-                time: report.time,
-                placement: report.placement,
-                scope: report.scope.clone(),
-                coverage: report.coverage,
-                reported_count: report.count,
-                satellites: Vec::new(),
-            })
-            .collect();
         let rows = observation_rows.ok_or(Error::MissingSatelliteGroup {
             group: OBSERVATION_ROWS,
         })?;
-        let identities = rows.identities()?;
+        let identity_columns = rows.read_identity_columns()?;
         let elevations = rows.column("elevation", NumericType::F32)?.read::<f32>()?;
         let azimuths = rows.column("azimuth", NumericType::F32)?.read::<f32>()?;
         let signals = rows.column("snr", NumericType::F32)?.read::<f32>()?;
-        for (record, ((((report, identity), elevation), azimuth), snr)) in identities
+        let row_counts = read::count_rows_per_slot(&identity_columns.report_idx, metadata.len());
+        let mut report_points = Vec::with_capacity(metadata.len());
+        let mut reports = Vec::with_capacity(metadata.len());
+        for (report, row_count) in metadata.into_iter().zip(row_counts) {
+            report_points.push(report.point);
+            reports.push(SatelliteObservationReport {
+                time: report.time,
+                placement: report.placement,
+                scope: report.scope,
+                coverage: report.coverage,
+                reported_count: report.count,
+                satellites: Vec::with_capacity(row_count),
+            });
+        }
+        for (record, (((((report, code), prn), elevation), azimuth), snr)) in identity_columns
+            .report_idx
             .into_iter()
+            .zip(identity_columns.constellation)
+            .zip(identity_columns.prn)
             .zip(elevations)
             .zip(azimuths)
             .zip(signals)
             .enumerate()
         {
+            let constellation = Constellation::from_wire_code(code, rows.name)
+                .map_err(|_error| rows.invalid_tag("constellation", record, u32::from(code)))?;
             read::row_addressed_by_index(
                 &mut reports,
                 OBSERVATION_REPORTS,
@@ -676,13 +733,19 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
             )?
             .satellites
             .push(SatelliteObservation {
-                identity,
+                identity: SatelliteIdentity::new(constellation, prn),
                 elevation: (!elevation.is_nan()).then_some(elevation),
                 azimuth: (!azimuth.is_nan()).then_some(azimuth),
                 snr: (!snr.is_nan()).then_some(snr),
             });
         }
-        for (record, (metadata, report)) in metadata.into_iter().zip(reports).enumerate() {
+        for (point_evidence, report_count) in evidence
+            .iter_mut()
+            .zip(read::count_rows_per_slot(&report_points, points.len()))
+        {
+            point_evidence.observations.reserve_exact(report_count);
+        }
+        for (record, (point, report)) in report_points.into_iter().zip(reports).enumerate() {
             read::row_addressed_by_index(
                 &mut evidence,
                 "nav_points",
@@ -691,7 +754,7 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
                     dataset: "nav_point_idx",
                 },
                 record,
-                metadata.point,
+                point,
             )?
             .observations
             .push(report);
