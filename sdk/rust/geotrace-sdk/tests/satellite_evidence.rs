@@ -270,6 +270,56 @@ fn consistent_aggregates_count_distinct_identities() {
     assert_eq!(evidence.legacy_report(), Some(legacy));
 }
 
+#[rstest]
+#[case::prn_zero(0)]
+#[case::word_0_end(63)]
+#[case::word_1_start(64)]
+#[case::qzss_nmea_start(193)]
+#[case::qzss_nmea_end(202)]
+#[case::stack_bitset_end(255)]
+#[case::overflow_start(256)]
+#[case::overflow_max(u32::MAX)]
+fn legacy_report_handles_bitset_and_overflow_prn_boundaries(#[case] prn: u32) {
+    let legacy = SatelliteReport {
+        time: NavFixTime::Receiver(test_util::base()),
+        tracked: vec![
+            Satellite::builder()
+                .constellation(Constellation::Qzss)
+                .prn(prn)
+                .in_fix(true)
+                .snr(40.0)
+                .build(),
+            Satellite::builder()
+                .constellation(Constellation::Gps)
+                .prn(prn)
+                .in_fix(false)
+                .snr(35.0)
+                .build(),
+        ],
+    };
+
+    let mut paired = SatelliteEvidence::from(&legacy);
+    paired.usage[0].reported_count = Some(1);
+    paired.observations[0].reported_count = Some(2);
+    assert_eq!(paired.legacy_report(), Some(legacy.clone()));
+
+    let mut unpaired = paired.clone();
+    unpaired.usage[0].satellites.reverse();
+    assert_eq!(unpaired.legacy_report(), Some(legacy));
+
+    let mut conflicting = unpaired.clone();
+    conflicting.usage[0].satellites.push(SatelliteUsage::new(
+        SatelliteIdentity::new(Constellation::Qzss, prn),
+        SatelliteMembership::Unused,
+    ));
+    assert_eq!(conflicting.legacy_report(), None);
+
+    let mut unobserved_used = unpaired;
+    unobserved_used.observations[0].satellites.remove(0);
+    unobserved_used.observations[0].reported_count = Some(1);
+    assert_eq!(unobserved_used.legacy_report(), None);
+}
+
 #[test]
 fn legacy_nav_point_access_preserves_report_presence() {
     let mut point = NavPoint::from_legacy(

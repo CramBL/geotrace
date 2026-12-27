@@ -9,6 +9,7 @@ use crate::error::{
     self, BuildError, Error, FieldLocation, MetaField, MetaStringWithNul, UnplacedRecordCounts,
     VariantPathError,
 };
+use crate::satellite_evidence::SatelliteIdentitySet;
 use crate::time_types::{GpsTime, SysTime};
 use crate::types::{
     Annotation, Channel, Constellation, EventMarker, EventMarkerColor, EventMarkerIconChoice,
@@ -919,6 +920,94 @@ struct SatelliteIssues {
 }
 
 impl SatelliteIssues {
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "one branch per validation rule; splitting would obscure rather than clarify"
+    )]
+    fn check_report(
+        &mut self,
+        seen: &mut SatelliteIdentitySet,
+        rows: impl IntoIterator<Item = SatelliteObservation>,
+    ) {
+        seen.clear();
+        let mut has_duplicate = false;
+
+        for sat in rows {
+            let prn = sat.identity.prn;
+
+            if !seen.insert(sat.identity) {
+                has_duplicate = true;
+            }
+
+            if prn == 0 {
+                self.prn_zero += 1;
+                // Skip further range checks. PRN 0 is invalid for all constellations.
+                continue;
+            }
+
+            match sat.identity.constellation {
+                Constellation::Gps => match prn {
+                    1..=32 => {}
+                    33..=64 => self.gps_sbas_range += 1,
+                    _ => self.gps_out_of_range += 1,
+                },
+                Constellation::Glonass => match prn {
+                    1..=32 => {}
+                    65..=96 => self.glo_offset_range += 1,
+                    _ => self.glo_out_of_range += 1,
+                },
+                Constellation::Galileo => {
+                    if prn > 36 {
+                        self.gal_out_of_range += 1;
+                    }
+                }
+                Constellation::Beidou => {
+                    if prn > 63 {
+                        self.bds_out_of_range += 1;
+                    }
+                }
+                Constellation::Navic => {
+                    if prn > 14 {
+                        self.navic_out_of_range += 1;
+                    }
+                }
+                Constellation::Qzss => {
+                    if prn > 10 {
+                        self.qzss_out_of_range += 1;
+                    }
+                }
+            }
+
+            if let Some(el) = sat.elevation {
+                if el < 0.0 {
+                    self.elevation_negative += 1;
+                } else if el > 90.0 {
+                    self.elevation_above_90 += 1;
+                }
+            }
+
+            if let Some(az) = sat.azimuth
+                && !(0.0..360.0).contains(&az)
+            {
+                self.azimuth_out_of_range += 1;
+            }
+
+            if let Some(snr) = sat.snr {
+                if snr < 0.0 {
+                    self.snr_negative += 1;
+                } else if snr::is_no_data_sentinel(snr) {
+                    self.snr_sentinel_99 += 1;
+                } else if snr > 60.0 {
+                    self.snr_above_60 += 1;
+                }
+            }
+        }
+
+        if has_duplicate {
+            self.reports_with_duplicate_prn += 1;
+        }
+    }
+
     fn to_records(&self) -> Vec<SatelliteWarning> {
         // One row per issue category: its count and the human-readable text.
         // Driving the records off a table keeps each kind a single line: a new
@@ -1053,117 +1142,28 @@ impl SatelliteIssues {
 pub fn collect_satellite_warnings<'a>(
     reports: impl IntoIterator<Item = &'a SatelliteReport>,
 ) -> Vec<SatelliteWarning> {
-    collect_satellite_issues_inner(reports.into_iter().map(|report| {
-        report
-            .tracked
-            .iter()
-            .map(SatelliteObservation::from)
-            .collect::<Vec<_>>()
-    }))
-    .to_records()
-}
-
-/// Inner implementation shared by the public API and the internal builder path.
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "one branch per validation rule; splitting would obscure rather than clarify"
-)]
-fn collect_satellite_issues_inner(
-    reports: impl Iterator<Item = impl AsRef<[SatelliteObservation]>>,
-) -> SatelliteIssues {
     let mut issues = SatelliteIssues::default();
-
+    let mut seen = SatelliteIdentitySet::default();
     for report in reports {
-        let tracked = report.as_ref();
-        let mut has_duplicate = false;
-
-        for (i, sat) in tracked.iter().enumerate() {
-            let prn = sat.identity.prn;
-
-            // Scanning the rows before this one allocates nothing, and costs about as
-            // much as hashing them: a report has at most a few dozen rows.
-            if tracked
-                .iter()
-                .take(i)
-                .any(|earlier| earlier.identity == sat.identity)
-            {
-                has_duplicate = true;
-            }
-
-            if prn == 0 {
-                issues.prn_zero += 1;
-                // Skip further range checks. PRN 0 is invalid for all constellations.
-                continue;
-            }
-
-            match sat.identity.constellation {
-                Constellation::Gps => match prn {
-                    1..=32 => {}
-                    33..=64 => issues.gps_sbas_range += 1,
-                    _ => issues.gps_out_of_range += 1,
-                },
-                Constellation::Glonass => match prn {
-                    1..=32 => {}
-                    65..=96 => issues.glo_offset_range += 1,
-                    _ => issues.glo_out_of_range += 1,
-                },
-                Constellation::Galileo => {
-                    if prn > 36 {
-                        issues.gal_out_of_range += 1;
-                    }
-                }
-                Constellation::Beidou => {
-                    if prn > 63 {
-                        issues.bds_out_of_range += 1;
-                    }
-                }
-                Constellation::Navic => {
-                    if prn > 14 {
-                        issues.navic_out_of_range += 1;
-                    }
-                }
-                Constellation::Qzss => {
-                    if prn > 10 {
-                        issues.qzss_out_of_range += 1;
-                    }
-                }
-            }
-
-            if let Some(el) = sat.elevation {
-                if el < 0.0 {
-                    issues.elevation_negative += 1;
-                } else if el > 90.0 {
-                    issues.elevation_above_90 += 1;
-                }
-            }
-
-            if let Some(az) = sat.azimuth
-                && !(0.0..360.0).contains(&az)
-            {
-                issues.azimuth_out_of_range += 1;
-            }
-
-            if let Some(snr) = sat.snr {
-                if snr < 0.0 {
-                    issues.snr_negative += 1;
-                } else if sat.snr.is_some_and(snr::is_no_data_sentinel) {
-                    issues.snr_sentinel_99 += 1;
-                } else if snr > 60.0 {
-                    issues.snr_above_60 += 1;
-                }
-            }
-        }
-
-        if has_duplicate {
-            issues.reports_with_duplicate_prn += 1;
-        }
+        issues.check_report(
+            &mut seen,
+            report.tracked.iter().map(SatelliteObservation::from),
+        );
     }
-
-    issues
+    issues.to_records()
 }
 
 fn collect_satellite_issues(reports: &[InternalSatReport]) -> SatelliteIssues {
-    collect_satellite_issues_inner(reports.iter().map(InternalSatReport::diagnostic_rows))
+    let mut issues = SatelliteIssues::default();
+    let mut seen = SatelliteIdentitySet::default();
+    for report in reports {
+        if let Some(rows) = report.observation_rows() {
+            issues.check_report(&mut seen, rows.iter().copied());
+        } else {
+            issues.check_report(&mut seen, report.usage_diagnostic_rows());
+        }
+    }
+    issues
 }
 
 fn validate_satellite_data(reports: &[InternalSatReport]) {
@@ -1422,5 +1422,24 @@ mod tests {
         ];
         let issues = collect_satellite_issues(&reports);
         assert_eq!(issues.prn_zero, 3);
+    }
+
+    #[rstest]
+    #[case::word_0_end(Constellation::Gps, 63)]
+    #[case::word_1_start(Constellation::Gps, 64)]
+    #[case::qzss_nmea_range(Constellation::Qzss, 193)]
+    #[case::stack_bitset_end(Constellation::Qzss, 255)]
+    #[case::overflow_start(Constellation::Gps, 256)]
+    #[case::overflow_max(Constellation::Qzss, u32::MAX)]
+    fn duplicate_detection_handles_bitset_and_overflow_prns_across_reports(
+        #[case] constellation: Constellation,
+        #[case] prn: u32,
+    ) {
+        let reports = vec![
+            report(vec![sat(constellation, prn), sat(constellation, prn)]),
+            report(vec![sat(constellation, prn)]),
+        ];
+        let issues = collect_satellite_issues(&reports);
+        assert_eq!(issues.reports_with_duplicate_prn, 1);
     }
 }
