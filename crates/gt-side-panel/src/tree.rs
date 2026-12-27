@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::ptr;
+use std::sync::{Arc, Weak};
 
 use gt_history_types::{DatabaseRef, StoredLayoutRevision, StoredTrackSnapshotUpdate, TrackState};
 use gt_loaded_files::{LoadedFileEntry, LoadedFileId, LoadedFilesView};
 use gt_types::{
     DataCategory, DataCategorySet, FileIdx, GeneratedMarkerKindTag, Generation, LoadedTrack,
-    TrackIdx, TrackRef, Versioned,
+    NavPoint, TrackIdx, TrackRef, Versioned,
 };
 use gt_ui_types::{
     EventMarkerVisibility, FileVisibility, GeneratedMarkerVisibility, TrackDataVisibility,
@@ -166,6 +168,11 @@ enum TrackCheckEdit {
     Unrecorded,
 }
 
+struct CachedSatelliteReportIndices {
+    points: Weak<Vec<NavPoint>>,
+    indices: Vec<usize>,
+}
+
 pub struct TrackNode {
     pub expanded: bool,
     pub check: CheckState,
@@ -192,6 +199,7 @@ pub struct TrackNode {
     /// [`gt_types::track::TrackMetadata::index`] of the track this node is
     /// built from, one half of the [`TrackStateKey`] its state moves by.
     track_number: usize,
+    satellite_report_indices: Option<CachedSatelliteReportIndices>,
 }
 
 impl TrackNode {
@@ -212,6 +220,7 @@ impl TrackNode {
             event_paths: EventPathTree::default(),
             event_filter: String::new(),
             channels_expanded: false,
+            satellite_report_indices: None,
         }
     }
 
@@ -229,6 +238,31 @@ impl TrackNode {
                 .iter()
                 .map(|marker| marker.variant_path.as_str()),
         );
+    }
+
+    fn satellite_report_indices(&mut self, track: &LoadedTrack) -> &[usize] {
+        let cache_valid = self
+            .satellite_report_indices
+            .as_ref()
+            .is_some_and(|cached| {
+                cached.points.strong_count() > 0
+                    && ptr::eq(cached.points.as_ptr(), Arc::as_ptr(&track.points))
+            });
+        if !cache_valid {
+            let indices = track
+                .points
+                .iter()
+                .enumerate()
+                .filter_map(|(pi, point)| point.satellites.is_some().then_some(pi))
+                .collect();
+            self.satellite_report_indices = Some(CachedSatelliteReportIndices {
+                points: Arc::downgrade(&track.points),
+                indices,
+            });
+        }
+        self.satellite_report_indices
+            .as_ref()
+            .map_or(&[], |cached| cached.indices.as_slice())
     }
 }
 
@@ -1347,6 +1381,17 @@ impl TreeState {
             .get_mut(&mut track.fi.get_mut(&mut self.files)?.tracks)
     }
 
+    pub(crate) fn satellite_report_indices(
+        &mut self,
+        track_ref: TrackRef,
+        track: &LoadedTrack,
+    ) -> &[usize] {
+        let Some(node) = self.track_node_mut(track_ref) else {
+            return &[];
+        };
+        node.satellite_report_indices(track)
+    }
+
     /// Returns the derived visibility state for gt-map renderers.
     pub fn visibility(&self) -> &TrackDataVisibility {
         self.visibility.get()
@@ -1590,4 +1635,56 @@ fn aggregate_check_states(mut states: impl Iterator<Item = CheckState>) -> Optio
         }
     }
     Some(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use gt_loaded_files::{FileHistory, LoadedFiles};
+    use gt_test_utils::FileParts;
+    use gt_types::fixtures::{self, FixKind, NavPointSpec};
+
+    use super::*;
+
+    #[test]
+    fn satellite_report_indices_caches_and_invalidates_when_points_change() {
+        let points = fixtures::nav_points_from_specs(
+            fixtures::utc_instant(2026, 1, 1, 12, 0),
+            6,
+            1_000,
+            |index| NavPointSpec {
+                fix: if index % 2 == 1 {
+                    FixKind::Measured
+                } else {
+                    FixKind::GhostWithoutHeading
+                },
+                eph_m: None,
+            },
+        );
+        let file = gt_test_utils::build_file("sparse.gtd", &points, FileParts::default());
+        let mut files = LoadedFiles::new();
+        files.push(file, FileHistory::None);
+        let mut tree = TreeState::new();
+        tree.sync_from_loaded_files(files.view());
+
+        let track_ref = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+        let track = files
+            .view()
+            .files()
+            .first()
+            .and_then(|file| file.tracks.first())
+            .cloned()
+            .expect("built track");
+        assert_eq!(tree.satellite_report_indices(track_ref, &track), &[1, 3, 5]);
+        let cached_ptr = tree.satellite_report_indices(track_ref, &track).as_ptr();
+        assert_eq!(
+            tree.satellite_report_indices(track_ref, &track).as_ptr(),
+            cached_ptr
+        );
+
+        let mut updated = track;
+        if let Some(point) = Arc::make_mut(&mut updated.points).get_mut(1) {
+            point.satellites = None;
+        }
+        assert_eq!(tree.satellite_report_indices(track_ref, &updated), &[3, 5]);
+    }
 }

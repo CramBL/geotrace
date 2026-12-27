@@ -4,6 +4,7 @@
 )]
 
 use egui::CentralPanel;
+use egui::accesskit::Role;
 use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
 use egui_phosphor::regular::CARET_RIGHT as ICON_CARET_RIGHT;
 use egui_phosphor::regular::CHECK_SQUARE as ICON_CHECK_SQUARE;
@@ -30,12 +31,18 @@ use gt_test_utils::fixtures::FixCountsAroundAGap;
 use gt_test_utils::{
     By, FileParts, HarnessInteraction as _, Node, NodeT as _, Queryable as _, TestHarness,
 };
+use gt_types::coordinates::{Latitude, Longitude};
+use gt_types::fixtures::{self, FixKind};
+use gt_types::time_types::GpsTime;
+use gt_types::tpv::TimePositionVelocity;
 use gt_types::{
-    CustomMarker, FileIdx, FixRef, FixStats, LoadWarning, MarkerIcon, MarkerRequirement, NavPoint,
-    PointIdx, SolutionState, TrackIdx, TrackRef,
+    CustomMarker, DataCategory, FileIdx, FixRef, FixStats, LoadWarning, MarkerIcon,
+    MarkerRequirement, NavPoint, PointIdx, SolutionState, TrackIdx, TrackRef,
 };
 use gt_ui_components::MetadataView;
-use gt_ui_types::{DisplayCategory, DisplayMask, HighlightScope, MapHighlight, SnapCosting};
+use gt_ui_types::{
+    DisplayCategory, DisplayMask, HighlightScope, MapElementRef, MapHighlight, SnapCosting,
+};
 use jiff::{SignedDuration, Timestamp};
 use rstest::rstest;
 use rustc_hash::FxHashMap;
@@ -3058,4 +3065,163 @@ fn snapshot_navigation_only_statistics(#[values(true, false)] dark_mode: bool) {
         "navigation_only_statistics_{}",
         if dark_mode { "dark" } else { "light" }
     ));
+}
+
+#[test]
+fn expanding_track_points_virtualizes_rows_and_preserves_pin_and_reveal() {
+    let points = gt_test_utils::fixtures::nav_data_with_gap(FixCountsAroundAGap {
+        before: 500,
+        after: 10,
+    });
+    let file = gt_test_utils::build_file("large.gtd", &points, FileParts::default());
+    let first_label = file
+        .tracks
+        .first()
+        .and_then(|track| track.points.first())
+        .map(|point| point.tpv.time().utc().strftime("%H:%M:%S").to_string())
+        .expect("first fix time");
+    let mut files = LoadedFiles::new();
+    files.push(file, FileHistory::None);
+    let mut state = make_state_from_files(files);
+    state.tree.toggle_expand_file(FileIdx::new(0));
+    state.tree.toggle_expand_track(first_track());
+    state
+        .tree
+        .toggle_category_expanded(first_track(), DataCategory::Tpv);
+
+    let mut harness = make_harness(state);
+    harness.run();
+
+    let rendered_buttons = harness
+        .inner
+        .query_all(By::new().role(Role::Button))
+        .count();
+    assert!(
+        rendered_buttons < 80,
+        "expected virtualized track point list to render only visible rows, got {rendered_buttons} buttons"
+    );
+
+    harness.inner.get_by_label(&first_label).click();
+    harness.run();
+    assert_eq!(
+        harness.state().highlight.sticky(),
+        Some(MapElementRef::Fix(FixRef::new(
+            first_track(),
+            PointIdx::new(0),
+        )))
+    );
+
+    let second_track = TrackRef::new(FileIdx::new(0), TrackIdx::new(1));
+    harness
+        .state_mut()
+        .tree
+        .reveal(NodeKey::Track(second_track));
+    harness.run();
+    assert!(
+        harness
+            .inner
+            .query_all(By::new().label_contains("#2"))
+            .count()
+            >= 2,
+        "revealing the track below a virtualized list scrolls it into view"
+    );
+}
+
+#[test]
+fn expanding_satellite_reports_virtualizes_sparse_report_rows() {
+    let start = test_util::utc(12, 0, 0);
+    let points: Vec<NavPoint> = (0_i64..400)
+        .map(|index| {
+            let time = start + SignedDuration::from_secs(index);
+            let lat = Latitude::new(55.0);
+            let lon = Longitude::new(12.0 + index as f64 * 0.0001);
+            if index % 4 == 0 {
+                fixtures::nav_point(time, lat, lon, FixKind::Measured)
+            } else {
+                NavPoint::new(
+                    TimePositionVelocity::builder()
+                        .time(GpsTime::from_utc(time))
+                        .lat(lat)
+                        .lon(lon)
+                        .build(),
+                    None,
+                )
+            }
+        })
+        .collect();
+    let file = gt_test_utils::build_file("sparse_sat.gtd", &points, FileParts::default());
+    let mut files = LoadedFiles::new();
+    files.push(file, FileHistory::None);
+    let mut state = make_state_from_files(files);
+    state.tree.toggle_expand_file(FileIdx::new(0));
+    state.tree.toggle_expand_track(first_track());
+    state
+        .tree
+        .toggle_category_expanded(first_track(), DataCategory::SatelliteReport);
+
+    let mut harness = make_harness(state);
+    harness.run();
+
+    let rendered_reports = harness
+        .inner
+        .query_all(By::new().label_contains("12/12"))
+        .count();
+    assert!(
+        rendered_reports > 0 && rendered_reports < 40,
+        "expected only visible satellite report rows, got {rendered_reports}"
+    );
+
+    harness.inner.get_by_label("12:00:00  12/12").click();
+    harness.run();
+    assert_eq!(
+        harness.state().highlight.sticky(),
+        Some(MapElementRef::SatelliteReport(FixRef::new(
+            first_track(),
+            PointIdx::new(0),
+        )))
+    );
+}
+
+#[test]
+fn expanding_custom_markers_virtualizes_rows() {
+    let points = gt_test_utils::fixtures::nav_points_from(test_util::utc(12, 0, 0), 200, 1);
+    let markers: Vec<CustomMarker> = (0..150)
+        .map(|index| {
+            CustomMarker::new(
+                test_util::utc(12, 0, 0) + SignedDuration::from_secs(index as i64),
+                format!("mark_{index:03}"),
+                MarkerIcon::Pin,
+                Latitude::new(55.0),
+                Longitude::new(12.0),
+            )
+        })
+        .collect();
+    let file = gt_test_utils::build_file(
+        "custom.gtd",
+        &points,
+        FileParts {
+            custom_markers: markers,
+            ..FileParts::default()
+        },
+    );
+    let mut files = LoadedFiles::new();
+    files.push(file, FileHistory::None);
+    let mut state = make_state_from_files(files);
+    state.tree.toggle_expand_file(FileIdx::new(0));
+    state.tree.toggle_expand_track(first_track());
+    state
+        .tree
+        .toggle_category_expanded(first_track(), DataCategory::CustomMarker);
+
+    let mut harness = make_harness(state);
+    harness.run();
+
+    let rendered_markers = harness
+        .inner
+        .query_all(By::new().label_contains("mark_"))
+        .count();
+    assert!(
+        rendered_markers > 0 && rendered_markers < 40,
+        "expected only visible custom marker rows, got {rendered_markers}"
+    );
 }

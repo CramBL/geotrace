@@ -33,6 +33,7 @@ use crate::track_columns::{
     self, TrackColumnCells, TrackColumnWidths, TrackRowCellColor, TrackRowControls,
 };
 use crate::tree::{CheckState, NodeKey, ShelveConfirmState, TreeState};
+use crate::virtual_list;
 use crate::widgets::{self, CHECKBOX_PADDING, PointClickRequests};
 
 /// A recording's metadata, captured when its note icon is clicked so the app can
@@ -1550,7 +1551,7 @@ fn render_category_section(
     display_mask: DisplayMask,
     tree: &mut TreeState,
     highlight: &mut MapHighlight,
-    render_items: impl FnOnce(&mut egui::Ui, &mut MapHighlight),
+    render_items: impl FnOnce(&mut egui::Ui, &mut TreeState, &mut MapHighlight),
 ) {
     if count == 0 {
         return;
@@ -1583,7 +1584,7 @@ fn render_category_section(
     }
     if expanded {
         ui.indent((cat, track_ref), |ui| {
-            render_items(ui, highlight);
+            render_items(ui, tree, highlight);
         });
     }
 }
@@ -1651,7 +1652,7 @@ fn render_track_categories(
         ctx.display_mask,
         ctx.tree,
         ctx.highlight,
-        |ui, highlight| {
+        |ui, _, highlight| {
             render_tpv_items(
                 ui,
                 track_ref,
@@ -1677,11 +1678,12 @@ fn render_track_categories(
         ctx.display_mask,
         ctx.tree,
         ctx.highlight,
-        |ui, highlight| {
+        |ui, tree, highlight| {
             render_satellite_report_items(
                 ui,
                 track_ref,
                 track,
+                tree,
                 scope,
                 highlight,
                 &mut PointClickRequests {
@@ -1703,7 +1705,7 @@ fn render_track_categories(
         ctx.display_mask,
         ctx.tree,
         ctx.highlight,
-        |ui, highlight| {
+        |ui, _, highlight| {
             render_custom_marker_items(
                 ui,
                 track_ref,
@@ -1914,25 +1916,38 @@ fn render_tpv_items(
     highlight: &mut MapHighlight,
     requests: &mut PointClickRequests<'_>,
 ) {
-    for (pi, point) in track.points.iter().enumerate() {
+    let row_height = virtual_list::selectable_row_height(ui);
+    virtual_list::show_rows(ui, track.points.len(), row_height, |ui, pi| {
+        let Some(point) = track.points.get(pi) else {
+            return;
+        };
         let point_ref = MapElementRef::Fix(FixRef::new(track_ref, PointIdx::new(pi)));
         let label = point.tpv.time().utc().strftime("%H:%M:%S").to_string();
         let lat_lon = drawn_at(track, pi);
         widgets::point_item_row(ui, point_ref, label, lat_lon, scope, highlight, requests);
-    }
+    });
 }
 
 fn render_satellite_report_items(
     ui: &mut egui::Ui,
     track_ref: TrackRef,
     track: &LoadedTrack,
+    tree: &mut TreeState,
     scope: MapPresence<'_>,
     highlight: &mut MapHighlight,
     requests: &mut PointClickRequests<'_>,
 ) {
-    for (pi, point) in track.points.iter().enumerate() {
+    let indices = tree.satellite_report_indices(track_ref, track);
+    let row_height = virtual_list::selectable_row_height(ui);
+    virtual_list::show_rows(ui, indices.len(), row_height, |ui, row| {
+        let Some(&pi) = indices.get(row) else {
+            return;
+        };
+        let Some(point) = track.points.get(pi) else {
+            return;
+        };
         let Some(sats) = &point.satellites else {
-            continue;
+            return;
         };
         let point_ref = MapElementRef::SatelliteReport(FixRef::new(track_ref, PointIdx::new(pi)));
         let time_str = sats.best_time().map_or_else(
@@ -1946,7 +1961,7 @@ fn render_satellite_report_items(
         );
         let lat_lon = drawn_at(track, pi);
         widgets::point_item_row(ui, point_ref, label, lat_lon, scope, highlight, requests);
-    }
+    });
 }
 
 /// Where the map draws the fix at `index`, in degrees.
@@ -1963,13 +1978,17 @@ fn render_custom_marker_items(
     highlight: &mut MapHighlight,
     requests: &mut PointClickRequests<'_>,
 ) {
-    for (pi, marker) in track.custom_markers.iter().enumerate() {
+    let row_height = virtual_list::selectable_row_height(ui);
+    virtual_list::show_rows(ui, track.custom_markers.len(), row_height, |ui, pi| {
+        let Some(marker) = track.custom_markers.get(pi) else {
+            return;
+        };
         let point_ref =
             MapElementRef::CustomMarker(CustomMarkerRef::new(track_ref, CustomMarkerIdx::new(pi)));
         let label = format!("{}  {}", marker.time.strftime("%H:%M:%S"), marker.label);
         let lat_lon = Some((marker.lat.as_degrees(), marker.lon.as_degrees()));
         widgets::point_item_row(ui, point_ref, label, lat_lon, scope, highlight, requests);
-    }
+    });
 }
 
 /// Render the "Generated markers" section as a tree: a category header (master
@@ -2064,9 +2083,17 @@ fn render_generated_markers_section(
                 continue;
             }
             ui.indent((tag, track_ref), |ui| {
-                for &pi in indices {
+                let row_height = virtual_list::selectable_row_height(ui);
+                let mut requests = PointClickRequests {
+                    map_center: ctx.map_center_request,
+                    popup_pos: ctx.popup_pos_request,
+                };
+                virtual_list::show_rows(ui, indices.len(), row_height, |ui, row| {
+                    let Some(&pi) = indices.get(row) else {
+                        return;
+                    };
                     let Some(marker) = track.generated_markers.get(pi) else {
-                        continue;
+                        return;
                     };
                     let point_ref = MapElementRef::GeneratedMarker(GeneratedMarkerRef::new(
                         track_ref,
@@ -2089,12 +2116,9 @@ fn render_generated_markers_section(
                         lat_lon,
                         scope,
                         ctx.highlight,
-                        &mut PointClickRequests {
-                            map_center: ctx.map_center_request,
-                            popup_pos: ctx.popup_pos_request,
-                        },
+                        &mut requests,
                     );
-                }
+                });
             });
         }
     });
