@@ -769,7 +769,7 @@ fn bench_jamming_overlay(criterion: &mut Criterion) {
         for &pointer_mode in OverlayPointer::VARIANTS {
             let pointer = pointer_mode.pos(view);
             let case = benchmark_case_name!("frame", framing, pointer_mode);
-            let mut bench = JammingBench::new();
+            let mut bench = JammingBench::default();
             let checked = bench.frame(&dataset, view, pointer, true);
             assert!(checked.solid_cells > 0, "{case} draws solid cells");
             assert!(checked.hatch_segments > 0, "{case} draws hatch segments");

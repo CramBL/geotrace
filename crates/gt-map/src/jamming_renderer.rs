@@ -5,31 +5,20 @@
 //! draw hatched, so they stay visible and stay distinguishable from a
 //! measured value.
 
-use std::ops::RangeInclusive;
-
-use egui::{Color32, Pos2, RichText, Shape, Stroke, Ui};
-use gt_jam::dataset::JamDataset;
+use egui::epaint::{Vertex, WHITE_UV};
+use egui::{Color32, Mesh, Pos2, RichText, Shape, Stroke, Ui, Vec2};
+use gt_jam::dataset::{JamDataset, JamDatasetId};
 use gt_jam::wire::HexObservation;
 use gt_types::mercator::MercPoint;
-use gt_types::{Latitude, Longitude, mercator};
+use gt_types::{Latitude, Longitude, MercBounds, mercator};
 use gt_ui_theme::INTERFERENCE_FILL_ALPHA;
 use h3o::{CellIndex, LatLng};
 use jiff::civil::Date;
-
+use smallvec::SmallVec;
 use walkers::{MapMemory, Plugin, Projector};
 
 use crate::hover_labels::{HoverLabelEntry, HoverLabelStack};
 use crate::transform::MercTransform;
-
-/// A cell projected to screen space, ready to paint and to hit-test.
-pub(crate) struct CellShape {
-    pub(crate) outline: Vec<Pos2>,
-    pub(crate) fill: Color32,
-    /// Whether the cell's aircraft count is too small for a solid fill.
-    pub(crate) low_sample: bool,
-    /// The tally behind the fill, for the hover.
-    pub(crate) observation: HexObservation,
-}
 
 /// Whether `observation` has enough aircraft for its share to be drawn as a
 /// measured value.
@@ -37,115 +26,314 @@ pub(crate) const fn is_low_sample(observation: &HexObservation) -> bool {
     observation.aircraft() < MIN_AIRCRAFT_FOR_SOLID_FILL
 }
 
-/// Project one cell's boundary to screen space.
-///
-/// [`None`] when the boundary has too few vertices to form a polygon, which
-/// no published cell does.
-fn cell_outline(cell: CellIndex, transform: &MercTransform) -> Option<Vec<Pos2>> {
-    let boundary = cell.boundary();
-    if boundary.len() < 3 {
-        return None;
+#[derive(Default)]
+pub(crate) struct JammingGeometryCache {
+    cached: Option<CachedJammingGeometry>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl JammingGeometryCache {
+    pub(crate) fn clear(&mut self) {
+        self.cached = None;
     }
-    let center = LatLng::from(cell);
-    let center_x = mercator::normalize(Latitude::new(center.lat()), Longitude::new(center.lng())).x;
-    Some(
-        boundary
-            .iter()
-            .map(|vertex| {
+
+    pub(crate) fn geometry_for(&mut self, dataset: &JamDataset) -> &CachedJammingGeometry {
+        let id = dataset.id();
+        if self
+            .cached
+            .as_ref()
+            .is_some_and(|entry| entry.dataset_id != id)
+        {
+            self.cached = None;
+        }
+        self.cached.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.rebuilds += 1;
+            }
+            CachedJammingGeometry::build(dataset)
+        })
+    }
+}
+
+/// Pre-computed antimeridian-unwrapped Mercator polygons for one [`JamDataset`].
+pub(crate) struct CachedJammingGeometry {
+    dataset_id: JamDatasetId,
+    day: Date,
+    /// Sorted by `observation.cell`, matching [`JamDataset`].
+    cells: Vec<CachedJamCell>,
+    vertices: Vec<MercPoint>,
+}
+
+impl CachedJammingGeometry {
+    pub(crate) fn build(dataset: &JamDataset) -> Self {
+        let mut cells = Vec::with_capacity(dataset.len());
+        let mut vertices = Vec::with_capacity(dataset.len().saturating_mul(HEXAGON_VERTICES));
+
+        for observation in dataset.observations() {
+            let Some(rate) = observation.rate() else {
+                continue;
+            };
+            let boundary = observation.cell.boundary();
+            if boundary.len() < MIN_POLYGON_VERTICES {
+                continue;
+            }
+            let Ok(vertex_start) = u32::try_from(vertices.len()) else {
+                break;
+            };
+            let Ok(vertex_len) = u8::try_from(boundary.len()) else {
+                continue;
+            };
+            let center = LatLng::from(observation.cell);
+            let center_x =
+                mercator::normalize(Latitude::new(center.lat()), Longitude::new(center.lng())).x;
+
+            let mut x_min = f64::INFINITY;
+            let mut x_max = f64::NEG_INFINITY;
+            let mut y_min = f64::INFINITY;
+            let mut y_max = f64::NEG_INFINITY;
+            for vertex in boundary.iter() {
                 let mut merc =
                     mercator::normalize(Latitude::new(vertex.lat()), Longitude::new(vertex.lng()));
                 // A cell straddling the antimeridian has vertices normalising
-                // to both edges of the world. Each one is moved onto the turn
-                // of the world its cell centre is on, which keeps the polygon
-                // one cell wide.
+                // to both edges of the world. Each vertex moves onto the turn
+                // of the world its cell centre is on, keeping the polygon one
+                // cell wide.
                 if merc.x - center_x > HALF_WORLD_WIDTH {
                     merc.x -= WORLD_WIDTH;
                 } else if center_x - merc.x > HALF_WORLD_WIDTH {
                     merc.x += WORLD_WIDTH;
                 }
-                transform.to_screen(merc)
-            })
-            .collect(),
-    )
-}
+                x_min = x_min.min(merc.x);
+                x_max = x_max.max(merc.x);
+                y_min = y_min.min(merc.y);
+                y_max = y_max.max(merc.y);
+                vertices.push(merc);
+            }
 
-/// The cells of `dataset` that fall inside `rect`, projected and coloured.
-///
-/// Culling is [`JamDataset::observations_within`]'s, which pads the window
-/// by one cell radius so a cell reaching into the viewport is kept.
-pub(crate) fn visible_cells(
-    dataset: &JamDataset,
-    transform: &MercTransform,
-    rect: egui::Rect,
-    dark_mode: bool,
-) -> Vec<CellShape> {
-    let bounds = transform.viewport_merc_bounds(rect);
-    let (lat, lon) = geographic_window(bounds);
-
-    dataset
-        .observations_within(lat, lon)
-        .filter_map(|observation| {
-            let rate = observation.rate()?;
-            let outline = cell_outline(observation.cell, transform)?;
-            Some(CellShape {
-                outline,
-                fill: gt_ui_theme::interference_color(rate.bad_fraction)
-                    .resolve(dark_mode)
-                    .gamma_multiply_u8(INTERFERENCE_FILL_ALPHA),
-                low_sample: is_low_sample(observation),
+            let color = gt_ui_theme::interference_color(rate.bad_fraction);
+            cells.push(CachedJamCell {
                 observation: *observation,
-            })
-        })
-        .collect()
+                low_sample: is_low_sample(observation),
+                fill_dark: color
+                    .resolve(true)
+                    .gamma_multiply_u8(INTERFERENCE_FILL_ALPHA),
+                fill_light: color
+                    .resolve(false)
+                    .gamma_multiply_u8(INTERFERENCE_FILL_ALPHA),
+                merc_bounds: MercBounds {
+                    x_min,
+                    x_max,
+                    y_min,
+                    y_max,
+                },
+                vertex_start,
+                vertex_len,
+            });
+        }
+
+        Self {
+            dataset_id: dataset.id(),
+            day: dataset.day(),
+            cells,
+            vertices,
+        }
+    }
+
+    pub(crate) const fn day(&self) -> Date {
+        self.day
+    }
+
+    pub(crate) fn render_frame(
+        &self,
+        transform: &MercTransform,
+        rect: egui::Rect,
+        dark_mode: bool,
+        mut on_hatch: impl FnMut([Pos2; 2], Color32),
+    ) -> RenderedJammingCells {
+        let cull_bounds = transform.viewport_merc_bounds(rect.expand(HATCH_STROKE_WIDTH));
+        let mut solid_mesh = Mesh::default();
+        let mut solid_cells = 0_usize;
+        let mut outline: SmallVec<[Pos2; MAX_CELL_VERTICES]> = SmallVec::new();
+        let mut edges: SmallVec<[InwardEdge; MAX_CELL_VERTICES]> = SmallVec::new();
+
+        for cell in &self.cells {
+            if !cell.merc_bounds.intersects(cull_bounds) {
+                continue;
+            }
+            let vertices = self.cell_vertices(cell);
+            if vertices.len() < MIN_POLYGON_VERTICES {
+                continue;
+            }
+            let fill = cell.fill(dark_mode);
+            if cell.low_sample {
+                project_cell_outline(vertices, transform, &mut outline);
+                emit_hatch_segments(&outline, fill, &mut edges, &mut on_hatch);
+            } else {
+                push_convex_polygon(&mut solid_mesh, vertices, transform, fill);
+                solid_cells += 1;
+            }
+        }
+
+        RenderedJammingCells {
+            solid_mesh,
+            solid_cells,
+        }
+    }
+
+    /// Tests the pointer's H3 cell and its ring-1 neighbours because straight
+    /// Web Mercator edges diverge from spherical H3 boundaries at high latitudes.
+    pub(crate) fn cell_at_pointer(
+        &self,
+        transform: &MercTransform,
+        pointer: Pos2,
+    ) -> Option<&CachedJamCell> {
+        let merc = MercPoint {
+            x: transform.merc_x_from_screen(pointer.x),
+            y: transform.merc_y_from_screen(pointer.y),
+        };
+        let (lat, lon) = mercator::denormalize(merc);
+        let center_cell = LatLng::new(lat, lon).ok()?.to_cell(gt_jam::H3_RESOLUTION);
+        let mut candidates: SmallVec<[CellIndex; RING_ONE_MAX_CELLS]> = center_cell.grid_disk(1);
+        candidates.sort_unstable();
+        let mut outline: SmallVec<[Pos2; MAX_CELL_VERTICES]> = SmallVec::new();
+        let mut edges: SmallVec<[InwardEdge; MAX_CELL_VERTICES]> = SmallVec::new();
+
+        for candidate in candidates {
+            let Ok(index) = self
+                .cells
+                .binary_search_by_key(&candidate, |cell| cell.observation.cell)
+            else {
+                continue;
+            };
+            let Some(cell) = self.cells.get(index) else {
+                continue;
+            };
+            project_cell_outline(self.cell_vertices(cell), transform, &mut outline);
+            if contains_point_with_scratch(&outline, pointer, &mut edges) {
+                return Some(cell);
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn opaque_mesh(
+        &self,
+        transform: &MercTransform,
+        rect: egui::Rect,
+        dark_mode: bool,
+    ) -> Mesh {
+        let cull_bounds = transform.viewport_merc_bounds(rect);
+        let mut mesh = Mesh::default();
+        for cell in &self.cells {
+            if !cell.merc_bounds.intersects(cull_bounds) {
+                continue;
+            }
+            let Some(rate) = cell.observation.rate() else {
+                continue;
+            };
+            let fill = gt_ui_theme::interference_color(rate.bad_fraction).resolve(dark_mode);
+            push_convex_polygon(&mut mesh, self.cell_vertices(cell), transform, fill);
+        }
+        mesh
+    }
+
+    fn cell_vertices(&self, cell: &CachedJamCell) -> &[MercPoint] {
+        let Ok(start) = usize::try_from(cell.vertex_start) else {
+            return &[];
+        };
+        let end = start.saturating_add(usize::from(cell.vertex_len));
+        self.vertices.get(start..end).unwrap_or(&[])
+    }
 }
 
-/// The geographic window a Mercator viewport covers, as the inclusive
-/// degree ranges [`JamDataset::observations_within`] takes.
-///
-/// A viewport crossing the antimeridian, or wider than the world, widens to
-/// every longitude: [`JamDataset::observations_within`] takes the wider
-/// range containing the window, and a wrapped west past east would otherwise
-/// select nothing.
-fn geographic_window(bounds: gt_types::MercBounds) -> (RangeInclusive<f64>, RangeInclusive<f64>) {
-    // Mercator y grows southward, so the smaller y is the northern edge.
-    let (north, west) = mercator::denormalize(MercPoint {
-        x: bounds.x_min,
-        y: bounds.y_min,
-    });
-    let (south, east) = mercator::denormalize(MercPoint {
-        x: bounds.x_max,
-        y: bounds.y_max,
-    });
-    let lat = south.min(north)..=south.max(north);
+#[derive(Clone, Copy)]
+pub(crate) struct CachedJamCell {
+    pub(crate) observation: HexObservation,
+    pub(crate) low_sample: bool,
+    fill_dark: Color32,
+    fill_light: Color32,
+    merc_bounds: MercBounds,
+    vertex_start: u32,
+    vertex_len: u8,
+}
 
-    let covers_world = bounds.x_max - bounds.x_min >= 1.0;
-    let lon = if covers_world || west > east {
-        FULL_LON_RANGE
-    } else {
-        west..=east
-    };
-    (lat, lon)
+impl CachedJamCell {
+    const fn fill(self, dark_mode: bool) -> Color32 {
+        if dark_mode {
+            self.fill_dark
+        } else {
+            self.fill_light
+        }
+    }
+}
+
+pub(crate) struct RenderedJammingCells {
+    pub(crate) solid_mesh: Mesh,
+    #[cfg_attr(
+        not(any(test, feature = "test-util")),
+        expect(dead_code, reason = "read by benchmarks and tests")
+    )]
+    pub(crate) solid_cells: usize,
 }
 
 /// The overlay plugin. Registered before every track renderer, so the cells
 /// sit beneath the track ink.
 pub(crate) struct JammingRenderer<'a> {
-    dataset: &'a JamDataset,
+    geometry: &'a CachedJammingGeometry,
     /// Where the cell under the pointer puts its label, under the labels of
     /// every layer drawn over the cells.
     hover_labels: &'a HoverLabelStack,
 }
 
 impl<'a> JammingRenderer<'a> {
-    pub(crate) const fn new(dataset: &'a JamDataset, hover_labels: &'a HoverLabelStack) -> Self {
+    pub(crate) const fn new(
+        geometry: &'a CachedJammingGeometry,
+        hover_labels: &'a HoverLabelStack,
+    ) -> Self {
         Self {
-            dataset,
+            geometry,
             hover_labels,
         }
     }
 }
 
-/// The tally the cell under the pointer holds, as its label states it.
+impl Plugin for JammingRenderer<'_> {
+    fn run(
+        self: Box<Self>,
+        ui: &mut Ui,
+        response: &egui::Response,
+        projector: &Projector,
+        map_memory: &MapMemory,
+    ) {
+        let transform = MercTransform::new(projector, map_memory, ui.max_rect().center());
+        let painter = ui.painter();
+        let rendered = self.geometry.render_frame(
+            &transform,
+            ui.max_rect(),
+            ui.visuals().dark_mode,
+            |segment, color| {
+                painter.line_segment(segment, Stroke::new(HATCH_STROKE_WIDTH, color));
+            },
+        );
+        if !rendered.solid_mesh.is_empty() {
+            painter.add(Shape::mesh(rendered.solid_mesh));
+        }
+
+        let Some(pointer) = response.hovered().then(|| response.hover_pos()).flatten() else {
+            return;
+        };
+        if let Some(cell) = self.geometry.cell_at_pointer(&transform, pointer) {
+            self.hover_labels.push(HoverLabelEntry::InterferenceCell(
+                InterferenceCellLabel::of(cell, self.geometry.day()),
+            ));
+        }
+    }
+}
+
+/// The tally behind the cell under the pointer, formatted for hover display.
 pub(crate) struct InterferenceCellLabel {
     observation: HexObservation,
     low_sample: bool,
@@ -153,7 +341,7 @@ pub(crate) struct InterferenceCellLabel {
 }
 
 impl InterferenceCellLabel {
-    fn of(cell: &CellShape, day: Date) -> Self {
+    fn of(cell: &CachedJamCell, day: Date) -> Self {
         Self {
             observation: cell.observation,
             low_sample: cell.low_sample,
@@ -161,8 +349,6 @@ impl InterferenceCellLabel {
         }
     }
 
-    /// The cell hover shows the counts behind the colour. The display
-    /// toggle's own hover describes the dataset.
     pub(crate) fn show(&self, ui: &mut Ui) {
         let Some(rate) = self.observation.rate() else {
             return;
@@ -181,137 +367,64 @@ impl InterferenceCellLabel {
     }
 }
 
-impl Plugin for JammingRenderer<'_> {
-    fn run(
-        self: Box<Self>,
-        ui: &mut Ui,
-        response: &egui::Response,
-        projector: &Projector,
-        map_memory: &MapMemory,
-    ) {
-        let transform = MercTransform::new(projector, map_memory, ui.max_rect().center());
-        let cells = visible_cells(
-            self.dataset,
-            &transform,
-            ui.max_rect(),
-            ui.visuals().dark_mode,
-        );
-        draw_cells(ui, &cells);
-
-        let Some(pointer) = response.hovered().then(|| response.hover_pos()).flatten() else {
-            return;
-        };
-        if let Some(cell) = cell_at_pointer(&cells, pointer) {
-            self.hover_labels.push(HoverLabelEntry::InterferenceCell(
-                InterferenceCellLabel::of(cell, self.dataset.day()),
-            ));
-        }
-    }
+#[derive(Clone, Copy)]
+struct InwardEdge {
+    vertex: Pos2,
+    inward: Vec2,
 }
 
-/// The cell under the pointer, if any. Cells do not overlap, so the first
-/// containing one is returned.
-fn cell_at_pointer(cells: &[CellShape], pointer: Pos2) -> Option<&CellShape> {
-    cells
-        .iter()
-        .find(|cell| contains_point(&cell.outline, pointer))
-}
-
-#[cfg(feature = "test-util")]
-pub(crate) struct JammingBenchFrame {
-    pub(crate) solid_cells: usize,
-    pub(crate) hatch_segments: usize,
-    pub(crate) shapes: Vec<Shape>,
-    pub(crate) hover: Option<(HexObservation, bool)>,
-}
-
-#[cfg(feature = "test-util")]
-pub(crate) fn collect_frame_for_bench(
-    dataset: &JamDataset,
+fn project_cell_outline(
+    vertices: &[MercPoint],
     transform: &MercTransform,
-    rect: egui::Rect,
-    pointer: Option<Pos2>,
-    dark_mode: bool,
-) -> JammingBenchFrame {
-    let cells = visible_cells(dataset, transform, rect, dark_mode);
-    let mut solid_cells = 0_usize;
-    let mut hatch_segments = 0_usize;
-    let mut shapes = Vec::with_capacity(cells.len());
-
-    for cell in &cells {
-        if cell.low_sample {
-            let Some(bounds) = bounding_rect(&cell.outline) else {
-                continue;
-            };
-            let stroke = Stroke::new(HATCH_STROKE_WIDTH, cell.fill);
-            let span = bounds.width() + bounds.height();
-            let mut offset = 0.0;
-            while offset < span {
-                let line = [
-                    Pos2::new(bounds.left() + offset, bounds.top()),
-                    Pos2::new(bounds.left(), bounds.top() + offset),
-                ];
-                if let Some(clipped) = clip_to_convex(line, &cell.outline) {
-                    shapes.push(Shape::line_segment(clipped, stroke));
-                    hatch_segments += 1;
-                }
-                offset += HATCH_SPACING_PX;
-            }
-        } else {
-            shapes.push(Shape::convex_polygon(
-                cell.outline.clone(),
-                cell.fill,
-                Stroke::NONE,
-            ));
-            solid_cells += 1;
-        }
-    }
-
-    let hover = pointer
-        .and_then(|pos| cell_at_pointer(&cells, pos))
-        .map(|cell| (cell.observation, cell.low_sample));
-
-    JammingBenchFrame {
-        solid_cells,
-        hatch_segments,
-        shapes,
-        hover,
+    out: &mut SmallVec<[Pos2; MAX_CELL_VERTICES]>,
+) {
+    out.clear();
+    for &merc in vertices {
+        out.push(transform.to_screen(merc));
     }
 }
 
-/// Whether a convex polygon contains a point.
-fn contains_point(polygon: &[Pos2], point: Pos2) -> bool {
-    if polygon.len() < 3 {
-        return false;
-    }
-    inward_edges(polygon).all(|(vertex, inward)| (point - vertex).dot(inward) >= 0.0)
-}
-
-/// Paint the overlay beneath the track ink.
-fn draw_cells(ui: &Ui, cells: &[CellShape]) {
-    let painter = ui.painter();
-    for cell in cells {
-        if cell.low_sample {
-            paint_hatched(ui, cell);
-        } else {
-            painter.add(Shape::convex_polygon(
-                cell.outline.clone(),
-                cell.fill,
-                Stroke::NONE,
-            ));
-        }
-    }
-}
-
-/// A hatched cell: diagonals at 45 degrees, each clipped to the cell's own
-/// outline so nothing paints outside the hexagon.
-fn paint_hatched(ui: &Ui, cell: &CellShape) {
-    let Some(bounds) = bounding_rect(&cell.outline) else {
+fn push_convex_polygon(
+    mesh: &mut Mesh,
+    vertices: &[MercPoint],
+    transform: &MercTransform,
+    fill: Color32,
+) {
+    let Ok(base) = u32::try_from(mesh.vertices.len()) else {
         return;
     };
-    let painter = ui.painter();
-    let stroke = Stroke::new(HATCH_STROKE_WIDTH, cell.fill);
+    let Ok(count) = u32::try_from(vertices.len()) else {
+        return;
+    };
+    if count < MIN_POLYGON_VERTICES as u32 || base.checked_add(count).is_none() {
+        return;
+    }
+    for &merc in vertices {
+        mesh.vertices.push(Vertex {
+            pos: transform.to_screen(merc),
+            uv: WHITE_UV,
+            color: fill,
+        });
+    }
+    for offset in 1..(count - 1) {
+        mesh.indices
+            .extend_from_slice(&[base, base + offset, base + offset + 1]);
+    }
+}
 
+fn emit_hatch_segments(
+    outline: &[Pos2],
+    fill: Color32,
+    edges: &mut SmallVec<[InwardEdge; MAX_CELL_VERTICES]>,
+    on_hatch: &mut impl FnMut([Pos2; 2], Color32),
+) {
+    let Some(bounds) = bounding_rect(outline) else {
+        return;
+    };
+    collect_inward_edges(outline, edges);
+    if edges.len() < MIN_POLYGON_VERTICES {
+        return;
+    }
     let span = bounds.width() + bounds.height();
     let mut offset = 0.0;
     while offset < span {
@@ -319,15 +432,29 @@ fn paint_hatched(ui: &Ui, cell: &CellShape) {
             Pos2::new(bounds.left() + offset, bounds.top()),
             Pos2::new(bounds.left(), bounds.top() + offset),
         ];
-        if let Some(clipped) = clip_to_convex(line, &cell.outline) {
-            painter.line_segment(clipped, stroke);
+        if let Some(clipped) = clip_to_inward_edges(line, edges) {
+            on_hatch(clipped, fill);
         }
         offset += HATCH_SPACING_PX;
     }
 }
 
-/// Twice the signed area of a polygon. Negative when its vertices wind the
-/// other way, which determines which side of an edge the interior is on.
+fn contains_point_with_scratch(
+    polygon: &[Pos2],
+    point: Pos2,
+    edges: &mut SmallVec<[InwardEdge; MAX_CELL_VERTICES]>,
+) -> bool {
+    if polygon.len() < MIN_POLYGON_VERTICES {
+        return false;
+    }
+    collect_inward_edges(polygon, edges);
+    edges
+        .iter()
+        .all(|edge| (point - edge.vertex).dot(edge.inward) >= 0.0)
+}
+
+/// Twice the signed area of a polygon. Negative when vertices wind the other
+/// way, which determines which side of an edge the interior lies on.
 fn signed_area_x2(polygon: &[Pos2]) -> f32 {
     polygon
         .iter()
@@ -339,42 +466,40 @@ fn signed_area_x2(polygon: &[Pos2]) -> f32 {
         .sum()
 }
 
-/// Each edge as a start vertex and the normal pointing into the polygon.
-///
-/// The winding is measured: the projection flips y, which reverses it. A
-/// point is inside the polygon when `(point - vertex).dot(inward) >= 0.0` for
-/// every edge.
-fn inward_edges(polygon: &[Pos2]) -> impl Iterator<Item = (Pos2, egui::Vec2)> + '_ {
+/// Fill `out` with each edge's start vertex and inward normal. The winding is
+/// measured from `polygon` because Web Mercator flips y.
+fn collect_inward_edges(polygon: &[Pos2], out: &mut SmallVec<[InwardEdge; MAX_CELL_VERTICES]>) {
+    out.clear();
+    if polygon.len() < MIN_POLYGON_VERTICES {
+        return;
+    }
     let winding = if signed_area_x2(polygon) < 0.0 {
         -1.0
     } else {
         1.0
     };
-    polygon
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, &vertex)| {
-            let next = polygon.get((index + 1) % polygon.len())?;
-            let edge = *next - vertex;
-            Some((vertex, egui::vec2(-edge.y, edge.x) * winding))
-        })
+    for (index, &vertex) in polygon.iter().enumerate() {
+        let Some(&next) = polygon.get((index + 1) % polygon.len()) else {
+            continue;
+        };
+        let edge = next - vertex;
+        out.push(InwardEdge {
+            vertex,
+            inward: egui::vec2(-edge.y, edge.x) * winding,
+        });
+    }
 }
 
-/// Clip a segment to a convex polygon, or [`None`] when it falls outside.
-///
-/// H3 cells are convex, so intersecting the segment's parameter range with
-/// each edge's inner half-plane is exact.
-fn clip_to_convex(segment: [Pos2; 2], polygon: &[Pos2]) -> Option<[Pos2; 2]> {
+fn clip_to_inward_edges(segment: [Pos2; 2], edges: &[InwardEdge]) -> Option<[Pos2; 2]> {
     let [from, to] = segment;
     let direction = to - from;
     let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
 
-    for (vertex, inward) in inward_edges(polygon) {
-        let denominator = direction.dot(inward);
-        let distance = (vertex - from).dot(inward);
+    for edge in edges {
+        let denominator = direction.dot(edge.inward);
+        let distance = (edge.vertex - from).dot(edge.inward);
 
         if denominator.abs() < f32::EPSILON {
-            // Parallel to the edge: outside it means the whole segment is.
             if distance > 0.0 {
                 return None;
             }
@@ -407,6 +532,8 @@ fn bounding_rect(outline: &[Pos2]) -> Option<egui::Rect> {
 /// bad report reads as 50 %.
 pub const MIN_AIRCRAFT_FOR_SOLID_FILL: u32 = 5;
 
+pub(crate) const HATCH_STROKE_WIDTH: f32 = 1.0;
+
 /// Span of the whole world in normalised Mercator x, which is what a
 /// longitude past the antimeridian wraps by.
 const WORLD_WIDTH: f64 = 1.0;
@@ -416,11 +543,16 @@ const HALF_WORLD_WIDTH: f64 = WORLD_WIDTH / 2.0;
 /// Spacing between hatch lines, in pixels.
 const HATCH_SPACING_PX: f32 = 6.0;
 
-/// Width of a hatch line.
-const HATCH_STROKE_WIDTH: f32 = 1.0;
+const MIN_POLYGON_VERTICES: usize = 3;
 
-/// The whole world's longitudes, for a window that wraps.
-const FULL_LON_RANGE: RangeInclusive<f64> = -180.0..=180.0;
+const HEXAGON_VERTICES: usize = 6;
+
+/// H3 cells have 5 or 6 vertices, and at most 10 when face-edge distortion
+/// vertices appear.
+const MAX_CELL_VERTICES: usize = 10;
+
+/// Center cell plus at most 6 immediate neighbours from `grid_disk(1)`.
+const RING_ONE_MAX_CELLS: usize = 7;
 
 #[cfg(test)]
 mod tests {
@@ -432,8 +564,6 @@ mod tests {
     use super::*;
     use crate::test_util;
 
-    /// The Baltic cell, a 100 km view centred on it, and the canvas that view
-    /// is drawn on.
     fn baltic_view() -> (CellIndex, MercTransform, egui::Rect) {
         let cell = CellIndex::from_str(BALTIC).expect("cell index");
         let center = LatLng::from(cell);
@@ -456,6 +586,46 @@ mod tests {
         }
     }
 
+    fn projected_outline(cell: CellIndex, transform: &MercTransform) -> Vec<Pos2> {
+        let dataset = JamDataset::new(
+            Date::constant(2026, 7, 20),
+            vec![HexObservation {
+                cell,
+                good: 100,
+                bad: 1,
+            }],
+        );
+        let geometry = CachedJammingGeometry::build(&dataset);
+        let cached = geometry.cells.first().expect("one cached cell");
+        let mut outline = SmallVec::new();
+        project_cell_outline(geometry.cell_vertices(cached), transform, &mut outline);
+        outline.into_vec()
+    }
+
+    fn contains_point(polygon: &[Pos2], point: Pos2) -> bool {
+        let mut edges = SmallVec::new();
+        contains_point_with_scratch(polygon, point, &mut edges)
+    }
+
+    fn clip_to_convex(segment: [Pos2; 2], polygon: &[Pos2]) -> Option<[Pos2; 2]> {
+        let mut edges = SmallVec::new();
+        collect_inward_edges(polygon, &mut edges);
+        clip_to_inward_edges(segment, &edges)
+    }
+
+    fn brute_force_cell_at_pointer<'a>(
+        geometry: &'a CachedJammingGeometry,
+        transform: &MercTransform,
+        pointer: Pos2,
+    ) -> Option<&'a CachedJamCell> {
+        let mut outline = SmallVec::new();
+        let mut edges = SmallVec::new();
+        geometry.cells.iter().find(|cell| {
+            project_cell_outline(geometry.cell_vertices(cell), transform, &mut outline);
+            contains_point_with_scratch(&outline, pointer, &mut edges)
+        })
+    }
+
     #[rstest]
     #[case::one_aircraft(1, 0, true)]
     #[case::four_aircraft(3, 1, true)]
@@ -469,18 +639,14 @@ mod tests {
         assert_eq!(is_low_sample(&observation(BALTIC, good, bad)), expected);
     }
 
-    /// A cell's outline is a closed ring of projected vertices.
     #[test]
     fn a_cell_projects_to_a_polygon() {
         let transform = MercTransform::for_test(1024.0);
         let cell = CellIndex::from_str(BALTIC).expect("cell index");
-        let outline = cell_outline(cell, &transform).expect("outline");
+        let outline = projected_outline(cell, &transform);
         assert!(outline.len() >= 5, "an H3 cell has 5 or 6 vertices");
     }
 
-    /// A cell straddling the antimeridian projects to a polygon of its own
-    /// width: its vertices normalise to both edges of the world, and each one
-    /// is placed on the turn of the world its cell centre is on.
     #[test]
     fn a_cell_on_the_antimeridian_stays_one_cell_wide() {
         let position = LatLng::new(0.0, 179.99).expect("a position");
@@ -491,7 +657,7 @@ mod tests {
             "{cell} was picked for straddling the antimeridian, got {longitudes:?}"
         );
 
-        let outline = cell_outline(cell, &MercTransform::for_test(WORLD_PX)).expect("outline");
+        let outline = projected_outline(cell, &MercTransform::for_test(WORLD_PX));
         let bounds = bounding_rect(&outline).expect("bounds");
         let widest_a_cell_can_project = WORLD_PX as f32 / 100.0;
         assert!(
@@ -501,33 +667,24 @@ mod tests {
         );
     }
 
-    /// Cells outside the viewport are not projected.
     #[test]
-    fn only_cells_in_the_window_are_returned() {
+    fn only_cells_in_the_window_are_rendered() {
         let day = Date::constant(2026, 7, 20);
         let baltic = observation(BALTIC, 100, 3);
         let wyoming = observation("8426b45ffffffff", 100, 3);
         let dataset = JamDataset::new(day, vec![baltic, wyoming]);
+        let geometry = CachedJammingGeometry::build(&dataset);
 
-        let transform = MercTransform::for_test_centered(1_048_576.0, Latitude::new(55.0));
-        let rect =
-            egui::Rect::from_center_size(egui::pos2(0.0, 0.0), egui::vec2(CANVAS_PX, CANVAS_PX));
-        let cells = visible_cells(&dataset, &transform, rect, true);
-        assert!(
-            cells.len() <= 1,
-            "a tight window around the Baltic cannot hold both cells"
-        );
+        let (_, transform, rect) = baltic_view();
+        let rendered = geometry.render_frame(&transform, rect, true, |_, _| {});
+        assert_eq!(rendered.solid_cells, 1);
     }
 
-    /// A cell centred in the viewport projects to a polygon that actually
-    /// covers the middle of it. Guards the projection and the view framing
-    /// together: an off-by-a-scale-factor puts the outline off-screen while
-    /// every count still looks right.
     #[test]
     fn a_centred_cell_covers_the_middle_of_the_viewport() {
         let (cell, transform, rect) = baltic_view();
 
-        let outline = cell_outline(cell, &transform).expect("outline");
+        let outline = projected_outline(cell, &transform);
         let bounds = bounding_rect(&outline).expect("bounds");
         assert!(
             bounds.contains(rect.center()),
@@ -539,30 +696,97 @@ mod tests {
         );
     }
 
-    /// Every cell of a real ring projects, and the low-sample ones are the
-    /// ones marked for hatching.
     #[test]
-    fn a_ring_of_cells_projects_with_its_low_sample_cells_marked() {
+    fn a_ring_of_cells_renders_solid_mesh_and_hatch_segments() {
         let (cell, transform, rect) = baltic_view();
         let center = LatLng::from(cell);
         let dataset = test_util::an_interference_ring_around((center.lat(), center.lng()));
         let expected_low_sample = dataset.observations().filter(|o| is_low_sample(o)).count();
+        let expected_solid = dataset.len() - expected_low_sample;
 
-        let cells = visible_cells(&dataset, &transform, rect, true);
-        assert_eq!(
-            cells.len(),
-            dataset.len(),
-            "every cell of the ring is in view"
-        );
-        assert_eq!(
-            cells.iter().filter(|cell| cell.low_sample).count(),
-            expected_low_sample
-        );
-        assert_eq!(expected_low_sample, 2, "two of the seven tallies are thin");
+        let geometry = CachedJammingGeometry::build(&dataset);
+        let mut hatch_segments = 0_usize;
+        let rendered = geometry.render_frame(&transform, rect, true, |_, _| {
+            hatch_segments += 1;
+        });
+
+        assert_eq!(rendered.solid_cells, expected_solid);
+        assert_eq!(expected_low_sample, 2);
+        assert!(hatch_segments > 0, "low-sample cells emit hatch segments");
+        assert_eq!(rendered.solid_mesh.vertices.len(), expected_solid * 6);
+        assert_eq!(rendered.solid_mesh.indices.len(), expected_solid * 12);
     }
 
-    /// The ramp is continuous across its breakpoints and monotonically
-    /// redder, so a cell just past a breakpoint does not jump a tier.
+    #[test]
+    fn solid_mesh_triangulates_pentagons_and_hexagons_with_triangle_fans() {
+        let pentagon = gt_jam::H3_RESOLUTION
+            .pentagons()
+            .next()
+            .expect("resolution 4 has pentagons");
+        assert_eq!(pentagon.boundary().len(), 5);
+        let neighbor_hex = pentagon
+            .grid_disk::<Vec<_>>(1)
+            .into_iter()
+            .find(|&cell| cell != pentagon && cell.boundary().len() == 6)
+            .expect("pentagon has hexagonal neighbours");
+
+        let dataset = JamDataset::new(
+            Date::constant(2026, 7, 20),
+            vec![
+                HexObservation {
+                    cell: pentagon,
+                    good: 20,
+                    bad: 1,
+                },
+                HexObservation {
+                    cell: neighbor_hex,
+                    good: 20,
+                    bad: 1,
+                },
+            ],
+        );
+        let geometry = CachedJammingGeometry::build(&dataset);
+        let center = LatLng::from(pentagon);
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(CANVAS_PX, CANVAS_PX));
+        let transform = MercTransform::for_test_view(
+            TEST_VIEW_TOTAL_PX,
+            Latitude::new(center.lat()),
+            Longitude::new(center.lng()),
+            rect.center(),
+        );
+
+        let rendered = geometry.render_frame(&transform, rect, true, |_, _| {});
+        assert_eq!(rendered.solid_cells, 2);
+        assert_eq!(rendered.solid_mesh.vertices.len(), 5 + 6);
+        // 5-vertex pentagon -> 3 fan triangles (9 indices), 6-vertex hexagon -> 4 (12 indices).
+        assert_eq!(rendered.solid_mesh.indices.len(), 9 + 12);
+
+        let hit = geometry
+            .cell_at_pointer(&transform, rect.center())
+            .expect("pentagon under centre");
+        assert_eq!(hit.observation.cell, pentagon);
+    }
+
+    #[test]
+    fn geometry_cache_reuses_same_dataset_and_rebuilds_for_new_dataset() {
+        let day = Date::constant(2026, 7, 20);
+        let first = JamDataset::new(day, vec![observation(BALTIC, 100, 3)]);
+        let second = JamDataset::new(day, vec![observation(BALTIC, 100, 3)]);
+
+        let mut cache = JammingGeometryCache::default();
+        let _ = cache.geometry_for(&first);
+        let _ = cache.geometry_for(&first);
+        assert_eq!(cache.rebuilds, 1);
+
+        let _ = cache.geometry_for(&second);
+        assert_eq!(cache.rebuilds, 2);
+
+        cache.clear();
+        let _ = cache.geometry_for(&second);
+        assert_eq!(cache.rebuilds, 3);
+    }
+
     #[rstest]
     #[case::clear(0.0)]
     #[case::below_the_low_breakpoint(0.01)]
@@ -598,8 +822,6 @@ mod tests {
         }
     }
 
-    /// The guard writes [`MIN_AIRCRAFT_FOR_SOLID_FILL`] as a word because the
-    /// material spells the count out.
     #[test]
     fn the_reference_material_names_the_aircraft_count_cells_are_hatched_below() {
         let spelled_out = match MIN_AIRCRAFT_FOR_SOLID_FILL {
@@ -619,62 +841,12 @@ mod tests {
         );
     }
 
-    fn bounds(x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> gt_types::MercBounds {
-        gt_types::MercBounds {
-            x_min,
-            x_max,
-            y_min,
-            y_max,
-        }
-    }
-
-    /// Mercator y grows southward, so the smaller y must come back as the
-    /// northern - larger - latitude.
-    #[test]
-    fn the_window_undoes_the_north_south_inversion() {
-        let (lat, _) = geographic_window(bounds(0.5, 0.6, 0.3, 0.4));
-        assert!(lat.start() < lat.end(), "a range runs low to high");
-        let (north, _) = mercator::denormalize(MercPoint { x: 0.5, y: 0.3 });
-        let (south, _) = mercator::denormalize(MercPoint { x: 0.5, y: 0.4 });
-        assert!(north > south, "the smaller y is further north");
-        assert_eq!(lat, south..=north);
-    }
-
-    /// A viewport past the antimeridian must not select an empty sliver:
-    /// its wrapped west lands east of its east. The assertion reads the window
-    /// directly. End to end, `observations_within`'s own padding widens a wrong
-    /// window enough to hide the fault.
-    #[test]
-    fn a_window_crossing_the_antimeridian_takes_every_longitude() {
-        let (_, lon) = geographic_window(bounds(0.999, 1.001, 0.4, 0.5));
-        assert_eq!(lon, FULL_LON_RANGE);
-        assert!(lon.contains(&179.9) && lon.contains(&-179.9));
-    }
-
-    #[test]
-    fn a_window_wider_than_the_world_takes_every_longitude() {
-        let (_, lon) = geographic_window(bounds(-0.2, 1.2, 0.0, 1.0));
-        assert_eq!(lon, FULL_LON_RANGE);
-    }
-
-    #[test]
-    fn an_ordinary_window_keeps_its_longitudes() {
-        let (_, lon) = geographic_window(bounds(0.54, 0.55, 0.31, 0.32));
-        assert_ne!(lon, FULL_LON_RANGE);
-        assert!(lon.start() < lon.end());
-        assert!(*lon.start() > 14.0 && *lon.end() < 19.0, "{lon:?}");
-    }
-
-    /// A hatch line is cut to the cell, so nothing paints in the bounding
-    /// box corners outside the hexagon.
     #[test]
     fn hatching_is_clipped_to_the_cell_outline() {
         let (cell, transform, _) = baltic_view();
-        let outline = cell_outline(cell, &transform).expect("outline");
+        let outline = projected_outline(cell, &transform);
         let bounds = bounding_rect(&outline).expect("bounds");
 
-        // A diagonal across the whole bounding box: its ends sit in corners
-        // outside the hexagon, so clipping must shorten it.
         let corner_to_corner = [bounds.left_top(), bounds.right_bottom()];
         let clipped = clip_to_convex(corner_to_corner, &outline).expect("crosses the cell");
         let full_length = (corner_to_corner[1] - corner_to_corner[0]).length();
@@ -692,28 +864,24 @@ mod tests {
     fn a_hatch_line_outside_the_cell_is_dropped() {
         let cell = CellIndex::from_str(BALTIC).expect("cell index");
         let transform = MercTransform::for_test(1024.0);
-        let outline = cell_outline(cell, &transform).expect("outline");
+        let outline = projected_outline(cell, &transform);
         let far_away = [egui::pos2(-9000.0, -9000.0), egui::pos2(-8900.0, -8900.0)];
         assert_eq!(clip_to_convex(far_away, &outline), None);
     }
 
-    /// A cell's own centre is inside it. A point well outside its bounding
-    /// box is not.
     #[test]
     fn a_cell_contains_its_own_centre() {
         let (cell, transform, rect) = baltic_view();
-        let outline = cell_outline(cell, &transform).expect("outline");
+        let outline = projected_outline(cell, &transform);
 
         assert!(contains_point(&outline, rect.center()));
         assert!(!contains_point(&outline, egui::pos2(-9000.0, -9000.0)));
     }
 
-    /// The bounding box corners lie outside the hexagon, which is what
-    /// separates a polygon hit test from a rectangle one.
     #[test]
     fn a_cells_bounding_box_corners_are_outside_it() {
         let (cell, transform, _) = baltic_view();
-        let outline = cell_outline(cell, &transform).expect("outline");
+        let outline = projected_outline(cell, &transform);
         let bounds = bounding_rect(&outline).expect("bounds");
 
         for corner in [
@@ -729,7 +897,6 @@ mod tests {
         }
     }
 
-    /// The pointer picks the cell it is inside, not merely a nearby one.
     #[test]
     fn the_pointer_picks_the_cell_it_is_in() {
         let day = Date::constant(2026, 7, 20);
@@ -745,26 +912,80 @@ mod tests {
             })
             .collect();
         let dataset = JamDataset::new(day, observations);
+        let geometry = CachedJammingGeometry::build(&dataset);
 
         let (_, transform, rect) = baltic_view();
-        let cells = visible_cells(&dataset, &transform, rect, true);
-
-        let hit = cell_at_pointer(&cells, rect.center()).expect("a cell under the centre");
+        let hit = geometry
+            .cell_at_pointer(&transform, rect.center())
+            .expect("a cell under the centre");
         assert_eq!(hit.observation.cell, center_cell);
-        assert!(cell_at_pointer(&cells, egui::pos2(-9000.0, -9000.0)).is_none());
+        assert!(
+            geometry
+                .cell_at_pointer(&transform, egui::pos2(-9000.0, -9000.0))
+                .is_none()
+        );
     }
 
-    /// Pixels the whole world spans in the test transforms, which is the
-    /// width a cell wrapped across the antimeridian would project to.
+    #[test]
+    fn ring_one_hover_matches_brute_force_polygon_scan_at_high_latitude_and_antimeridian() {
+        let high_lat_cell = LatLng::new(78.5, 16.0)
+            .expect("valid high-latitude position")
+            .to_cell(gt_jam::H3_RESOLUTION);
+        let antimeridian_cell = LatLng::new(60.0, 179.99)
+            .expect("valid antimeridian position")
+            .to_cell(gt_jam::H3_RESOLUTION);
+
+        for focus_cell in [high_lat_cell, antimeridian_cell] {
+            let observations: Vec<HexObservation> = focus_cell
+                .grid_disk::<Vec<_>>(2)
+                .into_iter()
+                .enumerate()
+                .map(|(index, cell)| HexObservation {
+                    cell,
+                    good: 100,
+                    bad: u32::try_from(index).unwrap_or_default(),
+                })
+                .collect();
+            let dataset = JamDataset::new(Date::constant(2026, 7, 20), observations);
+            let geometry = CachedJammingGeometry::build(&dataset);
+
+            let center = LatLng::from(focus_cell);
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(CANVAS_PX, CANVAS_PX));
+            let transform = MercTransform::for_test_view(
+                TEST_VIEW_TOTAL_PX,
+                Latitude::new(center.lat()),
+                Longitude::new(center.lng()),
+                rect.center(),
+            );
+
+            let mut matched_count = 0_usize;
+            for step_y in 0..=40 {
+                for step_x in 0..=40 {
+                    let pointer = egui::pos2(
+                        rect.left() + rect.width() * (step_x as f32 / 40.0),
+                        rect.top() + rect.height() * (step_y as f32 / 40.0),
+                    );
+                    let fast = geometry
+                        .cell_at_pointer(&transform, pointer)
+                        .map(|cell| cell.observation.cell);
+                    let brute = brute_force_cell_at_pointer(&geometry, &transform, pointer)
+                        .map(|cell| cell.observation.cell);
+                    assert_eq!(fast, brute, "mismatch at {pointer:?} for {focus_cell}");
+                    if fast.is_some() {
+                        matched_count += 1;
+                    }
+                }
+            }
+            assert!(
+                matched_count > 100,
+                "grid should cover many cell pixels for {focus_cell}"
+            );
+        }
+    }
+
     const WORLD_PX: f64 = 1024.0;
-
-    /// A cell from the captured fixture day: 55.016 N, 15.413 E.
     const BALTIC: &str = "841f0c9ffffffff";
-
-    /// Side of the test viewport, in pixels.
     const CANVAS_PX: f32 = 400.0;
-
-    /// World width in pixels for the test view: about 100 km across the
-    /// canvas, so a ring of 22 km cells fits with room around it.
     const TEST_VIEW_TOTAL_PX: f64 = 160_000.0;
 }

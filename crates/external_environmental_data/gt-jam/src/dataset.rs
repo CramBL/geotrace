@@ -6,6 +6,7 @@
 //! the 10 % breakpoint as though they were below it.
 
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gt_types::coordinates::{Latitude, Longitude};
 use h3o::{CellIndex, LatLng};
@@ -13,6 +14,18 @@ use jiff::civil::Date;
 
 use crate::H3_RESOLUTION;
 use crate::wire::HexObservation;
+
+/// Identity of an immutable [`JamDataset`]. Clones share it while distinct
+/// calls to [`JamDataset::new`] receive distinct values.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct JamDatasetId(u64);
+
+impl JamDatasetId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// The cell containing a position, at the published resolution.
 ///
@@ -55,6 +68,7 @@ impl IndexedCell {
 /// One published UTC day of [`HexObservation`]s.
 #[derive(Debug, Clone)]
 pub struct JamDataset {
+    id: JamDatasetId,
     day: Date,
     /// Sorted by cell index, one entry per cell.
     cells: Vec<IndexedCell>,
@@ -69,7 +83,16 @@ impl JamDataset {
         let mut cells: Vec<IndexedCell> = observations.into_iter().map(IndexedCell::new).collect();
         cells.sort_by_key(|indexed| indexed.observation.cell);
         cells.dedup_by_key(|indexed| indexed.observation.cell);
-        Self { day, cells }
+        Self {
+            id: JamDatasetId::next(),
+            day,
+            cells,
+        }
+    }
+
+    /// Monotonic identity assigned when this dataset was constructed.
+    pub const fn id(&self) -> JamDatasetId {
+        self.id
     }
 
     /// The UTC day these observations cover.
@@ -328,6 +351,16 @@ mod tests {
     fn cell_at_returns_the_published_resolution() {
         let cell = cell_at(Latitude::new(55.68), Longitude::new(12.57)).unwrap();
         assert_eq!(cell.resolution(), H3_RESOLUTION);
+    }
+
+    #[test]
+    fn distinct_datasets_have_distinct_ids_and_clones_share_theirs() {
+        let first = dataset(&[BALTIC]);
+        let cloned = first.clone();
+        let second = dataset(&[BALTIC]);
+
+        assert_eq!(first.id(), cloned.id());
+        assert_ne!(first.id(), second.id());
     }
 
     // Cells from the captured day, far enough apart to sit in

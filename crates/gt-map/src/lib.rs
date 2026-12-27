@@ -562,6 +562,7 @@ pub struct NavMap {
     sat_label_scratch: sat_labels::LabelSelection,
     /// Reused sky-glyph decimation scratch, borrowed into the track layer.
     sky_glyph_scratch: sky_glyph_renderer::GlyphSelection,
+    jamming_cache: jamming_renderer::JammingGeometryCache,
     log_match_cluster_cache: log_match_renderer::LogMatchClusterCache,
     /// Reused buffer for the flags at the ends of the tracks drawn without a
     /// highlight, borrowed into the track layer, which draws the flags of
@@ -632,6 +633,7 @@ impl NavMap {
             visible_points: viewport::VisiblePoints::default(),
             sat_label_scratch: sat_labels::LabelSelection::default(),
             sky_glyph_scratch: sky_glyph_renderer::GlyphSelection::default(),
+            jamming_cache: jamming_renderer::JammingGeometryCache::default(),
             log_match_cluster_cache: log_match_renderer::LogMatchClusterCache::default(),
             endpoint_flags: track_endpoint_renderer::PendingEndpointFlags::default(),
             hover_label_stack: HoverLabelStack::default(),
@@ -1474,11 +1476,15 @@ impl NavMap {
                 &self.hover_label_stack,
             ));
         }
+        if ctx.jamming_dataset.is_none() {
+            self.jamming_cache.clear();
+        }
         if ctx.display_mask.is_visible(DisplayCategory::JammingHexes)
             && let Some(dataset) = ctx.jamming_dataset
         {
+            let geometry = self.jamming_cache.geometry_for(dataset);
             map = map.with_plugin(jamming_renderer::JammingRenderer::new(
-                dataset,
+                geometry,
                 &self.hover_label_stack,
             ));
         }

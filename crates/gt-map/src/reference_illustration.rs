@@ -10,13 +10,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use egui::{Rect, Shape, Stroke};
+use egui::{Rect, Shape};
 use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_jam::dataset::JamDataset;
 use gt_jam::wire::{self, ParseWarningReporter};
 use jiff::Timestamp;
 use walkers::{MapMemory, MercatorProjection, Projector};
 
+use crate::jamming_renderer::CachedJammingGeometry;
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
 use crate::test_util;
 use crate::transform::MercTransform;
@@ -66,18 +67,10 @@ fn draw_world_heatmap(ui: &egui::Ui, maps: &GlobalIonosphereMaps) {
 fn draw_world_interference(ui: &egui::Ui, dataset: &JamDataset) {
     let rect = Rect::from_min_size(egui::Pos2::ZERO, INTERFERENCE_CANVAS_SIZE);
     let transform = world_transform(rect, INTERFERENCE_WORLD_ZOOM);
-    let dark_mode = ui.visuals().dark_mode;
-    let cells = crate::jamming_renderer::visible_cells(dataset, &transform, rect, dark_mode);
-    for cell in &cells {
-        let Some(rate) = cell.observation.rate() else {
-            continue;
-        };
-        let fill = gt_ui_theme::interference_color(rate.bad_fraction).resolve(dark_mode);
-        ui.painter().add(Shape::convex_polygon(
-            cell.outline.clone(),
-            fill,
-            Stroke::NONE,
-        ));
+    let geometry = CachedJammingGeometry::build(dataset);
+    let mesh = geometry.opaque_mesh(&transform, rect, ui.visuals().dark_mode);
+    if !mesh.is_empty() {
+        ui.painter().add(Shape::mesh(mesh));
     }
 }
 
