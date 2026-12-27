@@ -7,6 +7,35 @@ use std::f64::consts::TAU;
 
 use nalgebra::{Complex, UnitComplex};
 
+#[derive(Clone, Copy)]
+pub(crate) struct DeltaEndpoints {
+    pub(crate) first: f64,
+    pub(crate) last: f64,
+}
+
+pub(crate) struct CircularStdFold {
+    scale: f64,
+    resultant: Complex<f64>,
+    count: usize,
+}
+
+impl CircularStdFold {
+    pub(crate) fn push(&mut self, value: f64) {
+        self.resultant += UnitComplex::new(value * self.scale).into_inner();
+        self.count += 1;
+    }
+
+    pub(crate) fn finish(self) -> Option<f64> {
+        if self.count == 0 {
+            return None;
+        }
+        // Clamp guards a floating-point overshoot above 1 when every value is
+        // identical, which would make the log positive and the `sqrt` NaN.
+        let mean_resultant = (self.resultant.norm() / self.count as f64).min(1.0);
+        Some((-2.0 * mean_resultant.ln()).sqrt() / self.scale)
+    }
+}
+
 /// The period an angular value repeats at, in degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WrapPeriod(f64);
@@ -26,17 +55,14 @@ impl WrapPeriod {
         TAU / self.0
     }
 
-    /// Signed shortest difference from the first value to the last,
-    /// approximately in `(-period / 2, period / 2]`.
+    /// Signed shortest difference from `first` to `last`, approximately in
+    /// `(-period / 2, period / 2]`.
     ///
     /// Expressed as the rotation carrying the first onto the last, which
     /// handles the wrap. At the exact antipode the sign is
     /// implementation-defined: the turn is equally short either way, and
     /// `angle()` resolves it by floating-point rounding.
-    pub(crate) fn delta(self, values: &[f64]) -> f64 {
-        let (Some(first), Some(last)) = (values.first().copied(), values.last().copied()) else {
-            return 0.0;
-        };
+    pub(crate) fn delta_endpoints(self, DeltaEndpoints { first, last }: DeltaEndpoints) -> f64 {
         let scale = self.radians_per_unit();
         let rotation = UnitComplex::new(last * scale) * UnitComplex::new(first * scale).inverse();
         rotation.angle() / scale
@@ -63,25 +89,31 @@ impl WrapPeriod {
         self.0 - max_gap
     }
 
-    /// Circular (population) standard deviation of `values`, in their own
-    /// units.
-    ///
-    /// Built from the mean resultant length R of the values as unit vectors:
-    /// `sqrt(-2 ln R)` (Mardia), which holds across the wrap where a linear
-    /// standard deviation does not. Identical values give 0. As they spread
-    /// toward uniform, R falls to 0 and the deviation grows without bound.
-    /// At the R = 0 singularity the value is non-finite, which the evaluator
-    /// turns into a reported skip.
-    pub(crate) fn std(self, values: &[f64]) -> f64 {
-        let scale = self.radians_per_unit();
-        let n = values.len() as f64;
-        let resultant = values.iter().fold(Complex::new(0.0, 0.0), |acc, value| {
-            acc + UnitComplex::new(value * scale).into_inner()
-        });
-        // Clamp guards a floating-point overshoot above 1 when every value is
-        // identical, which would make the log positive and the `sqrt` NaN.
-        let mean_resultant = (resultant.norm() / n).min(1.0);
-        (-2.0 * mean_resultant.ln()).sqrt() / scale
+    /// Mardia's circular standard deviation `sqrt(-2 ln R)` from mean resultant
+    /// length `R`. At the `R = 0` singularity the result is non-finite.
+    pub(crate) fn circular_std_fold(self) -> CircularStdFold {
+        CircularStdFold {
+            scale: self.radians_per_unit(),
+            resultant: Complex::new(0.0, 0.0),
+            count: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn delta(self, values: &[f64]) -> f64 {
+        let (Some(first), Some(last)) = (values.first().copied(), values.last().copied()) else {
+            return 0.0;
+        };
+        self.delta_endpoints(DeltaEndpoints { first, last })
+    }
+
+    #[cfg(test)]
+    fn std(self, values: &[f64]) -> f64 {
+        let mut fold = self.circular_std_fold();
+        for &value in values {
+            fold.push(value);
+        }
+        fold.finish().unwrap_or(f64::NAN)
     }
 }
 

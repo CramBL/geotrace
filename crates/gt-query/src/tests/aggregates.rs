@@ -145,3 +145,43 @@ fn var_matches_low_variance_windows() {
     let output = test_util::run_one("points | window 2 | where var(sats_fix) < 1", &provider);
     assert_eq!(output.matches[0].ranges, vec![0..3]);
 }
+
+#[rstest]
+#[case::first(
+    "points | window 3 | where first(velocity) > 0 m/s",
+    QueryMetric::Velocity
+)]
+#[case::last(
+    "points | window 3 | where last(velocity) > 0 m/s",
+    QueryMetric::Velocity
+)]
+#[case::linear_delta(
+    "points | window 3 | where delta(velocity) > 0 m/s",
+    QueryMetric::Velocity
+)]
+#[case::wrapped_delta(
+    "points | window 3 | where delta(heading) > 0 deg",
+    QueryMetric::Heading
+)]
+fn streaming_aggregates_poison_on_a_missing_middle_element(
+    #[case] src: &str,
+    #[case] metric: QueryMetric,
+) {
+    let provider = TestProvider::new(3).with(metric, vec![Some(10.0), None, Some(20.0)]);
+    let output = test_util::run_one(src, &provider);
+    assert!(output.matches.is_empty());
+    assert_eq!(output.summary.skipped.get(&metric), Some(&1));
+}
+
+#[test]
+fn repeated_missing_channel_in_one_window_is_counted_once() {
+    let schema = test_util::vector_schema("accel", Some("g"), &["x", "y"]);
+    let provider = TestProvider::new(3).indexed_time();
+    let output = test_util::run_channel(
+        "points | window 2 | where max(@accel.x) > 1 g and min(@accel.y) < 1 g",
+        &schema,
+        &provider,
+    );
+    assert!(output.matches.is_empty());
+    assert_eq!(output.summary.skipped_channels.get("accel"), Some(&2));
+}

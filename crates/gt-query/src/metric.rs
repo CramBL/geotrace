@@ -26,6 +26,7 @@ use crate::unit::{self, Unit};
     strum::IntoStaticStr,
     strum::EnumIter,
     strum::EnumCount,
+    strum::VariantArray,
 )]
 #[strum(serialize_all = "snake_case")]
 pub enum QueryMetric {
@@ -426,6 +427,16 @@ mod tests {
             let wire = format!("{qm}{suffix}");
             let de: StrDeserializer<'_, DeError> = wire.as_str().into_deserializer();
             assert_eq!(MetricKind::deserialize(de), Ok(kind), "wire name {wire:?}");
+        }
+    }
+
+    #[test]
+    fn variant_array_matches_discriminant_order() {
+        use strum::VariantArray as _;
+
+        assert_eq!(QueryMetric::VARIANTS.len(), QueryMetric::COUNT);
+        for metric in QueryMetric::iter() {
+            assert_eq!(QueryMetric::VARIANTS.get(metric as usize), Some(&metric));
         }
     }
 }

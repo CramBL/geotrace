@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 
 use gt_analysis::loss_of_lock::{self, SECS_PER_MIN, SlipRatePerPoint};
@@ -131,11 +131,7 @@ impl<'a> PointResultValues<'a> {
 #[derive(Clone)]
 pub struct TrackProvider<'a> {
     points: &'a [NavPoint],
-    channels: &'a [Channel],
-    /// How each channel of [`Self::channels`] is searched by time, one entry
-    /// per channel in the same order. Determined once here, since
-    /// [`MetricProvider::channel_span`] runs once per window.
-    channel_sample_orders: Vec<ChannelSampleOrder>,
+    channels: Vec<PreparedChannel<'a>>,
     util: Option<&'a UtilPerPoint>,
     slip: Option<&'a SlipRatePerPoint>,
     /// Dense per-point snap error values (one slot per track point), from
@@ -163,8 +159,7 @@ impl<'a> TrackProvider<'a> {
     ) -> Self {
         Self {
             points,
-            channels: &[],
-            channel_sample_orders: Vec::new(),
+            channels: Vec::new(),
             util: data.and_then(|d| d.util.as_ref()),
             slip: data.and_then(|d| d.slip.as_ref()),
             snap_error: data.and_then(|d| d.snap_error.as_deref().map(Vec::as_slice)),
@@ -181,8 +176,7 @@ impl<'a> TrackProvider<'a> {
     /// the samples of one whose timestamps step backwards.
     #[must_use]
     pub fn with_channels(mut self, channels: &'a [Channel]) -> Self {
-        self.channels = channels;
-        self.channel_sample_orders = channels.iter().map(ChannelSampleOrder::of).collect();
+        self.channels = channels.iter().map(PreparedChannel::of).collect();
         self
     }
 
@@ -193,7 +187,7 @@ impl<'a> TrackProvider<'a> {
     pub(crate) fn channel_span_timeline(&self, name: &str, span: TimeSpan) -> ChannelTimeline {
         let (lo, hi) = span.bounds();
         self.resolve_channel(name)
-            .map(|resolved| resolved.timeline_in_span(lo, hi))
+            .map(|resolved| resolved.timeline_in_span(ClosedSpan { lo, hi }))
             .unwrap_or_default()
     }
 
@@ -253,76 +247,184 @@ impl<'a> TrackProvider<'a> {
         Some(per_min * Unit::PER_MIN.to_base())
     }
 
-    /// Locate channel `name` and the three things both channel readers need: its
-    /// column count, the factor converting its stored unit to base units, and
-    /// how it is searched by time. An unknown or absent unit leaves values a
-    /// bare number (factor 1.0), matching how the checker types such a channel.
-    /// Components share the channel unit.
-    fn resolve_channel(&self, name: &str) -> Option<ResolvedChannel<'_>> {
-        let (position, channel) = self
-            .channels
+    fn resolve_channel(&self, name: &str) -> Option<&PreparedChannel<'a>> {
+        self.channels
             .iter()
-            .enumerate()
-            .find(|(_, c)| c.name == name)?;
-        let to_base = channel
-            .unit
-            .as_ref()
-            .and_then(|unit| unit.as_recognized())
-            .map_or(1.0, Unit::to_base);
-        Some(ResolvedChannel {
-            channel,
-            columns: channel.component_count(),
-            to_base,
-            sample_order: self.channel_sample_orders.get(position)?,
-        })
+            .find(|prepared| prepared.channel.name == name)
     }
 }
 
-/// A channel a query named, with what the channel readers need beyond its
-/// samples.
-struct ResolvedChannel<'a> {
-    channel: &'a Channel,
-    /// Value columns per sample.
-    columns: usize,
-    /// Factor from the channel's stored unit to the evaluator's base units.
-    to_base: f64,
-    sample_order: &'a ChannelSampleOrder,
+#[derive(Clone, Copy)]
+struct ClosedSpan {
+    lo: f64,
+    hi: f64,
 }
 
-impl ResolvedChannel<'_> {
-    /// Every sample whose timestamp lands in the closed span `[t_lo, t_hi]`,
-    /// passed to `visit` by its position among the stored samples, in timestamp
-    /// order. An inverted span (`t_lo > t_hi`, possible when the track's time is
-    /// non-monotonic) selects none.
-    fn for_each_position_in_span(&self, t_lo: f64, t_hi: f64, mut visit: impl FnMut(usize)) {
-        match self.sample_order {
-            ChannelSampleOrder::StoredOrderIsChronological => {
-                // The samples of the span are a contiguous row range, found by
-                // binary search over the stored timestamps.
-                let times = &self.channel.times;
-                let lo = times.partition_point(|time| unix_seconds(time) < t_lo);
-                let hi = times.partition_point(|time| unix_seconds(time) <= t_hi);
-                for position in lo..hi {
+enum SpanPositions<'a> {
+    Contiguous(Range<usize>),
+    Indexed(&'a [SampleAtTime]),
+}
+
+impl SpanPositions<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Contiguous(range) => range.len(),
+            Self::Indexed(samples) => samples.len(),
+        }
+    }
+
+    fn for_each(self, mut visit: impl FnMut(usize)) {
+        match self {
+            Self::Contiguous(range) => {
+                for position in range {
                     visit(position);
                 }
             }
-            ChannelSampleOrder::PositionsInTimeOrder(samples) => {
-                // The samples of the span are a contiguous range of the
-                // time-ordered positions, each referring to a row anywhere in
-                // the stored values.
-                let lo = samples.partition_point(|sample| sample.seconds < t_lo);
-                let hi = samples.partition_point(|sample| sample.seconds <= t_hi);
-                for sample in samples.get(lo..hi).unwrap_or_default() {
+            Self::Indexed(samples) => {
+                for sample in samples {
                     visit(sample.position);
                 }
             }
         }
     }
+}
+
+#[derive(Clone)]
+struct PreparedChannel<'a> {
+    channel: &'a Channel,
+    /// Value columns per sample.
+    columns: usize,
+    /// Factor from the channel's stored unit to base units, or `None` when
+    /// values are already in base units.
+    scale: Option<f64>,
+    sample_order: ChannelSampleOrder,
+}
+
+impl<'a> PreparedChannel<'a> {
+    fn sorted_span_slice(
+        samples: &[SampleAtTime],
+        ClosedSpan { lo, hi }: ClosedSpan,
+    ) -> &[SampleAtTime] {
+        if lo > hi {
+            return &[];
+        }
+        let start = samples.partition_point(|sample| sample.seconds < lo);
+        let end = start
+            + samples
+                .get(start..)
+                .unwrap_or_default()
+                .partition_point(|sample| sample.seconds <= hi);
+        samples.get(start..end).unwrap_or_default()
+    }
+
+    fn of(channel: &'a Channel) -> Self {
+        let to_base = channel
+            .unit
+            .as_ref()
+            .and_then(|unit| unit.as_recognized())
+            .map_or(1.0, Unit::to_base);
+        let scale = (to_base.to_bits() != 1.0_f64.to_bits()).then_some(to_base);
+        Self {
+            channel,
+            columns: channel.component_count(),
+            scale,
+            sample_order: ChannelSampleOrder::of(channel),
+        }
+    }
+
+    fn chronological_span_range(&self, ClosedSpan { lo, hi }: ClosedSpan) -> Range<usize> {
+        if lo > hi {
+            return 0..0;
+        }
+        let times = &self.channel.times;
+        let start = times.partition_point(|time| unix_seconds(time) < lo);
+        let end = start
+            + times
+                .get(start..)
+                .unwrap_or_default()
+                .partition_point(|time| unix_seconds(time) <= hi);
+        start..end
+    }
+
+    fn positions_in_span(&self, span: ClosedSpan) -> SpanPositions<'_> {
+        match &self.sample_order {
+            ChannelSampleOrder::StoredOrderIsChronological => {
+                SpanPositions::Contiguous(self.chronological_span_range(span))
+            }
+            ChannelSampleOrder::PositionsInTimeOrder(samples) => {
+                SpanPositions::Indexed(Self::sorted_span_slice(samples, span))
+            }
+        }
+    }
+
+    fn visit_rows_in_span(
+        &self,
+        span: TimeSpan,
+        mut visit: impl FnMut(&[f64]) -> ControlFlow<()>,
+    ) -> bool {
+        let (lo, hi) = span.bounds();
+        let closed = ClosedSpan { lo, hi };
+        let mut inline_row = [0.0_f64; STACK_SCALED_ROW_CAPACITY];
+        let mut heap_row = (self.scale.is_some() && self.columns > STACK_SCALED_ROW_CAPACITY)
+            .then(|| vec![0.0_f64; self.columns]);
+        let mut visited = false;
+
+        let mut visit_raw_row = |raw_row: &[f64]| -> ControlFlow<()> {
+            visited = true;
+            let Some(factor) = self.scale else {
+                return visit(raw_row);
+            };
+            let dst = match heap_row.as_deref_mut() {
+                Some(buf) => buf,
+                None => inline_row.get_mut(..self.columns).unwrap_or_default(),
+            };
+            for (slot, &value) in dst.iter_mut().zip(raw_row) {
+                *slot = value * factor;
+            }
+            visit(dst)
+        };
+
+        match &self.sample_order {
+            ChannelSampleOrder::StoredOrderIsChronological => {
+                let range = self.chronological_span_range(closed);
+                let available_rows = self.channel.values.len() / self.columns;
+                let end = range.end.min(available_rows);
+                if range.start < end
+                    && let Some(slice) = self
+                        .channel
+                        .values
+                        .get(range.start * self.columns..end * self.columns)
+                {
+                    for raw_row in slice.chunks_exact(self.columns) {
+                        if visit_raw_row(raw_row).is_break() {
+                            break;
+                        }
+                    }
+                }
+            }
+            ChannelSampleOrder::PositionsInTimeOrder(samples) => {
+                for sample in Self::sorted_span_slice(samples, closed) {
+                    let Some(raw_row) = self
+                        .channel
+                        .values
+                        .get(sample.position * self.columns..(sample.position + 1) * self.columns)
+                    else {
+                        continue;
+                    };
+                    if visit_raw_row(raw_row).is_break() {
+                        break;
+                    }
+                }
+            }
+        }
+        visited
+    }
 
     /// The samples of the span, row-major and in base units.
-    fn samples_in_span(&self, t_lo: f64, t_hi: f64) -> ChannelSamples {
-        let mut values = Vec::new();
-        self.for_each_position_in_span(t_lo, t_hi, |position| {
+    fn samples_in_span(&self, span: ClosedSpan) -> ChannelSamples {
+        let positions = self.positions_in_span(span);
+        let mut values = Vec::with_capacity(positions.len().saturating_mul(self.columns));
+        positions.for_each(|position| {
             values.extend(self.row_in_base_units(position));
         });
         ChannelSamples {
@@ -332,10 +434,11 @@ impl ResolvedChannel<'_> {
     }
 
     /// The samples of the span, each with its own timestamp in Unix seconds.
-    fn timeline_in_span(&self, t_lo: f64, t_hi: f64) -> ChannelTimeline {
-        let mut times = Vec::new();
-        let mut values = Vec::new();
-        self.for_each_position_in_span(t_lo, t_hi, |position| {
+    fn timeline_in_span(&self, span: ClosedSpan) -> ChannelTimeline {
+        let positions = self.positions_in_span(span);
+        let mut times = Vec::with_capacity(positions.len());
+        let mut values = Vec::with_capacity(positions.len().saturating_mul(self.columns));
+        positions.for_each(|position| {
             let Some(time) = self.channel.times.get(position) else {
                 return;
             };
@@ -396,12 +499,13 @@ impl ResolvedChannel<'_> {
     /// position past the stored values. The values are row-major
     /// `[rows, columns]`, so row `r`'s columns are `r*columns .. (r+1)*columns`.
     fn row_in_base_units(&self, position: usize) -> impl Iterator<Item = f64> {
+        let to_base = self.scale.unwrap_or(1.0);
         self.channel
             .values
             .get(position * self.columns..(position + 1) * self.columns)
             .unwrap_or_default()
             .iter()
-            .map(|value| value * self.to_base)
+            .map(move |value| value * to_base)
     }
 }
 
@@ -574,8 +678,18 @@ impl MetricProvider for TrackProvider<'_> {
     /// sub-second fraction.
     fn channel_span(&self, name: &str, t_lo: f64, t_hi: f64) -> ChannelSamples {
         self.resolve_channel(name)
-            .map(|resolved| resolved.samples_in_span(t_lo, t_hi))
+            .map(|resolved| resolved.samples_in_span(ClosedSpan { lo: t_lo, hi: t_hi }))
             .unwrap_or_default()
+    }
+
+    fn visit_channel_span(
+        &self,
+        name: &str,
+        span: TimeSpan,
+        visit: impl FnMut(&[f64]) -> ControlFlow<()>,
+    ) -> bool {
+        self.resolve_channel(name)
+            .is_some_and(|resolved| resolved.visit_rows_in_span(span, visit))
     }
 
     /// The whole sample timeline of `name` in base units, for a query whose
@@ -689,14 +803,26 @@ impl MetricProvider for SliceProvider<'_> {
         self.inner.channel_span(name, t_lo, t_hi)
     }
 
+    fn visit_channel_span(
+        &self,
+        name: &str,
+        span: TimeSpan,
+        visit: impl FnMut(&[f64]) -> ControlFlow<()>,
+    ) -> bool {
+        self.inner.visit_channel_span(name, span, visit)
+    }
+
     fn channel_timeline(&self, name: &str) -> ChannelTimeline {
         self.inner
             .channel_timeline_inside_time_window(name, self.points.time_filter())
     }
 }
 
+const STACK_SCALED_ROW_CAPACITY: usize = 8;
+
 #[cfg(test)]
 mod tests {
+    use geotrace_sdk_units::ChannelUnit;
     use gt_types::coordinates::{Latitude, Longitude, RecordedLatitude, RecordedLongitude};
     use gt_types::time_types::GpsTime;
     use gt_types::tpv::TimePositionVelocity;
@@ -1529,5 +1655,59 @@ mod tests {
         let span = provider.channel_span("sensor", base + 0.5, base + 1.5);
 
         assert_eq!(span.values, vec![10.0]);
+    }
+
+    #[test]
+    fn visit_channel_span_matches_channel_span_across_scaling_ordering_and_width() {
+        let base = TEST_EPOCH as f64;
+        let scaled = test_util::vector_channel(
+            "scaled",
+            Some("g"),
+            &["x", "y", "z"],
+            &[(0, [1.0, 2.0, 3.0]), (1, [4.0, 5.0, 6.0])],
+        );
+        let unordered =
+            test_util::scalar_channel("unordered", Some("g"), &[(2, 2.0), (0, 0.5), (1, 1.0)]);
+        let wide_cols = STACK_SCALED_ROW_CAPACITY + 2;
+        let wide = Channel {
+            name: "wide".to_owned(),
+            unit: Some(ChannelUnit::from_file_label("g")),
+            period: None,
+            description: None,
+            components: (0..wide_cols).map(|i| format!("c{i}")).collect(),
+            times: vec![
+                Timestamp::from_second(TEST_EPOCH).expect("valid timestamp"),
+                Timestamp::from_second(TEST_EPOCH + 1).expect("valid timestamp"),
+            ],
+            boot_times: vec![None; 2],
+            values: (1..=(2 * wide_cols)).map(|v| v as f64).collect(),
+        };
+        let channels = [scaled, unordered, wide];
+        let points = test_util::test_points();
+        let provider = TrackProvider::new(&points, &channels, None);
+        let span = TimeSpan::covering([base, base + 2.0]).expect("non-empty span");
+
+        for name in ["scaled", "unordered", "wide"] {
+            let expected = provider.channel_span(name, base, base + 2.0);
+            let mut visited = Vec::new();
+            let had_samples = provider.visit_channel_span(name, span, |row| {
+                visited.extend_from_slice(row);
+                ControlFlow::Continue(())
+            });
+            assert!(had_samples, "{name} has samples in span");
+            assert_eq!(visited, expected.values, "{name} visited values match");
+        }
+
+        let mut stopped_after = 0;
+        let had_samples = provider.visit_channel_span("scaled", span, |_| {
+            stopped_after += 1;
+            ControlFlow::Break(())
+        });
+        assert!(had_samples);
+        assert_eq!(stopped_after, 1);
+
+        assert!(!provider.visit_channel_span("missing", span, |_| ControlFlow::Continue(())));
+        let empty_span = TimeSpan::covering([base + 100.0]).expect("non-empty span");
+        assert!(!provider.visit_channel_span("scaled", empty_span, |_| ControlFlow::Continue(())));
     }
 }

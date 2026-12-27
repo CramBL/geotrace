@@ -290,3 +290,37 @@ fn the_smallest_window_over_an_empty_track_matches_nothing() {
     assert!(output.matches.is_empty());
     assert_eq!(output.summary.tracks_with_no_room_for_the_window, 1);
 }
+
+#[test]
+fn a_duration_window_matches_a_run_after_a_missing_timestamp() {
+    let provider = TestProvider::new(7)
+        .with(
+            QueryMetric::Time,
+            vec![
+                Some(0.0),
+                Some(1.0),
+                Some(2.0),
+                None,
+                Some(10.0),
+                Some(11.0),
+                Some(12.0),
+            ],
+        )
+        .with(
+            QueryMetric::Velocity,
+            vec![
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                Some(10.0),
+                Some(10.0),
+                Some(10.0),
+            ],
+        );
+    let output = test_util::run_one(
+        "points | window 2 s | where avg(velocity) > 5 m/s",
+        &provider,
+    );
+    assert_eq!(output.matches[0].ranges, vec![4..6]);
+}
