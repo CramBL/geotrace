@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use hdf5::filters::Filter;
 use hdf5::types::VarLenUnicode;
-use hdf5::{Dataset, Extents, Group, SimpleExtents};
+use hdf5::{Dataset, Extents, Group, Selection, SimpleExtents};
 
 pub use archive_file::{ArchiveFile, FileSpaceMigration, OpenArchive};
 pub use day_archive::{
@@ -154,6 +154,18 @@ impl<'a> Column<'a> {
         Ok(self.group.dataset(self.name)?)
     }
 
+    /// Opens the column dataset once so repeated slice or row reads reuse the
+    /// handle and libhdf5's chunk cache.
+    pub fn open(&self) -> Result<OpenColumn<'a>, ArchiveError> {
+        let dataset = self.dataset()?;
+        let shape = DatasetShape::of(&dataset, self.name)?;
+        Ok(OpenColumn {
+            name: self.name,
+            dataset,
+            shape,
+        })
+    }
+
     pub fn rows(&self) -> Result<usize, ArchiveError> {
         let dataset = self.dataset()?;
         dataset_rows(&dataset, self.name)
@@ -173,15 +185,7 @@ impl<'a> Column<'a> {
         &self,
         rows: Range<usize>,
     ) -> Result<Vec<T>, ArchiveError> {
-        let dataset = self.dataset()?;
-        let shape = DatasetShape::of(&dataset, self.name)?;
-        if rows.end > shape.rows {
-            return Err(ArchiveError::Corrupt(format!(
-                "{} holds {} rows, requested {}..{}",
-                self.name, shape.rows, rows.start, rows.end
-            )));
-        }
-        read_dataset_slice(&dataset, rows, shape)
+        self.open()?.read_slice(rows)
     }
 
     pub fn append(&self, values: &[impl hdf5::H5Type]) -> Result<(), ArchiveError> {
@@ -215,6 +219,52 @@ impl<'a> Column<'a> {
 
     pub fn truncate(&self, rows: usize) -> Result<(), ArchiveError> {
         Ok(self.dataset()?.resize([rows])?)
+    }
+}
+
+pub struct OpenColumn<'a> {
+    name: &'a str,
+    dataset: Dataset,
+    shape: DatasetShape,
+}
+
+impl OpenColumn<'_> {
+    pub const fn rows(&self) -> usize {
+        self.shape.rows
+    }
+
+    /// Reads `rows`, rejecting a range outside the column.
+    pub fn read_slice<T: hdf5::H5Type + Clone>(
+        &self,
+        rows: Range<usize>,
+    ) -> Result<Vec<T>, ArchiveError> {
+        if rows.start > rows.end || rows.end > self.shape.rows {
+            return Err(ArchiveError::Corrupt(format!(
+                "{} holds {} rows, requested {}..{}",
+                self.name, self.shape.rows, rows.start, rows.end
+            )));
+        }
+        read_dataset_slice(&self.dataset, rows, self.shape)
+    }
+
+    /// Reads the elements at `rows` in input order, rejecting any index past
+    /// the end of the column.
+    pub fn read_rows<T: hdf5::H5Type + Clone>(
+        &self,
+        rows: &[usize],
+    ) -> Result<Vec<T>, ArchiveError> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        for &row in rows {
+            if row >= self.shape.rows {
+                return Err(ArchiveError::Corrupt(format!(
+                    "{} holds {} rows, requested row {row}",
+                    self.name, self.shape.rows
+                )));
+            }
+        }
+        read_dataset_selection(&self.dataset, rows)
     }
 }
 
@@ -253,7 +303,14 @@ pub(crate) fn read_dataset_slice<T: hdf5::H5Type + Clone>(
     if rows.start == 0 && rows.end == shape.rows && shape.is_1d {
         return Ok(dataset.read_raw::<T>()?);
     }
-    let array = dataset.read_slice_1d::<T, _>(rows)?;
+    read_dataset_selection(dataset, rows)
+}
+
+fn read_dataset_selection<T: hdf5::H5Type + Clone>(
+    dataset: &Dataset,
+    selection: impl Into<Selection>,
+) -> Result<Vec<T>, ArchiveError> {
+    let array = dataset.read_slice_1d::<T, _>(selection.into())?;
     if array.is_empty() {
         return Ok(Vec::new());
     }

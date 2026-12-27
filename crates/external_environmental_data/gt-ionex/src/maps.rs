@@ -68,6 +68,60 @@ impl TecMap {
     }
 }
 
+/// Both indices are equal at the last epoch, which nothing follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EpochBracket {
+    pub earlier_index: usize,
+    pub later_index: usize,
+    pub fraction_from_earlier: f64,
+}
+
+impl EpochBracket {
+    /// The nearer of the two bracketing indices, preferring the later one
+    /// halfway between two.
+    pub const fn nearest_index(self) -> usize {
+        if self.fraction_from_earlier < 0.5 {
+            self.earlier_index
+        } else {
+            self.later_index
+        }
+    }
+}
+
+pub fn bracket_epoch(epochs: &[Timestamp], time: Timestamp) -> Option<EpochBracket> {
+    bracket_by_epoch(epochs, |&epoch| epoch, time)
+}
+
+fn bracket_by_epoch<T>(
+    items: &[T],
+    epoch_of: impl Fn(&T) -> Timestamp,
+    time: Timestamp,
+) -> Option<EpochBracket> {
+    let later_index = items.partition_point(|item| epoch_of(item) <= time);
+    let earlier_index = later_index.checked_sub(1)?;
+    let earlier = epoch_of(items.get(earlier_index)?);
+    let Some(later_item) = items.get(later_index) else {
+        return (earlier == time).then_some(EpochBracket {
+            earlier_index,
+            later_index: earlier_index,
+            fraction_from_earlier: 0.0,
+        });
+    };
+    let later = epoch_of(later_item);
+
+    let span_ms = later.duration_since(earlier).as_millis();
+    let elapsed_ms = time.duration_since(earlier).as_millis();
+    Some(EpochBracket {
+        earlier_index,
+        later_index,
+        fraction_from_earlier: if span_ms == 0 {
+            0.0
+        } else {
+            elapsed_ms as f64 / span_ms as f64
+        },
+    })
+}
+
 /// The two maps a queried time falls between, and how far it stands from the
 /// earlier one. Both are the same map at the file's last epoch, which nothing
 /// follows.
@@ -179,35 +233,16 @@ impl GlobalIonosphereMaps {
     /// [`None`] for a time outside the file's epochs, which the file says
     /// nothing about.
     pub fn nearest_epoch(&self, time: Timestamp) -> Option<Timestamp> {
-        let bracket = self.bracketing_maps(time)?;
-        Some(if bracket.fraction_from_earlier < 0.5 {
-            bracket.earlier.epoch()
-        } else {
-            bracket.later.epoch()
-        })
+        let bracket = bracket_by_epoch(&self.maps, TecMap::epoch, time)?;
+        self.maps.get(bracket.nearest_index()).map(TecMap::epoch)
     }
 
     fn bracketing_maps(&self, time: Timestamp) -> Option<TimeBracket<'_>> {
-        let later_index = self.maps.partition_point(|map| map.epoch() <= time);
-        let earlier = self.maps.get(later_index.checked_sub(1)?)?;
-        let Some(later) = self.maps.get(later_index) else {
-            return (earlier.epoch() == time).then_some(TimeBracket {
-                earlier,
-                later: earlier,
-                fraction_from_earlier: 0.0,
-            });
-        };
-
-        let span_ms = later.epoch().duration_since(earlier.epoch()).as_millis();
-        let elapsed_ms = time.duration_since(earlier.epoch()).as_millis();
+        let bracket = bracket_by_epoch(&self.maps, TecMap::epoch, time)?;
         Some(TimeBracket {
-            earlier,
-            later,
-            fraction_from_earlier: if span_ms == 0 {
-                0.0
-            } else {
-                elapsed_ms as f64 / span_ms as f64
-            },
+            earlier: self.maps.get(bracket.earlier_index)?,
+            later: self.maps.get(bracket.later_index)?,
+            fraction_from_earlier: bracket.fraction_from_earlier,
         })
     }
 }

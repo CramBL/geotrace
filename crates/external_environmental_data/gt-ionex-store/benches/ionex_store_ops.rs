@@ -1,7 +1,6 @@
 //! Throughput of IONEX archive day-index listing, batch product lookup,
 //! full-day map reads, and 28-day quiet-time node sampling.
 
-use std::collections::BTreeMap;
 use std::hint;
 
 use criterion::{Criterion, Throughput};
@@ -11,7 +10,7 @@ use gt_ionex::IonexProduct;
 use gt_ionex::grid::{AxisDeclaration, GridAxis, GridPoint, LatitudeAxis, LongitudeAxis, MapGrid};
 use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
-use gt_ionex_store::{FILE_NAME, IonexStore, ReadOnlyIonexStore};
+use gt_ionex_store::{FILE_NAME, IonexStore, NodeQuery, ReadOnlyIonexStore};
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Span, Timestamp};
@@ -282,36 +281,6 @@ fn lookup_products(store: &ReadOnlyIonexStore, days: &[Date]) -> Vec<Option<Ione
 
 #[expect(
     clippy::expect_used,
-    reason = "benchmark sampling fails immediately on archive read errors"
-)]
-fn sample_quiet_time_nodes(
-    store: &ReadOnlyIonexStore,
-    queries: &[(Date, GridPoint, Timestamp)],
-) -> Vec<Option<TotalElectronContent>> {
-    let mut by_day: BTreeMap<Date, Vec<(usize, GridPoint, Timestamp)>> = BTreeMap::new();
-    for (position, &(query_day, node, instant)) in queries.iter().enumerate() {
-        by_day
-            .entry(query_day)
-            .or_default()
-            .push((position, node, instant));
-    }
-
-    let mut results = vec![None; queries.len()];
-    for (query_day, day_queries) in by_day {
-        let maps = store.day_maps(query_day).expect("day maps");
-        for (position, node, instant) in day_queries {
-            if let Some(slot) = results.get_mut(position) {
-                *slot = maps
-                    .as_ref()
-                    .and_then(|maps| maps.node_value_at(node, instant));
-            }
-        }
-    }
-    results
-}
-
-#[expect(
-    clippy::expect_used,
     reason = "benchmark setup fails immediately if archive creation fails"
 )]
 fn bench_archived_days(criterion: &mut Criterion) {
@@ -537,12 +506,16 @@ fn bench_quiet_time_sample(criterion: &mut Criterion) {
             for offset in 0..QUIET_TIME_WINDOW_DAYS {
                 let query_day = day(offset as i64);
                 for &hour in &hours {
-                    queries.push((query_day, TARGET_NODE, epoch(query_day, hour)));
+                    queries.push(NodeQuery {
+                        day: query_day,
+                        node: TARGET_NODE,
+                        instant: epoch(query_day, hour),
+                    });
                 }
             }
 
             let case = benchmark_case_name!("quiet_time_sample", product_grid, span);
-            let sampled = sample_quiet_time_nodes(&store, &queries);
+            let sampled = store.sample_nodes(&queries).expect("sample nodes");
             assert_eq!(sampled.len(), queries.len(), "{case} result count");
             let expected_missing =
                 hours.len() + usize::from(matches!(span, SampleSpan::AllDayEpochs));
@@ -554,7 +527,11 @@ fn bench_quiet_time_sample(criterion: &mut Criterion) {
 
             group.throughput(Throughput::Elements(queries.len() as u64));
             group.bench_function(&case, |bencher| {
-                bencher.iter(|| sample_quiet_time_nodes(&store, hint::black_box(&queries)));
+                bencher.iter(|| {
+                    store
+                        .sample_nodes(hint::black_box(&queries))
+                        .expect("sample nodes")
+                });
             });
         }
     }
