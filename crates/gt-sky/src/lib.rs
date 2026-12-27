@@ -14,7 +14,7 @@ pub use trails::{
     EpochIdx, SkyTrail, SkyTrails, SlipMark, TrailDisplayCount, TrailEpoch, TrailMarker,
     TrailMembershipFilter, TrailSample, extract_trails,
 };
-pub use trails_plot::SkyTrailsPlot;
+pub use trails_plot::{SkyTrailsPlot, TrailRunCache};
 
 mod grid;
 mod heatmap;

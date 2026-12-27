@@ -5,6 +5,7 @@
 //! the same [`crate::projection`] the per-report plot uses.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::Vec2;
 use gt_types::satellites::{Constellation, Prn, SlipCause, Snr};
@@ -333,8 +334,9 @@ impl SlipMark {
 /// Every satellite's trail over a track, plus the report-epoch timeline and
 /// overall time span the window needs to normalize the time-ramp and drive
 /// the scrubber.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SkyTrails {
+    id: SkyTrailsId,
     trails: Vec<SkyTrail>,
     epochs: Vec<TrailEpoch>,
     epochs_time_monotonic: bool,
@@ -353,6 +355,7 @@ impl SkyTrails {
             .windows(2)
             .all(|pair| matches!(pair, [a, b] if a.time <= b.time));
         Self {
+            id: SkyTrailsId::next(),
             trails,
             epochs,
             epochs_time_monotonic,
@@ -440,17 +443,31 @@ impl SkyTrails {
                 .max_by_key(|epoch| epoch.time)
         }
     }
+
+    pub(crate) fn id(&self) -> SkyTrailsId {
+        self.id
+    }
 }
 
 impl Default for SkyTrails {
     fn default() -> Self {
         Self {
+            id: SkyTrailsId::next(),
             trails: Vec::new(),
             epochs: Vec::new(),
             epochs_time_monotonic: true,
             time_range: None,
             slips: Vec::new(),
         }
+    }
+}
+
+impl PartialEq for SkyTrails {
+    fn eq(&self, other: &Self) -> bool {
+        self.trails == other.trails
+            && self.epochs == other.epochs
+            && self.time_range == other.time_range
+            && self.slips == other.slips
     }
 }
 
@@ -535,6 +552,16 @@ pub fn extract_trails(track: &LoadedTrack) -> SkyTrails {
     let slips = extract_slips(track, &trails);
 
     SkyTrails::new(trails, epochs, time_range, slips)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SkyTrailsId(u64);
+
+impl SkyTrailsId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 #[derive(Clone, Copy)]
