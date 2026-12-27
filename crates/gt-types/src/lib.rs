@@ -38,7 +38,7 @@ pub use satellite_evidence::{
     ReportSatelliteCount, ResolvedSatelliteMembership, SatelliteCoverage, SatelliteEvidence,
     SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
     SatelliteQueryScope, SatelliteReportMetadata, SatelliteScope, SatelliteUsage,
-    SatelliteUsageReport, UtilizationEvidence,
+    SatelliteUsageIndex, SatelliteUsageReport, UtilizationEvidence,
 };
 pub use sky_evidence::{
     NearbySkyEvidence, SkyCounts, SkyEvidence, SkyEvidenceTimeBounds, SkyGeometry, SkySatellite,

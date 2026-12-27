@@ -1,8 +1,10 @@
+use std::array;
 use std::cmp::Ordering;
 use std::fmt;
 
 use geotrace_sdk_units::snr;
 use jiff::Timestamp;
+use strum::EnumCount as _;
 
 use crate::time_types::{GpsTime, SysTime};
 
@@ -163,6 +165,123 @@ crate::enum_bitset! {
     /// A set of GNSS constellations, one bit each, e.g. which constellations a
     /// query covers.
     pub struct ConstellationSet(u8) for Constellation;
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PerConstellation<T> {
+    gps: T,
+    glonass: T,
+    galileo: T,
+    beidou: T,
+    navic: T,
+    qzss: T,
+}
+
+impl<T> PerConstellation<T> {
+    pub fn from_fn(mut value: impl FnMut(Constellation) -> T) -> Self {
+        Self {
+            gps: value(Constellation::Gps),
+            glonass: value(Constellation::Glonass),
+            galileo: value(Constellation::Galileo),
+            beidou: value(Constellation::Beidou),
+            navic: value(Constellation::Navic),
+            qzss: value(Constellation::Qzss),
+        }
+    }
+
+    pub fn get_mut(&mut self, constellation: Constellation) -> &mut T {
+        match constellation {
+            Constellation::Gps => &mut self.gps,
+            Constellation::Glonass => &mut self.glonass,
+            Constellation::Galileo => &mut self.galileo,
+            Constellation::Beidou => &mut self.beidou,
+            Constellation::Navic => &mut self.navic,
+            Constellation::Qzss => &mut self.qzss,
+        }
+    }
+
+    pub fn iter_mut(
+        &mut self,
+    ) -> array::IntoIter<(Constellation, &mut T), { Constellation::COUNT }> {
+        let Self {
+            gps,
+            glonass,
+            galileo,
+            beidou,
+            navic,
+            qzss,
+        } = self;
+        [
+            (Constellation::Gps, gps),
+            (Constellation::Glonass, glonass),
+            (Constellation::Galileo, galileo),
+            (Constellation::Beidou, beidou),
+            (Constellation::Navic, navic),
+            (Constellation::Qzss, qzss),
+        ]
+        .into_iter()
+    }
+
+    pub fn get(&self, constellation: Constellation) -> &T {
+        match constellation {
+            Constellation::Gps => &self.gps,
+            Constellation::Glonass => &self.glonass,
+            Constellation::Galileo => &self.galileo,
+            Constellation::Beidou => &self.beidou,
+            Constellation::Navic => &self.navic,
+            Constellation::Qzss => &self.qzss,
+        }
+    }
+
+    pub fn iter(&self) -> array::IntoIter<(Constellation, &T), { Constellation::COUNT }> {
+        let Self {
+            gps,
+            glonass,
+            galileo,
+            beidou,
+            navic,
+            qzss,
+        } = self;
+        [
+            (Constellation::Gps, gps),
+            (Constellation::Glonass, glonass),
+            (Constellation::Galileo, galileo),
+            (Constellation::Beidou, beidou),
+            (Constellation::Navic, navic),
+            (Constellation::Qzss, qzss),
+        ]
+        .into_iter()
+    }
+
+    pub fn into_array(self) -> [T; Constellation::COUNT] {
+        let Self {
+            gps,
+            glonass,
+            galileo,
+            beidou,
+            navic,
+            qzss,
+        } = self;
+        [gps, glonass, galileo, beidou, navic, qzss]
+    }
+}
+
+impl<'a, T> IntoIterator for &'a PerConstellation<T> {
+    type Item = (Constellation, &'a T);
+    type IntoIter = array::IntoIter<Self::Item, { Constellation::COUNT }>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut PerConstellation<T> {
+    type Item = (Constellation, &'a mut T);
+    type IntoIter = array::IntoIter<Self::Item, { Constellation::COUNT }>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
