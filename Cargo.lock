@@ -2695,6 +2695,8 @@ dependencies = [
 name = "gt-hdf5-archive"
 version = "0.20.0"
 dependencies = [
+ "criterion",
+ "gt-bench-util",
  "gt-hdf5-archive",
  "hdf5-metno",
  "jiff",
