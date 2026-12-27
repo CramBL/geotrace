@@ -157,17 +157,24 @@ impl ResolvedChronology {
                 session_anchors,
                 &mut order_anomalies,
             );
-            timestamps.extend(session::interpolate_timestamps(
+            session::interpolate_timestamps(
                 session_anchors,
                 anchor_before_session,
-            ));
-            clock_eligibility.extend(range.entry_range.clone().map(|entry_index| {
-                if entry_index < range.first_synchronised_entry {
-                    ClockEligibility::BeforeSynchronization
-                } else {
-                    ClockEligibility::AllowAbsoluteTime
-                }
-            }));
+                &mut timestamps,
+            );
+            let first_sync = range
+                .first_synchronised_entry
+                .clamp(range.entry_range.start, range.entry_range.end);
+            let unsync_len = first_sync.saturating_sub(range.entry_range.start);
+            let sync_len = range.entry_range.end.saturating_sub(first_sync);
+            clock_eligibility.resize(
+                clock_eligibility.len() + unsync_len,
+                ClockEligibility::BeforeSynchronization,
+            );
+            clock_eligibility.resize(
+                clock_eligibility.len() + sync_len,
+                ClockEligibility::AllowAbsoluteTime,
+            );
             let bounds = AnchoredBounds::of_anchors(
                 anchors
                     .get(range.first_synchronised_entry..range.entry_range.end)

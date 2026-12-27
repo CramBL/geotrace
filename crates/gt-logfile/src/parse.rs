@@ -347,38 +347,35 @@ fn parse_in_chunks(
     ) else {
         return Err(index.no_anchored_entry_error(&text));
     };
-    let entries: Vec<LogEntry> = index
-        .entries
-        .iter()
-        .map(|entry| LogEntry {
-            timestamp_kind: match entry.timestamp {
-                Some(_) => TimestampKind::Anchored,
-                None => TimestampKind::Interpolated,
-            },
+    let mut entries = Vec::with_capacity(index.entries.len());
+    let mut written_timestamps = Vec::with_capacity(index.entries.len());
+    let mut anchored_entry_count = 0_usize;
+    for entry in &index.entries {
+        let timestamp_kind = match entry.timestamp {
+            Some(_) => {
+                anchored_entry_count += 1;
+                TimestampKind::Anchored
+            }
+            None => TimestampKind::Interpolated,
+        };
+        entries.push(LogEntry {
+            timestamp_kind,
             line_number: entry.line_number,
             message: entry.message,
-        })
-        .collect();
-    let anchored_entry_count = entries.iter().filter(|entry| entry.is_anchored()).count();
+        });
+        written_timestamps.push(entry.timestamp);
+    }
 
-    let source_line_starts = text
-        .split_inclusive('\n')
-        .scan(0, |offset, line| {
-            let start = *offset;
-            *offset += line.len();
-            Some(start)
-        })
-        .collect();
     Ok(ParsedLog {
         text,
-        source_line_starts,
+        source_line_starts: Arc::from(index.source_line_starts),
         entries,
         recognised_messages: index.recognised_messages,
         services: index.services,
         hostname_column,
         boot_sessions: session::number_boot_sessions(&boot_session_ranges),
         structural_lines: index.structural_lines,
-        written_timestamps: index.entries.iter().map(|entry| entry.timestamp).collect(),
+        written_timestamps: Arc::from(written_timestamps),
         chronology,
         summary_block,
         format,
@@ -521,6 +518,7 @@ fn detect_head_format(text: &str) -> Result<LogFormat, LogParseError> {
 
 #[derive(Default)]
 struct LineIndex {
+    source_line_starts: Vec<usize>,
     entries: Vec<PendingLogEntry>,
 
     /// One per entry, pushed and dropped with it.
@@ -536,18 +534,42 @@ struct LineIndex {
 }
 
 impl LineIndex {
+    fn with_estimated_lines(estimated_lines: usize) -> Self {
+        Self {
+            source_line_starts: Vec::with_capacity(estimated_lines),
+            entries: Vec::with_capacity(estimated_lines),
+            recognised_messages: Vec::with_capacity(estimated_lines),
+            ..Self::default()
+        }
+    }
+
     /// Joins per-chunk indices, given in the order their chunks appear in the
     /// log, numbering their lines from the head of the whole log and their
     /// services in the order the log first names them.
     fn concatenated(text: &str, chunks: &[Self]) -> Self {
         let merged = merge_service_tables(text, chunks);
+        let total_source_lines = chunks
+            .iter()
+            .map(|chunk| chunk.source_line_starts.len())
+            .sum();
+        let total_entries = chunks.iter().map(|chunk| chunk.entries.len()).sum();
+        let total_structural = chunks
+            .iter()
+            .map(|chunk| chunk.structural_lines.len())
+            .sum();
         let mut joined = Self {
-            entries: Vec::with_capacity(chunks.iter().map(|chunk| chunk.entries.len()).sum()),
+            source_line_starts: Vec::with_capacity(total_source_lines),
+            entries: Vec::with_capacity(total_entries),
+            recognised_messages: Vec::with_capacity(total_entries),
+            structural_lines: Vec::with_capacity(total_structural),
             services: merged.names,
             ..Self::default()
         };
         for (chunk, log_slot_of_chunk_slot) in chunks.iter().zip(&merged.log_slot_of_chunk_slot) {
             let lines_before = joined.line_count;
+            joined
+                .source_line_starts
+                .extend_from_slice(&chunk.source_line_starts);
             joined
                 .entries
                 .extend(chunk.entries.iter().map(|entry| PendingLogEntry {
@@ -796,9 +818,11 @@ impl LogChunk<'_> {
     /// Indexes every line of this chunk against the offsets of the whole log
     /// text, numbering lines from the head of the chunk.
     fn parse(&self, layout: LogLayout) -> LineIndex {
-        let mut index = LineIndex::default();
+        let mut index =
+            LineIndex::with_estimated_lines(self.text.len() / ESTIMATED_BYTES_PER_LOG_LINE);
         let mut services = ServiceTable::default();
         for line in positioned_lines(self.text, self.offset_in_text, 1) {
+            index.source_line_starts.push(line.offset_of_line);
             index.line_count = line.line_number;
             if line.trimmed.is_empty() {
                 continue;
@@ -814,6 +838,7 @@ impl LogChunk<'_> {
 #[derive(Debug, Clone, Copy)]
 struct PositionedLine<'text> {
     line_number: u32,
+    offset_of_line: usize,
     trimmed: &'text str,
     offset_of_trimmed: u64,
 }
@@ -835,11 +860,14 @@ fn positioned_lines(
         let indent = line.len() - line.trim_start().len();
         PositionedLine {
             line_number: this_line_number,
+            offset_of_line: usize::try_from(offset_of_line).unwrap_or(usize::MAX),
             trimmed: line.trim(),
             offset_of_trimmed: offset_of_line.saturating_add(indent as u64),
         }
     })
 }
+
+const ESTIMATED_BYTES_PER_LOG_LINE: usize = 128;
 
 /// Non-empty lines the format detector reads before giving up on the log.
 const FORMAT_DETECTION_LINE_LIMIT: usize = 10;

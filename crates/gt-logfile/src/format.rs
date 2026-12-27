@@ -48,13 +48,32 @@ pub fn detect_format(line: &str) -> Option<LogFormat> {
     None
 }
 
+fn ascii_digit(byte: u8) -> Option<u8> {
+    byte.is_ascii_digit().then(|| byte - b'0')
+}
+
+fn parse_two_ascii_digits(bytes: &[u8], start: usize) -> Option<u8> {
+    let tens = ascii_digit(*bytes.get(start)?)?;
+    let ones = ascii_digit(*bytes.get(start + 1)?)?;
+    Some(tens * 10 + ones)
+}
+
+fn parse_four_ascii_digits(bytes: &[u8], start: usize) -> Option<i16> {
+    let high = i16::from(parse_two_ascii_digits(bytes, start)?);
+    let low = i16::from(parse_two_ascii_digits(bytes, start + 2)?);
+    Some(high * 100 + low)
+}
+
 /// Parses a space-padded 1–2 digit day such as `" 9"` or `"29"` at `pos` in
 /// `bytes`. Returns `(day_value, end_pos)` where `end_pos == pos + 2`.
 fn parse_day(bytes: &[u8], pos: usize) -> Option<(i8, usize)> {
-    let end = pos + 2;
-    let s = std::str::from_utf8(bytes.get(pos..end)?).ok()?;
-    let day = i8::try_from(s.trim().parse::<u8>().ok()?).ok()?;
-    Some((day, end))
+    let first = *bytes.get(pos)?;
+    let second = *bytes.get(pos + 1)?;
+    let day = match (first, second) {
+        (b' ', byte) | (byte, b' ') => ascii_digit(byte)?,
+        (tens, ones) => ascii_digit(tens)? * 10 + ascii_digit(ones)?,
+    };
+    Some((i8::try_from(day).ok()?, pos + 2))
 }
 
 /// Parses the leading `"HH:MM:SS"` of `s` and returns `(hour, minute, second)`.
@@ -63,31 +82,34 @@ fn parse_hms(s: &str) -> Option<(i8, i8, i8)> {
     if b.get(2).copied() != Some(b':') || b.get(5).copied() != Some(b':') {
         return None;
     }
-    let hour = i8::try_from(s.get(..2)?.parse::<u8>().ok()?).ok()?;
-    let min = i8::try_from(s.get(3..5)?.parse::<u8>().ok()?).ok()?;
-    let sec = i8::try_from(s.get(6..8)?.parse::<u8>().ok()?).ok()?;
+    let hour = i8::try_from(parse_two_ascii_digits(b, 0)?).ok()?;
+    let min = i8::try_from(parse_two_ascii_digits(b, 3)?).ok()?;
+    let sec = i8::try_from(parse_two_ascii_digits(b, 6)?).ok()?;
     Some((hour, min, sec))
 }
 
 /// Parses a fractional-seconds suffix beginning with `'.'` (e.g. `".123456 rest"`).
-/// Returns `(nanoseconds, remaining_trimmed)`.
+/// Truncates digits beyond 9 (nanosecond precision) and returns `(nanoseconds, remaining_trimmed)`.
 fn parse_fractional_seconds(rest: &str) -> Option<(i32, &str)> {
-    if rest.as_bytes().first().copied() != Some(b'.') {
+    let after_dot = rest.strip_prefix('.')?;
+    let bytes = after_dot.as_bytes();
+    let mut digits = 0_usize;
+    let mut nano = 0_i32;
+    let mut scale = FIRST_FRACTIONAL_DIGIT_NANOS;
+    while let Some(&byte) = bytes.get(digits) {
+        let Some(digit) = ascii_digit(byte) else {
+            break;
+        };
+        if scale > 0 {
+            nano += i32::from(digit) * scale;
+            scale /= 10;
+        }
+        digits += 1;
+    }
+    if digits == 0 {
         return None;
     }
-    let frac_end = rest
-        .get(1..)
-        .unwrap_or("")
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or(rest.len(), |i| i + 1);
-    let frac_str = rest.get(1..frac_end)?;
-    if frac_str.is_empty() {
-        return None;
-    }
-    // Normalise to 9 digits (nanoseconds precision).
-    let padded = format!("{:0<9}", frac_str);
-    let nano: i32 = padded.get(..9)?.parse().ok()?;
-    let after = rest.get(frac_end..).unwrap_or("").trim_start();
+    let after = after_dot.get(digits..).unwrap_or_default().trim_start();
     Some((nano, after))
 }
 
@@ -123,13 +145,31 @@ fn parse_syslog(line: &str, micro: bool) -> Option<(YearlessTimestamp, &str)> {
 
 fn parse_iso_space(line: &str) -> Option<(Timestamp, &str)> {
     // "YYYY-MM-DD HH:MM:SS rest"
-    if line.len() < 19 {
+    let bytes = line.as_bytes();
+    if bytes.len() < ISO_SPACE_TIMESTAMP_LEN {
         return None;
     }
-    let ts = line.get(..19)?;
-    let dt = DateTime::strptime("%Y-%m-%d %H:%M:%S", ts).ok()?;
-    let utc = Offset::UTC.to_timestamp(dt).ok()?;
-    let rest = line.get(19..).unwrap_or("").trim_start();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || bytes.get(10) != Some(&b' ')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year = parse_four_ascii_digits(bytes, 0)?;
+    let month = i8::try_from(parse_two_ascii_digits(bytes, 5)?).ok()?;
+    let day = i8::try_from(parse_two_ascii_digits(bytes, 8)?).ok()?;
+    let hour = i8::try_from(parse_two_ascii_digits(bytes, 11)?).ok()?;
+    let minute = i8::try_from(parse_two_ascii_digits(bytes, 14)?).ok()?;
+    let second = i8::try_from(parse_two_ascii_digits(bytes, 17)?).ok()?;
+    let date = Date::new(year, month, day).ok()?;
+    let time = Time::new(hour, minute, second, 0).ok()?;
+    let utc = Offset::UTC.to_timestamp(date.to_datetime(time)).ok()?;
+    let rest = line
+        .get(ISO_SPACE_TIMESTAMP_LEN..)
+        .unwrap_or_default()
+        .trim_start();
     Some((utc, rest))
 }
 
@@ -146,10 +186,28 @@ fn parse_iso_t(line: &str) -> Option<(Timestamp, &str)> {
 }
 
 fn parse_month_abbrev(s: &str) -> Option<i8> {
-    let index = MONTH_ABBREVS
-        .iter()
-        .position(|month| month.eq_ignore_ascii_case(s))?;
-    i8::try_from(index.saturating_add(1)).ok()
+    let [b0, b1, b2] = s.as_bytes() else {
+        return None;
+    };
+    match [
+        b0.to_ascii_lowercase(),
+        b1.to_ascii_lowercase(),
+        b2.to_ascii_lowercase(),
+    ] {
+        [b'j', b'a', b'n'] => Some(1),
+        [b'f', b'e', b'b'] => Some(2),
+        [b'm', b'a', b'r'] => Some(3),
+        [b'a', b'p', b'r'] => Some(4),
+        [b'm', b'a', b'y'] => Some(5),
+        [b'j', b'u', b'n'] => Some(6),
+        [b'j', b'u', b'l'] => Some(7),
+        [b'a', b'u', b'g'] => Some(8),
+        [b's', b'e', b'p'] => Some(9),
+        [b'o', b'c', b't'] => Some(10),
+        [b'n', b'o', b'v'] => Some(11),
+        [b'd', b'e', b'c'] => Some(12),
+        _ => None,
+    }
 }
 
 /// Uses the latest valid year whose timestamp is at most one hour after `now`.
@@ -236,10 +294,6 @@ impl YearlessTimestamp {
         Offset::UTC.to_timestamp(date.to_datetime(self.time)).ok()
     }
 
-    pub(crate) fn latest_in_year_or_before(self, year: i32) -> Option<Timestamp> {
-        (0..=LEAP_YEAR_SEARCH_YEARS).find_map(|offset| self.in_year(year.checked_sub(offset)?))
-    }
-
     pub(crate) fn latest_at_or_before(self, ceiling: Timestamp) -> Option<Timestamp> {
         let ceiling_year = i32::from(Offset::UTC.to_datetime(ceiling).year());
         (0..=LEAP_YEAR_SEARCH_YEARS)
@@ -257,13 +311,11 @@ impl YearlessTimestamp {
     }
 }
 
-/// The English month abbreviations, in month order. `journalctl` writes them
-/// capitalised under `LC_TIME=C` and lower case under some other locales.
-const MONTH_ABBREVS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 const HOURS_PER_DAY: i64 = 24;
+
+const FIRST_FRACTIONAL_DIGIT_NANOS: i32 = 100_000_000;
+
+const ISO_SPACE_TIMESTAMP_LEN: usize = 19;
 
 const YEARLESS_DATE_VALIDATION_LEAP_YEAR: i16 = 2000;
 
@@ -281,6 +333,7 @@ pub(crate) const LEAP_YEAR_SEARCH_YEARS: i32 = 8;
 mod tests {
     use proptest::{prelude::*, proptest};
     use rstest::rstest;
+    use strum::IntoEnumIterator as _;
 
     use super::*;
     use crate::test_util;
@@ -364,6 +417,57 @@ mod tests {
     }
 
     #[rstest]
+    #[case::one_digit(".5 rest", Some((500_000_000, "rest")))]
+    #[case::three_digits(".005 rest", Some((5_000_000, "rest")))]
+    #[case::six_digits(".123456 rest", Some((123_456_000, "rest")))]
+    #[case::nine_digits(".123456789 rest", Some((123_456_789, "rest")))]
+    #[case::nine_digits_max(".999999999", Some((999_999_999, "")))]
+    #[case::more_than_nine_digits_truncates(".123456789987 rest", Some((123_456_789, "rest")))]
+    #[case::zeros_then_truncated_digits(".000000000999 rest", Some((0, "rest")))]
+    #[case::non_ascii_immediately_after_digits(".12é", Some((120_000_000, "é")))]
+    #[case::empty_fraction(". rest", None)]
+    #[case::missing_dot("123 rest", None)]
+    #[case::empty("", None)]
+    fn fractional_seconds_parse_up_to_nanosecond_precision_and_truncate_excess(
+        #[case] input: &str,
+        #[case] expected: Option<(i32, &str)>,
+    ) {
+        assert_eq!(parse_fractional_seconds(input), expected);
+    }
+
+    #[rstest]
+    #[case::ordinary_date(
+        "2026-05-29 18:48:24 msg",
+        Some((test_util::utc(2026, 5, 29, 18, 48, 24), "msg"))
+    )]
+    #[case::leap_day(
+        "2024-02-29 23:59:59 msg",
+        Some((test_util::utc(2024, 2, 29, 23, 59, 59), "msg"))
+    )]
+    #[case::century_leap_day(
+        "2000-02-29 00:00:00 msg",
+        Some((test_util::utc(2000, 2, 29, 0, 0, 0), "msg"))
+    )]
+    #[case::non_leap_feb_29("2025-02-29 00:00:00 msg", None)]
+    #[case::century_non_leap_feb_29("1900-02-29 00:00:00 msg", None)]
+    #[case::future_century_non_leap_feb_29("2100-02-29 00:00:00 msg", None)]
+    #[case::zero_month("2026-00-01 00:00:00 msg", None)]
+    #[case::month_thirteen("2026-13-01 00:00:00 msg", None)]
+    #[case::zero_day("2026-01-00 00:00:00 msg", None)]
+    #[case::short_month_day_31("2026-04-31 00:00:00 msg", None)]
+    #[case::hour_24("2026-05-29 24:00:00 msg", None)]
+    #[case::minute_60("2026-05-29 18:60:00 msg", None)]
+    #[case::second_60("2026-05-29 18:48:60 msg", None)]
+    #[case::wrong_separator("2026/05/29 18:48:24 msg", None)]
+    #[case::too_short("2026-05-29 18:48:2", None)]
+    fn iso_space_validates_calendar_dates_and_times(
+        #[case] line: &str,
+        #[case] expected: Option<(Timestamp, &str)>,
+    ) {
+        assert_eq!(parse_iso_space(line), expected);
+    }
+
+    #[rstest]
     #[case::leap_day("Feb 29 00:00:00 entry", true)]
     #[case::short_month_end("Apr 30 00:00:00 entry", true)]
     #[case::long_month_end("Jan 31 00:00:00 entry", true)]
@@ -401,6 +505,44 @@ mod tests {
                 "{format:?} wrote {:?} for the moment it read out of {text:?}",
                 format.written_timestamp(moment)
             );
+        }
+
+        #[test]
+        fn arbitrary_strings_parse_without_panicking_and_return_input_suffixes(
+            input in any::<String>(),
+        ) {
+            let _ = detect_format(&input);
+            for format in LogFormat::iter() {
+                if let Some((_, rest)) = parse_line(&input, format) {
+                    prop_assert!(input.ends_with(rest));
+                }
+            }
+            if let Some((nanos, rest)) = parse_fractional_seconds(&input) {
+                prop_assert!((0..1_000_000_000).contains(&nanos));
+                prop_assert!(input.ends_with(rest));
+            }
+            if let Some((_, rest)) = parse_iso_space(&input) {
+                prop_assert!(input.ends_with(rest));
+            }
+        }
+
+        #[test]
+        fn iso_space_parser_agrees_with_strptime_on_ascii_prefixes(
+            year in 0u16..10_000,
+            month in 0u8..15,
+            day in 0u8..34,
+            hour in 0u8..26,
+            minute in 0u8..62,
+            second in 0u8..60,
+            rest in any::<String>(),
+        ) {
+            let line = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} {rest}");
+            let expected = line
+                .get(..ISO_SPACE_TIMESTAMP_LEN)
+                .and_then(|prefix| DateTime::strptime("%Y-%m-%d %H:%M:%S", prefix).ok())
+                .and_then(|dt| Offset::UTC.to_timestamp(dt).ok())
+                .map(|utc| (utc, line.get(ISO_SPACE_TIMESTAMP_LEN..).unwrap_or_default().trim_start()));
+            prop_assert_eq!(parse_iso_space(&line), expected);
         }
     }
 }

@@ -46,4 +46,11 @@ fn a_chunked_parse_of_a_journald_sized_log_matches_the_one_chunk_parse() {
         [],
         "every backwards step in the fixture is a logged clock change"
     );
+
+    let expected_lines: Vec<&str> = text.lines().collect();
+    assert_eq!(parsed.source_line_count(), expected_lines.len());
+    for (index, expected) in expected_lines.iter().enumerate() {
+        let line_number = u32::try_from(index + 1).expect("fixture line number fits u32");
+        assert_eq!(parsed.source_line(line_number), Some(*expected));
+    }
 }
