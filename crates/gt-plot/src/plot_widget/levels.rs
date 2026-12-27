@@ -292,6 +292,7 @@ const BUDGET_TRACK_MULTIPLE: usize = 8;
 #[cfg(test)]
 mod tests {
     use std::ops::RangeInclusive;
+    use std::sync::Arc;
 
     use gt_filter::{GlobalFilter, TimeWindow};
     use gt_types::coordinates::{Latitude, Longitude};
@@ -489,12 +490,13 @@ mod tests {
             point.navigation.used_count = Some(8);
         }
         let mut file = recording(points);
-        file.tracks.first_mut().unwrap().channels = vec![gt_test_utils::fixtures::scalar_channel(
-            "accel",
-            None,
-            vec![first, last],
-            vec![1.0, 2.0],
-        )];
+        file.tracks.first_mut().unwrap().channels =
+            Arc::new(vec![gt_test_utils::fixtures::scalar_channel(
+                "accel",
+                None,
+                vec![first, last],
+                vec![1.0, 2.0],
+            )]);
         let files = [file];
         let series = crate::series::build_all_series(&files, AnalysisConfig::default());
         let series = &series.first().unwrap().series;

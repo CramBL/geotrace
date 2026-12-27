@@ -1071,6 +1071,8 @@ const FIT_FILL: f64 = 0.8;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gt_track_builder::{FixPlacementRule, segment};
     use gt_types::fixtures::FixKind;
     use gt_types::markers::{
@@ -1271,7 +1273,9 @@ mod tests {
     ) {
         let mut files = test_util::a_recording_of(3, 0.001);
         if estimated {
-            files[0].tracks[0].points[0].navigation.state = Some(SolutionState::EstimatedOnly);
+            Arc::make_mut(&mut files[0].tracks[0].points)[0]
+                .navigation
+                .state = Some(SolutionState::EstimatedOnly);
         }
         let mut visibility = TrackDataVisibility::from_loaded(&files);
         let mut filter = GlobalFilter::default();
@@ -1326,7 +1330,9 @@ mod tests {
             ),
             CrossHighlightChange::FileUnloaded => files.clear(),
             CrossHighlightChange::TrackRemoved => files[0].tracks.clear(),
-            CrossHighlightChange::FixRemoved => files[0].tracks[0].points.clear(),
+            CrossHighlightChange::FixRemoved => {
+                Arc::make_mut(&mut files[0].tracks[0].points).clear()
+            }
         }
         let plan = MapFramePlan::compute(
             MapFrameInputs::new(
@@ -1528,7 +1534,7 @@ mod tests {
             let mut files = vec![test_util::a_recording_with_every_marker_kind()];
             let selected_point_index = usize::from(matches!(navigation_case,
                 NavigationCase::Positionless(_) | NavigationCase::CoordinateOutOfRange));
-            let point = &mut files[0].tracks[0].points[selected_point_index];
+            let point = &mut Arc::make_mut(&mut files[0].tracks[0].points)[selected_point_index];
             match navigation_case {
                 NavigationCase::Legacy => {},
                 NavigationCase::HeadinglessUnknown => {

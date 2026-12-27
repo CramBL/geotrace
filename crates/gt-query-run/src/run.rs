@@ -83,12 +83,10 @@ impl RunHandle {
     }
 }
 
-/// One track's owned data for a run: the full point vector and channels, plus
-/// the points the time filter's window keeps.
 struct TrackSnapshot {
     track_ref: TrackRef,
-    points: Vec<NavPoint>,
-    channels: Vec<Channel>,
+    points: Arc<Vec<NavPoint>>,
+    channels: Arc<Vec<Channel>>,
     filtered_points: TimeFilteredPoints,
     /// The series captured when the run was prepared - queries stay
     /// synchronous over already-computed data and never trigger an upload.
@@ -96,10 +94,6 @@ struct TrackSnapshot {
 }
 
 impl TrackSnapshot {
-    /// Snapshot each of `tracks` from the loaded files.
-    ///
-    /// Cloning the points is the simple-and-correct baseline. An `Arc`-based
-    /// snapshot is the known follow-up if this shows up in profiling.
     fn collect(fingerprint: &RunFingerprint, inputs: RunInputs<'_>) -> Vec<Self> {
         let files: &[LoadedFile] = inputs.loaded_files.files();
         fingerprint
@@ -110,8 +104,8 @@ impl TrackSnapshot {
                 Some(Self {
                     track_ref,
                     filtered_points: TimeFilteredPoints::of(&track.points, inputs.filter),
-                    points: track.points.clone(),
-                    channels: track.channels.clone(),
+                    points: Arc::clone(&track.points),
+                    channels: Arc::clone(&track.channels),
                     captured: inputs.values(track_ref, fingerprint.dependencies).capture(),
                 })
             })
@@ -250,7 +244,7 @@ impl PreparedRun {
         let components = self
             .tracks
             .iter()
-            .flat_map(|s| &s.channels)
+            .flat_map(|s| s.channels.iter())
             .find(|c| c.name == name)
             .map(|c| c.components.clone())
             .unwrap_or_default();
@@ -512,4 +506,103 @@ pub(crate) struct ChannelRun {
     /// The map effect: matched sample spans projected onto the track as
     /// enclosing nav-point ranges, honoring the query's draw/keep/hide mode.
     pub(crate) matches: QueryMatches,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gt_types::satellites::{Constellation, Satellite, Satellites};
+    use gt_types::time_types::GpsTime;
+    use gt_types::tpv::TimePositionVelocity;
+    use gt_types::{Latitude, LoadedFile, Longitude, NavPoint};
+    use jiff::{SignedDuration, Timestamp};
+
+    use crate::session::QuerySession;
+    use crate::test_util::{self, LoadedState};
+
+    fn recording_with_points_and_channel(point_count: usize) -> LoadedFile {
+        let start = Timestamp::from_second(test_util::TEST_EPOCH).expect("valid epoch");
+        let points: Vec<NavPoint> = (0..point_count)
+            .map(|index| {
+                let time = GpsTime::from_utc(start + SignedDuration::from_secs(index as i64));
+                let tpv = TimePositionVelocity::builder()
+                    .time(time)
+                    .lat(Latitude::new(55.5 + index as f64 * 1e-5))
+                    .lon(Longitude::new(12.25 + index as f64 * 1e-5))
+                    .build();
+                let satellites = (0..SATS_PER_POINT)
+                    .map(|prn| {
+                        Satellite::new(
+                            Constellation::Gps,
+                            prn + 1,
+                            Some(45.0),
+                            Some((prn * 30) as f32),
+                            Some(40.0),
+                            true,
+                        )
+                    })
+                    .collect();
+                NavPoint::new(tpv, Some(Satellites::new(Some(time), None, satellites)))
+            })
+            .collect();
+        let samples: Vec<(i64, f64)> = (0..point_count)
+            .map(|index| (index as i64, index as f64))
+            .collect();
+        let mut track = gt_test_utils::loaded_track_with_points(points);
+        track.channels = Arc::new(vec![test_util::scalar_channel(
+            "accel",
+            Some("g"),
+            &samples,
+        )]);
+        gt_test_utils::loaded_file_with_tracks(vec![track])
+    }
+
+    #[test]
+    fn start_run_shares_track_points_and_channels_without_size_dependent_allocations() {
+        let query = "points | where sats_fix > 0";
+
+        let small_state = LoadedState::of(recording_with_points_and_channel(2));
+        let mut small_session = QuerySession::new();
+        small_session.set_text(query.to_owned());
+        small_session.sync_checks(&small_state.schema());
+        let mut small_prepared = None;
+        let small_allocs = allocation_counter::measure(|| {
+            small_prepared = small_session.start_run(small_state.inputs());
+        });
+        let small_prepared = small_prepared.expect("small query prepares");
+
+        let large_state = LoadedState::of(recording_with_points_and_channel(200));
+        let mut large_session = QuerySession::new();
+        large_session.set_text(query.to_owned());
+        large_session.sync_checks(&large_state.schema());
+        let mut large_prepared = None;
+        let large_allocs = allocation_counter::measure(|| {
+            large_prepared = large_session.start_run(large_state.inputs());
+        });
+        let large_prepared = large_prepared.expect("large query prepares");
+
+        let small_track = &small_state.inputs().loaded_files.files()[0].tracks[0];
+        let large_track = &large_state.inputs().loaded_files.files()[0].tracks[0];
+        assert!(Arc::ptr_eq(
+            &small_prepared.tracks[0].points,
+            &small_track.points
+        ));
+        assert!(Arc::ptr_eq(
+            &small_prepared.tracks[0].channels,
+            &small_track.channels
+        ));
+        assert!(Arc::ptr_eq(
+            &large_prepared.tracks[0].points,
+            &large_track.points
+        ));
+        assert!(Arc::ptr_eq(
+            &large_prepared.tracks[0].channels,
+            &large_track.channels
+        ));
+        assert_eq!(small_allocs.count_total, large_allocs.count_total);
+        assert_eq!(small_allocs.bytes_total, large_allocs.bytes_total);
+    }
+
+    const SATS_PER_POINT: u32 = 12;
 }

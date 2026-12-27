@@ -630,6 +630,8 @@ const DISC_DOT_RADIUS_PX: f32 = 2.2;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gt_filter::{GlobalFilter, TimeWindow};
     use gt_types::fixtures::{self, FixKind, MetricOffset};
     use gt_types::satellites::{Constellation, Satellite, Satellites};
@@ -726,7 +728,7 @@ mod tests {
             0.0,
             Some(report(vec![sat(Constellation::Gps, 45.0, true)])),
         )]);
-        let point = &mut track.points[0];
+        let point = &mut Arc::make_mut(&mut track.points)[0];
         point.satellites = None;
         point.satellite_evidence.usage.clear();
         if !elevation {
@@ -775,8 +777,9 @@ mod tests {
             0.0,
             Some(report(vec![sat(Constellation::Gps, 45.0, true)])),
         )]);
-        track.points[0].navigation.state = Some(state);
-        track.points[0].navigation.used_count = Some(count);
+        let point = &mut Arc::make_mut(&mut track.points)[0];
+        point.navigation.state = Some(state);
+        point.navigation.used_count = Some(count);
         let mut satellites = Vec::new();
         let view = super::load_glyph_view(
             &track.points[0],
@@ -809,17 +812,17 @@ mod tests {
                 false,
             ));
         }
-        track.points[0] = gt_test_utils::fixtures::nav_point_at_meters(
+        let point = &mut Arc::make_mut(&mut track.points)[0];
+        *point = gt_test_utils::fixtures::nav_point_at_meters(
             MetricOffset {
                 east_m: 0.0,
                 north_m: 0.0,
             },
             Some(report(satellites)),
         );
-        track.points[0].navigation.state = Some(SolutionState::NoFix);
-        track.points[0].navigation.used_count = Some(12);
-        track.points[0].satellite_evidence.usage[0].satellites[2].membership =
-            SatelliteMembership::Unknown;
+        point.navigation.state = Some(SolutionState::NoFix);
+        point.navigation.used_count = Some(12);
+        point.satellite_evidence.usage[0].satellites[2].membership = SatelliteMembership::Unknown;
         let mut sat_scratch = Vec::new();
         let view_loss = super::load_glyph_view(
             &track.points[0],

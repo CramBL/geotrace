@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use egui_plot::PlotPoint;
 use gt_filter::GlobalFilter;
 use gt_plot::test_util::{self, PlotSources};
@@ -112,7 +114,7 @@ fn diagnostics_use_any_displayed_track_and_preserve_selection_across_loads() {
 #[test]
 fn changing_analysis_prerequisites_updates_availability_and_preserves_dop_runs() {
     let mut file = full_recording();
-    for point in &mut file.tracks[0].points {
+    for point in Arc::make_mut(&mut file.tracks[0].points) {
         point.navigation.hdop = Some(0.9);
     }
     let mut state = PlotState::default();

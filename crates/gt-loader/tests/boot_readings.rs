@@ -116,7 +116,7 @@ fn loaded_event_markers(file: &LoadedFile) -> Vec<&EventMarker> {
 fn loaded_channel<'a>(file: &'a LoadedFile, name: &str) -> &'a Channel {
     file.tracks
         .iter()
-        .flat_map(|track| &track.channels)
+        .flat_map(|track| track.channels.iter())
         .find(|channel| channel.name == name)
         .expect("the channel is in the loaded model")
 }

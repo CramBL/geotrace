@@ -1054,7 +1054,7 @@ fn history_reopening_reproduces_geometry_and_navigation_evidence(
         direct_track.metadata.fix_stats,
         reopened_track.metadata.fix_stats
     );
-    for (before, after) in direct_track.points.iter().zip(&reopened_track.points) {
+    for (before, after) in direct_track.points.iter().zip(reopened_track.points.iter()) {
         assert_eq!(before.navigation, after.navigation);
         assert_eq!(
             before.satellite_evidence.usage,

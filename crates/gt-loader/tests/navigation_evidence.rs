@@ -35,8 +35,8 @@ fn loaded_points(recorder: NavRecorder) -> Vec<NavPoint> {
     gt_loader::load_bytes(&bytes, "navigation.gtd".to_owned())
         .expect("the recording loads")
         .tracks
-        .into_iter()
-        .flat_map(|track| track.points)
+        .iter()
+        .flat_map(|track| track.points.iter().cloned())
         .collect()
 }
 

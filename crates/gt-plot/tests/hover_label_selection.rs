@@ -592,7 +592,7 @@ fn metric_gaps_have_no_segment_hover_target() {
 #[test]
 fn overlapping_metric_segments_select_the_nearest_metric_and_annotation() {
     let mut file = MetricFixture::Dop.recording();
-    for point in &mut file.tracks[0].points {
+    for point in Arc::make_mut(&mut file.tracks[0].points) {
         point.navigation.vdop = point.navigation.hdop.map(|value| value + 0.01);
     }
     let mut plot = PlotScene::of(file)
@@ -704,11 +704,11 @@ fn a_decimated_metric_hover_selects_the_displayed_sample_and_report_source() {
 #[test]
 fn a_nearer_channel_segment_suppresses_the_metric_hover() {
     let mut file = MetricFixture::Dop.recording();
-    file.tracks[0].channels = vec![scalar_channel(
+    file.tracks[0].channels = Arc::new(vec![scalar_channel(
         CHANNEL_NAME,
         vec![test_util::at_second(0), test_util::at_second(10)],
         vec![0.91, 1.31],
-    )];
+    )]);
     let mut plot = PlotScene::of(file)
         .showing(&[MetricKind::Hdop])
         .with_the_channels_revealed()

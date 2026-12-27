@@ -179,7 +179,7 @@ fn the_gold_dataset_keeps_the_measured_snr_of_the_satellite_it_also_reports_as_n
     let stress_track_snrs: Vec<Vec<f32>> = file
         .tracks
         .iter()
-        .flat_map(|track| &track.points)
+        .flat_map(|track| track.points.iter())
         .filter_map(|point| point.satellites.as_ref())
         .filter(|satellites| {
             satellites.satellites().any(|satellite| {

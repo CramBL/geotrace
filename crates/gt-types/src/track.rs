@@ -594,7 +594,7 @@ impl rstar::PointDistance for SpatialPoint {
 pub struct LoadedTrack {
     pub metadata: TrackMetadata,
     /// TPV points, each optionally paired with a satellite report.
-    pub points: Vec<NavPoint>,
+    pub points: Arc<Vec<NavPoint>>,
     /// Where the track builder placed `points`, and what they measure.
     pub geometry: TrackGeometry,
     /// Multi-resolution decimation of `points` for rendering. Empty (the
@@ -608,7 +608,7 @@ pub struct LoadedTrack {
     pub event_markers: Vec<EventMarker>,
     /// Ad-hoc sensor channels, each holding the samples whose timestamp falls in
     /// this track's time range. File-level on load, partitioned here by time.
-    pub channels: Vec<Channel>,
+    pub channels: Arc<Vec<Channel>>,
 }
 
 /// A satellite report resolved for a track point by
@@ -1242,13 +1242,13 @@ mod tests {
         LoadedTrack {
             metadata: empty_metadata(),
             geometry: geometry_at_one_position(points.len()),
-            points,
+            points: Arc::new(points),
             lod: Default::default(),
             sat_label_anchors: Vec::new(),
             custom_markers: Vec::new(),
             generated_markers: Vec::new(),
             event_markers: Vec::new(),
-            channels: Vec::new(),
+            channels: Arc::new(Vec::new()),
         }
     }
 

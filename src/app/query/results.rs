@@ -1358,6 +1358,8 @@ const SAMPLE_WITHOUT_POSITION: &str = "Samples have no position: nothing to pin"
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use geotrace_sdk_units::ChannelUnit;
     use gt_filter::GlobalFilter;
     use gt_loaded_files::{FileHistory, LoadedFiles};
@@ -1502,7 +1504,7 @@ mod tests {
         let base = Timestamp::UNIX_EPOCH;
         let points = fixtures::nav_points_from(base, 4, 60);
         let mut track = gt_test_utils::loaded_track_with_points(points);
-        track.channels = vec![accel_channel(&[base + SignedDuration::from_hours(1)])];
+        track.channels = Arc::new(vec![accel_channel(&[base + SignedDuration::from_hours(1)])]);
         let mut files = LoadedFiles::new();
         files.push(
             gt_test_utils::loaded_file_with_tracks(vec![track]),

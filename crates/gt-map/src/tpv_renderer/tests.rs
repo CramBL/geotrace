@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use egui::Color32;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
@@ -950,13 +952,13 @@ fn track_with_segment_range(min_m: f64, max_m: f64) -> LoadedTrack {
                 max: Length::new::<meter>(max_m),
             }),
         }),
-        points: Vec::new(),
+        points: Arc::new(Vec::new()),
         lod: gt_types::TrackLod::default(),
         sat_label_anchors: Vec::new(),
         custom_markers: Vec::new(),
         generated_markers: Vec::new(),
         event_markers: Vec::new(),
-        channels: Vec::new(),
+        channels: Arc::new(Vec::new()),
     }
 }
 
@@ -2596,7 +2598,7 @@ fn reported_coordinate_origin_keeps_nan_pairs_in_the_coordinate_warning_presenta
     #[case] state_label: &str,
 ) {
     let source = positionless_status_recording(state);
-    let mut points = source.tracks.first().unwrap().points.clone();
+    let mut points = (*source.tracks.first().unwrap().points).clone();
     points
         .get_mut(1)
         .expect("status epoch")

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::sync::Arc;
 
 use egui::Role;
 use egui_kittest::{Harness, OsThreshold, kittest::NodeT as _, kittest::Queryable as _};
@@ -1498,7 +1499,7 @@ fn a_match_preview_includes_samples_at_an_interior_latest_fix_time() {
         .flat_map(|seconds| fixtures::nav_points_from(at(seconds), 1, 1))
         .collect();
     let mut track = gt_test_utils::loaded_track_with_points(points);
-    track.channels.push(Channel {
+    Arc::make_mut(&mut track.channels).push(Channel {
         name: "sensor".to_owned(),
         unit: None,
         period: None,

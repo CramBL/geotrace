@@ -140,7 +140,7 @@ fn a_status_only_recording_retains_state_statistics_without_map_geometry(
     assert!(track.placed_points().is_none());
     assert_eq!(track.metadata.invalid_position_count, 0);
     assert!(track.generated_markers.is_empty());
-    for point in &track.points {
+    for point in track.points.iter() {
         assert!(point.has_unreported_position());
         assert_eq!(point.resolved_navigation_state().state, expected);
         assert_eq!(point.tpv.position(), None);

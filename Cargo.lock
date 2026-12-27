@@ -3113,6 +3113,7 @@ dependencies = [
 name = "gt-query-run"
 version = "0.20.0"
 dependencies = [
+ "allocation-counter",
  "criterion",
  "geotrace-sdk",
  "geotrace-sdk-units",
