@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::mem;
 use std::ops::{Deref, Index, IndexMut};
 use std::sync::Arc;
 
@@ -537,29 +538,30 @@ impl LoadedFiles {
         debug_assert_eq!(storage.files().len(), storage.ids.len());
     }
 
-    /// `resegment` partitions the file's existing fixes in their original order.
-    pub fn resegment_files(
-        &mut self,
-        mut resegment: impl FnMut(&LoadedFile) -> Option<LoadedFile>,
-    ) {
+    /// `resegment` partitions each file's existing fixes in their original order.
+    pub fn resegment_files(&mut self, mut resegment: impl FnMut(LoadedFile) -> LoadedFile) {
         let IndexAlignedFiles { files, history, .. } = self.storage.get_mut();
-        for (file, history) in files.get_mut().0.iter_mut().zip(history) {
-            let Some(resegmented) = resegment(file) else {
-                continue;
-            };
-            let same_rows = file.tracks.len() == resegmented.tracks.len()
-                && file
-                    .tracks
+        let files_vec = &mut files.get_mut().0;
+        let existing_files = mem::take(files_vec);
+        files_vec.reserve(existing_files.len());
+        for (file, history) in existing_files.into_iter().zip(history) {
+            let before_rows: Vec<(usize, usize)> = file
+                .tracks
+                .iter()
+                .map(|track| (track.metadata.index, track.points.len()))
+                .collect();
+            let resegmented = resegment(file);
+            let same_rows = before_rows.len() == resegmented.tracks.len()
+                && before_rows
                     .iter()
                     .zip(&resegmented.tracks)
-                    .all(|(before, after)| {
-                        before.metadata.index == after.metadata.index
-                            && before.points.len() == after.points.len()
+                    .all(|(&(index, len), after)| {
+                        index == after.metadata.index && len == after.points.len()
                     });
             if !same_rows && let FileHistory::Recording { track_snapshot, .. } = history {
                 *track_snapshot = None;
             }
-            *file = resegmented;
+            files_vec.push(resegmented);
         }
     }
 
@@ -691,6 +693,9 @@ pub const AUTO_IDENTITY_PREFIX: &str = "auto:";
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use gt_test_utils::fixtures;
     use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
@@ -755,7 +760,7 @@ mod tests {
         file.tracks = tracks
             .iter()
             .map(|(first_second, count)| {
-                gt_test_utils::loaded_track_with_points(gt_test_utils::fixtures::nav_points_from(
+                gt_test_utils::loaded_track_with_points(fixtures::nav_points_from(
                     Timestamp::UNIX_EPOCH + SignedDuration::from_secs(*first_second),
                     *count,
                     1,
@@ -841,5 +846,30 @@ mod tests {
 
         assert_eq!(files.generation(), before);
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn resegment_files_hands_ownership_so_unique_track_points_unwrap_without_cloning() {
+        let points = fixtures::nav_points_from(Timestamp::UNIX_EPOCH, 4, 1);
+        let original_ptr = points.as_ptr();
+        let mut file = test_util::empty_file();
+        file.tracks = vec![gt_test_utils::loaded_track_with_points(points)];
+
+        let mut files = LoadedFiles::new();
+        files.push(file, FileHistory::None);
+
+        let mut unwrapped_ptr = None;
+        files.resegment_files(|mut owned| {
+            let track = owned.tracks.pop().expect("one track");
+            let pts = Arc::try_unwrap(track.points).expect("uniquely owned track points");
+            unwrapped_ptr = Some(pts.as_ptr());
+            owned
+                .tracks
+                .push(gt_test_utils::loaded_track_with_points(pts));
+            owned
+        });
+
+        assert_eq!(unwrapped_ptr, Some(original_ptr));
+        assert_eq!(files.files()[0].tracks[0].points.as_ptr(), original_ptr);
     }
 }

@@ -1237,7 +1237,7 @@ mod tests {
         );
         let track = gt_track_builder::build_loaded_file(
             "test.gtd".to_owned(),
-            &[ghost_point, real_point],
+            vec![ghost_point, real_point],
             &[],
             Vec::new(),
             Vec::new(),

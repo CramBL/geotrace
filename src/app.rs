@@ -1023,48 +1023,8 @@ impl App {
         {
             let mut refmut = self.shared.borrow_mut();
             let s = &mut *refmut;
-            s.loaded_files.resegment_files(|file| {
-                let all_points: Vec<gt_types::NavPoint> = file
-                    .tracks
-                    .iter()
-                    .flat_map(|t| t.points.iter())
-                    .cloned()
-                    .collect();
-                if all_points.is_empty() {
-                    return None;
-                }
-                let all_custom_markers: Vec<gt_types::CustomMarker> = file
-                    .tracks
-                    .iter()
-                    .flat_map(|t| t.custom_markers.iter())
-                    .cloned()
-                    .collect();
-                let all_event_markers: Vec<gt_types::EventMarker> = file
-                    .tracks
-                    .iter()
-                    .flat_map(|t| t.event_markers.iter())
-                    .chain(file.orphaned_event_markers.iter())
-                    .cloned()
-                    .collect();
-                let event_marker_styles: Vec<gt_types::EventMarkerStyle> =
-                    file.event_marker_styles.values().cloned().collect();
-                let all_channels = gt_track_builder::reassemble_channels(&file.tracks);
-                let filename = file.metadata.filename.clone();
-                let source = file.source.clone();
-                let file_meta = gt_track_builder::FileMeta::from(&file.metadata);
-                Some(gt_track_builder::build_loaded_file(
-                    filename,
-                    &all_points,
-                    &all_custom_markers,
-                    all_event_markers,
-                    event_marker_styles,
-                    &all_channels,
-                    &config,
-                    source,
-                    file_meta,
-                    file.load_warnings.clone(),
-                ))
-            });
+            s.loaded_files
+                .resegment_files(|file| gt_track_builder::resegment_loaded_file(file, &config));
             s.plot_state.rebuild_all(&s.loaded_files);
             s.tree.reset_for_resegmented_files(s.loaded_files.view());
         }

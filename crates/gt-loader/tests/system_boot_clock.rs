@@ -179,7 +179,7 @@ fn full_recording_reference_survives_missing_pairs_backward_steps_and_resegmenta
     };
     let rebuilt = gt_track_builder::build_loaded_file(
         "clock.gtd".to_owned(),
-        &points
+        points
             .iter()
             .map(|point| (*point).clone())
             .collect::<Vec<_>>(),

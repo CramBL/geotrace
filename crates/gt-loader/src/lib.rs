@@ -181,10 +181,11 @@ fn build_loaded_gtd(
         nav_file.meta().device(),
         &filename,
     );
-    let points = &contents.nav_points;
-    let partition = track_ranges
-        .and_then(|ranges| TrackPartition::from_ranges(points, ranges))
-        .unwrap_or_else(|| TrackPartition::segmented(points, &config.track_layout));
+    let partition = match track_ranges {
+        Some(ranges) => TrackPartition::from_ranges(contents.nav_points, ranges)
+            .unwrap_or_else(|points| TrackPartition::segmented(points, &config.track_layout)),
+        None => TrackPartition::segmented(contents.nav_points, &config.track_layout),
+    };
     let file = gt_track_builder::build_loaded_file_from_partition(
         filename,
         partition,

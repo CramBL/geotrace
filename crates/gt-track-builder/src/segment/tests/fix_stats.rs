@@ -107,7 +107,7 @@ fn build_loaded_file_file_fix_stats_aggregates_tracks() {
     ];
     let f = segment::build_loaded_file(
         "test.gtd".to_owned(),
-        &pts,
+        pts,
         &[],
         vec![],
         vec![],
@@ -177,7 +177,7 @@ impl StateSample {
 fn build_file(points: &[NavPoint]) -> LoadedFile {
     segment::build_loaded_file(
         "navigation.gtd".to_owned(),
-        points,
+        points.to_vec(),
         &[],
         vec![],
         vec![],

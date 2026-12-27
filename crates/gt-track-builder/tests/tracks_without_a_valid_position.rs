@@ -26,7 +26,7 @@ fn fix_without_a_valid_position(seconds: i64) -> NavPoint {
 fn build(points: &[NavPoint], event_markers: Vec<EventMarker>) -> LoadedFile {
     segment::build_loaded_file(
         "no_position.gtd".to_owned(),
-        points,
+        points.to_vec(),
         &[],
         event_markers,
         vec![],

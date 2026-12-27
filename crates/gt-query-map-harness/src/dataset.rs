@@ -202,7 +202,7 @@ impl FileSpec {
             .collect();
         gt_track_builder::build_loaded_file(
             self.filename.clone(),
-            &points,
+            points,
             &[],
             Vec::new(),
             Vec::new(),

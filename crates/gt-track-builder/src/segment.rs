@@ -707,30 +707,92 @@ fn keep_the_last_event_marker_style_per_variant_path(
     kept
 }
 
-pub struct TrackPartition<'a> {
-    points: &'a [NavPoint],
+pub struct TrackPartition {
+    points: Vec<NavPoint>,
     ranges: Vec<Range<usize>>,
 }
 
-impl<'a> TrackPartition<'a> {
-    pub fn segmented(points: &'a [NavPoint], config: &TrackLayoutConfig) -> Self {
-        Self {
-            points,
-            ranges: self::segment_tracks(points, config),
-        }
+impl TrackPartition {
+    pub fn segmented(points: Vec<NavPoint>, config: &TrackLayoutConfig) -> Self {
+        let ranges = self::segment_tracks(&points, config);
+        Self { points, ranges }
     }
 
     /// Each range must contain fixes, and the ranges must cover all fixes in order.
-    pub fn from_ranges(points: &'a [NavPoint], ranges: Vec<Range<usize>>) -> Option<Self> {
+    /// Returns the original `points` when `ranges` do not form a valid partition.
+    pub fn from_ranges(
+        points: Vec<NavPoint>,
+        ranges: Vec<Range<usize>>,
+    ) -> Result<Self, Vec<NavPoint>> {
         let mut end = 0;
         for range in &ranges {
             if range.start != end || range.is_empty() {
-                return None;
+                return Err(points);
             }
             end = range.end;
         }
-        (end == points.len()).then_some(Self { points, ranges })
+        if end == points.len() {
+            Ok(Self { points, ranges })
+        } else {
+            Err(points)
+        }
     }
+}
+
+pub fn resegment_loaded_file(file: LoadedFile, config: &SegmentationConfig) -> LoadedFile {
+    if file.tracks.iter().all(|track| track.points.is_empty()) {
+        return file;
+    }
+    let total_points: usize = file.tracks.iter().map(|track| track.points.len()).sum();
+    let all_channels = self::reassemble_channels(&file.tracks);
+    let LoadedFile {
+        metadata,
+        tracks,
+        event_marker_styles,
+        orphaned_event_markers,
+        source,
+        load_warnings,
+    } = file;
+    let file_meta = FileMeta {
+        title: metadata.title,
+        device: metadata.device,
+        notes: metadata.notes,
+        travel_mode: metadata.travel_mode,
+        debug_time_repair_threshold: metadata.debug_time_repair_threshold,
+    };
+    let mut all_points: Option<Vec<NavPoint>> = None;
+    let mut all_custom_markers = Vec::new();
+    let mut all_event_markers = Vec::new();
+    for track in tracks {
+        all_custom_markers.extend(track.custom_markers);
+        all_event_markers.extend(track.event_markers);
+        match &mut all_points {
+            None => {
+                let mut points =
+                    Arc::try_unwrap(track.points).unwrap_or_else(|shared| (*shared).clone());
+                points.reserve(total_points.saturating_sub(points.len()));
+                all_points = Some(points);
+            }
+            Some(points) => match Arc::try_unwrap(track.points) {
+                Ok(track_points) => points.extend(track_points),
+                Err(shared) => points.extend(shared.iter().cloned()),
+            },
+        }
+    }
+    all_event_markers.extend(orphaned_event_markers);
+    let event_marker_styles: Vec<EventMarkerStyle> = event_marker_styles.into_values().collect();
+    self::build_loaded_file(
+        metadata.filename,
+        all_points.unwrap_or_default(),
+        &all_custom_markers,
+        all_event_markers,
+        event_marker_styles,
+        &all_channels,
+        config,
+        source,
+        file_meta,
+        load_warnings,
+    )
 }
 
 /// Segments `points` using the track layout configuration.
@@ -740,7 +802,7 @@ impl<'a> TrackPartition<'a> {
 )]
 pub fn build_loaded_file(
     filename: String,
-    points: &[NavPoint],
+    points: Vec<NavPoint>,
     custom_markers: &[CustomMarker],
     event_markers: Vec<EventMarker>,
     event_marker_styles: Vec<EventMarkerStyle>,
@@ -766,16 +828,12 @@ pub fn build_loaded_file(
 
 /// A recording without a valid recorded position produces tracks without geometry.
 #[expect(
-    clippy::expect_used,
-    reason = "partition ranges are in bounds and nonempty"
-)]
-#[expect(
     clippy::too_many_arguments,
     reason = "constructor assembles all LoadedFile fields; no natural grouping to extract"
 )]
 pub fn build_loaded_file_from_partition(
     filename: String,
-    TrackPartition { points, ranges }: TrackPartition<'_>,
+    TrackPartition { points, ranges }: TrackPartition,
     custom_markers: &[CustomMarker],
     event_markers: Vec<EventMarker>,
     event_marker_styles: Vec<EventMarkerStyle>,
@@ -788,9 +846,9 @@ pub fn build_loaded_file_from_partition(
     // A fix with no recorded position is placed across the whole recording
     // first. The per-track pass below refines it from its own track's fixes,
     // and a track holding no fix with a position keeps this placement.
-    let mut placements = recorded_placements(points);
+    let mut placements = recorded_placements(&points);
     place_fixes(
-        points,
+        &points,
         &mut placements,
         PlacementPass::CoordinateOutOfRange,
         config.fix_placement_rule,
@@ -799,25 +857,22 @@ pub fn build_loaded_file_from_partition(
     let event_marker_styles =
         keep_the_last_event_marker_style_per_variant_path(event_marker_styles, &mut load_warnings);
 
-    let mut loaded_tracks: Vec<LoadedTrack> = ranges
-        .into_iter()
-        .enumerate()
-        .map(|(track_idx, range)| {
-            let track_points_slice = points
-                .get(range.clone())
-                .expect("partition ranges are in bounds");
+    let partitioned_points = partition_vec(points, &ranges);
+    let partitioned_placements = partition_vec(placements, &ranges);
 
-            let track_points: vec1::Vec1<NavPoint> =
-                vec1::Vec1::try_from_vec(track_points_slice.to_vec())
-                    .expect("partition ranges are nonempty");
+    let mut loaded_tracks: Vec<LoadedTrack> = partitioned_points
+        .into_iter()
+        .zip(partitioned_placements)
+        .enumerate()
+        .filter_map(|(track_idx, (track_points_vec, mut track_placements))| {
+            let Ok(track_points) = vec1::Vec1::try_from_vec(track_points_vec) else {
+                debug_assert!(false, "partition ranges are nonempty");
+                return None;
+            };
 
             // The fixes the receiver did not measure are placed first: the
             // geometry, the generated markers and the LOD levels below all
             // read the positions they landed at.
-            let mut track_placements: FixPlacements = placements
-                .get(range)
-                .expect("partition ranges are in bounds")
-                .to_vec();
             place_track_fixes(
                 &track_points,
                 &mut track_placements,
@@ -861,7 +916,7 @@ pub fn build_loaded_file_from_partition(
 
             let track_points_vec = track_points.into_vec();
 
-            LoadedTrack {
+            Some(LoadedTrack {
                 metadata,
                 points: Arc::new(track_points_vec),
                 geometry,
@@ -871,7 +926,7 @@ pub fn build_loaded_file_from_partition(
                 generated_markers: track_generated,
                 event_markers: Vec::new(),
                 channels: Arc::new(track_channels),
-            }
+            })
         })
         .collect();
 
@@ -970,6 +1025,21 @@ pub fn reassemble_channels(tracks: &[LoadedTrack]) -> Vec<Channel> {
     }
     by_name.sort_by(|a, b| a.name.cmp(&b.name));
     by_name
+}
+
+/// `ranges` must cover `0..items.len()` contiguously and in order.
+fn partition_vec<T>(items: Vec<T>, ranges: &[Range<usize>]) -> Vec<Vec<T>> {
+    match ranges {
+        [] => Vec::new(),
+        [_] => vec![items],
+        _ => {
+            let mut iter = items.into_iter();
+            ranges
+                .iter()
+                .map(|range| iter.by_ref().take(range.len()).collect())
+                .collect()
+        }
+    }
 }
 
 /// A position with the instant the recording holds it at.

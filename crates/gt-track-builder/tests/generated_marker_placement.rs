@@ -42,7 +42,7 @@ fn dead_reckoned_fix_at_the_null_island(secs: i64, system_clock_ahead: SignedDur
 fn generated_markers(points: &[NavPoint]) -> Vec<GeneratedMarker> {
     let file = gt_track_builder::build_loaded_file(
         "markers.gtd".to_owned(),
-        points,
+        points.to_vec(),
         &[],
         vec![],
         vec![],
