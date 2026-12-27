@@ -26,7 +26,9 @@ gt-history-backend-sys = { path = "../gt-history-backend-sys", optional = true }
 gt-history-types = { path = "../gt-history-types" }
 
 [dev-dependencies]
+criterion.workspace = true
 geotrace-sdk = { path = "../../sdk/rust/geotrace-sdk" }
+gt-bench-util = { path = "../gt-bench-util" }
 gt-history-backend-pure = { path = "../gt-history-backend-pure" }
 gt-history-types = { path = "../gt-history-types", features = ["fixtures"] }
 gt-loader = { path = "../gt-loader" }
@@ -40,6 +42,11 @@ log.workspace = true
 rstest.workspace = true
 tempfile.workspace = true
 test-log.workspace = true
+
+# Measures history database open, listing, recording metadata lookup, and GTD metadata extraction.
+[[bench]]
+name = "history_ops"
+harness = false
 
 [lints]
 workspace = true

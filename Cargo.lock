@@ -2710,7 +2710,9 @@ dependencies = [
 name = "gt-history"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "geotrace-sdk",
+ "gt-bench-util",
  "gt-history-backend-pure",
  "gt-history-backend-sys",
  "gt-history-types",
