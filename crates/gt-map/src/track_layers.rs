@@ -12,8 +12,6 @@ use gt_filter::GlobalFilter;
 use gt_types::{
     FileIdx, LoadedFile, LoadedTrack, PointIdx, SatelliteQueryScope, TimeRange, TrackIdx, TrackRef,
 };
-#[cfg(feature = "test-util")]
-use gt_ui_types::MapHighlight;
 use gt_ui_types::{
     DrawLayerMask, QueryMatches, ResolvedMapHighlight, SkyGlyphVariant, TrackMatchView,
 };
@@ -29,7 +27,10 @@ use crate::polyline::{self, CULL_MARGIN_PX, VisiblePath};
 use crate::query_match_renderer;
 use crate::sat_labels::{self, LabelSelection, SatelliteLabelDisplay};
 use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
-use crate::tpv_renderer::{self, ChevronFix, QUALITY_LINE_WIDTH, TpvDrawStyle, TrackIconFade};
+use crate::tpv_renderer::{
+    self, QUALITY_LINE_WIDTH, TpvDrawStyle, TpvIconScratch, TrackIconCollectArgs,
+    TrackIconDrawArgs, TrackIconFade, TrackIconVisibility,
+};
 use crate::track_endpoint_renderer::{
     self, DrawnTrackEnds, FlagStyle, PendingEndpointFlags, StandingFlag,
 };
@@ -89,77 +90,13 @@ struct TrackGeometry<'a> {
     highlighted_paths: SmallVec<[VisiblePath<()>; 1]>,
     /// The point indices of the LOD level this frame's geometry walk covered,
     /// in fix order. `None` where it covered the track's full point list.
-    /// [`TrackGeometry::chevrons_of`] keeps a viewport fix only when this
-    /// level holds it, so one decimation governs the line and the chevrons.
+    /// [`tpv_renderer::draw_track_icons`] keeps a viewport chevron only when
+    /// this level holds it, so one decimation governs the line and the
+    /// chevrons.
     walked_level_indices: Option<&'a [u32]>,
 }
 
-impl<'a> TrackGeometry<'a> {
-    /// The chevrons the icon pass draws for this track, in fix order: those
-    /// fixes of `viewport_fixes` the walked LOD level keeps, whose time the
-    /// filter's window holds, that the query does not hide, and that the map
-    /// draws hollow ([`ChevronFix::for_fix`]).
-    ///
-    /// `viewport_fixes` are the R-tree's hits for this track, in the order
-    /// its nodes hold them.
-    fn chevrons_of(
-        &self,
-        viewport_fixes: &[usize],
-        mut fix_is_present: impl FnMut(usize) -> bool,
-    ) -> Vec<(usize, ChevronFix)> {
-        let Some(placed) = self.track.placed_points() else {
-            return Vec::new();
-        };
-        let mut chevrons: Vec<(usize, ChevronFix)> = viewport_fixes
-            .iter()
-            .filter(|&&pi| self.level_holds_the_fix_at(pi) && fix_is_present(pi))
-            .filter_map(|&pi| {
-                let point = placed.get(pi)?;
-                let chevron = ChevronFix::for_fix(point.fix)?;
-                let visible = match chevron {
-                    ChevronFix::NavigationLoss
-                    | ChevronFix::Estimated
-                    | ChevronFix::Synthesized { .. }
-                    | ChevronFix::UnreportedPosition { .. } => self.entry.ghost_fixes(),
-                    ChevronFix::CoordinateOutOfRange => self.entry.fade().is_some(),
-                };
-                if !visible {
-                    return None;
-                }
-                Some((pi, chevron))
-            })
-            .collect();
-        chevrons.sort_unstable_by_key(|&(pi, _)| pi);
-        chevrons
-    }
-
-    #[cfg(feature = "test-util")]
-    fn for_icon_bench(track: &'a LoadedTrack, track_ref: TrackRef, entry: TrackEntry) -> Self {
-        Self {
-            fi: track_ref.fi,
-            ti: track_ref.index,
-            track,
-            entry,
-            paint_trackline: false,
-            need_blink: false,
-            path: VisiblePath::OffScreen,
-            highlighted_paths: SmallVec::new(),
-            walked_level_indices: None,
-        }
-    }
-
-    /// Whether the LOD level the walk covered holds the fix at `pi`. Every
-    /// fix passes where the walk covered the full point list. The level's
-    /// indices are in fix order.
-    fn level_holds_the_fix_at(&self, pi: usize) -> bool {
-        match self.walked_level_indices {
-            Some(indices) => {
-                u32::try_from(pi).is_ok_and(|index| indices.binary_search(&index).is_ok())
-            }
-            None => true,
-        }
-    }
-
+impl TrackGeometry<'_> {
     fn paints_quality_line(&self) -> bool {
         matches!(
             self.entry.fade(),
@@ -174,48 +111,6 @@ impl<'a> TrackGeometry<'a> {
             .or(self.entry.ghost_fade())
             .filter(|&fade| fade != TrackIconFade::AllHidden)
     }
-}
-
-#[cfg(feature = "test-util")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "forwards benchmark parameters to the production icon draw path"
-)]
-pub(crate) fn draw_track_icons_for_bench(
-    ui: &Ui,
-    view_rect: egui::Rect,
-    track_ref: TrackRef,
-    track: &LoadedTrack,
-    viewport_fixes: &Vec<usize>,
-    style: &TpvDrawStyle,
-    fade: TrackIconFade,
-    transform: &MercTransform,
-    plan: &MapFramePlan<'_>,
-    highlight: &MapHighlight,
-    icon_meshes: Option<&IconMeshLibrary>,
-) {
-    let Some(entry) = plan.entry(track_ref) else {
-        return;
-    };
-    let geo = TrackGeometry::for_icon_bench(track, track_ref, entry);
-    let chevrons = geo.chevrons_of(viewport_fixes.as_slice(), |pi| {
-        plan.fix_is_semantically_present(track_ref, pi)
-    });
-    tpv_renderer::draw_track_icons(
-        ui,
-        view_rect,
-        geo.fi,
-        geo.ti,
-        geo.track,
-        Some(viewport_fixes),
-        &chevrons,
-        style,
-        fade,
-        transform,
-        highlight,
-        &|pi| plan.fix_is_semantically_present(track_ref, pi),
-        icon_meshes,
-    );
 }
 
 #[derive(bon::Builder)]
@@ -259,6 +154,7 @@ pub(crate) struct TrackLayers<'a, 'p> {
     sat_label_scratch: &'a mut LabelSelection,
     /// Reused decimation scratch for the sky-glyph selection.
     sky_glyph_scratch: &'a mut GlyphSelection,
+    tpv_icon_scratch: &'a mut TpvIconScratch,
     /// Reused buffer for the flags at the ends of the tracks drawn without a
     /// highlight, filled per track and painted as one clustered batch at the
     /// end of the phase.
@@ -798,32 +694,33 @@ impl<'a, 'p> TrackLayers<'a, 'p> {
             }
             if let Some(fade) = geo.icon_fade() {
                 let track_ref = TrackRef::new(geo.fi, geo.ti);
-                let tpv = self
+                if let Some(tpv) = self
                     .tpv_by_track
-                    .and_then(|by_track| by_track.get(&track_ref));
-                let chevrons = geo.chevrons_of(tpv.map_or(&[], Vec::as_slice), |pi| {
-                    self.plan.fix_is_semantically_present(track_ref, pi)
-                });
-                let real_tpv = if geo.entry.fade().is_some() {
-                    tpv
-                } else {
-                    None
-                };
-                if real_tpv.is_some() || !chevrons.is_empty() {
+                    .and_then(|by_track| by_track.get(&track_ref))
+                    && !tpv.is_empty()
+                {
                     tpv_renderer::draw_track_icons(
                         ui,
-                        icon_view_rect,
-                        geo.fi,
-                        geo.ti,
-                        geo.track,
-                        real_tpv,
-                        &chevrons,
-                        style,
-                        fade,
-                        transform,
-                        self.highlight,
-                        &|pi| self.plan.fix_is_semantically_present(track_ref, pi),
-                        self.icon_meshes,
+                        self.tpv_icon_scratch,
+                        &TrackIconDrawArgs {
+                            track_ref,
+                            track: geo.track,
+                            collect: TrackIconCollectArgs {
+                                view_rect: icon_view_rect,
+                                viewport_fixes: tpv,
+                                walked_level_indices: geo.walked_level_indices,
+                                visibility: TrackIconVisibility {
+                                    real_fixes: geo.entry.fade().is_some(),
+                                    ghost_fixes: geo.entry.ghost_fixes(),
+                                },
+                                style,
+                                fade,
+                                transform,
+                            },
+                            highlight: self.highlight,
+                            icon_meshes: self.icon_meshes,
+                        },
+                        |pi| self.plan.fix_is_semantically_present(track_ref, pi),
                     );
                 }
             }
@@ -1078,7 +975,9 @@ mod tests {
     use crate::sat_labels::LabelSelection;
     use crate::sky_glyph_renderer::GlyphSelection;
     use crate::test_util;
-    use crate::tpv_renderer::{self, ChevronFix, TrackIconFade};
+    use crate::tpv_renderer::{
+        self, ChevronFix, TpvIconScratch, TrackIconCollectArgs, TrackIconFade, TrackIconVisibility,
+    };
     use crate::track_endpoint_renderer::PendingEndpointFlags;
     use crate::track_renderer::TracklineVisibility;
     use crate::transform::{self, GeometryCull, MercTransform};
@@ -1311,9 +1210,37 @@ mod tests {
         .collect()
     }
 
-    /// The prepared geometry of `track` as the walk leaves it, holding the LOD
-    /// level that walk covered. [`TrackGeometry::chevrons_of`] reads that level
-    /// and the track. The other fields are set for a track whose icons draw.
+    fn collect_chevrons(
+        geometry: &TrackGeometry<'_>,
+        viewport_fixes: &[usize],
+        transform: &MercTransform,
+        fix_is_present: impl FnMut(usize) -> bool,
+    ) -> Vec<(usize, ChevronFix)> {
+        let Some(placed) = geometry.track.placed_points() else {
+            return Vec::new();
+        };
+        let style = tpv_renderer::frame_style(15.0);
+        let mut scratch = TpvIconScratch::default();
+        scratch.collect(
+            placed,
+            &TrackIconCollectArgs {
+                view_rect: tpv_renderer::icon_cull_rect(MAP_RECT),
+                viewport_fixes,
+                walked_level_indices: geometry.walked_level_indices,
+                visibility: TrackIconVisibility {
+                    real_fixes: geometry.entry.fade().is_some(),
+                    ghost_fixes: geometry.entry.ghost_fixes(),
+                },
+                style: &style,
+                fade: TrackIconFade::AllVisible,
+                transform,
+            },
+            fix_is_present,
+            |_| {},
+        );
+        scratch.prepared_chevrons()
+    }
+
     fn geometry_of<'a>(
         track: &'a LoadedTrack,
         transform: &MercTransform,
@@ -1444,10 +1371,10 @@ mod tests {
             let hits = fixes_the_viewport_query_finds(&track, &transform);
             hits_the_level_drops += hits
                 .iter()
-                .filter(|&&pi| !geometry.level_holds_the_fix_at(pi))
+                .filter(|&&pi| !tpv_renderer::level_holds_fix(geometry.walked_level_indices, pi))
                 .count();
             let from_the_viewport = inside_the_map_rect(
-                geometry.chevrons_of(&hits, |pi| {
+                collect_chevrons(&geometry, &hits, &transform, |pi| {
                     !query_view.is_hidden(pi)
                         && track.points.get(pi).is_some_and(|point| {
                             gt_filter::point_passes_time_filter(point.tpv.time().utc(), &filter)
@@ -1544,27 +1471,27 @@ mod tests {
 
         let mut geometry = geometry_of(&track, &transform, &filter);
         geometry.entry.set_ghost_fixes(true);
-        let chevrons = geometry.chevrons_of(&hits, |_| true);
+        let chevrons = collect_chevrons(&geometry, &hits, &transform, |_| true);
         assert_eq!(
             chevrons.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
 
         geometry.entry.set_ghost_fixes(false);
-        let chevrons = geometry.chevrons_of(&hits, |_| true);
+        let chevrons = collect_chevrons(&geometry, &hits, &transform, |_| true);
         assert_eq!(chevrons, vec![(2, ChevronFix::CoordinateOutOfRange)]);
 
         // Soloing ghost fixes: TrackPoints is hidden (fade is None), ghost fixes is visible.
         geometry.entry.set_fade(None);
         geometry.entry.set_ghost_fixes(true);
-        let chevrons = geometry.chevrons_of(&hits, |_| true);
+        let chevrons = collect_chevrons(&geometry, &hits, &transform, |_| true);
         assert_eq!(
             chevrons.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
             vec![1, 3]
         );
 
         geometry.entry.set_ghost_fixes(false);
-        let chevrons = geometry.chevrons_of(&hits, |_| true);
+        let chevrons = collect_chevrons(&geometry, &hits, &transform, |_| true);
         assert!(chevrons.is_empty());
     }
 
@@ -1623,6 +1550,7 @@ mod tests {
         let plan = MapFramePlan::compute_for_test(&files, &vis, &filter, mask, 15.0);
         let mut sat_label_scratch = LabelSelection::default();
         let mut sky_glyph_scratch = GlyphSelection::default();
+        let mut tpv_icon_scratch = TpvIconScratch::default();
         let mut endpoint_flags = PendingEndpointFlags::default();
         let mut reported_time_range: Option<TimeRange> = None;
         let highlight = MapHighlight::default();
@@ -1641,6 +1569,7 @@ mod tests {
             .sky_glyph_variant(SkyGlyphVariant::default())
             .sat_label_scratch(&mut sat_label_scratch)
             .sky_glyph_scratch(&mut sky_glyph_scratch)
+            .tpv_icon_scratch(&mut tpv_icon_scratch)
             .endpoint_flags(&mut endpoint_flags)
             .drawn_time_range(&mut reported_time_range)
             .build();
@@ -1769,6 +1698,7 @@ mod tests {
         let plan = MapFramePlan::compute_for_test(&files, &vis, &filter, mask, 15.0);
         let mut sat_label_scratch = LabelSelection::default();
         let mut sky_glyph_scratch = GlyphSelection::default();
+        let mut tpv_icon_scratch = TpvIconScratch::default();
         let mut endpoint_flags = PendingEndpointFlags::default();
         let mut reported_time_range: Option<TimeRange> = None;
         let highlight = MapHighlight::default();
@@ -1787,6 +1717,7 @@ mod tests {
             .sky_glyph_variant(SkyGlyphVariant::default())
             .sat_label_scratch(&mut sat_label_scratch)
             .sky_glyph_scratch(&mut sky_glyph_scratch)
+            .tpv_icon_scratch(&mut tpv_icon_scratch)
             .endpoint_flags(&mut endpoint_flags)
             .drawn_time_range(&mut reported_time_range)
             .build();
@@ -1814,6 +1745,7 @@ mod tests {
             MapFramePlan::compute_for_test(&files, &vis, &filter, mask_no_ghost, 15.0);
         let mut sat_label_scratch = LabelSelection::default();
         let mut sky_glyph_scratch = GlyphSelection::default();
+        let mut tpv_icon_scratch = TpvIconScratch::default();
         let mut endpoint_flags = PendingEndpointFlags::default();
         let mut reported_time_range: Option<TimeRange> = None;
         let resolved_highlight = highlight.resolve(plan_no_ghost.presence());
@@ -1831,6 +1763,7 @@ mod tests {
             .sky_glyph_variant(SkyGlyphVariant::default())
             .sat_label_scratch(&mut sat_label_scratch)
             .sky_glyph_scratch(&mut sky_glyph_scratch)
+            .tpv_icon_scratch(&mut tpv_icon_scratch)
             .endpoint_flags(&mut endpoint_flags)
             .drawn_time_range(&mut reported_time_range)
             .build();

@@ -1,6 +1,7 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 
-use egui::Color32;
+use egui::{Color32, Shape};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_phosphor::regular::ARROW_SQUARE_OUT as ICON_ARROW_SQUARE_OUT;
 use gt_fmt::UTC_SECOND_FORMAT;
@@ -14,10 +15,10 @@ use gt_types::satellites::{
 use gt_types::time_types::{GpsTime, SysTime};
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{
-    BootTime, MercPoint, NavPoint, NavigationMetadata, NearbySkyEvidence, PositionProvenance,
-    RecordedLongitude, ResolvedPosition, SatelliteCoverage, SatelliteIdentity, SatelliteMembership,
-    SatelliteReportMetadata, SatelliteScope, SatelliteUsage, SatelliteUsageReport,
-    SolutionDimension, SolutionMethod,
+    BootTime, FileIdx, MercPoint, NavPoint, NavigationMetadata, NearbySkyEvidence,
+    PositionProvenance, RecordedLongitude, ResolvedPosition, SatelliteCoverage, SatelliteIdentity,
+    SatelliteMembership, SatelliteReportMetadata, SatelliteScope, SatelliteUsage,
+    SatelliteUsageReport, SolutionDimension, SolutionMethod, TrackIdx,
 };
 use gt_ui_types::{DRAWN_AT_CAPTION, DisplayCategory, PointWindowFolds};
 use jiff::{SignedDuration, Timestamp};
@@ -881,7 +882,7 @@ fn icon_fade_alpha_ramps_across_the_fade_band(
     #[case] icon_px: f32,
     #[case] expected: f32,
 ) {
-    let alpha = icon_fade_alpha(spacing_px, icon_px);
+    let alpha = FadeBand::for_icon_size(icon_px).alpha_from_spacing_sq(spacing_px * spacing_px);
     assert!((alpha - expected).abs() < 1e-6, "got {alpha}");
 }
 
@@ -966,7 +967,7 @@ fn spacing_at(track: &LoadedTrack, pi: usize) -> Option<f32> {
     let transform = unit_transform();
     let placed = track.placed_points()?;
     let screen_pos = transform.to_screen(placed.get(pi)?.merc());
-    local_fix_spacing_px(placed, pi, screen_pos, &transform)
+    local_fix_spacing_sq_px(placed, pi, screen_pos, &transform).map(f32::sqrt)
 }
 
 /// A fix's local spacing is the shorter distance to a neighbour, and is
@@ -1196,20 +1197,29 @@ fn ordinary_icons_share_one_batch_after_accuracy_circles(
     let mut harness = gt_test_utils::TestHarness::builder()
         .size(egui::vec2(400.0, 200.0))
         .ui(move |ui| {
+            let mut scratch = TpvIconScratch::default();
             draw_track_icons(
                 ui,
-                ui.max_rect(),
-                FileIdx::new(0),
-                TrackIdx::new(0),
-                &track,
-                Some(&indices),
-                &[],
-                &style,
-                TrackIconFade::AllVisible,
-                &transform,
-                &MapHighlight::default(),
-                &|_| true,
-                library.as_ref(),
+                &mut scratch,
+                &TrackIconDrawArgs {
+                    track_ref: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+                    track: &track,
+                    collect: TrackIconCollectArgs {
+                        view_rect: ui.max_rect(),
+                        viewport_fixes: &indices,
+                        walked_level_indices: None,
+                        visibility: TrackIconVisibility {
+                            real_fixes: true,
+                            ghost_fixes: true,
+                        },
+                        style: &style,
+                        fade: TrackIconFade::AllVisible,
+                        transform: &transform,
+                    },
+                    highlight: &MapHighlight::default(),
+                    icon_meshes: library.as_ref(),
+                },
+                |_| true,
             );
         });
     harness.run();
@@ -1224,6 +1234,115 @@ fn ordinary_icons_share_one_batch_after_accuracy_circles(
         .filter(|s| matches!(s.shape, egui::Shape::Mesh(_)))
         .count();
     assert_eq!((circles, meshes), (expected_circles, 1));
+}
+
+#[test]
+fn single_pass_evaluates_fix_presence_once_per_viewport_fix_and_layers_circles_below_icons() {
+    const FIX_COUNT: usize = 10;
+    const SPACING_M: f64 = 20.0;
+
+    let points = (0..FIX_COUNT)
+        .map(|index| {
+            let is_ghost = index == 2 || index == 7;
+            let tpv = TimePositionVelocity::builder()
+                .time(GpsTime::from_utc(fixture_epoch()))
+                .lat(Latitude::new(0.0))
+                .lon(Longitude::new(
+                    index as f64 * SPACING_M * 360.0 / EARTH_CIRCUMFERENCE_M,
+                ))
+                .maybe_heading((!is_ghost && index != 4).then_some(Angle::new::<degree>(90.0)))
+                .maybe_eph_m((!is_ghost).then_some(15.0))
+                .build();
+            let mut point = NavPoint::new(tpv, None);
+            point.navigation.state = Some(if is_ghost {
+                SolutionState::NoFix
+            } else {
+                SolutionState::Fix
+            });
+            point
+        })
+        .collect();
+    let track = gt_test_utils::loaded_track_with_points(points);
+    let reversed_fixes: Vec<usize> = (0..FIX_COUNT).rev().collect();
+    let library = IconMeshLibrary::embedded().ok();
+    let style = TpvDrawStyle {
+        outline_alpha: 1.0,
+        base_arrow_size: 8.0,
+        icon_alpha: 1.0,
+    };
+    let transform = MercTransform::for_test_view(
+        EARTH_CIRCUMFERENCE_M,
+        Latitude::new(0.0),
+        Longitude::new(0.0),
+        egui::pos2(100.0, 100.0),
+    );
+
+    let presence_calls = RefCell::new(vec![0_usize; FIX_COUNT]);
+    let collected_chevrons = RefCell::new(Vec::new());
+    let mut harness = gt_test_utils::TestHarness::builder()
+        .size(egui::vec2(400.0, 200.0))
+        .ui(|ui| {
+            presence_calls.borrow_mut().fill(0);
+            let mut scratch = TpvIconScratch::default();
+            draw_track_icons(
+                ui,
+                &mut scratch,
+                &TrackIconDrawArgs {
+                    track_ref: TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+                    track: &track,
+                    collect: TrackIconCollectArgs {
+                        view_rect: ui.max_rect(),
+                        viewport_fixes: &reversed_fixes,
+                        walked_level_indices: None,
+                        visibility: TrackIconVisibility {
+                            real_fixes: true,
+                            ghost_fixes: true,
+                        },
+                        style: &style,
+                        fade: TrackIconFade::PerFix,
+                        transform: &transform,
+                    },
+                    highlight: &MapHighlight::default(),
+                    icon_meshes: library.as_ref(),
+                },
+                |pi| {
+                    if let Some(count) = presence_calls.borrow_mut().get_mut(pi) {
+                        *count += 1;
+                    }
+                    true
+                },
+            );
+            *collected_chevrons.borrow_mut() = scratch.prepared_chevrons();
+        });
+    harness.run();
+
+    assert_eq!(*presence_calls.borrow(), vec![1; FIX_COUNT]);
+    assert_eq!(
+        *collected_chevrons.borrow(),
+        vec![
+            (2, ChevronFix::NavigationLoss),
+            (7, ChevronFix::NavigationLoss)
+        ]
+    );
+
+    let shapes = &harness.inner.output().shapes;
+    let last_circle = shapes
+        .iter()
+        .rposition(|clipped| matches!(clipped.shape, Shape::Circle(_)));
+    let first_mesh = shapes
+        .iter()
+        .position(|clipped| matches!(clipped.shape, Shape::Mesh(_)));
+    let mesh_count = shapes
+        .iter()
+        .filter(|clipped| matches!(clipped.shape, Shape::Mesh(_)))
+        .count();
+    assert_eq!(mesh_count, 1);
+    assert!(
+        last_circle
+            .zip(first_mesh)
+            .is_some_and(|(circle, mesh)| circle < mesh),
+        "accuracy circles must paint before the icon mesh batch"
+    );
 }
 
 /// Canvas the sticky-content snapshots render into: as wide as the real point

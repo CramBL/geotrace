@@ -4,8 +4,8 @@ use std::ops::RangeInclusive;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{Color32, Pos2, Stroke, Ui, Vec2};
 use gt_types::{
-    DataCategory, FileIdx, FixRef, LoadedFile, LoadedTrack, MapFixKind, NavPoint, PlacedPoint,
-    PlacedPoints, PointIdx, SatelliteQueryScope, SkyGeometry, SolutionState, TrackIdx, TrackRef,
+    DataCategory, FixRef, LoadedFile, LoadedTrack, MapFixKind, NavPoint, PlacedPoint, PlacedPoints,
+    PointIdx, SatelliteQueryScope, SkyGeometry, SolutionState, TrackRef,
 };
 use gt_ui_types::{HighlightScope, MapElementRef, MapHighlight, PresentElementRef};
 use uom::si::angle::radian;
@@ -14,7 +14,7 @@ use uom::si::length::meter;
 
 use crate::icon_mesh::{IconId, IconInstance, IconMeshBatch, IconMeshLibrary};
 use crate::text_badge::{BadgePlateHeight, TextBadge};
-use crate::transform::MapScale;
+use crate::transform::{MapScale, MercTransform};
 
 pub(crate) use pinned_point::show_sticky_tpv_content;
 pub(crate) use point_metrics::{FixPlacement, show_hover_table};
@@ -84,205 +84,268 @@ fn is_arrow_highlighted(highlight: &MapHighlight, point_ref: MapElementRef) -> b
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "render context requires all parameters; a context struct would not add clarity"
-)]
-pub(crate) fn draw_track_icons(
-    ui: &Ui,
-    view_rect: egui::Rect,
-    fi: FileIdx,
-    ti: TrackIdx,
-    track: &LoadedTrack,
-    real_fix_indices: Option<&Vec<usize>>,
-    chevron_points: &[(usize, ChevronFix)],
-    style: &TpvDrawStyle,
-    fade: TrackIconFade,
-    transform: &crate::transform::MercTransform,
-    highlight: &MapHighlight,
-    fix_is_present: &impl Fn(usize) -> bool,
-    icon_meshes: Option<&IconMeshLibrary>,
-) {
-    // One batch for the whole track's icons. `draw_navigation_arrow` barriers
-    // the batch before it paints a highlighted arrow, so stacking matches
-    // immediate painting exactly. See [IconMeshBatch].
-    let mut batch = IconMeshBatch::gpu_when_available(ui, icon_meshes);
-    // A track with no geometry is drawn nowhere, so it has no icons.
-    let Some(placed) = track.placed_points() else {
-        return;
-    };
-    // Real fixes: indices come from the global R-tree viewport query.
-    if let Some(indices) = real_fix_indices {
-        draw_accuracy_circles(ui, placed, indices, style, fade, transform, fix_is_present);
-        for fix in visible_real_fixes(placed, indices, style, fade, transform, fix_is_present) {
-            let point_style = TpvDrawStyle {
-                icon_alpha: fix.icon_alpha,
-                ..*style
-            };
-            let point_ref = MapElementRef::Fix(FixRef::new(
-                TrackRef::new(fi, ti),
-                PointIdx::new(fix.point_index),
-            ));
-            draw_tpv_point(
-                ui,
-                fix.screen_pos,
-                &PointKind::Real {
-                    color: tpv_point_color(fix.point.fix),
-                    heading: fix.heading,
-                },
-                is_arrow_highlighted(highlight, point_ref),
-                &point_style,
-                &mut batch,
-            );
+#[derive(Clone, Copy)]
+pub(crate) struct TrackIconVisibility {
+    pub(crate) real_fixes: bool,
+    pub(crate) ghost_fixes: bool,
+}
+
+pub(crate) struct TrackIconCollectArgs<'a> {
+    pub(crate) view_rect: egui::Rect,
+    pub(crate) viewport_fixes: &'a [usize],
+    pub(crate) walked_level_indices: Option<&'a [u32]>,
+    pub(crate) visibility: TrackIconVisibility,
+    pub(crate) style: &'a TpvDrawStyle,
+    pub(crate) fade: TrackIconFade,
+    pub(crate) transform: &'a MercTransform,
+}
+
+pub(crate) struct TrackIconDrawArgs<'a> {
+    pub(crate) track_ref: TrackRef,
+    pub(crate) track: &'a LoadedTrack,
+    pub(crate) collect: TrackIconCollectArgs<'a>,
+    pub(crate) highlight: &'a MapHighlight,
+    pub(crate) icon_meshes: Option<&'a IconMeshLibrary>,
+}
+
+#[derive(Default)]
+pub(crate) struct TpvIconScratch {
+    real_fixes: Vec<PreparedRealFix>,
+    chevrons: Vec<PreparedChevron>,
+}
+
+impl TpvIconScratch {
+    /// Invokes `on_accuracy_circle` during collection so accuracy circles paint
+    /// before the icon batch. Sorts collected chevrons by point index.
+    pub(crate) fn collect(
+        &mut self,
+        placed: PlacedPoints<'_>,
+        args: &TrackIconCollectArgs<'_>,
+        mut fix_is_present: impl FnMut(usize) -> bool,
+        mut on_accuracy_circle: impl FnMut(AccuracyCircle),
+    ) {
+        self.clear();
+        if !args.visibility.real_fixes && !args.visibility.ghost_fixes {
+            return;
         }
+        let min_visible_radius = (args.style.base_arrow_size * ACCURACY_CIRCLE_MIN_VISIBLE_FACTOR)
+            .max(MIN_ACCURACY_CIRCLE_RADIUS_PX);
+        let band = FadeBand::for_icon_size(args.style.base_arrow_size);
+
+        for &point_index in args.viewport_fixes {
+            let Some(point) = placed.get(point_index) else {
+                continue;
+            };
+            if !fix_is_present(point_index) {
+                continue;
+            }
+            match ChevronFix::for_fix(point.fix) {
+                None => {
+                    if !args.visibility.real_fixes {
+                        continue;
+                    }
+                    let screen_pos = args.transform.to_screen(point.merc());
+                    let icon_alpha = fix_icon_alpha_with_band(
+                        args.fade,
+                        placed,
+                        point_index,
+                        screen_pos,
+                        band,
+                        args.transform,
+                    );
+                    if icon_alpha <= 0.0 {
+                        continue;
+                    }
+                    if let Some(eph_m) = point.fix.tpv.eph_m() {
+                        let (latitude, _) = point.resolved_position();
+                        let radius =
+                            (f64::from(eph_m) * args.transform.pixels_per_meter(latitude)) as f32;
+                        if radius >= min_visible_radius {
+                            on_accuracy_circle(AccuracyCircle {
+                                center: screen_pos,
+                                radius,
+                                alpha: icon_alpha,
+                            });
+                        }
+                    }
+                    self.real_fixes.push(PreparedRealFix {
+                        point_index,
+                        screen_pos,
+                        color: tpv_point_color(point.fix),
+                        heading: point.fix.tpv.heading(),
+                        icon_alpha,
+                    });
+                }
+                Some(chevron) => {
+                    let visible = match chevron {
+                        ChevronFix::NavigationLoss
+                        | ChevronFix::Estimated
+                        | ChevronFix::Synthesized { .. }
+                        | ChevronFix::UnreportedPosition { .. } => args.visibility.ghost_fixes,
+                        ChevronFix::CoordinateOutOfRange => args.visibility.real_fixes,
+                    };
+                    if !visible || !level_holds_fix(args.walked_level_indices, point_index) {
+                        continue;
+                    }
+                    let screen_pos = args.transform.to_screen(point.merc());
+                    if !args.view_rect.contains(screen_pos) {
+                        continue;
+                    }
+                    let icon_alpha = fix_icon_alpha_with_band(
+                        args.fade,
+                        placed,
+                        point_index,
+                        screen_pos,
+                        band,
+                        args.transform,
+                    );
+                    if icon_alpha <= 0.0 {
+                        continue;
+                    }
+                    self.chevrons.push(PreparedChevron {
+                        point_index,
+                        screen_pos,
+                        direction: chevron_direction_for_fix(placed, point_index, point),
+                        fix: chevron,
+                        icon_alpha,
+                    });
+                }
+            }
+        }
+        self.chevrons
+            .sort_unstable_by_key(|chevron| chevron.point_index);
     }
 
-    // The caller builds `chevron_points` from the same viewport query as
-    // `real_fix_indices`, applying the time window and the query's hiding
-    // there.
-    for (pi, chevron, point) in chevron_points
-        .iter()
-        .filter_map(|&(pi, chevron)| Some((pi, chevron, placed.get(pi)?)))
-    {
-        let screen_pos = transform.to_screen(point.merc());
-        if !view_rect.contains(screen_pos) {
-            continue;
-        }
-        let icon_alpha = fix_icon_alpha(
-            fade,
-            placed,
-            pi,
-            screen_pos,
-            style.base_arrow_size,
-            transform,
+    #[cfg(test)]
+    pub(crate) fn prepared_chevrons(&self) -> Vec<(usize, ChevronFix)> {
+        self.chevrons
+            .iter()
+            .map(|chevron| (chevron.point_index, chevron.fix))
+            .collect()
+    }
+
+    fn clear(&mut self) {
+        self.real_fixes.clear();
+        self.chevrons.clear();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AccuracyCircle {
+    pub(crate) center: Pos2,
+    pub(crate) radius: f32,
+    pub(crate) alpha: f32,
+}
+
+struct PreparedRealFix {
+    point_index: usize,
+    screen_pos: Pos2,
+    color: Color32,
+    heading: Option<Angle>,
+    icon_alpha: f32,
+}
+
+struct PreparedChevron {
+    point_index: usize,
+    screen_pos: Pos2,
+    direction: Vec2,
+    fix: ChevronFix,
+    icon_alpha: f32,
+}
+
+pub(crate) fn level_holds_fix(walked_level_indices: Option<&[u32]>, pi: usize) -> bool {
+    match walked_level_indices {
+        Some(indices) => u32::try_from(pi).is_ok_and(|index| indices.binary_search(&index).is_ok()),
+        None => true,
+    }
+}
+
+fn chevron_direction_for_fix(placed: PlacedPoints<'_>, pi: usize, point: PlacedPoint<'_>) -> Vec2 {
+    if let Some(heading) = point.fix.tpv.heading() {
+        let angle_rad = heading.get::<radian>() - std::f64::consts::FRAC_PI_2;
+        egui::vec2(angle_rad.cos() as f32, angle_rad.sin() as f32)
+    } else {
+        let merc_prev = pi
+            .checked_sub(1)
+            .and_then(|index| placed.get(index))
+            .map_or(point.merc(), |prev| prev.merc());
+        let merc_next = placed.get(pi + 1).map_or(point.merc(), |next| next.merc());
+        chevron_direction(merc_prev, merc_next)
+    }
+}
+
+pub(crate) fn draw_track_icons(
+    ui: &Ui,
+    scratch: &mut TpvIconScratch,
+    args: &TrackIconDrawArgs<'_>,
+    fix_is_present: impl FnMut(usize) -> bool,
+) {
+    let Some(placed) = args.track.placed_points() else {
+        return;
+    };
+    let painter = ui.painter();
+    scratch.collect(placed, &args.collect, fix_is_present, |circle| {
+        painter.circle(
+            circle.center,
+            circle.radius,
+            ACCURACY_CIRCLE_FILL.gamma_multiply(circle.alpha),
+            Stroke::new(
+                ACCURACY_CIRCLE_STROKE_WIDTH_PX,
+                ACCURACY_CIRCLE_STROKE.gamma_multiply(circle.alpha),
+            ),
         );
-        if icon_alpha <= 0.0 {
-            continue;
-        }
+    });
+    if scratch.real_fixes.is_empty() && scratch.chevrons.is_empty() {
+        return;
+    }
+
+    // One batch for the whole track's icons. `draw_navigation_arrow` barriers
+    // the batch before it paints a highlighted arrow, so stacking matches
+    // immediate painting. See [IconMeshBatch].
+    let mut batch = IconMeshBatch::gpu_when_available(ui, args.icon_meshes);
+    let style = args.collect.style;
+    for fix in &scratch.real_fixes {
         let point_style = TpvDrawStyle {
-            icon_alpha,
+            icon_alpha: fix.icon_alpha,
             ..*style
         };
-        // Direction for the chevron:
-        // - If the GPS reported a heading (fix-lost but device maintained estimate),
-        //   use it - it is more accurate than deriving from neighbour positions.
-        // - Otherwise derive from neighbouring Mercator positions (see
-        //   [`chevron_direction`]).
-        let direction = if let Some(h) = point.fix.tpv.heading() {
-            let angle_rad = h.get::<radian>() - std::f64::consts::FRAC_PI_2;
-            egui::vec2(angle_rad.cos() as f32, angle_rad.sin() as f32)
-        } else {
-            let merc_prev = pi
-                .checked_sub(1)
-                .and_then(|i| placed.get(i))
-                .map_or(point.merc(), |p| p.merc());
-            let merc_next = placed.get(pi + 1).map_or(point.merc(), |p| p.merc());
-            chevron_direction(merc_prev, merc_next)
-        };
-        let point_ref = MapElementRef::Fix(FixRef::new(TrackRef::new(fi, ti), PointIdx::new(pi)));
+        let point_ref =
+            MapElementRef::Fix(FixRef::new(args.track_ref, PointIdx::new(fix.point_index)));
         draw_tpv_point(
             ui,
-            screen_pos,
-            &PointKind::Chevron {
-                direction,
-                fix: chevron,
+            fix.screen_pos,
+            &PointKind::Real {
+                color: fix.color,
+                heading: fix.heading,
             },
-            is_arrow_highlighted(highlight, point_ref),
+            is_arrow_highlighted(args.highlight, point_ref),
             &point_style,
             &mut batch,
         );
     }
-    batch.paint(ui.painter());
-}
 
-struct VisibleRealFix<'a> {
-    point_index: usize,
-    point: PlacedPoint<'a>,
-    heading: Option<Angle>,
-    screen_pos: Pos2,
-    icon_alpha: f32,
-}
-
-fn visible_real_fixes<'a>(
-    placed: PlacedPoints<'a>,
-    real_fix_indices: &'a [usize],
-    style: &'a TpvDrawStyle,
-    fade: TrackIconFade,
-    transform: &'a crate::transform::MercTransform,
-    fix_is_present: &'a dyn Fn(usize) -> bool,
-) -> impl Iterator<Item = VisibleRealFix<'a>> + 'a {
-    real_fix_indices.iter().filter_map(move |&point_index| {
-        let point = placed.get(point_index)?;
-        if !fix_is_present(point_index) {
-            return None;
-        }
-        // Dead-reckoned fixes and fixes with a coordinate out of range are
-        // drawn by the chevron loop.
-        if ChevronFix::for_fix(point.fix).is_some() {
-            return None;
-        }
-        let heading = point.fix.tpv.heading();
-        let screen_pos = transform.to_screen(point.merc());
-        let icon_alpha = fix_icon_alpha(
-            fade,
-            placed,
-            point_index,
-            screen_pos,
-            style.base_arrow_size,
-            transform,
-        );
-        (icon_alpha > 0.0).then_some(VisibleRealFix {
-            point_index,
-            point,
-            heading,
-            screen_pos,
-            icon_alpha,
-        })
-    })
-}
-
-/// Paint the horizontal-accuracy circle of every visible real fix that has
-/// one, below the whole track's icons.
-///
-/// A painter primitive between the icons flushes the icon batch, which emits
-/// one mesh per flush.
-fn draw_accuracy_circles(
-    ui: &Ui,
-    placed: PlacedPoints<'_>,
-    real_fix_indices: &[usize],
-    style: &TpvDrawStyle,
-    fade: TrackIconFade,
-    transform: &crate::transform::MercTransform,
-    fix_is_present: &impl Fn(usize) -> bool,
-) {
-    let min_visible_radius = (style.base_arrow_size * ACCURACY_CIRCLE_MIN_VISIBLE_FACTOR)
-        .max(MIN_ACCURACY_CIRCLE_RADIUS_PX);
-    for fix in visible_real_fixes(
-        placed,
-        real_fix_indices,
-        style,
-        fade,
-        transform,
-        fix_is_present,
-    ) {
-        let Some(eph_m) = fix.point.fix.tpv.eph_m() else {
-            continue;
+    for chevron in &scratch.chevrons {
+        let point_style = TpvDrawStyle {
+            icon_alpha: chevron.icon_alpha,
+            ..*style
         };
-        let (latitude, _) = fix.point.resolved_position();
-        let radius = (f64::from(eph_m) * transform.pixels_per_meter(latitude)) as f32;
-        if radius < min_visible_radius {
-            continue;
-        }
-        ui.painter().circle(
-            fix.screen_pos,
-            radius,
-            ACCURACY_CIRCLE_FILL.gamma_multiply(fix.icon_alpha),
-            Stroke::new(
-                ACCURACY_CIRCLE_STROKE_WIDTH_PX,
-                ACCURACY_CIRCLE_STROKE.gamma_multiply(fix.icon_alpha),
-            ),
+        let point_ref = MapElementRef::Fix(FixRef::new(
+            args.track_ref,
+            PointIdx::new(chevron.point_index),
+        ));
+        draw_tpv_point(
+            ui,
+            chevron.screen_pos,
+            &PointKind::Chevron {
+                direction: chevron.direction,
+                fix: chevron.fix,
+            },
+            is_arrow_highlighted(args.highlight, point_ref),
+            &point_style,
+            &mut batch,
         );
     }
+    batch.paint(painter);
 }
 
 /// Zoom-derived visual parameters computed once per frame and shared
@@ -451,28 +514,58 @@ fn fade_band(icon_size_px: f32) -> (f32, f32) {
     )
 }
 
-/// Local on-screen spacing of the fix at `pi`: the larger of the screen
-/// distances to its temporal neighbours. `None` when the fix has no
-/// neighbours at all (lone fix).
+#[derive(Clone, Copy)]
+struct FadeBand {
+    lo: f32,
+    hi: f32,
+    lo_sq: f32,
+    hi_sq: f32,
+}
+
+impl FadeBand {
+    fn for_icon_size(icon_size_px: f32) -> Self {
+        let (lo, hi) = fade_band(icon_size_px);
+        Self {
+            lo,
+            hi,
+            lo_sq: lo * lo,
+            hi_sq: hi * hi,
+        }
+    }
+
+    fn alpha_from_spacing_sq(self, spacing_sq_px: f32) -> f32 {
+        if self.hi <= self.lo || spacing_sq_px >= self.hi_sq {
+            return 1.0;
+        }
+        if spacing_sq_px <= self.lo_sq {
+            return 0.0;
+        }
+        ((spacing_sq_px.sqrt() - self.lo) / (self.hi - self.lo)).clamp(0.0, 1.0)
+    }
+}
+
+/// Squared local on-screen spacing of the fix at `pi`: the larger of the
+/// squared screen distances to its temporal neighbours. `None` when the fix
+/// has no neighbours at all (lone fix).
 ///
 /// Taking the larger distance keeps cluster boundaries visible: the
 /// departure arrow of a parked phase has a far next-neighbour even though
 /// its previous neighbour sits on top of it. Endpoints of the track have
 /// only one neighbour, so a track that starts or ends parked fades its
 /// first/last arrow with the rest of the cluster.
-fn local_fix_spacing_px(
+fn local_fix_spacing_sq_px(
     points: PlacedPoints<'_>,
     pi: usize,
     screen_pos: Pos2,
-    transform: &crate::transform::MercTransform,
+    transform: &MercTransform,
 ) -> Option<f32> {
-    let dist_to = |i: usize| {
+    let dist_sq_to = |i: usize| {
         points
             .get(i)
-            .map(|p| (transform.to_screen(p.merc()) - screen_pos).length())
+            .map(|p| (transform.to_screen(p.merc()) - screen_pos).length_sq())
     };
-    let prev = pi.checked_sub(1).and_then(dist_to);
-    let next = dist_to(pi + 1);
+    let prev = pi.checked_sub(1).and_then(dist_sq_to);
+    let next = dist_sq_to(pi + 1);
     match (prev, next) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (Some(d), None) | (None, Some(d)) => Some(d),
@@ -480,18 +573,20 @@ fn local_fix_spacing_px(
     }
 }
 
-/// Opacity of a fix icon for a given local on-screen spacing: 1.0 at or
-/// above the [`fade_band`]'s upper bound, 0.0 at or below its lower bound,
-/// linear in between.
-fn icon_fade_alpha(spacing_px: f32, icon_size_px: f32) -> f32 {
-    let (lo, hi) = fade_band(icon_size_px);
-    if hi <= lo {
-        // Unreachable while the HI floor and factor exceed their LO
-        // counterparts. Kept so a future constant change degrades to opaque
-        // icons.
-        return 1.0;
+fn fix_icon_alpha_with_band(
+    fade: TrackIconFade,
+    points: PlacedPoints<'_>,
+    pi: usize,
+    screen_pos: Pos2,
+    band: FadeBand,
+    transform: &MercTransform,
+) -> f32 {
+    match fade {
+        TrackIconFade::AllHidden => 0.0,
+        TrackIconFade::AllVisible => 1.0,
+        TrackIconFade::PerFix => local_fix_spacing_sq_px(points, pi, screen_pos, transform)
+            .map_or(1.0, |spacing_sq| band.alpha_from_spacing_sq(spacing_sq)),
     }
-    ((spacing_px - lo) / (hi - lo)).clamp(0.0, 1.0)
 }
 
 pub(crate) fn fix_icon_alpha(
@@ -500,14 +595,16 @@ pub(crate) fn fix_icon_alpha(
     pi: usize,
     screen_pos: Pos2,
     icon_size_px: f32,
-    transform: &crate::transform::MercTransform,
+    transform: &MercTransform,
 ) -> f32 {
-    match fade {
-        TrackIconFade::AllHidden => 0.0,
-        TrackIconFade::AllVisible => 1.0,
-        TrackIconFade::PerFix => local_fix_spacing_px(points, pi, screen_pos, transform)
-            .map_or(1.0, |spacing| icon_fade_alpha(spacing, icon_size_px)),
-    }
+    fix_icon_alpha_with_band(
+        fade,
+        points,
+        pi,
+        screen_pos,
+        FadeBand::for_icon_size(icon_size_px),
+        transform,
+    )
 }
 
 /// Quantize a quality-line alpha into one of [`QUALITY_LINE_ALPHA_STEPS`]+1
@@ -556,8 +653,8 @@ pub(crate) fn sub_span_ranges<K: Copy, P: PartialEq>(
 }
 
 /// Renders the directional icon (arrow or chevron) of a single on-screen GPS
-/// point. The accuracy circles are a separate pass, see
-/// [`draw_accuracy_circles`], and the satellite-count labels another, see
+/// point. Accuracy circles paint before the icon batch during
+/// [`draw_track_icons`], and satellite-count labels paint after in
 /// [`draw_sat_labels`].
 fn draw_tpv_point(
     ui: &Ui,
@@ -865,7 +962,7 @@ fn alpha_u8(alpha: f32) -> u8 {
 /// all of their pixels, at which point skipping them also keeps the
 /// tessellated vertex count bounded by screen content.
 ///
-/// The spacing is measured per fix (see [`local_fix_spacing_px`]), not per
+/// The spacing is measured per fix (see [`local_fix_spacing_sq_px`]), not per
 /// track, so a parked phase fades out without dragging down the rest of the
 /// track.
 const ICON_FADE_HI_SPACING_FACTOR: f32 = 0.5;

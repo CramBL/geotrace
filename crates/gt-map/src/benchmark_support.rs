@@ -1,7 +1,7 @@
 //! Narrow entry points used by Criterion benchmarks in `gt-map`.
 
 use egui::epaint::ClippedShape;
-use egui::{Context, Mesh, Pos2, RawInput, Shape, Stroke, Vec2};
+use egui::{Mesh, Pos2, RawInput, Shape, Stroke, Vec2};
 use gt_filter::GlobalFilter;
 use gt_jam::dataset::JamDataset;
 use gt_loaded_files::LoadedFilesView;
@@ -23,8 +23,10 @@ use crate::jamming_renderer::{self, JammingGeometryCache};
 use crate::log_match_renderer::LogMatchClusterCache;
 use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
-use crate::tpv_renderer::{self, TrackIconFade};
-use crate::track_layers;
+use crate::tpv_renderer::{
+    self, TpvIconScratch, TrackIconCollectArgs, TrackIconDrawArgs, TrackIconFade,
+    TrackIconVisibility,
+};
 use crate::transform::{MapScale, MercTransform};
 use crate::viewport::{self, MapFrameInputs, MapFramePlan};
 
@@ -403,15 +405,17 @@ impl TpvIconFrameOutput {
 }
 
 pub struct TpvIconBench {
-    egui_ctx: Context,
+    egui_ctx: egui::Context,
     icon_meshes: Option<IconMeshLibrary>,
+    scratch: TpvIconScratch,
 }
 
 impl Default for TpvIconBench {
     fn default() -> Self {
         Self {
-            egui_ctx: Context::default(),
+            egui_ctx: egui::Context::default(),
             icon_meshes: IconMeshLibrary::embedded().ok(),
+            scratch: TpvIconScratch::default(),
         }
     }
 }
@@ -421,35 +425,49 @@ impl TpvIconBench {
         &mut self,
         track_ref: TrackRef,
         track: &LoadedTrack,
-        viewport_fixes: &Vec<usize>,
+        viewport_fixes: &[usize],
         view: MapViewSpec,
         fade: TpvIconFadeMode,
         plan: &FramePlanBench<'_>,
     ) -> TpvIconFrameOutput {
+        let Some(entry) = plan.0.entry(track_ref) else {
+            return TpvIconFrameOutput { shapes: Vec::new() };
+        };
         let rect = view.rect();
         let view_rect = tpv_renderer::icon_cull_rect(rect);
         let transform = view.transform();
         let style = tpv_renderer::frame_style(view.zoom);
         let highlight = MapHighlight::default();
         let icon_meshes = self.icon_meshes.as_ref();
+        let scratch = &mut self.scratch;
         let output = self.egui_ctx.run_ui(
             RawInput {
                 screen_rect: Some(rect),
                 ..RawInput::default()
             },
             |ui| {
-                track_layers::draw_track_icons_for_bench(
+                tpv_renderer::draw_track_icons(
                     ui,
-                    view_rect,
-                    track_ref,
-                    track,
-                    viewport_fixes,
-                    &style,
-                    fade.to_fade(),
-                    &transform,
-                    &plan.0,
-                    &highlight,
-                    icon_meshes,
+                    scratch,
+                    &TrackIconDrawArgs {
+                        track_ref,
+                        track,
+                        collect: TrackIconCollectArgs {
+                            view_rect,
+                            viewport_fixes,
+                            walked_level_indices: None,
+                            visibility: TrackIconVisibility {
+                                real_fixes: entry.fade().is_some(),
+                                ghost_fixes: entry.ghost_fixes(),
+                            },
+                            style: &style,
+                            fade: fade.to_fade(),
+                            transform: &transform,
+                        },
+                        highlight: &highlight,
+                        icon_meshes,
+                    },
+                    |pi| plan.0.fix_is_semantically_present(track_ref, pi),
                 );
             },
         );
