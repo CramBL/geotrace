@@ -1,8 +1,10 @@
 //! Latency of sky glyph selection, disc tangent lookup, TEC heatmap framing,
-//! and log match clustering.
+//! log match clustering, interference overlay framing, and TPV icon painting.
 
 use std::array;
+use std::fs;
 use std::hint;
+use std::str::FromStr as _;
 use std::sync::Arc;
 
 use criterion::{Criterion, Throughput};
@@ -12,21 +14,30 @@ use gt_filter::GlobalFilter;
 use gt_ionex::grid::{AxisDeclaration, GridAxis, LatitudeAxis, LongitudeAxis, MapGrid};
 use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
+use gt_jam::CapturedDay;
+use gt_jam::dataset::JamDataset;
+use gt_jam::wire::{self, ParseWarningReporter};
 use gt_map::TecHeatmapSnapshot;
-use gt_map::benchmark_support::{self, FramePlanInputs, LogMatchBench, MapViewSpec, SkyGlyphBench};
+use gt_map::benchmark_support::{
+    self, FramePlanInputs, JammingBench, LogMatchBench, MapViewSpec, SkyGlyphBench, TpvIconBench,
+    TpvIconFadeMode,
+};
 use gt_types::fixtures::{self, FixKind};
 use gt_types::satellites::{Constellation, Satellite, Satellites};
 use gt_types::{
-    FileIdx, FixRef, Latitude, LoadedFile, LoadedTrack, Longitude, MercBounds, NavPoint, PointIdx,
-    TrackIdx, TrackRef,
+    FileIdx, FixRef, GpsTime, Latitude, LoadedFile, LoadedTrack, Longitude, MercBounds, NavPoint,
+    PointIdx, SolutionState, TimePositionVelocity, TrackIdx, TrackRef,
 };
 use gt_ui_types::{
     DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, LoadedLogId, LogMatch,
     LogMatchColor, LogMatchLayer, LogMatchSource, LogMatches, SkyGlyphVariant, TrackDataVisibility,
 };
+use h3o::{CellIndex, LatLng};
 use jiff::civil::Date;
 use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
+use uom::si::angle::degree;
+use uom::si::f64::Angle;
 
 #[derive(Clone, Copy)]
 enum GlyphVariantAxis {
@@ -127,12 +138,12 @@ impl WorkloadAxis for TecFraming {
 }
 
 #[derive(Clone, Copy)]
-enum TecPointer {
+enum OverlayPointer {
     Hovered,
     Idle,
 }
 
-impl TecPointer {
+impl OverlayPointer {
     fn pos(self, view: MapViewSpec) -> Option<Pos2> {
         match self {
             Self::Hovered => Some(Pos2::new(
@@ -144,7 +155,7 @@ impl TecPointer {
     }
 }
 
-impl WorkloadAxis for TecPointer {
+impl WorkloadAxis for OverlayPointer {
     const VARIANTS: &'static [Self] = &[Self::Idle, Self::Hovered];
 
     fn case_label(self) -> &'static str {
@@ -194,6 +205,90 @@ impl WorkloadAxis for LogFrameKind {
         match self {
             Self::PanWithinZoomBucket => "pan_same_zoom",
             Self::ZoomBucketChange => "zoom_bucket_change",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum JammingFraming {
+    Continental,
+    Regional,
+}
+
+impl JammingFraming {
+    fn view(self, center: LatLng) -> MapViewSpec {
+        let zoom = match self {
+            Self::Continental => 4.5,
+            Self::Regional => 6.5,
+        };
+        MapViewSpec {
+            zoom,
+            center_lat: Latitude::new(center.lat()),
+            center_lon: Longitude::new(center.lng()),
+            viewport_size: Vec2::new(1280.0, 720.0),
+        }
+    }
+}
+
+impl WorkloadAxis for JammingFraming {
+    const VARIANTS: &'static [Self] = &[Self::Continental, Self::Regional];
+
+    fn case_label(self) -> &'static str {
+        match self {
+            Self::Continental => "continental",
+            Self::Regional => "regional",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TpvFadeAxis {
+    AllVisible,
+    PerFix,
+}
+
+impl TpvFadeAxis {
+    const fn mode(self) -> TpvIconFadeMode {
+        match self {
+            Self::AllVisible => TpvIconFadeMode::AllVisible,
+            Self::PerFix => TpvIconFadeMode::PerFix,
+        }
+    }
+}
+
+impl WorkloadAxis for TpvFadeAxis {
+    const VARIANTS: &'static [Self] = &[Self::AllVisible, Self::PerFix];
+
+    fn case_label(self) -> &'static str {
+        match self {
+            Self::AllVisible => "all_visible",
+            Self::PerFix => "per_fix",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TpvFixCount {
+    Count2000,
+    Count8000,
+}
+
+impl TpvFixCount {
+    const fn count(self) -> usize {
+        match self {
+            Self::Count2000 => 2_000,
+            Self::Count8000 => 8_000,
+        }
+    }
+}
+
+impl WorkloadAxis for TpvFixCount {
+    const VARIANTS: &'static [Self] = &[Self::Count2000, Self::Count8000];
+
+    fn case_label(self) -> &'static str {
+        match self {
+            Self::Count2000 => "2000",
+            Self::Count8000 => "8000",
         }
     }
 }
@@ -435,7 +530,7 @@ fn bench_tec_heatmap(criterion: &mut Criterion) {
 
     for &framing in TecFraming::VARIANTS {
         let view = framing.view();
-        for &pointer_mode in TecPointer::VARIANTS {
+        for &pointer_mode in OverlayPointer::VARIANTS {
             let pointer = pointer_mode.pos(view);
             let case = benchmark_case_name!("frame", framing, pointer_mode);
             let checked =
@@ -462,8 +557,8 @@ fn bench_tec_heatmap(criterion: &mut Criterion) {
                 }
             }
             match pointer_mode {
-                TecPointer::Hovered => assert!(checked.hover.is_some(), "{case} hover hit"),
-                TecPointer::Idle => assert!(checked.hover.is_none(), "{case} no hover"),
+                OverlayPointer::Hovered => assert!(checked.hover.is_some(), "{case} hover hit"),
+                OverlayPointer::Idle => assert!(checked.hover.is_none(), "{case} no hover"),
             }
 
             group.bench_function(&case, |bencher| {
@@ -636,14 +731,190 @@ fn bench_log_match_overlay(criterion: &mut Criterion) {
     group.finish();
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark setup reads the committed captured interference dataset"
+)]
+fn captured_jamming_dataset() -> JamDataset {
+    let capture = gt_jam::CAPTURED_DAYS
+        .into_iter()
+        .find(CapturedDay::is_served)
+        .expect("a served captured day exists");
+    let day = gt_jam::parse_day(capture.day).expect("captured day parses");
+    let path = gt_jam::captures_dir().join(gt_jam::dataset_file_name(day));
+    let csv = fs::read_to_string(&path).expect("captured jamming dataset is readable");
+    let observations =
+        wire::parse_dataset(&csv, &ParseWarningReporter::default()).expect("capture parses");
+    JamDataset::new(day, observations)
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark setup parses a fixed H3 cell from the captured dataset"
+)]
+fn bench_jamming_overlay(criterion: &mut Criterion) {
+    let dataset = captured_jamming_dataset();
+    let baltic_cell = CellIndex::from_str(JAMMING_BALTIC_CELL).expect("fixed H3 cell parses");
+    let baltic_center = LatLng::from(baltic_cell);
+    assert!(
+        dataset.len() > 10_000,
+        "captured dataset holds tens of thousands of cells"
+    );
+
+    let mut group = criterion.benchmark_group("jamming_overlay");
+    group.throughput(Throughput::Elements(dataset.len() as u64));
+
+    for &framing in JammingFraming::VARIANTS {
+        let view = framing.view(baltic_center);
+        for &pointer_mode in OverlayPointer::VARIANTS {
+            let pointer = pointer_mode.pos(view);
+            let case = benchmark_case_name!("frame", framing, pointer_mode);
+            let mut bench = JammingBench::new();
+            let checked = bench.frame(&dataset, view, pointer, true);
+            assert!(checked.solid_cells > 0, "{case} draws solid cells");
+            assert!(checked.hatch_segments > 0, "{case} draws hatch segments");
+            match pointer_mode {
+                OverlayPointer::Hovered => {
+                    assert_eq!(
+                        checked.hover.map(|hit| hit.cell),
+                        Some(baltic_cell),
+                        "{case} hits the centred Baltic cell",
+                    );
+                }
+                OverlayPointer::Idle => assert!(checked.hover.is_none(), "{case} no hover"),
+            }
+
+            group.bench_function(&case, |bencher| {
+                bencher.iter_with_large_drop(|| {
+                    bench.frame(hint::black_box(&dataset), view, pointer, true)
+                });
+            });
+        }
+    }
+
+    group.finish();
+}
+
+fn dense_tpv_track(fix_count: usize) -> LoadedTrack {
+    let start = base_epoch(8);
+    let cols = 100_usize;
+    let rows = fix_count.div_ceil(cols);
+    let half_cols = (cols as f64) * 0.5;
+    let half_rows = (rows as f64) * 0.5;
+    let points = (0..fix_count)
+        .map(|index| {
+            let time = GpsTime::from_utc(start + SignedDuration::from_secs(index as i64));
+            let row = index / cols;
+            let col = index % cols;
+            // Alternate moving and parked stretches so `PerFix` exercises both
+            // opaque and faded-out icons.
+            let parked = (col % 20) >= 16;
+            let col_offset = if parked {
+                let cluster_base = (col / 20) * 20 + 16;
+                (cluster_base as f64) + ((col - cluster_base) as f64) * 0.04
+            } else {
+                col as f64
+            };
+            let lat = 55.0 + (row as f64 - half_rows) * 0.000_07;
+            let lon = 12.0 + (col_offset - half_cols) * 0.000_18;
+            let is_ghost = index % 20 == 19;
+            let heading = (!is_ghost && index % 17 != 0)
+                .then(|| Angle::new::<degree>(((index * 13) % 360) as f64));
+            let eph_m = (!is_ghost).then_some(18.0_f32);
+            let tpv = TimePositionVelocity::builder()
+                .time(time)
+                .lat(Latitude::new(lat))
+                .lon(Longitude::new(lon))
+                .maybe_heading(heading)
+                .maybe_eph_m(eph_m)
+                .build();
+            let mut point = NavPoint::new(tpv, None);
+            point.navigation.state = Some(if is_ghost {
+                SolutionState::NoFix
+            } else {
+                SolutionState::Fix
+            });
+            point
+        })
+        .collect();
+    gt_test_utils::loaded_track_with_points(points)
+}
+
+fn bench_tpv_icon_pass(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("tpv_icon_pass");
+    let view = MapViewSpec {
+        zoom: 16.0,
+        center_lat: Latitude::new(55.0),
+        center_lon: Longitude::new(12.0),
+        viewport_size: Vec2::new(1280.0, 720.0),
+    };
+    let track_ref = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+
+    for &count_axis in TpvFixCount::VARIANTS {
+        let fix_count = count_axis.count();
+        let files = vec![gt_test_utils::loaded_file_with_tracks(vec![
+            dense_tpv_track(fix_count),
+        ])];
+        let visibility = TrackDataVisibility::from_loaded(&files);
+        let filter = GlobalFilter::default();
+        let generated = GeneratedMarkerVisibility::default();
+        let events = EventMarkerVisibility::default();
+        let inputs = FramePlanInputs::new(
+            &files,
+            &visibility,
+            &filter,
+            None,
+            &generated,
+            &events,
+            DisplayMask::default(),
+        );
+        let plan = benchmark_support::compile_frame_plan(inputs, view.zoom);
+        let viewport_fixes: Vec<usize> = (0..fix_count).rev().collect();
+        let Some(track) = files.first().and_then(|file| file.tracks.first()) else {
+            continue;
+        };
+
+        group.throughput(Throughput::Elements(fix_count as u64));
+
+        for &fade_axis in TpvFadeAxis::VARIANTS {
+            let fade_mode = fade_axis.mode();
+            let case = benchmark_case_name!("draw", fade_axis, count_axis);
+            let mut bench = TpvIconBench::default();
+            let checked =
+                bench.draw_track(track_ref, track, &viewport_fixes, view, fade_mode, &plan);
+            assert!(checked.circle_count() > 0, "{case} draws accuracy circles");
+            assert_eq!(checked.mesh_count(), 1, "{case} batches icons in one mesh");
+            assert!(checked.mesh_vertex_count() > 0, "{case} tessellates icons");
+
+            group.bench_function(&case, |bencher| {
+                bencher.iter_with_large_drop(|| {
+                    bench.draw_track(
+                        track_ref,
+                        hint::black_box(track),
+                        hint::black_box(&viewport_fixes),
+                        view,
+                        fade_mode,
+                        hint::black_box(&plan),
+                    )
+                });
+            });
+        }
+    }
+
+    group.finish();
+}
+
 const SKY_TRACK_POINTS: usize = 50_000;
 const SKY_LON_STEP_DEG: f64 = 0.000_1;
 const SKY_REPORT_STRIDE: usize = 5;
 const DISC_TRACK_POINTS: usize = 20_000;
+const JAMMING_BALTIC_CELL: &str = "841f0c9ffffffff";
 
 benchmark_entry_point!(
     bench_sky_glyph_selection,
     bench_sky_disc_offset,
     bench_tec_heatmap,
     bench_log_match_overlay,
+    bench_jamming_overlay,
+    bench_tpv_icon_pass,
 );

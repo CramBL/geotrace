@@ -1,7 +1,9 @@
 //! Narrow entry points used by Criterion benchmarks in `gt-map`.
 
-use egui::{Mesh, Pos2, Vec2};
+use egui::epaint::ClippedShape;
+use egui::{Context, Mesh, Pos2, RawInput, Shape, Vec2};
 use gt_filter::GlobalFilter;
+use gt_jam::dataset::JamDataset;
 use gt_loaded_files::LoadedFilesView;
 use gt_types::{
     FileIdx, GeoBounds, Latitude, LoadedFile, LoadedTrack, Longitude, MercBounds, SpatialPoint,
@@ -9,15 +11,20 @@ use gt_types::{
 };
 use gt_ui_types::{
     DisplayMask, EventMarkerVisibility, GeneratedMarkerVisibility, LogMatches, MapEligibility,
-    QueryMatches, SkyGlyphVariant, TrackDataVisibility,
+    MapHighlight, QueryMatches, SkyGlyphVariant, TrackDataVisibility,
 };
+use h3o::CellIndex;
 
 use crate::MapFiles;
 use crate::collision_grid::{self, PaddedViewport};
 use crate::display_counts::{DisplayCounts, DisplayCountsCache, SuppliedCounts};
+use crate::icon_mesh::IconMeshLibrary;
+use crate::jamming_renderer;
 use crate::log_match_renderer::LogMatchClusterCache;
 use crate::sky_glyph_renderer::{self, GlyphSelection, GlyphSelectionQuery};
 use crate::tec_renderer::{self, TecHeatmapSnapshot};
+use crate::tpv_renderer::{self, TrackIconFade};
+use crate::track_layers;
 use crate::transform::{MapScale, MercTransform};
 use crate::viewport::{self, MapFrameInputs, MapFramePlan};
 
@@ -286,6 +293,159 @@ impl LogMatchBench {
         LogMatchFrameCounts {
             visible_clusters,
             visible_members,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JammingHoverHit {
+    pub cell: CellIndex,
+    pub good: u32,
+    pub bad: u32,
+    pub low_sample: bool,
+}
+
+pub struct JammingFrameOutput {
+    pub solid_cells: usize,
+    pub hatch_segments: usize,
+    pub shapes: Vec<Shape>,
+    pub hover: Option<JammingHoverHit>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct JammingBench;
+
+impl JammingBench {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn frame(
+        &mut self,
+        dataset: &JamDataset,
+        view: MapViewSpec,
+        pointer: Option<Pos2>,
+        dark_mode: bool,
+    ) -> JammingFrameOutput {
+        let rect = view.rect();
+        let transform = view.transform();
+        let frame = jamming_renderer::collect_frame_for_bench(
+            dataset, &transform, rect, pointer, dark_mode,
+        );
+        JammingFrameOutput {
+            solid_cells: frame.solid_cells,
+            hatch_segments: frame.hatch_segments,
+            shapes: frame.shapes,
+            hover: frame
+                .hover
+                .map(|(observation, low_sample)| JammingHoverHit {
+                    cell: observation.cell,
+                    good: observation.good,
+                    bad: observation.bad,
+                    low_sample,
+                }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TpvIconFadeMode {
+    AllVisible,
+    PerFix,
+}
+
+impl TpvIconFadeMode {
+    const fn to_fade(self) -> TrackIconFade {
+        match self {
+            Self::AllVisible => TrackIconFade::AllVisible,
+            Self::PerFix => TrackIconFade::PerFix,
+        }
+    }
+}
+
+pub struct TpvIconFrameOutput {
+    shapes: Vec<ClippedShape>,
+}
+
+impl TpvIconFrameOutput {
+    pub fn circle_count(&self) -> usize {
+        self.shapes
+            .iter()
+            .filter(|clipped| matches!(clipped.shape, Shape::Circle(_)))
+            .count()
+    }
+
+    pub fn mesh_count(&self) -> usize {
+        self.shapes
+            .iter()
+            .filter(|clipped| matches!(clipped.shape, Shape::Mesh(_)))
+            .count()
+    }
+
+    pub fn mesh_vertex_count(&self) -> usize {
+        self.shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) => Some(mesh.vertices.len()),
+                _ => None,
+            })
+            .sum()
+    }
+}
+
+pub struct TpvIconBench {
+    egui_ctx: Context,
+    icon_meshes: Option<IconMeshLibrary>,
+}
+
+impl Default for TpvIconBench {
+    fn default() -> Self {
+        Self {
+            egui_ctx: Context::default(),
+            icon_meshes: IconMeshLibrary::embedded().ok(),
+        }
+    }
+}
+
+impl TpvIconBench {
+    pub fn draw_track(
+        &mut self,
+        track_ref: TrackRef,
+        track: &LoadedTrack,
+        viewport_fixes: &Vec<usize>,
+        view: MapViewSpec,
+        fade: TpvIconFadeMode,
+        plan: &FramePlanBench<'_>,
+    ) -> TpvIconFrameOutput {
+        let rect = view.rect();
+        let view_rect = tpv_renderer::icon_cull_rect(rect);
+        let transform = view.transform();
+        let style = tpv_renderer::frame_style(view.zoom);
+        let highlight = MapHighlight::default();
+        let icon_meshes = self.icon_meshes.as_ref();
+        let output = self.egui_ctx.run_ui(
+            RawInput {
+                screen_rect: Some(rect),
+                ..RawInput::default()
+            },
+            |ui| {
+                track_layers::draw_track_icons_for_bench(
+                    ui,
+                    view_rect,
+                    track_ref,
+                    track,
+                    viewport_fixes,
+                    &style,
+                    fade.to_fade(),
+                    &transform,
+                    &plan.0,
+                    &highlight,
+                    icon_meshes,
+                );
+            },
+        );
+        TpvIconFrameOutput {
+            shapes: output.shapes,
         }
     }
 }
