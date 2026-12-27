@@ -53,6 +53,7 @@ gt-plot = { path = ".", features = ["test-util"] }
 gt-query = { path = "../gt-query" }
 gt-query-run = { path = "../gt-query-run" }
 gt-test-utils = { path = "../gt-test-utils", features = ["snapshot"] }
+gt-types = { path = "../gt-types", features = ["fixtures"] }
 proptest.workspace = true
 rstest.workspace = true
 vec1.workspace = true
@@ -60,6 +61,11 @@ vec1.workspace = true
 # Measures unsnapped plot hover, off-scale and anomaly overlays, and archive availability.
 [[bench]]
 name = "plot_hover_and_overlays"
+harness = false
+
+# Measures track series construction and analysis refresh throughput.
+[[bench]]
+name = "series_build"
 harness = false
 
 [lints]

@@ -7,7 +7,7 @@ use jiff::tz::Offset;
 use jiff::{SignedDuration, Timestamp};
 use uom::si::angle::degree;
 use uom::si::f64::{Angle, Velocity};
-use uom::si::velocity::kilometer_per_hour;
+use uom::si::velocity::{kilometer_per_hour, meter_per_second};
 
 use crate::channel::Channel;
 use crate::coordinates::{Latitude, Longitude, RecordedLatitude, RecordedLongitude};
@@ -606,6 +606,119 @@ pub fn nav_points_with_drifting_satellites(
         .collect()
 }
 
+/// One fix per second from `start` with multi-constellation satellite reports
+/// (GPS, GLONASS, Galileo, BeiDou, QZSS), periodic signal dips, dropouts,
+/// below-mask fix satellites, host clock jitter, and periodic clock excursions.
+pub fn multi_constellation_track(start: Timestamp, epoch_count: usize) -> Vec<NavPoint> {
+    (0..epoch_count)
+        .map(|epoch| {
+            let instant = start + SignedDuration::from_secs(epoch as i64);
+            let gps_time = GpsTime::from_utc(instant);
+            let jitter_ms = ((epoch as i64 * 37) % 90) - 45;
+            let host_ahead_ms = if epoch > 0 && epoch.is_multiple_of(EXCURSION_STRIDE) {
+                EXCURSION_OFFSET_MS
+            } else {
+                BASELINE_OFFSET_MS + jitter_ms
+            };
+            let tpv = TimePositionVelocity::builder()
+                .time(gps_time)
+                .sys_time(SysTime::from_utc(
+                    instant + SignedDuration::from_millis(host_ahead_ms),
+                ))
+                .lat(Latitude::new(55.0))
+                .lon(Longitude::new(12.0 + epoch as f64 * 0.0001))
+                .velocity(Velocity::new::<meter_per_second>(12.5))
+                .heading(Angle::new::<degree>((epoch % 360) as f64))
+                .eph_m(1.8)
+                .build();
+            let report =
+                Satellites::new(Some(gps_time), None, multi_constellation_satellites(epoch));
+            let mut point = NavPoint::new(tpv, Some(report));
+            point.navigation.hdop = Some(0.9);
+            point.navigation.vdop = Some(1.4);
+            point.navigation.pdop = Some(1.7);
+            point
+        })
+        .collect()
+}
+
+fn multi_constellation_satellites(epoch: usize) -> Vec<Satellite> {
+    let mut sats = Vec::with_capacity(36);
+    let snr_dip_epoch = epoch % SLIP_STRIDE == SLIP_STRIDE / 2;
+    let dropout_epoch = epoch.is_multiple_of(SLIP_STRIDE) && epoch > 0;
+    let sub_mask_epoch = epoch.is_multiple_of(ANOMALY_STRIDE);
+
+    for prn in 1_u32..=10 {
+        if dropout_epoch && prn == 10 {
+            continue;
+        }
+        let elevation = if sub_mask_epoch && prn == 9 {
+            8.0
+        } else {
+            20.0 + (prn as f32) * 5.0
+        };
+        let snr = if snr_dip_epoch && prn == 1 {
+            24.0
+        } else {
+            42.0
+        };
+        sats.push(Satellite::new(
+            Constellation::Gps,
+            prn,
+            Some(elevation),
+            Some((prn as f32) * 32.0),
+            Some(snr),
+            prn <= 7 || (sub_mask_epoch && prn == 9),
+        ));
+    }
+    for prn in 1_u32..=8 {
+        let snr = if snr_dip_epoch && prn == 2 {
+            22.0
+        } else {
+            40.0
+        };
+        sats.push(Satellite::new(
+            Constellation::Glonass,
+            prn,
+            Some(18.0 + (prn as f32) * 6.0),
+            Some((prn as f32) * 40.0),
+            Some(snr),
+            prn <= 5,
+        ));
+    }
+    for prn in 1_u32..=8 {
+        sats.push(Satellite::new(
+            Constellation::Galileo,
+            prn,
+            Some(22.0 + (prn as f32) * 6.0),
+            Some((prn as f32) * 42.0),
+            Some(41.0),
+            prn <= 6,
+        ));
+    }
+    for prn in 1_u32..=8 {
+        sats.push(Satellite::new(
+            Constellation::Beidou,
+            prn,
+            Some(25.0 + (prn as f32) * 5.0),
+            Some((prn as f32) * 44.0),
+            Some(39.0),
+            prn <= 5,
+        ));
+    }
+    for prn in [193_u32, 194] {
+        sats.push(Satellite::new(
+            Constellation::Qzss,
+            prn,
+            Some(50.0),
+            Some(180.0),
+            Some(43.0),
+            prn == 193,
+        ));
+    }
+    sats
+}
+
 /// The start of [`stationary_nav_data`] and [`nav_data_with_gap`].
 fn fixture_start() -> Timestamp {
     utc_instant(2026, 1, 1, 12, 0)
@@ -645,6 +758,12 @@ const LATITUDE_OUT_OF_RANGE_DEGREES: f64 = 91.0;
 /// The signal quality every satellite of [`nav_points_with_drifting_satellites`]
 /// reports.
 const DRIFTING_SATELLITE_SNR_DB: f32 = 40.0;
+
+const BASELINE_OFFSET_MS: i64 = 230;
+const EXCURSION_OFFSET_MS: i64 = 60_000;
+const EXCURSION_STRIDE: usize = 2_000;
+const SLIP_STRIDE: usize = 50;
+const ANOMALY_STRIDE: usize = 40;
 
 #[cfg(test)]
 mod tests {

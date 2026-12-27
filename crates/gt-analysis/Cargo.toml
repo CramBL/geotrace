@@ -15,12 +15,19 @@ strum.workspace = true
 vec1.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 # The fixture builders of `gt_types::fixtures`, which the tests build their nav
 # points and satellites with. The feature is off in a normal build of gt-types.
 gt-types = { path = "../gt-types", features = ["fixtures"] }
 jiff.workspace = true
 proptest.workspace = true
 rstest.workspace = true
+
+# Measures satellite utilization, loss-of-lock, and clock-offset analysis throughput.
+[[bench]]
+name = "satellite_analysis"
+harness = false
 
 [lints]
 workspace = true
