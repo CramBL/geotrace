@@ -19,14 +19,21 @@ thiserror.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 geotrace-sdk-test-util = { path = "../../sdk/rust/geotrace-sdk-test-util" }
 gt-analysis = { path = "../gt-analysis" }
+gt-bench-util = { path = "../gt-bench-util" }
 gt-test-utils = { path = "../gt-test-utils" }
 hdf5-pure.workspace = true
 proptest.workspace = true
 rstest.workspace = true
 strum.workspace = true
 tempfile.workspace = true
+
+# Measures SDK satellite projection, validation, recorder finish, codec I/O, and loader conversion.
+[[bench]]
+name = "satellite_pipeline"
+harness = false
 
 [lints]
 workspace = true
