@@ -2687,6 +2687,7 @@ dependencies = [
  "gt-bench-util",
  "gt-types",
  "nalgebra",
+ "rstest",
  "smallvec",
 ]
 
