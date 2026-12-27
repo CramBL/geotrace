@@ -562,6 +562,7 @@ pub struct NavMap {
     sat_label_scratch: sat_labels::LabelSelection,
     /// Reused sky-glyph decimation scratch, borrowed into the track layer.
     sky_glyph_scratch: sky_glyph_renderer::GlyphSelection,
+    tpv_icon_scratch: tpv_renderer::TpvIconScratch,
     jamming_cache: jamming_renderer::JammingGeometryCache,
     log_match_cluster_cache: log_match_renderer::LogMatchClusterCache,
     /// Reused buffer for the flags at the ends of the tracks drawn without a
@@ -633,6 +634,7 @@ impl NavMap {
             visible_points: viewport::VisiblePoints::default(),
             sat_label_scratch: sat_labels::LabelSelection::default(),
             sky_glyph_scratch: sky_glyph_renderer::GlyphSelection::default(),
+            tpv_icon_scratch: tpv_renderer::TpvIconScratch::default(),
             jamming_cache: jamming_renderer::JammingGeometryCache::default(),
             log_match_cluster_cache: log_match_renderer::LogMatchClusterCache::default(),
             endpoint_flags: track_endpoint_renderer::PendingEndpointFlags::default(),
@@ -1508,6 +1510,7 @@ impl NavMap {
                 .maybe_icon_meshes(self.icon_meshes.as_ref())
                 .sat_label_scratch(&mut self.sat_label_scratch)
                 .sky_glyph_scratch(&mut self.sky_glyph_scratch)
+                .tpv_icon_scratch(&mut self.tpv_icon_scratch)
                 .endpoint_flags(&mut self.endpoint_flags)
                 .drawn_time_range(&mut drawn_time_range)
                 .build(),
