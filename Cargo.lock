@@ -2550,6 +2550,8 @@ dependencies = [
 name = "gt-analysis"
 version = "0.20.0"
 dependencies = [
+ "criterion",
+ "gt-bench-util",
  "gt-types",
  "jiff",
  "proptest",
