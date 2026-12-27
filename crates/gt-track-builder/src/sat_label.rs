@@ -1,15 +1,7 @@
-use std::collections::BTreeMap;
-
 use gt_types::sat_label::{SatLabelAnchor, SatLabelTier};
 use gt_types::{
     FixQuality, PlacedPoints, PointIdx, PositionProvenance, SatelliteQueryScope, SolutionState,
 };
-
-struct SatPoint {
-    index: usize,
-    fix_count: u32,
-    quality: (SolutionState, FixQuality),
-}
 
 /// Select the satellite-label anchor candidates for a track's points.
 ///
@@ -24,116 +16,133 @@ struct SatPoint {
 /// geometry has anchors: the fill spacing is measured along where its fixes
 /// are drawn.
 pub fn build_sat_label_anchors(points: PlacedPoints<'_>) -> Vec<SatLabelAnchor> {
-    let sat_points: Vec<SatPoint> = points
-        .fixes()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, p)| {
-            let count = p.resolved_used_count(SatelliteQueryScope::Global)?.count;
-            let state = p.resolved_navigation_state().state;
-            Some(SatPoint {
-                index,
-                fix_count: count,
-                quality: (state, p.resolved_fix_quality()),
-            })
-        })
-        .collect();
-    let (Some(first), Some(last)) = (sat_points.first(), sat_points.last()) else {
+    let segment_distances_m = points.positions().zip(points.positions().skip(1)).map(
+        |((lat_a, lon_a), (lat_b, lon_b))| gt_geo_math::haversine_m(lat_a, lon_a, lat_b, lon_b),
+    );
+    build_anchors(points, segment_distances_m)
+}
+
+pub(crate) fn build_sat_label_anchors_with_distances(
+    points: PlacedPoints<'_>,
+    segment_distances_m: &[f64],
+) -> Vec<SatLabelAnchor> {
+    build_anchors(points, segment_distances_m.iter().copied())
+}
+
+fn build_anchors(
+    points: PlacedPoints<'_>,
+    segment_distances_m: impl Iterator<Item = f64>,
+) -> Vec<SatLabelAnchor> {
+    let mut anchors: Vec<Option<SatLabelTier>> = Vec::new();
+    if !mark_satellite_state_and_recovery_anchors(&mut anchors, points) {
         return Vec::new();
-    };
-
-    let mut anchors: BTreeMap<usize, SatLabelTier> = BTreeMap::new();
-    add_anchor(&mut anchors, first.index, SatLabelTier::Endpoint);
-    add_anchor(&mut anchors, last.index, SatLabelTier::Endpoint);
-
-    for w in sat_points.windows(2) {
-        let [prev, cur] = w else { continue };
-        if cur.quality != prev.quality {
-            add_anchor(&mut anchors, cur.index, SatLabelTier::QualityTransition);
-        }
     }
 
-    add_fix_count_minima(&mut anchors, &sat_points);
-    add_navigation_recoveries(&mut anchors, points);
-    add_fill(&mut anchors, points);
+    add_fill(&mut anchors, points, segment_distances_m);
 
     anchors
         .into_iter()
-        .map(|(index, tier)| SatLabelAnchor {
-            point: PointIdx::new(index),
-            tier,
+        .enumerate()
+        .filter_map(|(index, tier)| {
+            Some(SatLabelAnchor {
+                point: PointIdx::new(index),
+                tier: tier?,
+            })
         })
         .collect()
 }
 
 /// Insert an anchor, keeping the higher-priority (smaller) tier when the
 /// point is already anchored.
-fn add_anchor(anchors: &mut BTreeMap<usize, SatLabelTier>, index: usize, tier: SatLabelTier) {
-    anchors
-        .entry(index)
-        .and_modify(|t| *t = (*t).min(tier))
-        .or_insert(tier);
-}
-
-/// Anchor the local minima over points with a known global used count:
-/// runs of equal counts whose neighboring runs are both higher,
-/// anchored at the run's first point. Runs touching either end of the
-/// track are not minima - the endpoint anchors cover them.
-fn add_fix_count_minima(anchors: &mut BTreeMap<usize, SatLabelTier>, sat_points: &[SatPoint]) {
-    // (first point index of the run, fix count of the run)
-    let mut runs: Vec<(usize, u32)> = Vec::new();
-    for sp in sat_points {
-        if runs.last().is_none_or(|&(_, count)| count != sp.fix_count) {
-            runs.push((sp.index, sp.fix_count));
-        }
-    }
-    for w in runs.windows(3) {
-        let [(_, prev), (index, count), (_, next)] = w else {
-            continue;
-        };
-        if count < prev && count < next {
-            add_anchor(anchors, *index, SatLabelTier::FixCountMinimum);
-        }
+fn add_anchor(anchors: &mut [Option<SatLabelTier>], index: usize, tier: SatLabelTier) {
+    if let Some(slot) = anchors.get_mut(index) {
+        *slot = Some(slot.map_or(tier, |existing| existing.min(tier)));
     }
 }
 
-fn add_navigation_recoveries(
-    anchors: &mut BTreeMap<usize, SatLabelTier>,
+/// Returns `false` when no point has a known global used count.
+fn mark_satellite_state_and_recovery_anchors(
+    anchors: &mut Vec<Option<SatLabelTier>>,
     points: PlacedPoints<'_>,
-) {
-    for (i, w) in points.fixes().windows(2).enumerate() {
-        let [prev, cur] = w else { continue };
-        let previous_is_synthesized_or_without_fix = prev.navigation.position_provenance
-            == Some(PositionProvenance::SdkSynthesized)
-            || matches!(
-                prev.resolved_navigation_state().state,
-                SolutionState::NoFix | SolutionState::EstimatedOnly
-            );
-        let current_is_recorded_fix = cur.navigation.position_provenance
-            != Some(PositionProvenance::SdkSynthesized)
-            && cur.resolved_navigation_state().state == SolutionState::Fix;
-        if previous_is_synthesized_or_without_fix
-            && current_is_recorded_fix
-            && cur
-                .resolved_used_count(SatelliteQueryScope::Global)
-                .is_some()
-        {
-            add_anchor(anchors, i + 1, SatLabelTier::Endpoint);
+) -> bool {
+    let mut last_index: Option<usize> = None;
+    let mut prev_quality: Option<(SolutionState, FixQuality)> = None;
+    let mut prev_run_count: Option<u32> = None;
+    let mut run_start = 0_usize;
+    let mut run_count = 0_u32;
+    let mut prev_was_synthesized_or_without_fix = false;
+
+    for (index, point) in points.fixes().iter().enumerate() {
+        let is_synthesized =
+            point.navigation.position_provenance == Some(PositionProvenance::SdkSynthesized);
+        let used = point.resolved_used_count(SatelliteQueryScope::Global);
+        let state = if used.is_some() || !is_synthesized {
+            Some(point.resolved_navigation_state().state)
+        } else {
+            None
+        };
+
+        if let Some(used) = used {
+            let state = state.unwrap_or(SolutionState::Unknown);
+            let count = used.count;
+            let quality = (state, point.resolved_fix_quality());
+
+            if anchors.is_empty() {
+                anchors.resize(points.len(), None);
+                add_anchor(anchors, index, SatLabelTier::Endpoint);
+                run_start = index;
+                run_count = count;
+            } else {
+                if prev_quality.is_some_and(|prev| quality != prev) {
+                    add_anchor(anchors, index, SatLabelTier::QualityTransition);
+                }
+                if count != run_count {
+                    if prev_run_count.is_some_and(|prev| run_count < prev) && run_count < count {
+                        add_anchor(anchors, run_start, SatLabelTier::FixCountMinimum);
+                    }
+                    prev_run_count = Some(run_count);
+                    run_start = index;
+                    run_count = count;
+                }
+            }
+
+            if prev_was_synthesized_or_without_fix && !is_synthesized && state == SolutionState::Fix
+            {
+                add_anchor(anchors, index, SatLabelTier::Endpoint);
+            }
+
+            prev_quality = Some(quality);
+            last_index = Some(index);
         }
+
+        prev_was_synthesized_or_without_fix = is_synthesized
+            || matches!(
+                state,
+                Some(SolutionState::NoFix | SolutionState::EstimatedOnly)
+            );
     }
+
+    let Some(last) = last_index else {
+        return false;
+    };
+    add_anchor(anchors, last, SatLabelTier::Endpoint);
+    true
 }
 
 /// Anchor a point with a known global used count when the along-track distance since
 /// the last anchored point reaches [`FILL_SPACING_M`]. Existing anchors of
 /// any tier reset the accumulator, so fill only covers the gaps between
 /// higher-priority anchors.
-fn add_fill(anchors: &mut BTreeMap<usize, SatLabelTier>, points: PlacedPoints<'_>) {
-    let positions: Vec<(gt_types::Latitude, gt_types::Longitude)> = points.positions().collect();
+fn add_fill(
+    anchors: &mut [Option<SatLabelTier>],
+    points: PlacedPoints<'_>,
+    segment_distances_m: impl Iterator<Item = f64>,
+) {
     let mut since_anchor_m = 0.0;
-    for (i, segment_m) in gt_geo_math::segment_distances_m(&positions).enumerate() {
+    for (i, segment_m) in segment_distances_m.enumerate() {
         since_anchor_m += segment_m;
         let cur_index = i + 1;
-        if anchors.contains_key(&cur_index) {
+        if anchors.get(cur_index).copied().flatten().is_some() {
             since_anchor_m = 0.0;
         } else if since_anchor_m >= FILL_SPACING_M
             && points.get(cur_index).is_some_and(|p| {
@@ -370,6 +379,15 @@ mod tests {
                 .collect();
 
             let anchors = anchors_of(&points);
+            let precomputed_anchors = test_util::with_placed_points_of(&points, |placed| {
+                placed.map_or_else(Vec::new, |placed| {
+                    let positions: Vec<_> = placed.positions().collect();
+                    let distances: Vec<f64> =
+                        gt_geo_math::segment_distances_m(&positions).collect();
+                    build_sat_label_anchors_with_distances(placed, &distances)
+                })
+            });
+            proptest::prop_assert_eq!(&anchors, &precomputed_anchors);
 
             proptest::prop_assert!(
                 anchors

@@ -25,9 +25,10 @@ use gt_types::{PositionProvenance, SkyEvidenceTimeBounds, SkyGeometry, SolutionS
 use jiff::{SignedDuration, Timestamp};
 use rustc_hash::FxHashMap;
 use uom::si::f64::Length;
-use uom::si::length::{kilometer, meter};
+use uom::si::length::meter;
+use vec1::Vec1;
 
-use crate::navigation_timeline;
+use crate::{lod, navigation_timeline, sat_label};
 
 /// The rule segmentation splits tracks by.
 ///
@@ -295,42 +296,66 @@ impl GpsFixTracker {
 
 /// Every generated marker sits at a position, so only a track that has a
 /// geometry has any.
+#[cfg(test)]
 fn detect_generated_markers(
     points: PlacedPoints<'_>,
     config: &GeneratedMarkerConfig,
 ) -> Vec<GeneratedMarker> {
+    let (_, mut markers) = analyze_navigation_timeline(points.fixes(), Some(points), config);
+    append_non_fix_generated_markers(&mut markers, points, config);
+    markers
+}
+
+fn analyze_navigation_timeline(
+    points: &[NavPoint],
+    placed_points: Option<PlacedPoints<'_>>,
+    config: &GeneratedMarkerConfig,
+) -> (Option<FixStats>, Vec<GeneratedMarker>) {
+    let mut stats = FixStats::default();
     let mut markers = Vec::new();
-    for run in navigation_timeline::runs(points.fixes()) {
-        let mut tracker = GpsFixTracker::new();
-        for observation in run.observations {
-            if let Some(point) = points.get(observation.point_index)
-                && let Some(marker) = tracker.update(point, observation.state)
-                && fix_marker_enabled(&marker.kind, config)
-            {
-                markers.push(marker);
+    for run in navigation_timeline::runs(points) {
+        stats += run.statistics();
+        if let Some(placed) = placed_points {
+            let mut tracker = GpsFixTracker::new();
+            for observation in run.observations {
+                if let Some(point) = placed.get(observation.point_index)
+                    && let Some(marker) = tracker.update(point, observation.state)
+                    && fix_marker_enabled(&marker.kind, config)
+                {
+                    markers.push(marker);
+                }
             }
         }
     }
-    // Excursions are classified whatever the marker toggle is set to: the
-    // discontinuity pass needs them out of its step series either way, or it
-    // counts one excursion as a pair of jumps - out and straight back.
-    let excursions =
-        clock_offset::detect_excursions(points.fixes(), config.clock_excursion_threshold_s);
-    if config.detect_clock_offset_excursions {
-        markers.extend(excursion_markers(points, &excursions));
-    }
-    if config.detect_clock_discontinuities {
-        markers.extend(detect_clock_discontinuities(
-            points,
-            config.clock_discontinuity_sigmas,
-            &clock_offset::excursion_indices(&excursions),
-        ));
+    let fix_stats = (stats.total_duration() > SignedDuration::ZERO).then_some(stats);
+    (fix_stats, markers)
+}
+
+fn append_non_fix_generated_markers(
+    markers: &mut Vec<GeneratedMarker>,
+    points: PlacedPoints<'_>,
+    config: &GeneratedMarkerConfig,
+) {
+    // Classify excursions whenever either clock toggle is enabled: discontinuity
+    // detection needs them removed from its step series.
+    if config.detect_clock_offset_excursions || config.detect_clock_discontinuities {
+        let excursions =
+            clock_offset::detect_excursions(points.fixes(), config.clock_excursion_threshold_s);
+        if config.detect_clock_offset_excursions {
+            markers.extend(excursion_markers(points, &excursions));
+        }
+        if config.detect_clock_discontinuities {
+            markers.extend(detect_clock_discontinuities(
+                points,
+                config.clock_discontinuity_sigmas,
+                &clock_offset::excursion_indices(&excursions),
+            ));
+        }
     }
     if config.detect_slips {
         markers.extend(detect_slip_markers(points, config));
     }
     markers.sort_by_key(|m| m.time);
-    markers
 }
 
 /// Non-fix kinds are gated at their call sites and return `true` here.
@@ -520,7 +545,7 @@ pub fn compute_fix_stats(points: &[NavPoint]) -> Option<FixStats> {
 /// The span from the earliest to the latest fix time. A fix stamped before its
 /// predecessor still falls inside it: nothing sorts the points a recording is
 /// read from.
-fn time_range_spanning_every_fix(points: &vec1::Vec1<NavPoint>) -> TimeRange {
+fn time_range_spanning_every_fix(points: &Vec1<NavPoint>) -> TimeRange {
     TimeRange::spanning(
         points.first().tpv.time().utc(),
         points.iter().map(|p| p.tpv.time().utc()),
@@ -533,12 +558,28 @@ fn time_range_spanning_every_fix(points: &vec1::Vec1<NavPoint>) -> TimeRange {
 /// [`measure_track_geometry`].
 pub fn compute_track_metadata(
     index: usize,
-    points: &vec1::Vec1<NavPoint>,
+    points: &Vec1<NavPoint>,
     custom_markers: &[CustomMarker],
     generated_markers: &[GeneratedMarker],
 ) -> TrackMetadata {
-    let time_range = time_range_spanning_every_fix(points);
+    compute_track_metadata_with_precomputed(
+        index,
+        points,
+        time_range_spanning_every_fix(points),
+        compute_fix_stats(points),
+        custom_markers,
+        generated_markers,
+    )
+}
 
+fn compute_track_metadata_with_precomputed(
+    index: usize,
+    points: &Vec1<NavPoint>,
+    time_range: TimeRange,
+    fix_stats: Option<FixStats>,
+    custom_markers: &[CustomMarker],
+    generated_markers: &[GeneratedMarker],
+) -> TrackMetadata {
     TrackMetadata {
         index,
         duration: time_range.duration(),
@@ -556,7 +597,7 @@ pub fn compute_track_metadata(
         custom_marker_count: custom_markers.len(),
         generated_marker_count: generated_markers.len(),
         event_marker_count: 0, // filled in by `build_loaded_file` after event marker assignment
-        fix_stats: compute_fix_stats(points),
+        fix_stats,
         sky_evidence_bounds: SkyEvidenceTimeBounds::from_points(points),
     }
 }
@@ -587,7 +628,7 @@ fn recorded_placements(points: &[NavPoint]) -> FixPlacements {
 pub fn measure_track_geometry(points: &[NavPoint], rule: FixPlacementRule) -> TrackGeometry {
     let mut placements = recorded_placements(points);
     place_track_fixes(points, &mut placements, rule);
-    track_geometry(placements)
+    track_geometry(placements, None)
 }
 
 /// Places the fixes of one track from its own fixes: first those the receiver
@@ -603,17 +644,23 @@ fn place_track_fixes(points: &[NavPoint], placements: &mut FixPlacements, rule: 
     place_fixes(points, placements, PlacementPass::Navigation, rule);
 }
 
-fn track_geometry(placements: FixPlacements) -> TrackGeometry {
+fn track_geometry(
+    placements: FixPlacements,
+    segment_distances_out: Option<&mut Vec<f64>>,
+) -> TrackGeometry {
     placements
         .into_iter()
         .collect::<Option<Vec<ResolvedPosition>>>()
-        .and_then(measured_geometry)
+        .and_then(|resolved| measured_geometry(resolved, segment_distances_out))
         .map_or(TrackGeometry::NoValidPosition, TrackGeometry::Measured)
 }
 
 /// Measures a track over the positions its fixes are drawn at, so the geometry
 /// describes the path the map draws. `None` for an empty track.
-fn measured_geometry(resolved_positions: Vec<ResolvedPosition>) -> Option<MeasuredTrackGeometry> {
+fn measured_geometry(
+    resolved_positions: Vec<ResolvedPosition>,
+    mut segment_distances_out: Option<&mut Vec<f64>>,
+) -> Option<MeasuredTrackGeometry> {
     let positions: Vec<(Latitude, Longitude)> = resolved_positions
         .iter()
         .map(|resolved| resolved.coordinates())
@@ -623,17 +670,34 @@ fn measured_geometry(resolved_positions: Vec<ResolvedPosition>) -> Option<Measur
     let bounding_box = GeoBounds::from_first_position_and_rest(*first, rest.iter().copied())
         .extended_to_the_encircled_pole(PoleWinding::of_track(positions.iter().copied()));
 
+    if let Some(distances) = segment_distances_out.as_deref_mut() {
+        distances.clear();
+        distances.reserve(positions.len().saturating_sub(1));
+    }
+
+    let mut total_m = 0.0_f64;
+    let mut length_range: Option<(f64, f64)> = None;
+    for segment_m in gt_geo_math::segment_distances_m(&positions) {
+        total_m += segment_m;
+        length_range = Some(
+            length_range.map_or((segment_m, segment_m), |(min_m, max_m)| {
+                (min_m.min(segment_m), max_m.max(segment_m))
+            }),
+        );
+        if let Some(distances) = segment_distances_out.as_deref_mut() {
+            distances.push(segment_m);
+        }
+    }
+
     Some(MeasuredTrackGeometry {
         bounding_box,
         merc_bounds: MercBounds::from(bounding_box),
-        distance_km: Length::new::<kilometer>(gt_geo_math::path_distance_km(&positions)),
+        distance_km: Length::new::<meter>(total_m),
         point_set_diameter_m: Length::new::<meter>(gt_geo_math::point_set_diameter_m(&positions)),
-        segment_length_range: gt_geo_math::segment_length_range_m(&positions).map(
-            |(min_m, max_m)| SegmentLengthRange {
-                min: Length::new::<meter>(min_m),
-                max: Length::new::<meter>(max_m),
-            },
-        ),
+        segment_length_range: length_range.map(|(min_m, max_m)| SegmentLengthRange {
+            min: Length::new::<meter>(min_m),
+            max: Length::new::<meter>(max_m),
+        }),
         resolved_positions,
     })
 }
@@ -859,13 +923,14 @@ pub fn build_loaded_file_from_partition(
 
     let partitioned_points = partition_vec(points, &ranges);
     let partitioned_placements = partition_vec(placements, &ranges);
+    let mut segment_distances_m: Vec<f64> = Vec::new();
 
     let mut loaded_tracks: Vec<LoadedTrack> = partitioned_points
         .into_iter()
         .zip(partitioned_placements)
         .enumerate()
         .filter_map(|(track_idx, (track_points_vec, mut track_placements))| {
-            let Ok(track_points) = vec1::Vec1::try_from_vec(track_points_vec) else {
+            let Ok(track_points) = Vec1::try_from_vec(track_points_vec) else {
                 debug_assert!(false, "partition ranges are nonempty");
                 return None;
             };
@@ -878,7 +943,7 @@ pub fn build_loaded_file_from_partition(
                 &mut track_placements,
                 config.fix_placement_rule,
             );
-            let geometry = track_geometry(track_placements);
+            let geometry = track_geometry(track_placements, Some(&mut segment_distances_m));
 
             let placed_points = geometry.measured().and_then(|measured| {
                 PlacedPoints::new(&track_points, &measured.resolved_positions)
@@ -898,18 +963,28 @@ pub fn build_loaded_file_from_partition(
                 .filter(|c| !c.times.is_empty())
                 .collect();
 
-            let track_generated = placed_points.map_or_else(Vec::new, |placed| {
-                detect_generated_markers(placed, &config.generated_markers)
+            let (fix_stats, mut track_generated) = analyze_navigation_timeline(
+                &track_points,
+                placed_points,
+                &config.generated_markers,
+            );
+            if let Some(placed) = placed_points {
+                append_non_fix_generated_markers(
+                    &mut track_generated,
+                    placed,
+                    &config.generated_markers,
+                );
+            }
+            let lod = placed_points.map(lod::build_track_lod).unwrap_or_default();
+            let sat_label_anchors = placed_points.map_or_else(Vec::new, |placed| {
+                sat_label::build_sat_label_anchors_with_distances(placed, &segment_distances_m)
             });
-            let lod = placed_points
-                .map(crate::lod::build_track_lod)
-                .unwrap_or_default();
-            let sat_label_anchors =
-                placed_points.map_or_else(Vec::new, crate::sat_label::build_sat_label_anchors);
 
-            let metadata = compute_track_metadata(
+            let metadata = compute_track_metadata_with_precomputed(
                 track_idx + 1,
                 &track_points,
+                track_time_range,
+                fix_stats,
                 &track_custom,
                 &track_generated,
             );

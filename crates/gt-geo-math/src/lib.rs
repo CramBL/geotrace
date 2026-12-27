@@ -60,7 +60,8 @@ pub fn segment_distances_m(positions: &[(Latitude, Longitude)]) -> impl Iterator
 /// Sum of haversine distances along an ordered sequence of positions,
 /// in kilometres. Returns `0.0` for fewer than 2 positions.
 pub fn path_distance_km(positions: &[(Latitude, Longitude)]) -> f64 {
-    segment_distances_m(positions).sum::<f64>() / 1_000.0
+    // Fold from 0.0: `Iterator::sum::<f64>()` returns -0.0 on an empty iterator.
+    segment_distances_m(positions).fold(0.0, |acc, m| acc + m) / 1_000.0
 }
 
 /// Minimum and maximum haversine length, in metres, over the segments
@@ -523,9 +524,12 @@ mod tests {
     }
 
     #[test]
-    fn path_distance_km_of_fewer_than_two_positions_is_zero() {
-        assert!(path_distance_km(&[]) < f64::EPSILON);
-        assert!(path_distance_km(&[position(55.0, 12.0)]) < f64::EPSILON);
+    fn path_distance_km_of_fewer_than_two_positions_is_positive_zero() {
+        assert_eq!(path_distance_km(&[]).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            path_distance_km(&[position(55.0, 12.0)]).to_bits(),
+            0.0_f64.to_bits()
+        );
     }
 
     #[test]
