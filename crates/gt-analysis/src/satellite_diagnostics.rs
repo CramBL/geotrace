@@ -1,8 +1,5 @@
-use std::collections::BTreeMap;
-
-use gt_types::satellites::{Constellation, Slip};
+use gt_types::satellites::{PerConstellation, Slip};
 use gt_types::{SatelliteQueryScope, SatelliteReportMetadata};
-use strum::IntoEnumIterator as _;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObservationEpoch {
@@ -11,24 +8,29 @@ pub struct ObservationEpoch {
     pub metadata: SatelliteReportMetadata,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DiagnosticRates {
     pub all: Option<f64>,
-    constellations: BTreeMap<Constellation, Option<f64>>,
+    constellations: PerConstellation<Option<f64>>,
 }
 
 impl DiagnosticRates {
     pub fn for_scopes(mut calculate: impl FnMut(SatelliteQueryScope) -> Option<f64>) -> Self {
         Self {
             all: calculate(SatelliteQueryScope::Global),
-            constellations: Constellation::iter()
-                .map(|constellation| {
-                    (
-                        constellation,
-                        calculate(SatelliteQueryScope::Constellation(constellation)),
-                    )
-                })
-                .collect(),
+            constellations: PerConstellation::from_fn(|constellation| {
+                calculate(SatelliteQueryScope::Constellation(constellation))
+            }),
+        }
+    }
+
+    pub(crate) fn from_parts(
+        all: Option<f64>,
+        constellations: PerConstellation<Option<f64>>,
+    ) -> Self {
+        Self {
+            all,
+            constellations,
         }
     }
 
@@ -36,7 +38,7 @@ impl DiagnosticRates {
         match scope {
             SatelliteQueryScope::Global => self.all,
             SatelliteQueryScope::Constellation(constellation) => {
-                self.constellations.get(&constellation).copied().flatten()
+                *self.constellations.get(constellation)
             }
         }
     }

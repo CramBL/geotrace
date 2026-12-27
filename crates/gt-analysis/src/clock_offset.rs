@@ -150,8 +150,8 @@ fn offset_samples_and_baseline(points: &[NavPoint]) -> Option<(Vec1<ExcursionSam
             .collect(),
     )
     .ok()?;
-    let offsets: Vec<i64> = samples.iter().map(|s| s.offset_ms).collect();
-    Some((samples, crate::robust::median_i64(&offsets)?))
+    let mut offsets: Vec<i64> = samples.iter().map(|s| s.offset_ms).collect();
+    Some((samples, crate::robust::median_i64_in_place(&mut offsets)?))
 }
 
 fn excursions_from_baseline(
