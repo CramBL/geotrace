@@ -1,5 +1,6 @@
 //! Round-trip days through a real archive file in a temp directory.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::str::FromStr as _;
 
@@ -144,6 +145,10 @@ fn days_come_back_oldest_first() {
         .map(|stored| stored.day)
         .collect();
     assert_eq!(days, [day(0), day(1), day(2)]);
+    assert_eq!(
+        store.archived_dates().expect("archived dates"),
+        BTreeSet::from([day(0), day(1), day(2)])
+    );
 }
 
 #[test]

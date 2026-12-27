@@ -11,16 +11,17 @@
 //! An archived day can be stored again: JPL publishes a rapid map about a day
 //! after the day ends and replaces it with a final one about two days later.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
-use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
+use gt_hdf5_archive::day_index::{self, DayIndex, IndexedDayEntry, RowPlacement};
 use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, ExtentColumns, InterruptedDelete, PruneProgressSink, RowLevel,
 };
 use gt_hdf5_archive::{
     ArchiveError, ArchiveFile, ArchiveFileBeingOpened, Column, OpenArchive, ReadOnlyDayArchive,
-    StoredPresence, WritableDayArchive, attributes,
+    StoredPresence, WritableDayArchive, attributes, dates,
 };
 use gt_ionex::IonexProduct;
 use gt_ionex::grid::{AxisDeclaration, GridAxis, LatitudeAxis, LongitudeAxis, MapGrid};
@@ -142,12 +143,9 @@ impl ReadOnlyIonexStore {
         let products: Vec<u8> = Column::new(&days, schema::DAY_PRODUCT).read()?;
 
         index
-            .entries()?
+            .entries_with_rows()?
             .into_iter()
-            .map(|entry| {
-                let row = index.row_of(entry.day)?.ok_or_else(|| {
-                    IonexStoreError::Corrupt(format!("{} left the day index", entry.day))
-                })?;
+            .map(|IndexedDayEntry { row, entry }| {
                 let &code = products.get(row).ok_or_else(|| {
                     IonexStoreError::Corrupt(format!("{} has no product", entry.day))
                 })?;
@@ -163,6 +161,34 @@ impl ReadOnlyIonexStore {
                 })
             })
             .collect()
+    }
+
+    pub fn archived_dates(&self) -> Result<BTreeSet<Date>, IonexStoreError> {
+        let mut archive = self.archive.lock();
+        let file = archive.open_read_only()?;
+        let days = file.group(schema::DAYS_GROUP)?;
+        Ok(DayIndex::new(&days).archived_dates()?)
+    }
+
+    pub fn archived_products(&self) -> Result<BTreeMap<Date, IonexProduct>, IonexStoreError> {
+        let mut archive = self.archive.lock();
+        let file = archive.open_read_only()?;
+        let days = file.group(schema::DAYS_GROUP)?;
+        let stored_days: Vec<i32> = Column::new(&days, day_index::DAY).read()?;
+        let products: Vec<u8> = Column::new(&days, schema::DAY_PRODUCT).read()?;
+
+        let mut by_day = BTreeMap::new();
+        for (row, &epoch_days) in stored_days.iter().enumerate() {
+            let day = dates::date_from_epoch_days(epoch_days)?;
+            let &code = products
+                .get(row)
+                .ok_or_else(|| IonexStoreError::Corrupt(format!("{day} has no product")))?;
+            let product = StoredProduct::from_code(code).ok_or_else(|| {
+                IonexStoreError::Corrupt(format!("{day} has product code {code}"))
+            })?;
+            by_day.entry(day).or_insert_with(|| product.into());
+        }
+        Ok(by_day)
     }
 
     /// Whether `day` is archived.
