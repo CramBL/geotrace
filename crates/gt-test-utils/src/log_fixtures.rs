@@ -25,6 +25,9 @@ pub enum SyntheticLogTimestamps {
     /// The year-less short form journald's own export writes, whose year the
     /// parser infers from the clock.
     SyslogShort,
+
+    /// The year-less short form with microsecond precision.
+    SyslogShortMicro,
 }
 
 /// Syslog-short text whose last entry precedes the summary block's "Logs begin at", which leaves
@@ -84,12 +87,29 @@ pub fn syslog_journald_log(approx_bytes: usize, seed: u64) -> String {
     })
 }
 
+/// [`syslog_journald_log`] with a hostname column alternating between
+/// [`SYNTHETIC_HOSTNAMES`] on every timestamped line, matching `journalctl` output.
+pub fn syslog_journald_log_with_hostnames(approx_bytes: usize, seed: u64) -> String {
+    generate_journald_log(
+        SyntheticLogSpec {
+            approx_bytes,
+            seed,
+            timestamps: SyntheticLogTimestamps::SyslogShort,
+        },
+        true,
+    )
+}
+
 /// Syslog-short text of about [`SyntheticLogSpec::approx_bytes`], shaped like a
 /// journald export from an embedded device: several lines per second, message
 /// widths from a few characters to a few hundred, runs of lines without a
 /// timestamp, reboots that send the clock backwards, mid-session clock
 /// corrections that say so, and the exporter's trailing summary block.
 pub fn synthetic_journald_log(spec: SyntheticLogSpec) -> String {
+    generate_journald_log(spec, false)
+}
+
+fn generate_journald_log(spec: SyntheticLogSpec, include_hostnames: bool) -> String {
     let SyntheticLogSpec {
         approx_bytes,
         seed,
@@ -130,17 +150,22 @@ pub fn synthetic_journald_log(spec: SyntheticLogSpec) -> String {
         let unit = rng.pick_one_of(&UNITS);
         let message = rng.pick_one_of(&MESSAGES);
         let tail = rng.pick_one_of(&MESSAGE_TAILS);
+        let hostname = include_hostnames.then(|| synthetic_hostname_for(entry_count));
         write_entry(
             &mut text,
             timestamps,
             time,
+            hostname,
             format_args!("{unit}: {message}{tail}"),
         );
         if corrected_clock {
+            let adjustment_hostname =
+                include_hostnames.then(|| synthetic_hostname_for(entry_count + 1));
             write_entry(
                 &mut text,
                 timestamps,
                 time,
+                adjustment_hostname,
                 format_args!("{CLOCK_ADJUSTMENT_UNIT}: {CLOCK_ADJUSTMENT_MESSAGE}"),
             );
             entry_count += 1;
@@ -165,35 +190,62 @@ pub fn synthetic_journald_log(spec: SyntheticLogSpec) -> String {
     text
 }
 
+fn synthetic_hostname_for(entry_count: u64) -> &'static str {
+    let index = usize::try_from(entry_count % (SYNTHETIC_HOSTNAMES.len() as u64)).unwrap_or(0);
+    SYNTHETIC_HOSTNAMES
+        .get(index)
+        .copied()
+        .unwrap_or(PRIMARY_SYNTHETIC_HOSTNAME)
+}
+
 /// Writes one line: the moment `time` names in the form `timestamps` selects,
-/// then `message`.
+/// an optional hostname column, then `message`.
 fn write_entry(
     text: &mut String,
     timestamps: SyntheticLogTimestamps,
     time: Timestamp,
+    hostname: Option<&str>,
     message: fmt::Arguments<'_>,
 ) {
     match timestamps {
-        SyntheticLogTimestamps::SyslogShort => {
+        SyntheticLogTimestamps::SyslogShort | SyntheticLogTimestamps::SyslogShortMicro => {
             let utc = Offset::UTC.to_datetime(time);
             let month = MONTH_ABBREVS
                 .get(usize::try_from(utc.month() - 1).unwrap_or(0))
                 .copied()
                 .unwrap_or("Jan");
-            writeln!(
-                text,
-                "{month} {day:2} {hour:02}:{minute:02}:{second:02} {message}",
-                day = utc.day(),
-                hour = utc.hour(),
-                minute = utc.minute(),
-                second = utc.second(),
-            )
-            .ok();
+            if timestamps == SyntheticLogTimestamps::SyslogShortMicro {
+                let micros = utc.subsec_nanosecond() / 1_000;
+                write!(
+                    text,
+                    "{month} {day:2} {hour:02}:{minute:02}:{second:02}.{micros:06} ",
+                    day = utc.day(),
+                    hour = utc.hour(),
+                    minute = utc.minute(),
+                    second = utc.second(),
+                )
+                .ok();
+            } else {
+                write!(
+                    text,
+                    "{month} {day:2} {hour:02}:{minute:02}:{second:02} ",
+                    day = utc.day(),
+                    hour = utc.hour(),
+                    minute = utc.minute(),
+                    second = utc.second(),
+                )
+                .ok();
+            }
         }
         SyntheticLogTimestamps::Iso8601Space => {
-            writeln!(text, "{} {message}", time.strftime(ISO_8601_SPACE_FORMAT)).ok();
+            write!(text, "{} ", time.strftime(ISO_8601_SPACE_FORMAT)).ok();
         }
     }
+    if let Some(host) = hostname {
+        text.push_str(host);
+        text.push(' ');
+    }
+    writeln!(text, "{message}").ok();
 }
 
 /// What the exporter states about the log it wrote.
@@ -285,6 +337,10 @@ const AFTER_THE_LOG_UNIX_SECS: i64 = 1_790_000_000;
 /// Milliseconds one line can advance the clock, so several lines share the
 /// second that the syslog-short format records them at.
 const MAX_LINE_INTERVAL_MILLIS: usize = 400;
+
+pub const PRIMARY_SYNTHETIC_HOSTNAME: &str = "node-a";
+
+pub const SYNTHETIC_HOSTNAMES: [&str; 2] = [PRIMARY_SYNTHETIC_HOSTNAME, "node-b"];
 
 const MONTH_ABBREVS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -410,6 +466,36 @@ mod tests {
                  rc=-110 retries=3 backoff=250ms"
             )
         );
+    }
+
+    #[test]
+    fn the_syslog_micro_form_writes_six_fractional_digits() {
+        let text = synthetic_journald_log(SyntheticLogSpec {
+            approx_bytes: 8 * 1024,
+            seed: 1,
+            timestamps: SyntheticLogTimestamps::SyslogShortMicro,
+        });
+        assert_eq!(
+            text.lines().next(),
+            Some(
+                "May 29 18:48:25.235000 systemd[1]: systemd-journald: file /var/log/journal \
+                 rotated rc=-110 retries=3 backoff=250ms"
+            )
+        );
+    }
+
+    #[test]
+    fn syslog_journald_log_with_hostnames_alternates_synthetic_hostnames() {
+        let text = syslog_journald_log_with_hostnames(8 * 1024, 1);
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some(
+                "May 29 18:48:25 node-a systemd[1]: systemd-journald: file /var/log/journal \
+                 rotated rc=-110 retries=3 backoff=250ms"
+            )
+        );
+        assert!(lines.any(|line| line.contains(" node-b ")));
     }
 
     #[test]
