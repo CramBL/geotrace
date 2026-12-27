@@ -12,6 +12,7 @@
 //! [`ParseWarning`] with its line number.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::str::FromStr as _;
 
 use h3o::CellIndex;
@@ -215,29 +216,29 @@ pub fn parse_dataset(
     let Some((_, header)) = lines.next() else {
         return Err(ParseError::MissingHeader);
     };
-    let columns: Vec<&str> = header.split(FIELD_SEPARATOR).collect();
-    if columns.as_slice() != COLUMNS {
+    if !header.split(FIELD_SEPARATOR).eq(COLUMNS) {
         return Err(ParseError::UnexpectedHeader {
             found: header.to_owned(),
         });
     }
 
-    let mut observations: Vec<HexObservation> = Vec::new();
+    let estimated_rows = csv.len() / ESTIMATED_BYTES_PER_ROW;
+    let mut observations: Vec<HexObservation> = Vec::with_capacity(estimated_rows);
     // The line each cell was first accepted on, so a duplicate warning can
     // name the row that won.
-    let mut first_seen: HashMap<CellIndex, usize> = HashMap::new();
+    let mut first_seen: HashMap<CellIndex, usize> = HashMap::with_capacity(estimated_rows);
     for (index, line) in lines {
         // The header took index 0 and is line 1.
         let line_number = index + 1;
         match parse_row(line_number, line) {
-            Ok(observation) => match first_seen.get(&observation.cell) {
-                Some(&first_seen_line) => reporter.report(ParseWarning::DuplicateCell {
+            Ok(observation) => match first_seen.entry(observation.cell) {
+                Entry::Occupied(existing) => reporter.report(ParseWarning::DuplicateCell {
                     line: line_number,
                     cell: observation.cell,
-                    first_seen_line,
+                    first_seen_line: *existing.get(),
                 }),
-                None => {
-                    first_seen.insert(observation.cell, line_number);
+                Entry::Vacant(vacant) => {
+                    vacant.insert(line_number);
                     observations.push(observation);
                 }
             },
@@ -252,17 +253,23 @@ fn parse_row(line: usize, row: &str) -> Result<HexObservation, ParseWarning> {
     if row.is_empty() {
         return Err(ParseWarning::BlankLine { line });
     }
-    let fields: Vec<&str> = row.split(FIELD_SEPARATOR).collect();
-    let [hex, good, bad] = fields.as_slice() else {
+    let mut fields = row.split(FIELD_SEPARATOR);
+    let (Some(hex), Some(good), Some(bad)) = (fields.next(), fields.next(), fields.next()) else {
         return Err(ParseWarning::FieldCount {
             line,
-            fields: fields.len(),
+            fields: row.split(FIELD_SEPARATOR).count(),
         });
     };
+    if fields.next().is_some() {
+        return Err(ParseWarning::FieldCount {
+            line,
+            fields: COLUMNS.len() + 1 + fields.count(),
+        });
+    }
 
     let cell = CellIndex::from_str(hex).map_err(|err| ParseWarning::CellIndex {
         line,
-        hex: (*hex).to_owned(),
+        hex: hex.to_owned(),
         detail: err.to_string(),
     })?;
     if cell.resolution() != H3_RESOLUTION {
@@ -304,6 +311,8 @@ const COLUMNS: [&str; 3] = [HEX_COLUMN, GOOD_COLUMN, BAD_COLUMN];
 
 /// Field separator. The published data has no quoting or escaping.
 const FIELD_SEPARATOR: char = ',';
+
+const ESTIMATED_BYTES_PER_ROW: usize = 24;
 
 /// How many warnings a [`ParseWarningReporter`] retains before it only
 /// counts them. A malformed response can be bad in all 44 000 rows.
