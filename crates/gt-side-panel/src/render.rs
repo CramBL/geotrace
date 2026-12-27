@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use egui::{Button, Label, RichText, ScrollArea, Sides, TextEdit};
@@ -15,9 +16,9 @@ use gt_filter::GlobalFilter;
 use gt_history_types::DatabaseRef;
 use gt_loaded_files::{LoadedFilesView, RecordingNames};
 use gt_types::{
-    CustomMarkerIdx, CustomMarkerRef, DataCategory, FileIdx, FixRef, GeneratedMarkerIdx,
-    GeneratedMarkerKind, GeneratedMarkerRef, GeoBounds, LoadWarning, LoadedFile, LoadedTrack,
-    PointIdx, TrackGeometry, TrackIdx, TrackRef,
+    CustomMarkerIdx, CustomMarkerRef, DataCategory, EventMarker, FileIdx, FixRef,
+    GeneratedMarkerIdx, GeneratedMarkerKind, GeneratedMarkerRef, GeoBounds, LoadWarning,
+    LoadedFile, LoadedTrack, PointIdx, TrackGeometry, TrackIdx, TrackRef,
 };
 use gt_ui_components::{FractionalSection, FractionalSectionSizing, MetadataView};
 use gt_ui_theme::ELLIPSIS;
@@ -32,7 +33,7 @@ use crate::filter::{self, FilterPanelState};
 use crate::track_columns::{
     self, TrackColumnCells, TrackColumnWidths, TrackRowCellColor, TrackRowControls,
 };
-use crate::tree::{CheckState, NodeKey, ShelveConfirmState, TreeState};
+use crate::tree::{self, CheckState, NodeKey, ShelveConfirmState, TreeState};
 use crate::virtual_list;
 use crate::widgets::{self, CHECKBOX_PADDING, PointClickRequests};
 
@@ -1847,65 +1848,78 @@ fn render_event_markers_section(
         }
     });
 
-    let current_filter = ctx
-        .tree
-        .track_node(track_ref)
-        .map_or("", |t| t.event_filter.as_str());
-
-    let mut paths: Vec<&str> = track
-        .event_markers
-        .iter()
-        .map(|m| m.variant_path.as_str())
-        .collect();
-    paths.sort_unstable();
-    paths.dedup();
-
-    let filtered: Vec<&str> = if current_filter.is_empty() {
-        paths
-    } else {
-        paths
-            .into_iter()
-            .filter(|p| p.contains(current_filter))
-            .collect()
+    let rows = {
+        let current_filter = ctx
+            .tree
+            .track_node(track_ref)
+            .map_or("", |t| t.event_filter.as_str());
+        collect_event_prefix_rows(&track.event_markers, current_filter)
     };
 
-    let mut prefix_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for path in &filtered {
-        let segments: Vec<&str> = path.split('/').collect();
-        for depth in 1..=segments.len() {
-            if let Some(slice) = segments.get(..depth) {
-                prefix_set.insert(slice.join("/"));
-            }
-        }
-    }
-
-    // No `max_height` cap - expands inline with the track's content.
-    for prefix in &prefix_set {
-        let depth = prefix.chars().filter(|&c| c == '/').count();
-        let segment = prefix.split('/').next_back().unwrap_or(prefix.as_str());
-        let marker_count = track
-            .event_markers
-            .iter()
-            .filter(|m| {
-                m.variant_path == *prefix || m.variant_path.starts_with(&format!("{prefix}/"))
-            })
-            .count();
-
+    let row_height = virtual_list::checkbox_row_height(ui);
+    virtual_list::show_rows(ui, rows.len(), row_height, |ui, index| {
+        let Some(row) = rows.get(index) else {
+            return;
+        };
+        let depth = row.prefix.bytes().filter(|&b| b == b'/').count();
+        let segment = row.prefix.rsplit('/').next().unwrap_or(row.prefix);
         let node_check = ctx
             .tree
             .track_node(track_ref)
-            .and_then(|t| t.event_paths.nodes.get(prefix.as_str()).copied())
+            .and_then(|t| t.event_paths.nodes.get(row.prefix).copied())
             .unwrap_or(CheckState::On);
 
         ui.horizontal(|ui| {
             ui.add_space(16.0 + depth as f32 * 12.0);
             let chk_resp = widgets::tri_checkbox(ui, node_check);
             if chk_resp.clicked() {
-                ctx.tree.toggle_event_path(track_ref, prefix);
+                ctx.tree.toggle_event_path(track_ref, row.prefix);
             }
-            ui.label(format!("{segment}  {marker_count}"));
+            ui.label(format!("{segment}  {}", row.count));
         });
+    });
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EventPrefixRow<'a> {
+    prefix: &'a str,
+    count: usize,
+}
+
+#[derive(Default)]
+struct EventPrefixAccumulator {
+    count: usize,
+    matches_filter: bool,
+}
+
+fn collect_event_prefix_rows<'a>(
+    markers: &'a [EventMarker],
+    filter: &str,
+) -> Vec<EventPrefixRow<'a>> {
+    let mut leaf_counts: FxHashMap<&'a str, usize> = FxHashMap::default();
+    for marker in markers {
+        *leaf_counts.entry(marker.variant_path.as_str()).or_insert(0) += 1;
     }
+
+    let mut prefix_counts: BTreeMap<&'a str, EventPrefixAccumulator> = BTreeMap::new();
+    for (path, leaf_count) in leaf_counts {
+        let matches = filter.is_empty() || path.contains(filter);
+        for prefix in tree::event_path_prefixes(path) {
+            let entry = prefix_counts.entry(prefix).or_default();
+            entry.count += leaf_count;
+            entry.matches_filter |= matches;
+        }
+    }
+
+    prefix_counts
+        .into_iter()
+        .filter_map(|(prefix, entry)| {
+            entry.matches_filter.then_some(EventPrefixRow {
+                prefix,
+                count: entry.count,
+            })
+        })
+        .collect()
 }
 
 fn render_tpv_items(
@@ -2227,6 +2241,9 @@ const TRACK_DATA_GRIP_SIZE: egui::Vec2 = egui::vec2(10.0, 18.0);
 #[cfg(test)]
 mod tests {
     use gt_types::TrackGeometry;
+    use gt_types::coordinates::{Latitude, Longitude};
+    use gt_types::time_types::{EventTime, SysTime};
+    use jiff::Timestamp;
     use rstest::rstest;
 
     use super::*;
@@ -2419,5 +2436,48 @@ mod tests {
 
         assert_eq!(track.geometry, TrackGeometry::NoValidPosition);
         assert_eq!(CoordinateWarning::for_track(&track), expected);
+    }
+
+    #[rstest]
+    #[case::unfiltered(
+        "",
+        vec![
+            EventPrefixRow { prefix: "gnss", count: 1 },
+            EventPrefixRow { prefix: "gnss/fix", count: 1 },
+            EventPrefixRow { prefix: "power", count: 5 },
+            EventPrefixRow { prefix: "power/boot", count: 3 },
+            EventPrefixRow { prefix: "power/sleep", count: 2 },
+            EventPrefixRow { prefix: "standalone", count: 1 },
+        ],
+    )]
+    #[case::filtered_leaf_preserves_full_ancestor_count(
+        "boot",
+        vec![
+            EventPrefixRow { prefix: "power", count: 5 },
+            EventPrefixRow { prefix: "power/boot", count: 3 },
+        ],
+    )]
+    #[case::no_matches("missing", Vec::new())]
+    fn collect_event_prefix_rows_aggregates_hierarchy_and_filter(
+        #[case] filter: &str,
+        #[case] expected: Vec<EventPrefixRow<'static>>,
+    ) {
+        let time = EventTime::new(SysTime::from_utc(Timestamp::UNIX_EPOCH), None);
+        let lat = Latitude::new(55.0);
+        let lon = Longitude::new(12.0);
+        let markers: Vec<EventMarker> = [
+            "power/boot",
+            "power/sleep",
+            "power/boot",
+            "gnss/fix",
+            "power/boot",
+            "power/sleep",
+            "standalone",
+        ]
+        .into_iter()
+        .map(|path| EventMarker::new(time, path.to_owned(), None, lat, lon))
+        .collect();
+
+        assert_eq!(collect_event_prefix_rows(&markers, filter), expected);
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 use std::mem;
 use std::ptr;
 use std::sync::{Arc, Weak};
@@ -100,19 +101,18 @@ impl EventPathTree {
     /// New nodes are added as `On`. Existing nodes keep their state. Nodes that
     /// no longer appear are removed.
     pub fn sync_from_paths<'a>(&mut self, paths: impl Iterator<Item = &'a str>) {
-        let mut all_prefixes: BTreeSet<String> = BTreeSet::new();
+        let mut all_prefixes: BTreeSet<&str> = BTreeSet::new();
         for path in paths {
-            let segs: Vec<&str> = path.split('/').collect();
-            for depth in 1..=segs.len() {
-                if let Some(slice) = segs.get(..depth) {
-                    all_prefixes.insert(slice.join("/"));
-                }
+            for prefix in event_path_prefixes(path) {
+                all_prefixes.insert(prefix);
             }
         }
-        for prefix in &all_prefixes {
-            self.nodes.entry(prefix.clone()).or_insert(CheckState::On);
+        for &prefix in &all_prefixes {
+            if !self.nodes.contains_key(prefix) {
+                self.nodes.insert(prefix.to_owned(), CheckState::On);
+            }
         }
-        self.nodes.retain(|p, _| all_prefixes.contains(p));
+        self.nodes.retain(|p, _| all_prefixes.contains(p.as_str()));
     }
 
     /// Toggle a path: On → Off, Off/Mixed → On.
@@ -1625,6 +1625,12 @@ fn recompute_ancestors(nodes: &mut BTreeMap<String, CheckState>, changed_path: &
         }
         current = parent;
     }
+}
+
+pub(crate) fn event_path_prefixes(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .filter_map(|(slash, _)| path.get(..slash))
+        .chain(iter::once(path))
 }
 
 fn aggregate_check_states(mut states: impl Iterator<Item = CheckState>) -> Option<CheckState> {

@@ -1,9 +1,22 @@
 use std::ops::Range;
 
+use crate::widgets;
+
 pub fn selectable_row_height(ui: &egui::Ui) -> f32 {
     let padding: egui::Margin = ui.spacing().button_padding.into();
     let text_height = ui.text_style_height(&egui::TextStyle::Button);
     (text_height + padding.sum().y).max(ui.spacing().interact_size.y)
+}
+
+pub fn checkbox_row_height(ui: &egui::Ui) -> f32 {
+    let checkbox = widgets::checkbox_width(ui);
+    let icon_height = ui.fonts_mut(|fonts| {
+        fonts.row_height(&egui::FontId::proportional(
+            ui.spacing().icon_width + widgets::CHECKBOX_PADDING,
+        ))
+    });
+    let label = ui.text_style_height(&egui::TextStyle::Body);
+    checkbox.max(icon_height).max(label)
 }
 
 pub fn show_rows(
@@ -107,6 +120,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::tree::CheckState;
 
     #[rstest]
     #[case::empty_list(0, 100.0, 18.0, 3.0, egui::Rangef::new(0.0, 500.0), 0..0)]
@@ -161,16 +175,33 @@ mod tests {
 
         let mut measured_selectable = 0.0_f32;
         let mut expected_selectable = 0.0_f32;
+        let mut measured_checkbox = 0.0_f32;
+        let mut expected_checkbox = 0.0_f32;
 
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             expected_selectable = selectable_row_height(ui);
             measured_selectable = ui.selectable_label(false, "12:34:56").rect.height();
+
+            expected_checkbox = checkbox_row_height(ui);
+            measured_checkbox = ui
+                .horizontal(|ui| {
+                    let checkbox = widgets::tri_checkbox(ui, CheckState::On);
+                    assert!(checkbox.rect.height() > 0.0);
+                    ui.label("power  12");
+                })
+                .response
+                .rect
+                .height();
         });
         output.textures_delta.clear();
 
         assert!(
             (measured_selectable - expected_selectable).abs() <= 0.5,
             "selectable height {measured_selectable} != expected {expected_selectable}"
+        );
+        assert!(
+            (measured_checkbox - expected_checkbox).abs() <= 0.5,
+            "checkbox height {measured_checkbox} != expected {expected_checkbox}"
         );
     }
 
