@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use gt_types::extent::{DrawnFix, Extent};
 use gt_types::placed_point::{PlacedPoint, PlacedPoints};
 use gt_types::track::{LOD_BASE_TOLERANCE_MERC, LodChunk, LodLevel, TrackLod};
@@ -24,12 +26,7 @@ struct LodTransitionKey {
 /// The first level's tolerance starts near the track's mean segment length, so
 /// every level a sparse recording stores drops points from the full list.
 pub fn build_track_lod(points: PlacedPoints<'_>) -> TrackLod {
-    let full_point_chunks = chunks(
-        &points
-            .iter()
-            .map(PlacedPoint::drawn_fix)
-            .collect::<Vec<_>>(),
-    );
+    let full_point_chunks = full_point_chunks(points);
     if points.len() < MIN_LEVEL_POINTS || u32::try_from(points.len()).is_err() {
         return TrackLod::new(0, Vec::new(), full_point_chunks);
     }
@@ -70,40 +67,61 @@ pub fn build_track_lod(points: PlacedPoints<'_>) -> TrackLod {
     TrackLod::new(first_level_exp, levels, full_point_chunks)
 }
 
+/// One [`LodChunk`] per run of [`LOD_CHUNK_POINTS`] consecutive points.
+/// Empty when a run's slots reach past [`u32::MAX`], which makes a renderer
+/// walk the sequence whole.
+fn full_point_chunks(points: PlacedPoints<'_>) -> Vec<LodChunk> {
+    let mut result = Vec::with_capacity(points.len().div_ceil(LOD_CHUNK_POINTS));
+    for start in (0..points.len()).step_by(LOD_CHUNK_POINTS) {
+        let end = (start + LOD_CHUNK_POINTS).min(points.len());
+        let Some(slice) = points.range(start..end) else {
+            return Vec::new();
+        };
+        let Some(chunk) = build_chunk(start..end, slice.iter().map(PlacedPoint::drawn_fix)) else {
+            return Vec::new();
+        };
+        result.push(chunk);
+    }
+    result
+}
+
 /// The chunks of `level`, over the positions its points are drawn at and the
 /// times the receiver stamped them. Empty when an entry of `level` addresses
 /// no point of `points`, which [`decimate`] never emits: a renderer reading no
 /// chunk walks the level whole.
 fn level_chunks(points: PlacedPoints<'_>, level: &[u32]) -> Vec<LodChunk> {
-    let drawn: Option<Vec<DrawnFix>> = level
-        .iter()
-        .map(|&i| Some(points.get(usize::try_from(i).ok()?)?.drawn_fix()))
-        .collect();
-    drawn.as_deref().map(chunks).unwrap_or_default()
+    let mut result = Vec::with_capacity(level.len().div_ceil(LOD_CHUNK_POINTS));
+    let mut drawn_buf = Vec::with_capacity(LOD_CHUNK_POINTS);
+    for (i, run) in level.chunks(LOD_CHUNK_POINTS).enumerate() {
+        let Some(start) = i.checked_mul(LOD_CHUNK_POINTS) else {
+            return Vec::new();
+        };
+        let Some(end) = start.checked_add(run.len()) else {
+            return Vec::new();
+        };
+        drawn_buf.clear();
+        for &idx in run {
+            let Some(point) = usize::try_from(idx).ok().and_then(|pi| points.get(pi)) else {
+                return Vec::new();
+            };
+            drawn_buf.push(point.drawn_fix());
+        }
+        let Some(chunk) = build_chunk(start..end, drawn_buf.iter().copied()) else {
+            return Vec::new();
+        };
+        result.push(chunk);
+    }
+    result
 }
 
-/// One [`LodChunk`] per run of [`LOD_CHUNK_POINTS`] consecutive `drawn`
-/// fixes, in the order they are drawn. A run either side of the antimeridian
-/// gets a box across it, since [`gt_types::GeoBounds`] grows a longitude range
-/// over the shorter of the two arcs.
-///
-/// Empty when a run's slots reach past [`u32::MAX`], which makes a renderer
-/// walk the sequence whole.
-fn chunks(drawn: &[DrawnFix]) -> Vec<LodChunk> {
-    let chunks: Option<Vec<LodChunk>> = drawn
-        .chunks(LOD_CHUNK_POINTS)
-        .enumerate()
-        .map(|(i, run)| {
-            let (first, rest) = run.split_first()?;
-            let start = u32::try_from(i.checked_mul(LOD_CHUNK_POINTS)?).ok()?;
-            let end = start.checked_add(u32::try_from(run.len()).ok()?)?;
-            Some(LodChunk::new(
-                start..end,
-                Extent::spanning(*first, rest.iter().copied()),
-            ))
-        })
-        .collect();
-    chunks.unwrap_or_default()
+fn build_chunk(
+    slots: Range<usize>,
+    mut drawn: impl Iterator<Item = DrawnFix> + Clone,
+) -> Option<LodChunk> {
+    let first = drawn.next()?;
+    let start = u32::try_from(slots.start).ok()?;
+    let end = u32::try_from(slots.end).ok()?;
+    Some(LodChunk::new(start..end, Extent::spanning(first, drawn)))
 }
 
 /// The tolerance exponent at which decimation starts paying off: the level
@@ -111,14 +129,18 @@ fn chunks(drawn: &[DrawnFix]) -> Vec<LodChunk> {
 /// Finer levels would keep nearly every point.
 fn first_useful_exponent(points: PlacedPoints<'_>) -> u32 {
     let segments = points.len().saturating_sub(1).max(1);
-    let mercs: Vec<gt_types::MercPoint> = points.iter().map(|point| point.merc()).collect();
-    let total: f64 = mercs
-        .windows(2)
-        .map(|w| match w {
-            [a, b] => (b.x - a.x).hypot(b.y - a.y),
-            _ => 0.0,
-        })
-        .sum();
+    let mut mercs = points.iter().map(PlacedPoint::merc);
+    let total = match mercs.next() {
+        None => 0.0,
+        Some(mut prev) => {
+            let mut sum = 0.0_f64;
+            for cur in mercs {
+                sum += (cur.x - prev.x).hypot(cur.y - prev.y);
+                prev = cur;
+            }
+            sum
+        }
+    };
     let mean = total / segments as f64;
     if mean <= LOD_BASE_TOLERANCE_MERC {
         return 0;

@@ -12,8 +12,20 @@ pub struct SpatialIndex {
 
 impl SpatialIndex {
     pub fn build(files: &[LoadedFile]) -> Self {
-        let mut fixes: Vec<SpatialPoint> = Vec::new();
-        let mut markers: Vec<SpatialPoint> = Vec::new();
+        let mut fix_count = 0_usize;
+        let mut marker_count = 0_usize;
+        for file in files {
+            for track in &file.tracks {
+                if let Some(placed) = track.placed_points() {
+                    fix_count += placed.len();
+                }
+                marker_count += track.custom_markers.len()
+                    + track.generated_markers.len()
+                    + track.event_markers.len();
+            }
+        }
+        let mut fixes: Vec<SpatialPoint> = Vec::with_capacity(fix_count);
+        let mut markers: Vec<SpatialPoint> = Vec::with_capacity(marker_count);
         for (fi, file) in files.iter().enumerate() {
             let file_index = FileIdx::new(fi);
             for (ti, track) in file.tracks.iter().enumerate() {

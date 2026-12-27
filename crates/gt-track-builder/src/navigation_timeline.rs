@@ -92,6 +92,9 @@ impl<'a> NavigationRun<'a> {
                     *previous = observation;
                 }
             } else {
+                if observations.is_empty() {
+                    observations.reserve(points.len().saturating_sub(index));
+                }
                 observations.push(observation);
             }
         }
