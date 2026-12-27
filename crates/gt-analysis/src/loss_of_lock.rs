@@ -1,13 +1,15 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 
 use gt_types::nav_point::NavPoint;
 use gt_types::satellites::{
-    Constellation, ConstellationSet, SatSample, Satellites, Slip, SlipCause,
+    Constellation, ConstellationSet, PerConstellation, SatSample, Satellites, Slip, SlipCause,
 };
 use gt_types::{
-    Prn, SatelliteCoverage, SatelliteIdentity, SatelliteObservationReport, SatelliteQueryScope,
+    SatelliteCoverage, SatelliteIdentity, SatelliteObservationReport, SatelliteQueryScope,
     SatelliteReportMetadata, SatelliteScope,
 };
+use rustc_hash::FxHashMap;
 
 use crate::{DiagnosticRates, ObservationEpoch, SlipAnalysisConfig, SlipEpoch, SlipThresholds};
 
@@ -49,13 +51,17 @@ pub fn slips_between(
 }
 
 pub fn slip_epochs(points: &[NavPoint], config: SlipAnalysisConfig) -> Vec<SlipEpoch> {
+    let capacity = points
+        .iter()
+        .map(|point| point.satellite_evidence.observations.len())
+        .sum();
     let mut history = ObservationHistory::default();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(capacity);
     let mut previous_time = None;
     let mut previous_fix_time = None;
     for (point_index, point) in points.iter().enumerate() {
         if previous_fix_time.is_some_and(|time| point.tpv.time() < time) {
-            history = ObservationHistory::default();
+            history.clear();
             previous_time = None;
         }
         previous_fix_time = Some(point.tpv.time());
@@ -63,7 +69,7 @@ pub fn slip_epochs(points: &[NavPoint], config: SlipAnalysisConfig) -> Vec<SlipE
         {
             let time = report.metadata.normalized_time;
             if previous_time.is_some_and(|previous| time < previous) {
-                history = ObservationHistory::default();
+                history.clear();
             }
             previous_time = Some(time);
             let (slips, rates) = history.advance(report, config);
@@ -257,19 +263,29 @@ pub fn slip_rate_per_point(
 
 #[derive(Default)]
 struct ObservationHistory {
-    satellites: BTreeMap<(Constellation, Prn), SatSample>,
-    complete_scopes: Vec<SatelliteScope>,
+    satellites: FxHashMap<SatelliteIdentity, TrackedSatellite>,
+    current_epoch: u64,
+    has_complete_global: bool,
+    complete_constellations: ConstellationSet,
     events: VecDeque<(f64, Constellation)>,
-    event_counts: BTreeMap<Constellation, usize>,
+    event_counts: PerConstellation<usize>,
 }
 
 impl ObservationHistory {
+    fn clear(&mut self) {
+        self.satellites.clear();
+        self.has_complete_global = false;
+        self.complete_constellations = ConstellationSet::empty();
+        self.events.clear();
+        self.event_counts = PerConstellation::default();
+    }
+
     fn advance(
         &mut self,
         report: &SatelliteObservationReport,
         config: SlipAnalysisConfig,
     ) -> (Vec<Slip>, DiagnosticRates) {
-        let comparisons = self.compare_report(report, config.thresholds);
+        let comparisons = self.compare_and_record_satellites(report, config.thresholds);
         let time = report
             .metadata
             .normalized_time
@@ -288,29 +304,95 @@ impl ObservationHistory {
                     comparisons.unavailable.contains(constellation)
                 }
             };
-            let prior_coverage = self
-                .complete_scopes
-                .iter()
-                .any(|previous| previous.covers(scope));
-            if !report.metadata.complete_for(scope) || !prior_coverage || unavailable {
+            if !report.metadata.complete_for(scope)
+                || !self.has_prior_coverage(scope)
+                || unavailable
+            {
                 return None;
             }
             let count = match scope {
                 SatelliteQueryScope::Global => self.events.len(),
                 SatelliteQueryScope::Constellation(constellation) => {
-                    self.event_counts.get(&constellation).copied().unwrap_or(0)
+                    *self.event_counts.get(constellation)
                 }
             };
             Some(count as f64 / f64::from(window_min))
         });
-        self.record_report(report);
+        self.record_complete_scope(report.metadata);
         (comparisons.slips, rates)
+    }
+
+    fn compare_and_record_satellites(
+        &mut self,
+        report: &SatelliteObservationReport,
+        thresholds: SlipThresholds,
+    ) -> ReportComparisons {
+        self.current_epoch += 1;
+        let epoch = self.current_epoch;
+        let is_complete = report.metadata.coverage == SatelliteCoverage::Complete;
+        let mut comparisons = ReportComparisons::default();
+
+        for satellite in &report.satellites {
+            match self.satellites.entry(satellite.identity) {
+                Entry::Occupied(mut entry) => {
+                    let tracked = entry.get_mut();
+                    if tracked.epoch != epoch {
+                        let scope =
+                            SatelliteQueryScope::Constellation(satellite.identity.constellation);
+                        if report.metadata.scope.covers(scope) {
+                            let transition = SatelliteTransition {
+                                from: tracked.sample,
+                                to: Some(satellite.measurements),
+                                absence_is_known: is_complete,
+                            };
+                            comparisons.record_transition(
+                                satellite.identity,
+                                transition,
+                                thresholds,
+                            );
+                        }
+                        tracked.epoch = epoch;
+                    }
+                    tracked.sample = satellite.measurements;
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(TrackedSatellite {
+                        sample: satellite.measurements,
+                        epoch,
+                    });
+                }
+            }
+        }
+
+        self.satellites.retain(|&identity, tracked| {
+            if tracked.epoch == epoch {
+                return true;
+            }
+            let scope = SatelliteQueryScope::Constellation(identity.constellation);
+            if !report.metadata.scope.covers(scope) {
+                return true;
+            }
+            let transition = SatelliteTransition {
+                from: tracked.sample,
+                to: None,
+                absence_is_known: is_complete,
+            };
+            comparisons.record_transition(identity, transition, thresholds);
+            !is_complete
+        });
+
+        if comparisons.slips.len() > 1 {
+            comparisons
+                .slips
+                .sort_unstable_by_key(|slip| (slip.constellation, slip.prn));
+        }
+        comparisons
     }
 
     fn update_event_window(&mut self, slips: &[Slip], time: f64, window_min: f32) {
         for slip in slips {
             self.events.push_back((time, slip.constellation));
-            *self.event_counts.entry(slip.constellation).or_default() += 1;
+            *self.event_counts.get_mut(slip.constellation) += 1;
         }
         let lower = time - f64::from(window_min) * SECS_PER_MIN;
         while self
@@ -318,80 +400,73 @@ impl ObservationHistory {
             .front()
             .is_some_and(|(event_time, _)| *event_time <= lower)
         {
-            if let Some((_, constellation)) = self.events.pop_front()
-                && let Some(count) = self.event_counts.get_mut(&constellation)
-            {
+            if let Some((_, constellation)) = self.events.pop_front() {
+                let count = self.event_counts.get_mut(constellation);
                 debug_assert!(*count > 0);
                 *count -= 1;
             }
         }
     }
 
-    fn record_report(&mut self, report: &SatelliteObservationReport) {
-        if report.metadata.coverage == SatelliteCoverage::Complete {
-            self.satellites.retain(|&(constellation, prn), _| {
-                !report
-                    .metadata
-                    .scope
-                    .covers(SatelliteQueryScope::Constellation(constellation))
-                    || report.satellites.iter().any(|satellite| {
-                        satellite.identity == SatelliteIdentity { constellation, prn }
-                    })
-            });
-            if !self.complete_scopes.contains(&report.metadata.scope) {
-                self.complete_scopes.push(report.metadata.scope);
-            }
+    fn record_complete_scope(&mut self, metadata: SatelliteReportMetadata) {
+        if metadata.coverage != SatelliteCoverage::Complete {
+            return;
         }
-        for satellite in &report.satellites {
-            self.satellites.insert(
-                (satellite.identity.constellation, satellite.identity.prn),
-                satellite.measurements,
-            );
+        match metadata.scope {
+            SatelliteScope::Global => {
+                self.has_complete_global = true;
+            }
+            SatelliteScope::Constellations(set) => {
+                self.complete_constellations = self.complete_constellations.union(set);
+            }
         }
     }
 
-    fn compare_report(
-        &self,
-        report: &SatelliteObservationReport,
+    fn has_prior_coverage(&self, scope: SatelliteQueryScope) -> bool {
+        match scope {
+            SatelliteQueryScope::Global => self.has_complete_global,
+            SatelliteQueryScope::Constellation(constellation) => {
+                self.has_complete_global || self.complete_constellations.contains(constellation)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TrackedSatellite {
+    sample: SatSample,
+    epoch: u64,
+}
+
+#[derive(Default)]
+struct ReportComparisons {
+    slips: Vec<Slip>,
+    unavailable: ConstellationSet,
+}
+
+impl ReportComparisons {
+    fn record_transition(
+        &mut self,
+        identity: SatelliteIdentity,
+        transition: SatelliteTransition,
         thresholds: SlipThresholds,
-    ) -> ReportComparisons {
-        let mut slips = Vec::new();
-        let mut unavailable = ConstellationSet::empty();
-        for (&(constellation, prn), previous) in &self.satellites {
-            let scope = SatelliteQueryScope::Constellation(constellation);
-            if !report.metadata.scope.covers(scope) {
-                continue;
+    ) {
+        match transition.compare(thresholds) {
+            SlipComparison::Unavailable => {
+                self.unavailable.insert(identity.constellation);
             }
-            let current = report
-                .satellites
-                .iter()
-                .find(|satellite| satellite.identity == SatelliteIdentity { constellation, prn });
-            let transition = SatelliteTransition {
-                from: *previous,
-                to: current.map(|satellite| satellite.measurements),
-                absence_is_known: report.metadata.complete_for(scope),
-            };
-            let comparison = transition.compare(thresholds);
-            if matches!(comparison, SlipComparison::Unavailable) {
-                unavailable.insert(constellation);
-            }
-            if let SlipComparison::Slip(cause) = comparison {
-                slips.push(Slip {
-                    constellation,
-                    prn,
+            SlipComparison::Slip(cause) => {
+                self.slips.push(Slip {
+                    constellation: identity.constellation,
+                    prn: identity.prn,
                     cause,
                     from: transition.from,
                     to: transition.to,
                 });
             }
+            SlipComparison::NoSlip => {}
         }
-        ReportComparisons { slips, unavailable }
     }
-}
-
-struct ReportComparisons {
-    slips: Vec<Slip>,
-    unavailable: ConstellationSet,
 }
 
 enum SlipComparison {
@@ -400,6 +475,7 @@ enum SlipComparison {
     Unavailable,
 }
 
+#[derive(Clone, Copy)]
 struct SatelliteTransition {
     from: SatSample,
     to: Option<SatSample>,
@@ -445,10 +521,15 @@ pub const SECS_PER_MIN: f64 = 60.0;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::fixtures::{self, FixKind};
-    use gt_types::satellites::{NO_DATA_SENTINEL_DB_HZ, Satellite, Snr};
+    use gt_types::satellites::{NO_DATA_SENTINEL_DB_HZ, Prn, Satellite, Snr};
+    use gt_types::{GpsTime, SatelliteEvidence, SatelliteObservation};
     use jiff::{SignedDuration, Timestamp};
+    use proptest::collection;
+    use proptest::prelude::*;
     use rstest::rstest;
 
     use super::*;
@@ -729,6 +810,288 @@ mod tests {
         assert!(s.gps.iter().all(|p| p[1] == 0.0));
         // Two slips total at the same epoch.
         assert_eq!(s.all, vec![[1.0, 2.0]]);
+    }
+
+    #[test]
+    fn slips_are_emitted_in_constellation_then_prn_order() {
+        let sat = |constellation, prn, snr_db: f32| {
+            fixtures::satellite(constellation, prn, Some(40.0), Some(Snr::new(snr_db)), true)
+        };
+        let points = vec![
+            test_util::point_at(
+                0,
+                vec![
+                    sat(Constellation::Qzss, 194, 45.0),
+                    sat(Constellation::Gps, 12, 45.0),
+                    sat(Constellation::Galileo, 8, 45.0),
+                    sat(Constellation::Gps, 3, 45.0),
+                    sat(Constellation::Glonass, 5, 45.0),
+                ],
+            ),
+            test_util::point_at(
+                1_000,
+                vec![
+                    sat(Constellation::Galileo, 8, 25.0),
+                    sat(Constellation::Gps, 12, 20.0),
+                ],
+            ),
+        ];
+
+        let epochs = slip_epochs(
+            &points,
+            SlipAnalysisConfig {
+                thresholds: SlipThresholds {
+                    elevation_mask_deg: MASK_DEG,
+                    snr_drop_db: SNR_DROP_DB,
+                },
+                rate_window_min: Some(WINDOW_MIN),
+            },
+        );
+        let keys: Vec<(Constellation, Prn)> = epochs
+            .last()
+            .expect("second epoch")
+            .slips
+            .iter()
+            .map(|slip| (slip.constellation, slip.prn))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                (Constellation::Gps, Prn::new(3)),
+                (Constellation::Gps, Prn::new(12)),
+                (Constellation::Glonass, Prn::new(5)),
+                (Constellation::Galileo, Prn::new(8)),
+                (Constellation::Qzss, Prn::new(194)),
+            ]
+        );
+    }
+
+    fn reference_slip_epochs(points: &[NavPoint], config: SlipAnalysisConfig) -> Vec<SlipEpoch> {
+        let mut satellites: BTreeMap<(Constellation, Prn), SatSample> = BTreeMap::new();
+        let mut complete_scopes: Vec<SatelliteScope> = Vec::new();
+        let mut events: VecDeque<(f64, Constellation)> = VecDeque::new();
+        let mut event_counts: BTreeMap<Constellation, usize> = BTreeMap::new();
+        let mut out = Vec::new();
+        let mut previous_time = None;
+        let mut previous_fix_time = None;
+
+        for (point_index, point) in points.iter().enumerate() {
+            if previous_fix_time.is_some_and(|time| point.tpv.time() < time) {
+                satellites.clear();
+                complete_scopes.clear();
+                events.clear();
+                event_counts.clear();
+                previous_time = None;
+            }
+            previous_fix_time = Some(point.tpv.time());
+            for (observation_index, report) in
+                point.satellite_evidence.observations.iter().enumerate()
+            {
+                let time = report.metadata.normalized_time;
+                if previous_time.is_some_and(|previous| time < previous) {
+                    satellites.clear();
+                    complete_scopes.clear();
+                    events.clear();
+                    event_counts.clear();
+                }
+                previous_time = Some(time);
+
+                let mut slips = Vec::new();
+                let mut unavailable = ConstellationSet::empty();
+                for (&(constellation, prn), previous) in &satellites {
+                    let scope = SatelliteQueryScope::Constellation(constellation);
+                    if !report.metadata.scope.covers(scope) {
+                        continue;
+                    }
+                    let current = report.satellites.iter().find(|satellite| {
+                        satellite.identity == SatelliteIdentity { constellation, prn }
+                    });
+                    let transition = SatelliteTransition {
+                        from: *previous,
+                        to: current.map(|satellite| satellite.measurements),
+                        absence_is_known: report.metadata.complete_for(scope),
+                    };
+                    match transition.compare(config.thresholds) {
+                        SlipComparison::Unavailable => unavailable.insert(constellation),
+                        SlipComparison::Slip(cause) => slips.push(Slip {
+                            constellation,
+                            prn,
+                            cause,
+                            from: transition.from,
+                            to: transition.to,
+                        }),
+                        SlipComparison::NoSlip => {}
+                    }
+                }
+
+                let time_secs = report
+                    .metadata
+                    .normalized_time
+                    .as_secs_f64_with_subseconds();
+                let window_min = config
+                    .rate_window_min
+                    .filter(|window| window.is_finite() && *window > 0.0);
+                if let Some(window_min) = window_min {
+                    for slip in &slips {
+                        events.push_back((time_secs, slip.constellation));
+                        *event_counts.entry(slip.constellation).or_default() += 1;
+                    }
+                    let lower = time_secs - f64::from(window_min) * SECS_PER_MIN;
+                    while events
+                        .front()
+                        .is_some_and(|(event_time, _)| *event_time <= lower)
+                    {
+                        if let Some((_, constellation)) = events.pop_front()
+                            && let Some(count) = event_counts.get_mut(&constellation)
+                        {
+                            *count -= 1;
+                        }
+                    }
+                }
+
+                let rates = DiagnosticRates::for_scopes(|scope| {
+                    let window_min = window_min?;
+                    let scope_unavailable = match scope {
+                        SatelliteQueryScope::Global => !unavailable.is_empty(),
+                        SatelliteQueryScope::Constellation(constellation) => {
+                            unavailable.contains(constellation)
+                        }
+                    };
+                    let prior_coverage = complete_scopes
+                        .iter()
+                        .any(|previous| previous.covers(scope));
+                    if !report.metadata.complete_for(scope) || !prior_coverage || scope_unavailable
+                    {
+                        return None;
+                    }
+                    let count = match scope {
+                        SatelliteQueryScope::Global => events.len(),
+                        SatelliteQueryScope::Constellation(constellation) => {
+                            event_counts.get(&constellation).copied().unwrap_or(0)
+                        }
+                    };
+                    Some(count as f64 / f64::from(window_min))
+                });
+
+                if report.metadata.coverage == SatelliteCoverage::Complete {
+                    satellites.retain(|&(constellation, prn), _| {
+                        !report
+                            .metadata
+                            .scope
+                            .covers(SatelliteQueryScope::Constellation(constellation))
+                            || report.satellites.iter().any(|satellite| {
+                                satellite.identity == SatelliteIdentity { constellation, prn }
+                            })
+                    });
+                    if !complete_scopes.contains(&report.metadata.scope) {
+                        complete_scopes.push(report.metadata.scope);
+                    }
+                }
+                for satellite in &report.satellites {
+                    satellites.insert(
+                        (satellite.identity.constellation, satellite.identity.prn),
+                        satellite.measurements,
+                    );
+                }
+
+                out.push(SlipEpoch {
+                    source: ObservationEpoch {
+                        point_index,
+                        observation_index,
+                        metadata: report.metadata,
+                    },
+                    slips,
+                    rates,
+                });
+            }
+        }
+        out
+    }
+
+    fn arb_elevation() -> impl Strategy<Value = Option<f32>> {
+        prop_oneof![Just(None), Just(Some(5.0)), Just(Some(35.0))]
+    }
+
+    fn arb_snr() -> impl Strategy<Value = Option<Snr>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(Snr::new(NO_DATA_SENTINEL_DB_HZ))),
+            Just(Some(Snr::new(22.0))),
+            Just(Some(Snr::new(42.0))),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn slip_epochs_match_reference_oracle_and_preserve_sorted_order(
+            epoch_specs in collection::vec(
+                (
+                    0_i64..=8,
+                    test_util::arb_scope(),
+                    test_util::arb_coverage(),
+                    collection::vec(
+                        (test_util::arb_constellation(), 1_u32..=5, arb_elevation(), arb_snr()),
+                        0..12,
+                    ),
+                ),
+                1..12,
+            )
+        ) {
+            let points: Vec<NavPoint> = epoch_specs
+                .into_iter()
+                .enumerate()
+                .map(|(index, (time_secs, scope, coverage, rows))| {
+                    let instant = Timestamp::UNIX_EPOCH + SignedDuration::from_secs(time_secs);
+                    let normalized_time = GpsTime::from_utc(instant);
+                    let mut point = fixtures::nav_point(
+                        instant,
+                        Latitude::new(55.0),
+                        Longitude::new(12.0),
+                        FixKind::Measured,
+                    );
+                    point.satellite_evidence = SatelliteEvidence {
+                        usage: Vec::new(),
+                        observations: vec![SatelliteObservationReport {
+                            metadata: SatelliteReportMetadata {
+                                gps_time: Some(normalized_time),
+                                sys_time: None,
+                                normalized_time,
+                                input_order: index as u64,
+                                scope,
+                                coverage,
+                                reported_count: None,
+                            },
+                            satellites: rows
+                                .into_iter()
+                                .map(|(constellation, prn, elevation, snr)| SatelliteObservation {
+                                    identity: SatelliteIdentity {
+                                        constellation,
+                                        prn: Prn::new(prn),
+                                    },
+                                    measurements: SatSample {
+                                        elevation,
+                                        azimuth: None,
+                                        snr,
+                                    },
+                                })
+                                .collect(),
+                        }],
+                    };
+                    point
+                })
+                .collect();
+            let config = SlipAnalysisConfig {
+                thresholds: SlipThresholds {
+                    elevation_mask_deg: MASK_DEG,
+                    snr_drop_db: SNR_DROP_DB,
+                },
+                rate_window_min: Some(WINDOW_MIN),
+            };
+            prop_assert_eq!(
+                slip_epochs(&points, config),
+                reference_slip_epochs(&points, config)
+            );
+        }
     }
 
     /// Elevation mask, in degrees.

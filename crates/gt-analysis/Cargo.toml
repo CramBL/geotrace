@@ -11,7 +11,7 @@ doctest = false
 
 [dependencies]
 gt-types = { path = "../gt-types" }
-strum.workspace = true
+rustc-hash.workspace = true
 vec1.workspace = true
 
 [dev-dependencies]
