@@ -22,6 +22,7 @@ archive="mold-$version-x86_64-linux.tar.gz"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl --fail --silent --show-error --location \
+    --retry 5 --retry-all-errors --retry-delay 2 \
     "https://github.com/rui314/mold/releases/download/v$version/$archive" \
     --output "$work/$archive"
 printf '%s  %s\n' "$sha256" "$work/$archive" | sha256sum --check

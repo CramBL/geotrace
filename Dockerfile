@@ -8,6 +8,8 @@
 ### Stage 1: Rust dev ###
 FROM debian:bookworm-slim AS rust-dev
 
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -25,8 +27,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # `cmake_minimum_required`. /usr/local/bin precedes /usr/bin on PATH.
 ENV CMAKE_VERSION=3.31.12
 RUN arch="$(uname -m)" \
-    && curl -fsSL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-${arch}.tar.gz" \
-       | tar -xz --strip-components=1 -C /usr/local \
+    && archive="$(mktemp)" \
+    && trap 'rm -f "$archive"' EXIT \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+       "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-${arch}.tar.gz" \
+       -o "$archive" \
+    && tar -xzf "$archive" --strip-components=1 -C /usr/local \
     && cmake --version
 
 # Install rustup into a shared location so it's accessible by non-root users.
@@ -37,8 +43,11 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 COPY scripts/ci/install-mold.sh /usr/local/libexec/install-mold.sh
 RUN bash /usr/local/libexec/install-mold.sh /opt/mold
 
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --default-toolchain none --no-modify-path
+RUN installer="$(mktemp)" \
+    && trap 'rm -f "$installer"' EXIT \
+    && curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --retry-delay 2 \
+       https://sh.rustup.rs -o "$installer" \
+    && sh "$installer" -y --default-toolchain none --no-modify-path
 
 # Copy the toolchain pin before any Rust commands so rustup installs the
 # version declared in rust-toolchain.toml rather than whatever "stable"
@@ -53,14 +62,21 @@ RUN rustup show
 # cached CI actions instead.
 
 # Python package manager used by the Python SDK.
-RUN curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR=/usr/local/bin sh
+RUN installer="$(mktemp)" \
+    && trap 'rm -f "$installer"' EXIT \
+    && curl -LsSf --retry 5 --retry-all-errors --retry-delay 2 \
+       https://astral.sh/uv/install.sh -o "$installer" \
+    && UV_INSTALL_DIR=/usr/local/bin sh "$installer"
 
 # Install just, cargo-nextest, and extra lint tools via cargo-binstall where
 # available for speed.
 # cargo-binstall itself is bootstrapped via the official install script.
-RUN curl -L --proto '=https' --tlsv1.2 -sSf \
-    https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
-    | bash
+RUN installer="$(mktemp)" \
+    && trap 'rm -f "$installer"' EXIT \
+    && curl -L --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --retry-delay 2 \
+       https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+       -o "$installer" \
+    && bash "$installer"
 
 # --locked pins the `cargo install` source fallback to each crate's shipped
 # Cargo.lock, whose dependency versions are known to compile.
@@ -100,7 +116,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # `AllowShortFunctionsOnASingleLine: Inline` for a function body inside the
 # `#else` branch of a preprocessor conditional.
 ENV LLVM_VERSION=22
-RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      https://apt.llvm.org/llvm-snapshot.gpg.key \
       -o /usr/share/keyrings/apt-llvm-org.asc \
     && echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.asc] https://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-${LLVM_VERSION} main" \
        > /etc/apt/sources.list.d/apt-llvm-org.list \
@@ -120,14 +137,16 @@ RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
 # apt.llvm.org installs only versioned binary names. The lint and format
 # scripts call the unversioned ones, and the sanitizer runtime looks up
 # `llvm-symbolizer` unversioned on PATH.
-RUN set -e; for tool in clang clang++ clang-format clang-tidy llvm-symbolizer; do \
+RUN for tool in clang clang++ clang-format clang-tidy llvm-symbolizer; do \
         update-alternatives --install "/usr/bin/${tool}" "${tool}" \
-            "/usr/bin/${tool}-${LLVM_VERSION}" 100; \
+            "/usr/bin/${tool}-${LLVM_VERSION}" 100 || exit 1; \
     done
 
-RUN clang-format --version && clang-tidy --version \
-    && clang-format --version | grep -q "clang-format version ${LLVM_VERSION}\." \
-    && clang-tidy --version | grep -q "LLVM version ${LLVM_VERSION}\."
+RUN clang_format_version="$(clang-format --version)" \
+    && clang_tidy_version="$(clang-tidy --version)" \
+    && printf '%s\n%s\n' "$clang_format_version" "$clang_tidy_version" \
+    && case "$clang_format_version" in *"clang-format version ${LLVM_VERSION}."*) ;; *) exit 1 ;; esac \
+    && case "$clang_tidy_version" in *"LLVM version ${LLVM_VERSION}."*) ;; *) exit 1 ;; esac
 
 RUN git clone --depth=1 https://github.com/microsoft/vcpkg /opt/vcpkg \
     && /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
