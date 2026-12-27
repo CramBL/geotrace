@@ -3113,9 +3113,11 @@ dependencies = [
 name = "gt-query-run"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "geotrace-sdk",
  "geotrace-sdk-units",
  "gt-analysis",
+ "gt-bench-util",
  "gt-filter",
  "gt-fmt",
  "gt-loaded-files",

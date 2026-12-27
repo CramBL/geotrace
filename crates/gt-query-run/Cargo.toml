@@ -34,7 +34,9 @@ rustc-hash.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 geotrace-sdk = { path = "../../sdk/rust/geotrace-sdk" }
+gt-bench-util = { path = "../gt-bench-util" }
 gt-loader = { path = "../gt-loader" }
 # The crate's own fixtures, which the integration test binary runs a session
 # through.
@@ -42,6 +44,11 @@ gt-query-run = { path = ".", features = ["test-util"] }
 gt-test-utils = { path = "../gt-test-utils" }
 gt-track-builder = { path = "../gt-track-builder" }
 rstest.workspace = true
+
+# Measures channel-source, windowed point, and skip-heavy query evaluation throughput.
+[[bench]]
+name = "query_eval"
+harness = false
 
 [lints]
 workspace = true
