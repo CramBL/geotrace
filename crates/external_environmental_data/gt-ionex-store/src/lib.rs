@@ -24,8 +24,8 @@ use gt_hdf5_archive::{
     StoredPresence, WritableDayArchive, attributes, dates,
 };
 use gt_ionex::IonexProduct;
-use gt_ionex::grid::{AxisDeclaration, GridAxis, LatitudeAxis, LongitudeAxis, MapGrid};
-use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
+use gt_ionex::grid::{AxisDeclaration, GridAxis, GridPoint, LatitudeAxis, LongitudeAxis, MapGrid};
+use gt_ionex::maps::{self, GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
 use hdf5::Group;
 use jiff::civil::Date;
@@ -91,6 +91,28 @@ pub struct ArchivedMapDay {
     pub fetched_at: Timestamp,
     /// Host that served it.
     pub host: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchivedDayMetadata {
+    pub grid: MapGrid,
+    pub interval: SignedDuration,
+    pub epochs: Vec<Timestamp>,
+}
+
+impl ArchivedDayMetadata {
+    /// The epoch of the map nearest `time`, the later one halfway between two.
+    pub fn nearest_epoch(&self, time: Timestamp) -> Option<Timestamp> {
+        let bracket = maps::bracket_epoch(&self.epochs, time)?;
+        self.epochs.get(bracket.nearest_index()).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct NodeQuery {
+    pub day: Date,
+    pub node: GridPoint,
+    pub instant: Timestamp,
 }
 
 /// The TEC map archive with no method that writes to the file, as
@@ -223,9 +245,10 @@ impl ReadOnlyIonexStore {
         let file = archive.open_read_only()?;
         let days = file.group(schema::DAYS_GROUP)?;
         let index = DayIndex::new(&days);
-        let (Some(map_rows), Some(row)) = (index.extent_of(day)?, index.row_of(day)?) else {
+        let Some(row) = index.row_of(day)? else {
             return Ok(None);
         };
+        let map_rows = index.extent_at_row(row, day)?;
 
         let grid = read_day_grid(&days, row, day)?;
         let interval = read_day_scalar::<i64>(&days, row, schema::DAY_INTERVAL_SECONDS, day)?;
@@ -239,28 +262,193 @@ impl ReadOnlyIonexStore {
         let counts: Vec<u64> =
             Column::new(&map_group, schema::MAP_VALUE_COUNT).read_slice(map_rows)?;
 
-        let mut maps = Vec::with_capacity(epochs.len());
-        for (position, &epoch) in epochs.iter().enumerate() {
-            let (Some(&offset), Some(&count)) = (offsets.get(position), counts.get(position))
-            else {
-                return Err(IonexStoreError::Corrupt(format!(
-                    "{day} map {position} has no values"
-                )));
-            };
-            let rows = StoredValueExtent { offset, count }.rows(day, position)?;
-            let epoch = Timestamp::from_second(epoch).map_err(|err| {
-                IonexStoreError::Corrupt(format!("{epoch} is not a Unix timestamp: {err}"))
-            })?;
-            maps.push(TecMap::new(
-                epoch,
-                read_latitude_bands(&value_group, rows, grid, day, position)?,
-            ));
+        let nodes_per_map = grid.latitudes.node_count() * grid.longitudes.node_count();
+        let validated = validate_map_extents(
+            day,
+            nodes_per_map,
+            RawMapColumns {
+                epochs: &epochs,
+                offsets: &offsets,
+                counts: &counts,
+            },
+        )?;
+        if validated.is_empty() {
+            return Ok(Some(GlobalIonosphereMaps::new(
+                grid,
+                SignedDuration::from_secs(interval),
+                Vec::new(),
+            )));
+        }
+
+        let tecu_column = Column::new(&value_group, schema::VALUE_TECU).open()?;
+        let presence_column = Column::new(&value_group, schema::VALUE_PRESENCE).open()?;
+        let mut maps = Vec::with_capacity(validated.len());
+        if let Some(span) = contiguous_value_span(&validated) {
+            let all_tecu: Vec<f64> = tecu_column.read_slice(span.clone())?;
+            let all_presence: Vec<u8> = presence_column.read_slice(span)?;
+            for (position, entry) in validated.iter().enumerate() {
+                let start = position * nodes_per_map;
+                let end = start + nodes_per_map;
+                let (Some(tecu), Some(presence)) =
+                    (all_tecu.get(start..end), all_presence.get(start..end))
+                else {
+                    return Err(IonexStoreError::Corrupt(format!(
+                        "{day} map {position} values are truncated"
+                    )));
+                };
+                maps.push(TecMap::new(
+                    entry.epoch,
+                    decode_latitude_bands(tecu, presence, grid, day, position)?,
+                ));
+            }
+        } else {
+            for (position, entry) in validated.iter().enumerate() {
+                let tecu: Vec<f64> = tecu_column.read_slice(entry.rows.clone())?;
+                let presence: Vec<u8> = presence_column.read_slice(entry.rows.clone())?;
+                maps.push(TecMap::new(
+                    entry.epoch,
+                    decode_latitude_bands(&tecu, &presence, grid, day, position)?,
+                ));
+            }
         }
         Ok(Some(GlobalIonosphereMaps::new(
             grid,
             SignedDuration::from_secs(interval),
             maps,
         )))
+    }
+
+    /// Reads metadata for each requested archived day in one archive open.
+    pub fn day_metadata(
+        &self,
+        requested_days: &[Date],
+    ) -> Result<BTreeMap<Date, ArchivedDayMetadata>, IonexStoreError> {
+        let requested: BTreeSet<Date> = requested_days.iter().copied().collect();
+        if requested.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+
+        let mut archive = self.archive.lock();
+        let file = archive.open_read_only()?;
+        let days = file.group(schema::DAYS_GROUP)?;
+        let index = DayIndex::new(&days);
+        let day_rows = index.rows_of(&requested)?;
+        if day_rows.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+
+        let map_extents = index.extents_at_rows(&day_rows)?;
+        let grids = read_day_grids(&days, &day_rows)?;
+        let row_indices: Vec<usize> = day_rows.iter().map(|&(_, row)| row).collect();
+        let intervals: Vec<i64> = Column::new(&days, schema::DAY_INTERVAL_SECONDS)
+            .open()?
+            .read_rows(&row_indices)?;
+        let map_group = file.group(schema::MAPS_GROUP)?;
+        let epoch_column = Column::new(&map_group, schema::MAP_EPOCH).open()?;
+
+        let mut metadata = BTreeMap::new();
+        for (position, &(day, _)) in day_rows.iter().enumerate() {
+            let (Some(map_rows), Some(&grid), Some(&interval)) = (
+                map_extents.get(position),
+                grids.get(position),
+                intervals.get(position),
+            ) else {
+                return Err(IonexStoreError::Corrupt(format!(
+                    "{day} is missing day metadata"
+                )));
+            };
+            let raw_epochs: Vec<i64> = epoch_column.read_slice(map_rows.clone())?;
+            let epochs = raw_epochs
+                .into_iter()
+                .map(|epoch| {
+                    Timestamp::from_second(epoch).map_err(|err| {
+                        IonexStoreError::Corrupt(format!("{epoch} is not a Unix timestamp: {err}"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            metadata.insert(
+                day,
+                ArchivedDayMetadata {
+                    grid,
+                    interval: SignedDuration::from_secs(interval),
+                    epochs,
+                },
+            );
+        }
+        Ok(metadata)
+    }
+
+    /// Evaluates each [`NodeQuery`] in one archive open, reading only the
+    /// bracketing grid nodes from the value columns.
+    ///
+    /// Returns one entry per query in input order, matching
+    /// [`GlobalIonosphereMaps::node_value_at`] on the archived day.
+    pub fn sample_nodes(
+        &self,
+        queries: &[NodeQuery],
+    ) -> Result<Vec<Option<TotalElectronContent>>, IonexStoreError> {
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut queries_by_day: BTreeMap<Date, Vec<usize>> = BTreeMap::new();
+        for (index, query) in queries.iter().enumerate() {
+            queries_by_day.entry(query.day).or_default().push(index);
+        }
+        let requested: BTreeSet<Date> = queries_by_day.keys().copied().collect();
+
+        let mut archive = self.archive.lock();
+        let file = archive.open_read_only()?;
+        let days = file.group(schema::DAYS_GROUP)?;
+        let index = DayIndex::new(&days);
+        let day_rows = index.rows_of(&requested)?;
+        if day_rows.is_empty() {
+            return Ok(vec![None; queries.len()]);
+        }
+
+        let map_extents = index.extents_at_rows(&day_rows)?;
+        let grids = read_day_grids(&days, &day_rows)?;
+        let map_group = file.group(schema::MAPS_GROUP)?;
+        let planned = plan_node_samples(
+            &map_group,
+            &day_rows,
+            &map_extents,
+            &grids,
+            queries,
+            &queries_by_day,
+        )?;
+
+        let mut results = vec![None; queries.len()];
+        if planned.unique_rows.is_empty() {
+            return Ok(results);
+        }
+
+        let value_group = file.group(schema::VALUES_GROUP)?;
+        let tecu_values: Vec<f64> = Column::new(&value_group, schema::VALUE_TECU)
+            .open()?
+            .read_rows(&planned.unique_rows)?;
+        let presence_values: Vec<u8> = Column::new(&value_group, schema::VALUE_PRESENCE)
+            .open()?
+            .read_rows(&planned.unique_rows)?;
+        let sampled_columns = SampledValueColumns {
+            rows: &planned.unique_rows,
+            tecu: &tecu_values,
+            presence: &presence_values,
+        };
+
+        for sample in planned.pending {
+            let earlier = sampled_columns.value_at(sample.earlier)?;
+            let later = sampled_columns.value_at(sample.later)?;
+            if let (Some(earlier), Some(later)) = (earlier, later)
+                && let Some(slot) = results.get_mut(sample.query_index)
+            {
+                *slot = Some(TotalElectronContent::from_tecu(
+                    earlier + (later - earlier) * sample.fraction_from_earlier,
+                ));
+            }
+        }
+
+        Ok(results)
     }
 }
 
@@ -580,56 +768,307 @@ fn read_day_scalar<T: hdf5::H5Type + Clone>(
         .ok_or_else(|| IonexStoreError::Corrupt(format!("{day} has no {name}")))
 }
 
-fn read_day_grid(group: &Group, row: usize, day: Date) -> Result<MapGrid, IonexStoreError> {
-    let axis = |first: &str, last: &str, step: &str| -> Result<GridAxis, IonexStoreError> {
-        let declaration = AxisDeclaration {
-            first_degrees: read_day_scalar(group, row, first, day)?,
-            last_degrees: read_day_scalar(group, row, last, day)?,
-            step_degrees: read_day_scalar(group, row, step, day)?,
+#[derive(Clone, Copy)]
+struct AxisColumnNames {
+    first: &'static str,
+    last: &'static str,
+    step: &'static str,
+}
+
+struct RawMapColumns<'a> {
+    epochs: &'a [i64],
+    offsets: &'a [u64],
+    counts: &'a [u64],
+}
+
+struct ValidatedMapExtent {
+    epoch: Timestamp,
+    rows: Range<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct SampledNodeRef {
+    row: usize,
+    day: Date,
+    map_position: usize,
+    flat_node: usize,
+}
+
+struct PendingNodeSample {
+    query_index: usize,
+    earlier: SampledNodeRef,
+    later: SampledNodeRef,
+    fraction_from_earlier: f64,
+}
+
+struct SampledValueColumns<'a> {
+    rows: &'a [usize],
+    tecu: &'a [f64],
+    presence: &'a [u8],
+}
+
+impl SampledValueColumns<'_> {
+    fn value_at(
+        &self,
+        SampledNodeRef {
+            row,
+            day,
+            map_position,
+            flat_node,
+        }: SampledNodeRef,
+    ) -> Result<Option<f64>, IonexStoreError> {
+        let index = self.rows.binary_search(&row).ok().ok_or_else(|| {
+            IonexStoreError::Corrupt(format!(
+                "{day} map {map_position} node {flat_node} is missing"
+            ))
+        })?;
+        let (Some(&value), Some(&code)) = (self.tecu.get(index), self.presence.get(index)) else {
+            return Err(IonexStoreError::Corrupt(format!(
+                "{day} map {map_position} node {flat_node} is missing"
+            )));
         };
-        GridAxis::new(declaration)
-            .map_err(|err| IonexStoreError::Corrupt(format!("{day} grid axis {first}: {err}")))
-    };
-    Ok(MapGrid {
-        latitudes: LatitudeAxis::new(axis(
-            schema::DAY_LATITUDE_FIRST_DEGREES,
-            schema::DAY_LATITUDE_LAST_DEGREES,
-            schema::DAY_LATITUDE_STEP_DEGREES,
-        )?),
-        longitudes: LongitudeAxis::new(axis(
-            schema::DAY_LONGITUDE_FIRST_DEGREES,
-            schema::DAY_LONGITUDE_LAST_DEGREES,
-            schema::DAY_LONGITUDE_STEP_DEGREES,
-        )?),
-        shell_height_km: read_day_scalar(group, row, schema::DAY_SHELL_HEIGHT_KM, day)?,
+        let presence = StoredPresence::from_code(code).ok_or_else(|| {
+            IonexStoreError::Corrupt(format!(
+                "{day} map {map_position} node {flat_node} has presence code {code}"
+            ))
+        })?;
+        Ok(match presence {
+            StoredPresence::Unpublished => None,
+            StoredPresence::Published => Some(value),
+        })
+    }
+}
+
+struct PlannedNodeSamples {
+    pending: Vec<PendingNodeSample>,
+    unique_rows: Vec<usize>,
+}
+
+fn plan_node_samples(
+    map_group: &Group,
+    day_rows: &[(Date, usize)],
+    map_extents: &[Range<usize>],
+    grids: &[MapGrid],
+    queries: &[NodeQuery],
+    queries_by_day: &BTreeMap<Date, Vec<usize>>,
+) -> Result<PlannedNodeSamples, IonexStoreError> {
+    let epoch_column = Column::new(map_group, schema::MAP_EPOCH).open()?;
+    let offset_column = Column::new(map_group, schema::MAP_VALUE_OFFSET).open()?;
+    let count_column = Column::new(map_group, schema::MAP_VALUE_COUNT).open()?;
+
+    let mut pending: Vec<PendingNodeSample> = Vec::new();
+    let mut unique_rows: Vec<usize> = Vec::new();
+
+    for (day_position, &(day, _)) in day_rows.iter().enumerate() {
+        let (Some(map_rows), Some(&grid)) =
+            (map_extents.get(day_position), grids.get(day_position))
+        else {
+            return Err(IonexStoreError::Corrupt(format!(
+                "{day} is missing day metadata"
+            )));
+        };
+        let epochs: Vec<i64> = epoch_column.read_slice(map_rows.clone())?;
+        let offsets: Vec<u64> = offset_column.read_slice(map_rows.clone())?;
+        let counts: Vec<u64> = count_column.read_slice(map_rows.clone())?;
+
+        let latitude_nodes = grid.latitudes.node_count();
+        let longitude_nodes = grid.longitudes.node_count();
+        let validated = validate_map_extents(
+            day,
+            latitude_nodes * longitude_nodes,
+            RawMapColumns {
+                epochs: &epochs,
+                offsets: &offsets,
+                counts: &counts,
+            },
+        )?;
+        let day_epochs: Vec<Timestamp> = validated.iter().map(|entry| entry.epoch).collect();
+        let Some(day_queries) = queries_by_day.get(&day) else {
+            continue;
+        };
+        for &query_index in day_queries {
+            let Some(query) = queries.get(query_index) else {
+                continue;
+            };
+            if query.node.latitude_index >= latitude_nodes
+                || query.node.longitude_index >= longitude_nodes
+            {
+                continue;
+            }
+            let Some(bracket) = maps::bracket_epoch(&day_epochs, query.instant) else {
+                continue;
+            };
+            let (Some(earlier), Some(later)) = (
+                validated.get(bracket.earlier_index),
+                validated.get(bracket.later_index),
+            ) else {
+                continue;
+            };
+            let flat_node =
+                query.node.latitude_index * longitude_nodes + query.node.longitude_index;
+            let earlier_row = earlier.rows.start + flat_node;
+            let later_row = later.rows.start + flat_node;
+            unique_rows.push(earlier_row);
+            unique_rows.push(later_row);
+            pending.push(PendingNodeSample {
+                query_index,
+                earlier: SampledNodeRef {
+                    row: earlier_row,
+                    day,
+                    map_position: bracket.earlier_index,
+                    flat_node,
+                },
+                later: SampledNodeRef {
+                    row: later_row,
+                    day,
+                    map_position: bracket.later_index,
+                    flat_node,
+                },
+                fraction_from_earlier: bracket.fraction_from_earlier,
+            });
+        }
+    }
+
+    unique_rows.sort_unstable();
+    unique_rows.dedup();
+    Ok(PlannedNodeSamples {
+        pending,
+        unique_rows,
     })
 }
 
-/// One map's nodes, cut into the grid's latitude bands.
-fn read_latitude_bands(
-    group: &Group,
-    rows: Range<usize>,
+fn read_axis_declarations(
+    days: &Group,
+    rows: &[usize],
+    columns: AxisColumnNames,
+) -> Result<Vec<AxisDeclaration>, IonexStoreError> {
+    let first: Vec<f64> = Column::new(days, columns.first).open()?.read_rows(rows)?;
+    let last: Vec<f64> = Column::new(days, columns.last).open()?.read_rows(rows)?;
+    let step: Vec<f64> = Column::new(days, columns.step).open()?.read_rows(rows)?;
+    let mut declarations = Vec::with_capacity(rows.len());
+    for position in 0..rows.len() {
+        let (Some(&first_degrees), Some(&last_degrees), Some(&step_degrees)) =
+            (first.get(position), last.get(position), step.get(position))
+        else {
+            return Err(IonexStoreError::Corrupt(format!(
+                "grid axis {} is short at position {position}",
+                columns.first
+            )));
+        };
+        declarations.push(AxisDeclaration {
+            first_degrees,
+            last_degrees,
+            step_degrees,
+        });
+    }
+    Ok(declarations)
+}
+
+fn read_day_grids(
+    days: &Group,
+    day_rows: &[(Date, usize)],
+) -> Result<Vec<MapGrid>, IonexStoreError> {
+    let rows: Vec<usize> = day_rows.iter().map(|&(_, row)| row).collect();
+    let latitudes = read_axis_declarations(days, &rows, LATITUDE_COLUMNS)?;
+    let longitudes = read_axis_declarations(days, &rows, LONGITUDE_COLUMNS)?;
+    let shell_heights: Vec<f64> = Column::new(days, schema::DAY_SHELL_HEIGHT_KM)
+        .open()?
+        .read_rows(&rows)?;
+    let mut grids = Vec::with_capacity(day_rows.len());
+    for (position, &(day, _)) in day_rows.iter().enumerate() {
+        let (Some(&lat_decl), Some(&lon_decl), Some(&shell_height_km)) = (
+            latitudes.get(position),
+            longitudes.get(position),
+            shell_heights.get(position),
+        ) else {
+            return Err(IonexStoreError::Corrupt(format!("{day} has no grid")));
+        };
+        let lat_axis = GridAxis::new(lat_decl).map_err(|err| {
+            IonexStoreError::Corrupt(format!(
+                "{day} grid axis {}: {err}",
+                schema::DAY_LATITUDE_FIRST_DEGREES
+            ))
+        })?;
+        let lon_axis = GridAxis::new(lon_decl).map_err(|err| {
+            IonexStoreError::Corrupt(format!(
+                "{day} grid axis {}: {err}",
+                schema::DAY_LONGITUDE_FIRST_DEGREES
+            ))
+        })?;
+        grids.push(MapGrid {
+            latitudes: LatitudeAxis::new(lat_axis),
+            longitudes: LongitudeAxis::new(lon_axis),
+            shell_height_km,
+        });
+    }
+    Ok(grids)
+}
+
+fn read_day_grid(group: &Group, row: usize, day: Date) -> Result<MapGrid, IonexStoreError> {
+    read_day_grids(group, &[(day, row)])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| IonexStoreError::Corrupt(format!("{day} has no grid")))
+}
+
+fn validate_map_extents(
+    day: Date,
+    nodes_per_map: usize,
+    RawMapColumns {
+        epochs,
+        offsets,
+        counts,
+    }: RawMapColumns<'_>,
+) -> Result<Vec<ValidatedMapExtent>, IonexStoreError> {
+    let mut validated = Vec::with_capacity(epochs.len());
+    for (position, &epoch) in epochs.iter().enumerate() {
+        let (Some(&offset), Some(&count)) = (offsets.get(position), counts.get(position)) else {
+            return Err(IonexStoreError::Corrupt(format!(
+                "{day} map {position} has no values"
+            )));
+        };
+        let rows = StoredValueExtent { offset, count }.rows(day, position)?;
+        let epoch = Timestamp::from_second(epoch).map_err(|err| {
+            IonexStoreError::Corrupt(format!("{epoch} is not a Unix timestamp: {err}"))
+        })?;
+        if rows.len() != nodes_per_map {
+            return Err(IonexStoreError::Corrupt(format!(
+                "{day} map {position} holds {} values on a grid of {nodes_per_map} nodes",
+                rows.len()
+            )));
+        }
+        validated.push(ValidatedMapExtent { epoch, rows });
+    }
+    Ok(validated)
+}
+
+fn contiguous_value_span(extents: &[ValidatedMapExtent]) -> Option<Range<usize>> {
+    let first = extents.first()?;
+    let mut end = first.rows.end;
+    for entry in extents.get(1..)? {
+        if entry.rows.start != end {
+            return None;
+        }
+        end = entry.rows.end;
+    }
+    Some(first.rows.start..end)
+}
+
+fn decode_latitude_bands(
+    tecu: &[f64],
+    presence: &[u8],
     grid: MapGrid,
     day: Date,
     position: usize,
 ) -> Result<Vec<Vec<Option<TotalElectronContent>>>, IonexStoreError> {
+    let latitude_nodes = grid.latitudes.node_count();
     let longitude_nodes = grid.longitudes.node_count();
-    let expected = grid.latitudes.node_count() * longitude_nodes;
-    if rows.len() != expected {
-        return Err(IonexStoreError::Corrupt(format!(
-            "{day} map {position} holds {} values on a grid of {expected} nodes",
-            rows.len()
-        )));
-    }
-
-    let tecu: Vec<f64> = Column::new(group, schema::VALUE_TECU).read_slice(rows.clone())?;
-    let presence: Vec<u8> = Column::new(group, schema::VALUE_PRESENCE).read_slice(rows)?;
-
-    let mut bands = Vec::with_capacity(grid.latitudes.node_count());
-    for band_index in 0..grid.latitudes.node_count() {
+    let mut bands = Vec::with_capacity(latitude_nodes);
+    for band_index in 0..latitude_nodes {
+        let band_start = band_index * longitude_nodes;
         let mut band = Vec::with_capacity(longitude_nodes);
         for node in 0..longitude_nodes {
-            let at = band_index * longitude_nodes + node;
+            let at = band_start + node;
             let (Some(&value), Some(&code)) = (tecu.get(at), presence.get(at)) else {
                 return Err(IonexStoreError::Corrupt(format!(
                     "{day} map {position} node {at} is missing"
@@ -729,13 +1168,30 @@ impl StoredValueExtent {
         let count = usize::try_from(self.count).map_err(|err| {
             IonexStoreError::Corrupt(format!("{day} map {position} count {}: {err}", self.count))
         })?;
-        Ok(start..start + count)
+        let end = start.checked_add(count).ok_or_else(|| {
+            IonexStoreError::Corrupt(format!(
+                "{day} map {position} extent {start} + {count} overflows"
+            ))
+        })?;
+        Ok(start..end)
     }
 }
 
 fn row_index(rows: usize, what: &str) -> Result<u64, IonexStoreError> {
     u64::try_from(rows).map_err(|err| IonexStoreError::Corrupt(format!("{what} {rows}: {err}")))
 }
+
+const LATITUDE_COLUMNS: AxisColumnNames = AxisColumnNames {
+    first: schema::DAY_LATITUDE_FIRST_DEGREES,
+    last: schema::DAY_LATITUDE_LAST_DEGREES,
+    step: schema::DAY_LATITUDE_STEP_DEGREES,
+};
+
+const LONGITUDE_COLUMNS: AxisColumnNames = AxisColumnNames {
+    first: schema::DAY_LONGITUDE_FIRST_DEGREES,
+    last: schema::DAY_LONGITUDE_LAST_DEGREES,
+    step: schema::DAY_LONGITUDE_STEP_DEGREES,
+};
 
 /// Name of the archive file, joined to the data directory by the caller.
 pub const FILE_NAME: &str = "tec.h5";

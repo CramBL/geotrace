@@ -24,10 +24,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gt_ionex::grid::GridPoint;
-use gt_ionex::maps::GlobalIonosphereMaps;
 use gt_ionex::quiet_time::{self, QuietTimeDeviation, QuietTimeDeviationPeak, StormGradeRun};
 use gt_ionex::tec::TotalElectronContent;
-use gt_store::ReadOnlyIonexStore;
+use gt_store::{ArchivedDayMetadata, NodeQuery, ReadOnlyIonexStore};
 use gt_types::{FileIdx, LoadedFile, LoadedTrack, TrackIdx, TrackRef};
 use jiff::civil::Date;
 use jiff::tz::Offset;
@@ -35,7 +34,6 @@ use jiff::{SignedDuration, Timestamp};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::environment_storage::PrunedDays;
-use super::tec;
 
 /// One node's value on one archived day, read from that day's own file at an
 /// offset from the start of the day.
@@ -77,14 +75,14 @@ struct PublishedEpochs {
 }
 
 impl PublishedEpochs {
-    fn of(maps: &GlobalIonosphereMaps, day: Date) -> Option<Self> {
+    fn of(metadata: &ArchivedDayMetadata, day: Date) -> Option<Self> {
         let day_start = start_of_day(day)?;
         Some(Self {
-            interval: maps.interval(),
-            offsets_since_day_start: maps
-                .maps()
+            interval: metadata.interval,
+            offsets_since_day_start: metadata
+                .epochs
                 .iter()
-                .map(|map| map.epoch().duration_since(day_start))
+                .map(|epoch| epoch.duration_since(day_start))
                 .collect(),
         })
     }
@@ -199,17 +197,18 @@ impl QuietTimeDeviationCache {
         store: Option<&ReadOnlyIonexStore>,
         pending: Vec<PendingTrack<'_>>,
     ) {
-        let mut own_days: FxHashMap<Date, Option<GlobalIonosphereMaps>> = FxHashMap::default();
+        let own_day_dates = own_days_of(&pending);
+        let own_days = read_archived_day_metadata(store, &own_day_dates);
         let assessed: Vec<(PendingTrack<'_>, FxHashSet<NodeSample>)> = pending
             .into_iter()
             .map(|pending| {
-                let points = assessment_points(store, &mut own_days, pending.track);
+                let points = assessment_points(&own_days, pending.track);
                 (pending, points)
             })
             .collect();
         let published_epochs: FxHashMap<Date, PublishedEpochs> = own_days
             .iter()
-            .filter_map(|(day, maps)| Some((*day, PublishedEpochs::of(maps.as_ref()?, *day)?)))
+            .filter_map(|(day, metadata)| Some((*day, PublishedEpochs::of(metadata, *day)?)))
             .collect();
         drop(own_days);
 
@@ -252,31 +251,55 @@ impl QuietTimeDeviationCache {
         }
     }
 
-    /// Read every sample the points need that is not already held, one day's
-    /// maps at a time.
     fn read_missing_samples(
         &mut self,
         store: Option<&ReadOnlyIonexStore>,
         points: &FxHashSet<NodeSample>,
     ) {
-        let mut missing: BTreeMap<Date, Vec<NodeSample>> = BTreeMap::new();
+        let mut seen: FxHashSet<NodeSample> = FxHashSet::default();
+        let mut queried_samples: Vec<NodeSample> = Vec::new();
+        let mut queries: Vec<NodeQuery> = Vec::new();
+
         for point in points {
             for day in days_read_for_day(point.day) {
                 let sample = point.on_day(day);
-                if !self.samples.contains_key(&sample) {
-                    missing.entry(day).or_default().push(sample);
+                if self.samples.contains_key(&sample) || !seen.insert(sample) {
+                    continue;
                 }
+                let Some(instant) = sample.instant() else {
+                    self.samples.insert(sample, None);
+                    continue;
+                };
+                queried_samples.push(sample);
+                queries.push(NodeQuery {
+                    day,
+                    node: sample.node,
+                    instant,
+                });
             }
         }
+        if queries.is_empty() {
+            return;
+        }
 
-        for (day, samples) in missing {
-            let maps = tec::read_archived_maps(store, day);
-            for sample in samples {
-                let value = maps
-                    .as_ref()
-                    .zip(sample.instant())
-                    .and_then(|(maps, instant)| maps.node_value_at(sample.node, instant));
-                self.samples.insert(sample, value);
+        let Some(store) = store else {
+            for sample in queried_samples {
+                self.samples.insert(sample, None);
+            }
+            return;
+        };
+
+        match store.sample_nodes(&queries) {
+            Ok(values) => {
+                for (sample, value) in queried_samples.into_iter().zip(values) {
+                    self.samples.insert(sample, value);
+                }
+            }
+            Err(err) => {
+                log::error!("Reading archived TEC node samples: {err}");
+                for sample in queried_samples {
+                    self.samples.insert(sample, None);
+                }
             }
         }
     }
@@ -371,6 +394,32 @@ fn days_read_for_day(day: Date) -> Vec<Date> {
     days
 }
 
+fn own_days_of(pending: &[PendingTrack<'_>]) -> Vec<Date> {
+    let mut days = BTreeSet::new();
+    for entry in pending {
+        if let Some(placed) = entry.track.placed_points() {
+            for point in placed.iter() {
+                let day = Offset::UTC.to_datetime(point.fix.tpv.time().utc()).date();
+                days.insert(day);
+            }
+        }
+    }
+    days.into_iter().collect()
+}
+
+fn read_archived_day_metadata(
+    store: Option<&ReadOnlyIonexStore>,
+    days: &[Date],
+) -> BTreeMap<Date, ArchivedDayMetadata> {
+    let Some(store) = store else {
+        return BTreeMap::new();
+    };
+    store
+        .day_metadata(days)
+        .inspect_err(|err| log::error!("Reading archived TEC day metadata: {err}"))
+        .unwrap_or_default()
+}
+
 /// The grid node and map epoch each of a track's fixes falls on, one entry per
 /// distinct pair.
 ///
@@ -379,8 +428,7 @@ fn days_read_for_day(day: Date) -> Vec<Date> {
 /// full epoch of its day falls on the map that file dates to the next day's
 /// midnight, which is 24 h into the fix's own day.
 fn assessment_points(
-    store: Option<&ReadOnlyIonexStore>,
-    own_days: &mut FxHashMap<Date, Option<GlobalIonosphereMaps>>,
+    own_days: &BTreeMap<Date, ArchivedDayMetadata>,
     track: &LoadedTrack,
 ) -> FxHashSet<NodeSample> {
     track
@@ -391,15 +439,12 @@ fn assessment_points(
             let time = point.fix.tpv.time().utc();
             let day = Offset::UTC.to_datetime(time).date();
             let day_start = start_of_day(day)?;
-            let maps = own_days
-                .entry(day)
-                .or_insert_with(|| tec::read_archived_maps(store, day))
-                .as_ref()?;
-            let epoch = maps.nearest_epoch(time)?;
+            let metadata = own_days.get(&day)?;
+            let epoch = metadata.nearest_epoch(time)?;
             let (latitude, longitude) = point.resolved_position();
             Some(NodeSample {
                 day,
-                node: maps.grid().nearest_node(latitude, longitude)?,
+                node: metadata.grid.nearest_node(latitude, longitude)?,
                 epoch_since_day_start: epoch.duration_since(day_start),
             })
         })

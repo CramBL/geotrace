@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use gt_hdf5_archive::day_index;
+use gt_hdf5_archive::day_index::{self, DayIndex};
 use gt_hdf5_archive::prune::{
     DeclinedRecovery, DeleteState, InterruptedDelete, InterruptedDeleteRecovery,
 };
@@ -13,7 +13,9 @@ use gt_ionex::calendar::COVERAGE_START;
 use gt_ionex::grid::{AxisDeclaration, GridAxis, GridPoint, LatitudeAxis, LongitudeAxis, MapGrid};
 use gt_ionex::maps::{GlobalIonosphereMaps, TecMap};
 use gt_ionex::tec::TotalElectronContent;
-use gt_ionex_store::{FILE_NAME, IonexStore, IonexStoreError, ReadOnlyIonexStore, schema};
+use gt_ionex_store::{
+    FILE_NAME, IonexStore, IonexStoreError, NodeQuery, ReadOnlyIonexStore, schema,
+};
 use gt_test_utils::day_archive::conformance::{self, StoredDayOperations};
 use gt_test_utils::day_archive::{self, ColumnName, GroupPath};
 use gt_types::{Latitude, Longitude};
@@ -660,6 +662,346 @@ fn a_declined_recovery_keeps_the_interrupted_days_and_an_accepted_one_discards_t
 #[test]
 fn a_settled_archive_reports_no_interrupted_delete() {
     conformance::a_settled_archive_reports_no_interrupted_delete(&DAY_OPERATIONS, day(0));
+}
+
+#[test]
+fn day_maps_reads_non_contiguous_and_out_of_order_map_extents() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join(FILE_NAME);
+    let grid = small_grid().expect("small grid");
+    let map_0 = map_over(grid, epoch(day(0), 0), 10.0);
+    let map_1 = map_over(grid, epoch(day(0), 2), 20.0);
+    let map_2 = map_over(grid, epoch(day(0), 4), 30.0);
+    let stored = GlobalIonosphereMaps::new(
+        grid,
+        SignedDuration::from_hours(2),
+        vec![map_0.clone(), map_1.clone(), map_2.clone()],
+    );
+    {
+        let store = IonexStore::open_or_create(&path).expect("open");
+        store
+            .insert_or_replace_day(day(0), HOST, fetched_at(), IonexProduct::Final, &stored)
+            .expect("insert");
+    }
+
+    // Rewrite map_0 and map_2 to swap their value offsets and leave map_1
+    // separated so the contiguous fast path cannot run.
+    {
+        let file = hdf5::File::open_rw(&path).expect("raw open");
+        let maps = file.group(schema::MAPS_GROUP).expect("maps group");
+        let offsets = maps.dataset(schema::MAP_VALUE_OFFSET).expect("offsets");
+        let existing: Vec<u64> = offsets.read_raw().expect("read offsets");
+        assert_eq!(existing, [0, 6, 12]);
+        offsets
+            .write_slice(&[12_u64, 6, 0], 0..3)
+            .expect("swap offsets");
+    }
+
+    let store = ReadOnlyIonexStore::open_existing_read_only(&path).expect("open read-only");
+    let read = store
+        .day_maps(day(0))
+        .expect("read non-contiguous maps")
+        .expect("archived day");
+    let expected = GlobalIonosphereMaps::new(
+        grid,
+        SignedDuration::from_hours(2),
+        vec![
+            map_over(grid, epoch(day(0), 0), 30.0),
+            map_1,
+            map_over(grid, epoch(day(0), 4), 10.0),
+        ],
+    );
+    assert_eq!(read, expected);
+}
+
+#[rstest]
+#[case::contiguous(false)]
+#[case::non_contiguous(true)]
+fn day_maps_rejects_an_unknown_presence_code(#[case] non_contiguous: bool) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join(FILE_NAME);
+    {
+        let store = IonexStore::open_or_create(&path).expect("open");
+        store
+            .insert_or_replace_day(
+                day(0),
+                HOST,
+                fetched_at(),
+                IonexProduct::Final,
+                &day_with_a_gap(day(0)).expect("day with gap"),
+            )
+            .expect("insert");
+    }
+    {
+        let file = hdf5::File::open_rw(&path).expect("raw open");
+        if non_contiguous {
+            file.group(schema::MAPS_GROUP)
+                .and_then(|group| group.dataset(schema::MAP_VALUE_OFFSET))
+                .and_then(|dataset| dataset.write_slice(&[6_u64, 0], 0..2))
+                .expect("swap offsets");
+        }
+        file.group(schema::VALUES_GROUP)
+            .and_then(|group| group.dataset(schema::VALUE_PRESENCE))
+            .and_then(|dataset| dataset.write_slice(&[7_u8], 0..1))
+            .expect("corrupt presence code");
+    }
+
+    let store = ReadOnlyIonexStore::open_existing_read_only(&path).expect("open read-only");
+    match store.day_maps(day(0)) {
+        Err(IonexStoreError::Corrupt(detail)) => assert!(detail.contains("7"), "{detail}"),
+        other => panic!("corrupt presence code succeeded: {other:?}"),
+    }
+}
+
+#[test]
+fn day_metadata_reads_grid_interval_and_epochs_for_archived_days() {
+    let (_dir, store) = day_archive::store_in_a_temp_dir::<IonexStore>().expect("archive");
+    let eastward_grid = grid((10.0, 0.0, -10.0), (0.0, 355.0, 5.0)).expect("eastward grid");
+    let day_0_maps = GlobalIonosphereMaps::new(
+        eastward_grid,
+        SignedDuration::from_hours(2),
+        vec![
+            map_over(eastward_grid, epoch(day(0), 0), 1.0),
+            map_over(eastward_grid, epoch(day(0), 2), 2.0),
+        ],
+    );
+    let empty_day = GlobalIonosphereMaps::new(
+        small_grid().expect("small grid"),
+        SignedDuration::from_hours(1),
+        Vec::new(),
+    );
+    store
+        .insert_or_replace_day(day(0), HOST, fetched_at(), IonexProduct::Final, &day_0_maps)
+        .expect("insert day 0");
+    store
+        .insert_or_replace_day(day(2), HOST, fetched_at(), IonexProduct::Rapid, &empty_day)
+        .expect("insert day 2");
+
+    let metadata = store
+        .day_metadata(&[day(2), day(1), day(0), day(0)])
+        .expect("day metadata");
+    assert_eq!(
+        metadata.keys().copied().collect::<Vec<_>>(),
+        [day(0), day(2)]
+    );
+
+    let meta_0 = metadata.get(&day(0)).expect("day 0 metadata");
+    assert_eq!(meta_0.grid, eastward_grid);
+    assert_eq!(meta_0.interval, SignedDuration::from_hours(2));
+    assert_eq!(meta_0.epochs, [epoch(day(0), 0), epoch(day(0), 2)]);
+    assert_eq!(
+        meta_0.nearest_epoch(epoch(day(0), 1)),
+        day_0_maps.nearest_epoch(epoch(day(0), 1))
+    );
+    assert_eq!(
+        meta_0
+            .grid
+            .nearest_node(Latitude::new(10.0), Longitude::new(-5.0)),
+        Some(GridPoint {
+            latitude_index: 0,
+            longitude_index: 71,
+        })
+    );
+
+    let meta_2 = metadata.get(&day(2)).expect("day 2 metadata");
+    assert_eq!(meta_2.interval, SignedDuration::from_hours(1));
+    assert!(meta_2.epochs.is_empty());
+    assert_eq!(meta_2.nearest_epoch(epoch(day(2), 0)), None);
+}
+
+#[test]
+fn sample_nodes_matches_day_maps_node_value_at_across_edge_cases() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join(FILE_NAME);
+    let small = small_grid().expect("small grid");
+
+    let day_0_maps = day_with_a_gap(day(0)).expect("day with gap");
+    let day_1_maps = published_day(day(1)).expect("published day");
+    let day_3_maps = GlobalIonosphereMaps::new(
+        small,
+        SignedDuration::from_hours(2),
+        vec![
+            map_over(small, epoch(day(3), 0), 10.0),
+            map_over(small, epoch(day(3), 2), 20.0),
+        ],
+    );
+    {
+        let store = IonexStore::open_or_create(&path).expect("open");
+        store
+            .insert_or_replace_day(day(0), HOST, fetched_at(), IonexProduct::Rapid, &day_0_maps)
+            .expect("insert day 0");
+        store
+            .insert_or_replace_day(day(1), HOST, fetched_at(), IonexProduct::Final, &day_1_maps)
+            .expect("insert day 1");
+        store
+            .insert_or_replace_day(day(3), HOST, fetched_at(), IonexProduct::Final, &day_3_maps)
+            .expect("insert day 3");
+    }
+
+    // Reorder day 3's map value offsets so `sample_nodes` also covers
+    // non-contiguous extents.
+    {
+        let file = hdf5::File::open_rw(&path).expect("raw open");
+        let days = file.group(schema::DAYS_GROUP).expect("days");
+        let day_3_extents = DayIndex::new(&days)
+            .extent_of(day(3))
+            .expect("extent")
+            .expect("day 3");
+        let offsets = file
+            .group(schema::MAPS_GROUP)
+            .and_then(|group| group.dataset(schema::MAP_VALUE_OFFSET))
+            .expect("offsets");
+        let current: Vec<u64> = offsets
+            .read_slice_1d(day_3_extents.clone())
+            .expect("read day 3 offsets")
+            .to_vec();
+        let (Some(&first_offset), Some(&second_offset)) = (current.first(), current.get(1)) else {
+            panic!("expected two day 3 offsets, got {current:?}");
+        };
+        offsets
+            .write_slice(&[second_offset, first_offset], day_3_extents)
+            .expect("swap day 3 offsets");
+    }
+
+    let store = ReadOnlyIonexStore::open_existing_read_only(&path).expect("open read-only");
+    let gap_node = GridPoint {
+        latitude_index: 0,
+        longitude_index: 1,
+    };
+    let published_node = GridPoint {
+        latitude_index: 1,
+        longitude_index: 1,
+    };
+    let large_node = GridPoint {
+        latitude_index: 20,
+        longitude_index: 40,
+    };
+    let queries = vec![
+        // Published in map 0 but unpublished in bracketing map 1 at fraction 0.0.
+        NodeQuery {
+            day: day(0),
+            node: gap_node,
+            instant: epoch(day(0), 0),
+        },
+        // Interpolated into an unpublished upper bracket.
+        NodeQuery {
+            day: day(0),
+            node: gap_node,
+            instant: epoch(day(0), 1),
+        },
+        // Last epoch on day 0 at a published node.
+        NodeQuery {
+            day: day(0),
+            node: published_node,
+            instant: epoch(day(0), 2),
+        },
+        // Non-trivial fraction (37 minutes into a 2h interval) on the large grid.
+        NodeQuery {
+            day: day(1),
+            node: large_node,
+            instant: epoch(day(1), 6)
+                .checked_add(SignedDuration::from_mins(37))
+                .expect("instant"),
+        },
+        // Out-of-bounds node on the small grid, in-bounds on the large grid.
+        NodeQuery {
+            day: day(0),
+            node: large_node,
+            instant: epoch(day(0), 0),
+        },
+        // Out-of-range instants before first and after last epoch.
+        NodeQuery {
+            day: day(1),
+            node: large_node,
+            instant: epoch(day(1), -1),
+        },
+        NodeQuery {
+            day: day(1),
+            node: large_node,
+            instant: epoch(day(1), 25),
+        },
+        // Missing day.
+        NodeQuery {
+            day: day(2),
+            node: published_node,
+            instant: epoch(day(2), 0),
+        },
+        // Non-contiguous day 3 interpolated midpoint.
+        NodeQuery {
+            day: day(3),
+            node: published_node,
+            instant: epoch(day(3), 1),
+        },
+    ];
+
+    let sampled = store.sample_nodes(&queries).expect("sample nodes");
+    let expected: Vec<Option<TotalElectronContent>> = queries
+        .iter()
+        .map(|query| {
+            store
+                .day_maps(query.day)
+                .expect("day maps")
+                .and_then(|maps| maps.node_value_at(query.node, query.instant))
+        })
+        .collect();
+
+    assert_eq!(sampled.len(), expected.len());
+    for (index, (actual, want)) in sampled.iter().zip(&expected).enumerate() {
+        assert_eq!(
+            actual.map(|value| value.tecu().to_bits()),
+            want.map(|value| value.tecu().to_bits()),
+            "query {index} mismatch: got {actual:?}, expected {want:?}"
+        );
+    }
+    assert_eq!(
+        sampled.first().copied(),
+        Some(None),
+        "upper-bracket gap propagates"
+    );
+    assert_eq!(sampled.get(2).copied(), Some(tecu(50.0)));
+    assert_eq!(sampled.get(4).copied(), Some(None), "node off small grid");
+    assert_eq!(sampled.get(7).copied(), Some(None), "missing day");
+}
+
+#[test]
+fn sample_nodes_rejects_an_unknown_presence_code() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join(FILE_NAME);
+    {
+        let store = IonexStore::open_or_create(&path).expect("open");
+        store
+            .insert_or_replace_day(
+                day(0),
+                HOST,
+                fetched_at(),
+                IonexProduct::Final,
+                &day_with_a_gap(day(0)).expect("day with gap"),
+            )
+            .expect("insert");
+    }
+    {
+        let file = hdf5::File::open_rw(&path).expect("raw open");
+        file.group(schema::VALUES_GROUP)
+            .and_then(|group| group.dataset(schema::VALUE_PRESENCE))
+            .and_then(|dataset| dataset.write_slice(&[42_u8], 0..1))
+            .expect("corrupt presence code");
+    }
+
+    let store = ReadOnlyIonexStore::open_existing_read_only(&path).expect("open read-only");
+    let err = store
+        .sample_nodes(&[NodeQuery {
+            day: day(0),
+            node: GridPoint {
+                latitude_index: 0,
+                longitude_index: 0,
+            },
+            instant: epoch(day(0), 0),
+        }])
+        .expect_err("corrupt presence code");
+    assert!(
+        matches!(&err, IonexStoreError::Corrupt(detail) if detail.contains("42")),
+        "{err}"
+    );
 }
 
 const HOST: &str = "https://sideshow.jpl.nasa.gov/pub/iono_daily";

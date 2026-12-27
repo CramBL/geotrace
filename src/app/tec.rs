@@ -677,7 +677,7 @@ fn context_day(
 
 /// The maps archived for `day`, reporting a read that failed and treating it
 /// as an unarchived day.
-pub(super) fn read_archived_maps(
+fn read_archived_maps(
     store: Option<&ReadOnlyIonexStore>,
     day: Date,
 ) -> Option<GlobalIonosphereMaps> {

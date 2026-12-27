@@ -77,6 +77,33 @@ fn reading_past_the_end_of_a_column_is_rejected() {
 }
 
 #[test]
+fn an_open_column_reads_scattered_rows_in_order_and_rejects_out_of_range_indices() {
+    let (_dir, file) = archive().unwrap();
+    let group = value_column(&file).unwrap();
+    let column = Column::new(&group, VALUES);
+    column.append(&[10_u32, 20, 30, 40, 50]).expect("append");
+
+    let open = column.open().expect("open column");
+    assert_eq!(open.rows(), 5);
+    assert_eq!(
+        open.read_rows::<u32>(&[]).expect("empty"),
+        Vec::<u32>::new()
+    );
+    assert_eq!(open.read_rows::<u32>(&[2]).expect("single"), [30]);
+    assert_eq!(
+        open.read_rows::<u32>(&[4, 0, 2]).expect("scattered"),
+        [50, 10, 30]
+    );
+    assert_eq!(open.read_slice::<u32>(1..4).expect("slice"), [20, 30, 40]);
+
+    let err = open.read_rows::<u32>(&[1, 5]).expect_err("out of range");
+    assert_eq!(
+        err.to_string(),
+        "archive is inconsistent: values holds 5 rows, requested row 5"
+    );
+}
+
+#[test]
 fn a_row_written_again_replaces_what_it_held() {
     let (_dir, file) = archive().unwrap();
     let group = value_column(&file).unwrap();
@@ -269,6 +296,49 @@ fn entries_come_back_oldest_first() {
         BTreeSet::from([day(0), day(1), day(2)])
     );
     assert_eq!(index.extent_at_row(0, day(2)).expect("extent at row"), 0..1);
+}
+
+#[test]
+fn rows_of_and_extents_at_rows_read_present_days_in_chronological_order() {
+    let (_dir, file) = archive().unwrap();
+    let group = day_index(&file).unwrap();
+    let index = DayIndex::new(&group);
+
+    for (offset, placement) in [
+        (
+            2,
+            RowPlacement {
+                offset: 10,
+                rows: 3,
+            },
+        ),
+        (0, RowPlacement { offset: 0, rows: 2 }),
+        (1, RowPlacement { offset: 5, rows: 4 }),
+    ] {
+        index
+            .insert_or_replace(day(offset), placement, Timestamp::UNIX_EPOCH, HOST)
+            .expect("store");
+    }
+
+    assert!(index.rows_of(&BTreeSet::new()).expect("empty").is_empty());
+    assert!(index.extents_at_rows(&[]).expect("empty").is_empty());
+
+    let found = index
+        .rows_of(&BTreeSet::from([day(2), day(5), day(0)]))
+        .expect("rows_of");
+    assert_eq!(found, [(day(0), 1), (day(2), 0)]);
+    assert_eq!(
+        index.extents_at_rows(&found).expect("extents_at_rows"),
+        [0..2, 10..13]
+    );
+
+    Column::new(&group, day_index::COUNT)
+        .truncate(1)
+        .expect("truncate counts");
+    let err = index
+        .extents_at_rows(&found)
+        .expect_err("truncated count column");
+    assert!(err.to_string().contains("requested row 1"), "{err}");
 }
 
 #[rstest]

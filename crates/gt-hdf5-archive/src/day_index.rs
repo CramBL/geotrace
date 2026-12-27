@@ -4,7 +4,7 @@
 //! it was fetched, and which host served it. One entry turns a day into one
 //! slice of every data column, a day's rows being contiguous.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use hdf5::Group;
@@ -117,6 +117,26 @@ impl<'a> DayIndex<'a> {
         Ok(stored.iter().position(|&indexed| indexed == target))
     }
 
+    /// Which rows of the index hold the dates in `requested` that are stored,
+    /// oldest first.
+    pub fn rows_of(&self, requested: &BTreeSet<Date>) -> Result<Vec<(Date, usize)>, ArchiveError> {
+        if requested.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut wanted: BTreeMap<i32, Date> = BTreeMap::new();
+        for &day in requested {
+            wanted.insert(dates::epoch_days_from_date(day)?, day);
+        }
+        let stored: Vec<i32> = Column::new(self.group, DAY).read()?;
+        let mut found: BTreeMap<Date, usize> = BTreeMap::new();
+        for (row, &epoch_days) in stored.iter().enumerate() {
+            if let Some(&day) = wanted.get(&epoch_days) {
+                found.entry(day).or_insert(row);
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
     /// Which rows of the data columns belong to `day`.
     pub fn extent_of(&self, day: Date) -> Result<Option<Range<usize>>, ArchiveError> {
         let Some(row) = self.row_of(day)? else {
@@ -128,14 +148,32 @@ impl<'a> DayIndex<'a> {
     pub fn extent_at_row(&self, row: usize, day: Date) -> Result<Range<usize>, ArchiveError> {
         let offset = read_single_extent_value::<u64>(self.group, OFFSET, row, day)?;
         let count = read_single_extent_value::<u32>(self.group, COUNT, row, day)?;
-        let start = usize::try_from(offset)
-            .map_err(|err| ArchiveError::Corrupt(format!("{day} offset {offset}: {err}")))?;
-        let count = usize::try_from(count)
-            .map_err(|err| ArchiveError::Corrupt(format!("{day} count {count}: {err}")))?;
-        let end = start.checked_add(count).ok_or_else(|| {
-            ArchiveError::Corrupt(format!("{day} extent {start} + {count} overflows"))
-        })?;
-        Ok(start..end)
+        decode_extent(day, offset, count)
+    }
+
+    /// Which rows of the data columns belong to each `(day, row)` pair, in
+    /// input order.
+    pub fn extents_at_rows(
+        &self,
+        day_rows: &[(Date, usize)],
+    ) -> Result<Vec<Range<usize>>, ArchiveError> {
+        if day_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<usize> = day_rows.iter().map(|&(_, row)| row).collect();
+        let offsets: Vec<u64> = Column::new(self.group, OFFSET).open()?.read_rows(&rows)?;
+        let counts: Vec<u32> = Column::new(self.group, COUNT).open()?.read_rows(&rows)?;
+        let mut extents = Vec::with_capacity(day_rows.len());
+        for (position, &(day, row)) in day_rows.iter().enumerate() {
+            let (Some(&offset), Some(&count)) = (offsets.get(position), counts.get(position))
+            else {
+                return Err(ArchiveError::Corrupt(format!(
+                    "{day} is indexed at row {row} but has no extent"
+                )));
+            };
+            extents.push(decode_extent(day, offset, count)?);
+        }
+        Ok(extents)
     }
 
     /// Point `day` at `placement`, adding the day to the index if it is not
@@ -258,6 +296,17 @@ struct UnindexedColumn<'a> {
 struct UnindexedCheck<'a> {
     indexed: usize,
     columns_with_extra: Vec<UnindexedColumn<'a>>,
+}
+
+fn decode_extent(day: Date, offset: u64, count: u32) -> Result<Range<usize>, ArchiveError> {
+    let start = usize::try_from(offset)
+        .map_err(|err| ArchiveError::Corrupt(format!("{day} offset {offset}: {err}")))?;
+    let count = usize::try_from(count)
+        .map_err(|err| ArchiveError::Corrupt(format!("{day} count {count}: {err}")))?;
+    let end = start.checked_add(count).ok_or_else(|| {
+        ArchiveError::Corrupt(format!("{day} extent {start} + {count} overflows"))
+    })?;
+    Ok(start..end)
 }
 
 fn read_single_extent_value<T: hdf5::H5Type + Copy>(
