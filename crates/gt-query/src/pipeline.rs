@@ -8,14 +8,14 @@
 //! derived metrics reset at each gap.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use gt_types::{DisplayMode, TrackRef};
 
 use crate::check::{CheckedQuery, TableColumn};
 use crate::eval::{
     self, CANCEL_CHECK_INTERVAL, ChannelSamples, ChannelTimeline, MetricProvider, RunSummary,
-    TrackInput, TrackMatches,
+    TimeSpan, TrackInput, TrackMatches,
 };
 use crate::metric::QueryMetric;
 
@@ -80,6 +80,15 @@ impl<P: MetricProvider> MetricProvider for RunView<'_, P> {
         // Channel samples are keyed by absolute time, so the run's time window
         // selects them directly from `self.inner` - no index offset.
         self.inner.channel_span(name, t_lo, t_hi)
+    }
+
+    fn visit_channel_span(
+        &self,
+        name: &str,
+        span: TimeSpan,
+        visit: impl FnMut(&[f64]) -> ControlFlow<()>,
+    ) -> bool {
+        self.inner.visit_channel_span(name, span, visit)
     }
 
     fn channel_timeline(&self, name: &str) -> ChannelTimeline {

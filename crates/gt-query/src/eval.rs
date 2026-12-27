@@ -5,10 +5,13 @@
 //! the run summary - nothing is interpolated or silently skipped.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
+use std::collections::BTreeMap;
+use std::iter;
+use std::mem;
+use std::ops::{ControlFlow, Range};
 
 use gt_types::{TrackRef, VelocitySample, channel};
+use strum::{EnumCount as _, VariantArray as _};
 
 use crate::ast::{Func, ParamName};
 use crate::check::{
@@ -16,7 +19,7 @@ use crate::check::{
     Window,
 };
 use crate::metric::QueryMetric;
-use crate::wrap::WrapPeriod;
+use crate::wrap::{CircularStdFold, DeltaEndpoints, WrapPeriod};
 
 /// A channel's samples over a time span: row-major values in the evaluator's
 /// base units, `columns` per row. A scalar channel has one column. A vector
@@ -124,6 +127,30 @@ pub trait MetricProvider {
     /// yields empty samples. Providers with no channels use the default.
     fn channel_span(&self, _name: &str, _t_lo: f64, _t_hi: f64) -> ChannelSamples {
         ChannelSamples::default()
+    }
+
+    /// Stream each sample row of channel `name` inside `span` in timestamp
+    /// order, stopping when `visit` breaks. Returns `true` when at least one
+    /// sample fell in `span`.
+    ///
+    /// The default reads from [`channel_span`](Self::channel_span).
+    fn visit_channel_span(
+        &self,
+        name: &str,
+        span: TimeSpan,
+        mut visit: impl FnMut(&[f64]) -> ControlFlow<()>,
+    ) -> bool {
+        let (lo, hi) = span.bounds();
+        let samples = self.channel_span(name, lo, hi);
+        if samples.is_empty() {
+            return false;
+        }
+        for row in samples.rows() {
+            if visit(row).is_break() {
+                break;
+            }
+        }
+        true
     }
 
     /// The samples of channel `name` that a channel-source query evaluates
@@ -280,18 +307,17 @@ impl AggregateColumn {
         }
         match &self.source {
             CheckedSource::Points => {
-                let mut ctx = Ctx {
-                    provider,
-                    missing: BTreeSet::new(),
-                    missing_channels: BTreeSet::new(),
-                    non_finite: false,
-                };
+                let mut ctx = Ctx::new(provider);
                 // The channel span is the closed time extent of the match's
                 // points, as a count window's is.
-                let span = TimeSpan::covering(
-                    rows.clone()
-                        .filter_map(|index| ctx.raw(QueryMetric::Time, index)),
-                );
+                let span = if self.expr.references_channel() {
+                    TimeSpan::covering(
+                        rows.clone()
+                            .filter_map(|index| ctx.raw(QueryMetric::Time, index)),
+                    )
+                } else {
+                    None
+                };
                 let window = WindowScope {
                     start: rows.start,
                     end: rows.end,
@@ -322,12 +348,7 @@ impl AggregateColumn {
         let start = rows.start.checked_mul(columns)?;
         let end = rows.end.checked_mul(columns)?;
         let values = timeline.values.get(start..end)?;
-        let mut ctx = Ctx {
-            provider: &NoProvider,
-            missing: BTreeSet::new(),
-            missing_channels: BTreeSet::new(),
-            non_finite: false,
-        };
+        let mut ctx = Ctx::new(&NoProvider);
         eval_num(
             &mut ctx,
             &self.expr,
@@ -432,12 +453,7 @@ fn evaluate_points(
     check_interval: usize,
 ) -> Option<TrackEval> {
     let len = provider.len();
-    let mut ctx = Ctx {
-        provider,
-        missing: BTreeSet::new(),
-        missing_channels: BTreeSet::new(),
-        non_finite: false,
-    };
+    let mut ctx = Ctx::new(provider);
     let mut matched = vec![false; len];
     let mut skips = Skips::default();
     let mut no_room_for_the_window = false;
@@ -449,26 +465,32 @@ fn evaluate_points(
             no_room_for_the_window = true;
         }
         Some(Window::Count(n)) => {
+            let needs_span = query.predicates.iter().any(CExpr::references_channel);
             // A backward time step moves a bound inside a window: each point's
             // time bounds the channel span of every window that holds it.
-            let times: Vec<Option<f64>> = (0..len).map(|i| ctx.raw(QueryMetric::Time, i)).collect();
+            let times: Vec<Option<f64>> = if needs_span {
+                (0..len).map(|i| ctx.raw(QueryMetric::Time, i)).collect()
+            } else {
+                Vec::new()
+            };
             for start in 0..=(len - n.get()) {
                 if start % check_interval == 0 && should_cancel() {
                     return None;
                 }
                 let end = start + n.get();
-                let window = WindowScope {
-                    start,
-                    end,
-                    span: TimeSpan::covering(
+                let span = if needs_span {
+                    TimeSpan::covering(
                         times
                             .get(start..end)
                             .unwrap_or_default()
                             .iter()
                             .flatten()
                             .copied(),
-                    ),
+                    )
+                } else {
+                    None
                 };
+                let window = WindowScope { start, end, span };
                 apply_window(query, &mut ctx, &mut matched, &mut skips, window);
             }
         }
@@ -496,22 +518,16 @@ fn evaluate_points(
             }
         }
     }
-    Some(TrackEval {
-        matched,
-        skipped: skips.per_metric,
-        skipped_channels: skips.per_channel,
-        skipped_non_finite: skips.non_finite,
-        no_room_for_the_window,
-    })
+    Some(skips.into_track_eval(matched, no_room_for_the_window))
 }
 
 /// Evaluate one window: mark the points of a match its provider offers, record
 /// a skip on a poisoned window, do nothing on no-match.
-fn apply_window<P: MetricProvider>(
-    query: &CheckedQuery,
-    ctx: &mut Ctx<'_, P>,
+fn apply_window<'a, P: MetricProvider>(
+    query: &'a CheckedQuery,
+    ctx: &mut Ctx<'a, P>,
     matched: &mut [bool],
-    skips: &mut Skips,
+    skips: &mut Skips<'a>,
     window: WindowScope,
 ) {
     match verdict(query, ctx, Scope::Window(window)) {
@@ -534,11 +550,11 @@ fn apply_window<P: MetricProvider>(
 /// points whose time lands in `[t, t + secs)`, within the anchor's own
 /// chronological run and requiring the full duration to fit in that run.
 /// Returns `None` on cancellation, else whether no window fit.
-fn duration_windows<P: MetricProvider>(
-    query: &CheckedQuery,
-    ctx: &mut Ctx<'_, P>,
+fn duration_windows<'a, P: MetricProvider>(
+    query: &'a CheckedQuery,
+    ctx: &mut Ctx<'a, P>,
     matched: &mut [bool],
-    skips: &mut Skips,
+    skips: &mut Skips<'a>,
     secs: f64,
     should_cancel: &impl Fn() -> bool,
     check_interval: usize,
@@ -557,6 +573,7 @@ fn duration_windows<P: MetricProvider>(
         else {
             continue;
         };
+        let mut end = run.start;
         for start in run.clone() {
             if start % check_interval == 0 && should_cancel() {
                 return None;
@@ -572,10 +589,10 @@ fn duration_windows<P: MetricProvider>(
                 continue;
             }
             any_fit = true;
-            // The contiguous points of the run with time in
-            // `[t_start, t_start + secs)`. The anchor itself always fits.
+            // `end` advances monotonically across anchors because timestamps
+            // never decrease inside a run.
             let end_time = t_start + secs;
-            let mut end = start;
+            end = end.max(start);
             while end < run.end
                 && times
                     .get(end)
@@ -615,12 +632,7 @@ fn evaluate_channel_source(
 ) -> Option<TrackEval> {
     let timeline = provider.channel_timeline(name);
     let len = timeline.times.len();
-    let mut ctx = Ctx {
-        provider,
-        missing: BTreeSet::new(),
-        missing_channels: BTreeSet::new(),
-        non_finite: false,
-    };
+    let mut ctx = Ctx::new(provider);
     let mut matched = vec![false; len];
     let mut skips = Skips::default();
     let mut no_room_for_the_window = false;
@@ -674,22 +686,16 @@ fn evaluate_channel_source(
             }
         }
     }
-    Some(TrackEval {
-        matched,
-        skipped: skips.per_metric,
-        skipped_channels: skips.per_channel,
-        skipped_non_finite: skips.non_finite,
-        no_room_for_the_window,
-    })
+    Some(skips.into_track_eval(matched, no_room_for_the_window))
 }
 
 /// Evaluate one channel-source window over the `samples` index range: mark them
 /// on a match, record a skip on a poisoned window, do nothing on no-match.
-fn apply_sample_window<P: MetricProvider>(
-    query: &CheckedQuery,
-    ctx: &mut Ctx<'_, P>,
+fn apply_sample_window<'a, P: MetricProvider>(
+    query: &'a CheckedQuery,
+    ctx: &mut Ctx<'a, P>,
     matched: &mut [bool],
-    skips: &mut Skips,
+    skips: &mut Skips<'a>,
     timeline: &ChannelTimeline,
     samples: Range<usize>,
 ) {
@@ -720,11 +726,11 @@ fn apply_sample_window<P: MetricProvider>(
     clippy::too_many_arguments,
     reason = "the channel-source window loop threads the same evaluation state as duration_windows, plus the sample timeline; a struct would not group anything meaningfully reusable"
 )]
-fn sample_duration_windows<P: MetricProvider>(
-    query: &CheckedQuery,
-    ctx: &mut Ctx<'_, P>,
+fn sample_duration_windows<'a, P: MetricProvider>(
+    query: &'a CheckedQuery,
+    ctx: &mut Ctx<'a, P>,
     matched: &mut [bool],
-    skips: &mut Skips,
+    skips: &mut Skips<'a>,
     timeline: &ChannelTimeline,
     secs: f64,
     should_cancel: &impl Fn() -> bool,
@@ -739,6 +745,7 @@ fn sample_duration_windows<P: MetricProvider>(
         else {
             continue;
         };
+        let mut end = run.start;
         for start in run.clone() {
             if start % check_interval == 0 && should_cancel() {
                 return None;
@@ -751,7 +758,7 @@ fn sample_duration_windows<P: MetricProvider>(
             }
             any_fit = true;
             let end_time = t_start + secs;
-            let mut end = start;
+            end = end.max(start);
             while end < run.end && timeline.times.get(end).is_some_and(|&t| t < end_time) {
                 end += 1;
             }
@@ -763,37 +770,73 @@ fn sample_duration_windows<P: MetricProvider>(
 
 /// Skip tallies accumulated during one track's evaluation, kept apart from the
 /// matched mask so both can be mutated in the same loop.
-#[derive(Default)]
-struct Skips {
-    per_metric: BTreeMap<QueryMetric, usize>,
-    per_channel: BTreeMap<String, usize>,
+struct Skips<'a> {
+    per_metric: [usize; QueryMetric::COUNT],
+    per_channel: BTreeMap<&'a str, usize>,
     non_finite: usize,
 }
 
-impl Skips {
-    fn record<P: MetricProvider>(&mut self, ctx: &Ctx<'_, P>) {
-        for metric in &ctx.missing {
-            *self.per_metric.entry(*metric).or_insert(0) += 1;
+impl<'a> Skips<'a> {
+    fn record<P: MetricProvider>(&mut self, ctx: &Ctx<'a, P>) {
+        for index in ctx.missing.iter_indices() {
+            if let Some(count) = self.per_metric.get_mut(index) {
+                *count += 1;
+            }
         }
-        for channel in &ctx.missing_channels {
-            *self.per_channel.entry(channel.clone()).or_insert(0) += 1;
+        for &channel in &ctx.missing_channels {
+            *self.per_channel.entry(channel).or_insert(0) += 1;
         }
         if ctx.non_finite {
             self.non_finite += 1;
+        }
+    }
+
+    fn into_track_eval(self, matched: Vec<bool>, no_room_for_the_window: bool) -> TrackEval {
+        let skipped = self
+            .per_metric
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, count)| count > 0)
+            .filter_map(|(index, count)| {
+                QueryMetric::VARIANTS
+                    .get(index)
+                    .copied()
+                    .map(|metric| (metric, count))
+            })
+            .collect();
+        let skipped_channels = self
+            .per_channel
+            .into_iter()
+            .map(|(name, count)| (name.to_owned(), count))
+            .collect();
+        TrackEval {
+            matched,
+            skipped,
+            skipped_channels,
+            skipped_non_finite: self.non_finite,
+            no_room_for_the_window,
+        }
+    }
+}
+
+impl Default for Skips<'_> {
+    fn default() -> Self {
+        Self {
+            per_metric: [0; QueryMetric::COUNT],
+            per_channel: BTreeMap::new(),
+            non_finite: 0,
         }
     }
 }
 
 /// All `where` stages must hold. A missing value in any of them poisons the
 /// whole point or window to "skipped".
-fn verdict<P: MetricProvider>(
-    query: &CheckedQuery,
-    ctx: &mut Ctx<'_, P>,
-    scope: Scope,
+fn verdict<'a, P: MetricProvider>(
+    query: &'a CheckedQuery,
+    ctx: &mut Ctx<'a, P>,
+    scope: Scope<'_>,
 ) -> Option<bool> {
-    ctx.missing.clear();
-    ctx.missing_channels.clear();
-    ctx.non_finite = false;
+    ctx.clear_skips();
     let mut all = true;
     let mut poisoned = false;
     for predicate in &query.predicates {
@@ -864,19 +907,63 @@ enum Scope<'a> {
     Window(WindowScope),
 }
 
-struct Ctx<'a, P: MetricProvider> {
-    provider: &'a P,
-    /// Metrics that came up missing in the current point/window evaluation.
-    missing: BTreeSet<QueryMetric>,
-    /// Channels with no samples in the current window's span.
-    missing_channels: BTreeSet<String>,
-    non_finite: bool,
+#[derive(Clone, Copy, Default)]
+struct MissingMetrics(u64);
+
+impl MissingMetrics {
+    fn insert(&mut self, metric: QueryMetric) {
+        const {
+            assert!(QueryMetric::COUNT <= u64::BITS as usize);
+        }
+        self.0 |= 1_u64 << (metric as u32);
+    }
+
+    fn clear(&mut self) {
+        self.0 = 0;
+    }
+
+    fn iter_indices(self) -> impl Iterator<Item = usize> {
+        let mut bits = self.0;
+        iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let index = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(index)
+        })
+    }
 }
 
-impl<P: MetricProvider> Ctx<'_, P> {
-    /// Provider value with NaN/inf treated as missing, without attribution.
-    fn raw(&self, metric: QueryMetric, index: usize) -> Option<f64> {
-        raw_value(self.provider, metric, index)
+struct Ctx<'a, P: MetricProvider> {
+    provider: &'a P,
+    missing: MissingMetrics,
+    missing_channels: Vec<&'a str>,
+    non_finite: bool,
+    aggregate_scratch: Vec<f64>,
+}
+
+impl<'a, P: MetricProvider> Ctx<'a, P> {
+    fn new(provider: &'a P) -> Self {
+        Self {
+            provider,
+            missing: MissingMetrics::default(),
+            missing_channels: Vec::new(),
+            non_finite: false,
+            aggregate_scratch: Vec::new(),
+        }
+    }
+
+    fn clear_skips(&mut self) {
+        self.missing.clear();
+        self.missing_channels.clear();
+        self.non_finite = false;
+    }
+
+    fn record_missing_channel(&mut self, name: &'a str) {
+        if !self.missing_channels.contains(&name) {
+            self.missing_channels.push(name);
+        }
     }
 
     /// Returns `None` for a value that is NaN or infinite, and counts the
@@ -902,6 +989,11 @@ impl<P: MetricProvider> Ctx<'_, P> {
             self.missing.insert(metric);
         }
         value
+    }
+
+    /// Provider value with NaN/inf treated as missing, without attribution.
+    fn raw(&self, metric: QueryMetric, index: usize) -> Option<f64> {
+        raw_value(self.provider, metric, index)
     }
 }
 
@@ -932,7 +1024,11 @@ pub fn derived_accel(provider: &impl MetricProvider, index: usize) -> Option<f64
 
 /// Condition nodes. The checker guarantees which nodes are conditions: a value
 /// node here is a checker bug and yields `None`.
-fn eval_bool<P: MetricProvider>(ctx: &mut Ctx<'_, P>, expr: &CExpr, scope: Scope) -> Option<bool> {
+fn eval_bool<'a, P: MetricProvider>(
+    ctx: &mut Ctx<'a, P>,
+    expr: &'a CExpr,
+    scope: Scope<'_>,
+) -> Option<bool> {
     match expr {
         CExpr::Not(inner) => eval_bool(ctx, inner, scope).map(|b| !b),
         CExpr::Cmp { op, lhs, rhs } => {
@@ -975,7 +1071,11 @@ fn eval_bool<P: MetricProvider>(ctx: &mut Ctx<'_, P>, expr: &CExpr, scope: Scope
 }
 
 /// Value nodes, in base units.
-fn eval_num<P: MetricProvider>(ctx: &mut Ctx<'_, P>, expr: &CExpr, scope: Scope) -> Option<f64> {
+fn eval_num<'a, P: MetricProvider>(
+    ctx: &mut Ctx<'a, P>,
+    expr: &'a CExpr,
+    scope: Scope<'_>,
+) -> Option<f64> {
     match expr {
         CExpr::Const(v) => Some(*v),
         CExpr::Metric(metric) => match scope {
@@ -1033,119 +1133,242 @@ fn eval_num<P: MetricProvider>(ctx: &mut Ctx<'_, P>, expr: &CExpr, scope: Scope)
     }
 }
 
-fn both_nums<P: MetricProvider>(
-    ctx: &mut Ctx<'_, P>,
-    lhs: &CExpr,
-    rhs: &CExpr,
-    scope: Scope,
+fn both_nums<'a, P: MetricProvider>(
+    ctx: &mut Ctx<'a, P>,
+    lhs: &'a CExpr,
+    rhs: &'a CExpr,
+    scope: Scope<'_>,
 ) -> Option<(f64, f64)> {
     let l = eval_num(ctx, lhs, scope);
     let r = eval_num(ctx, rhs, scope);
     Some((l?, r?))
 }
 
-/// Evaluate the aggregate argument once per sample of channel `name` in the
-/// window's time span, each argument seeing that sample's whole row (so a
-/// `@name.x`/`@name.y`/`norm` reads aligned columns). An absent span (no point
-/// of the window had a timestamp) reports a missing time. A span with no samples
-/// reports the missing channel. Either way the aggregate poisons.
-fn reduce_channel<P: MetricProvider>(
-    ctx: &mut Ctx<'_, P>,
-    name: &str,
-    arg: &CExpr,
-    window: WindowScope,
-) -> Option<Vec<f64>> {
-    let Some(span) = window.span else {
-        ctx.missing.insert(QueryMetric::Time);
-        return None;
-    };
-    let samples = ctx.provider.channel_span(name, span.lo, span.hi);
-    if samples.is_empty() {
-        ctx.missing_channels.insert(name.to_owned());
-        return None;
+enum AggregatePlan {
+    Buffered(BufferedAggregate),
+    Streaming(StreamingAggregate),
+}
+
+impl AggregatePlan {
+    fn for_call(func: Func, wrap: Option<WrapPeriod>) -> Option<Self> {
+        Some(match func {
+            Func::Avg => Self::Streaming(StreamingAggregate::Avg { sum: 0.0, count: 0 }),
+            Func::Min => Self::Streaming(StreamingAggregate::Min {
+                min: f64::INFINITY,
+                seen: false,
+            }),
+            Func::Max => Self::Streaming(StreamingAggregate::Max {
+                max: f64::NEG_INFINITY,
+                seen: false,
+            }),
+            Func::First => Self::Streaming(StreamingAggregate::First(None)),
+            Func::Last => Self::Streaming(StreamingAggregate::Last(None)),
+            Func::Delta => Self::Streaming(StreamingAggregate::Delta {
+                wrap,
+                first: None,
+                last: 0.0,
+            }),
+            Func::Spread => match wrap {
+                Some(period) => Self::Buffered(BufferedAggregate::CircularSpread(period)),
+                None => Self::Streaming(StreamingAggregate::LinearSpread {
+                    min: f64::INFINITY,
+                    max: f64::NEG_INFINITY,
+                    seen: false,
+                }),
+            },
+            Func::Std => match wrap {
+                Some(period) => {
+                    Self::Streaming(StreamingAggregate::CircularStd(period.circular_std_fold()))
+                }
+                None => Self::Buffered(BufferedAggregate::LinearStd),
+            },
+            Func::Var => Self::Buffered(BufferedAggregate::LinearVar),
+            // The checker never emits `abs`, `sqrt`, or `norm` as an
+            // aggregate. They are scalar `CExpr` nodes.
+            Func::Abs | Func::Sqrt | Func::Norm => return None,
+        })
     }
-    let mut values = Vec::with_capacity(samples.values.len() / samples.columns.max(1));
-    for row in samples.rows() {
-        values.push(eval_num(ctx, arg, Scope::Sample(row))?);
+}
+
+enum BufferedAggregate {
+    CircularSpread(WrapPeriod),
+    LinearStd,
+    LinearVar,
+}
+
+impl BufferedAggregate {
+    fn reduce(self, values: &mut [f64]) -> Option<f64> {
+        if values.is_empty() {
+            return None;
+        }
+        Some(match self {
+            Self::CircularSpread(period) => period.spread(values),
+            Self::LinearStd => population_std(values),
+            Self::LinearVar => population_variance(values),
+        })
     }
-    Some(values)
+}
+
+enum StreamingAggregate {
+    Avg {
+        sum: f64,
+        count: usize,
+    },
+    CircularStd(CircularStdFold),
+    Delta {
+        wrap: Option<WrapPeriod>,
+        first: Option<f64>,
+        last: f64,
+    },
+    First(Option<f64>),
+    Last(Option<f64>),
+    LinearSpread {
+        min: f64,
+        max: f64,
+        seen: bool,
+    },
+    Max {
+        max: f64,
+        seen: bool,
+    },
+    Min {
+        min: f64,
+        seen: bool,
+    },
+}
+
+impl StreamingAggregate {
+    fn push(&mut self, value: f64) {
+        match self {
+            Self::Avg { sum, count } => {
+                *sum += value;
+                *count += 1;
+            }
+            Self::CircularStd(fold) => fold.push(value),
+            Self::Delta { first, last, .. } => {
+                if first.is_none() {
+                    *first = Some(value);
+                }
+                *last = value;
+            }
+            Self::First(first) => {
+                if first.is_none() {
+                    *first = Some(value);
+                }
+            }
+            Self::Last(last) => *last = Some(value),
+            Self::LinearSpread { min, max, seen } => {
+                *min = min.min(value);
+                *max = max.max(value);
+                *seen = true;
+            }
+            Self::Max { max, seen } => {
+                *max = max.max(value);
+                *seen = true;
+            }
+            Self::Min { min, seen } => {
+                *min = min.min(value);
+                *seen = true;
+            }
+        }
+    }
+
+    fn finish(self) -> Option<f64> {
+        match self {
+            Self::Avg { sum, count } => (count > 0).then(|| sum / count as f64),
+            Self::CircularStd(fold) => fold.finish(),
+            Self::Delta { wrap, first, last } => {
+                let first = first?;
+                Some(match wrap {
+                    Some(period) => period.delta_endpoints(DeltaEndpoints { first, last }),
+                    None => last - first,
+                })
+            }
+            Self::First(first) => first,
+            Self::Last(last) => last,
+            Self::LinearSpread { min, max, seen } => seen.then_some(max - min),
+            Self::Max { max, seen } => seen.then_some(max),
+            Self::Min { min, seen } => seen.then_some(min),
+        }
+    }
+}
+
+fn try_for_each_window_value<'a, P: MetricProvider>(
+    ctx: &mut Ctx<'a, P>,
+    source: &'a AggSource,
+    arg: &'a CExpr,
+    scope: Scope<'_>,
+    mut on_value: impl FnMut(f64),
+) -> Option<()> {
+    match scope {
+        Scope::Window(window) => match source {
+            AggSource::Channel(name) => {
+                let Some(span) = window.span else {
+                    ctx.missing.insert(QueryMetric::Time);
+                    return None;
+                };
+                let provider = ctx.provider;
+                let mut failed = false;
+                let had_samples = provider.visit_channel_span(name, span, |row| {
+                    if let Some(value) = eval_num(ctx, arg, Scope::Sample(row)) {
+                        on_value(value);
+                        ControlFlow::Continue(())
+                    } else {
+                        failed = true;
+                        ControlFlow::Break(())
+                    }
+                });
+                if !had_samples {
+                    ctx.record_missing_channel(name.as_str());
+                    return None;
+                }
+                if failed {
+                    return None;
+                }
+            }
+            AggSource::Points => {
+                for index in window.start..window.end {
+                    on_value(eval_num(ctx, arg, Scope::Point(index))?);
+                }
+            }
+        },
+        Scope::SampleWindow { rows, columns } => {
+            for row in rows.chunks_exact(columns.max(1)) {
+                on_value(eval_num(ctx, arg, Scope::Sample(row))?);
+            }
+        }
+        Scope::Point(_) | Scope::Sample(_) => return None,
+    }
+    Some(())
 }
 
 /// Reduce the aggregate argument over the window: a channel's own samples in
 /// the time span, or the metric's values over the window's points, per the
 /// source the checker resolved. Any missing value poisons the whole aggregate.
-fn aggregate<P: MetricProvider>(
-    ctx: &mut Ctx<'_, P>,
+fn aggregate<'a, P: MetricProvider>(
+    ctx: &mut Ctx<'a, P>,
     func: Func,
     wrap: Option<WrapPeriod>,
-    source: &AggSource,
-    arg: &CExpr,
-    scope: Scope,
+    source: &'a AggSource,
+    arg: &'a CExpr,
+    scope: Scope<'_>,
 ) -> Option<f64> {
-    let values = match scope {
-        // A points-source window: reduce the metric over its points, or the
-        // channel's samples over the window's time span.
-        Scope::Window(window) => match source {
-            AggSource::Channel(name) => reduce_channel(ctx, name, arg, window)?,
-            AggSource::Points => {
-                let mut values = Vec::with_capacity(window.end - window.start);
-                for index in window.start..window.end {
-                    values.push(eval_num(ctx, arg, Scope::Point(index))?);
-                }
-                values
-            }
-        },
-        // A channel-source window: reduce over the window's own sample rows.
-        Scope::SampleWindow { rows, columns } => {
-            let mut values = Vec::with_capacity(rows.len() / columns.max(1));
-            for row in rows.chunks_exact(columns.max(1)) {
-                values.push(eval_num(ctx, arg, Scope::Sample(row))?);
-            }
-            values
+    match AggregatePlan::for_call(func, wrap)? {
+        AggregatePlan::Streaming(mut fold) => {
+            try_for_each_window_value(ctx, source, arg, scope, |value| fold.push(value))?;
+            ctx.finite_or_poison(fold.finish()?)
         }
-        Scope::Point(_) | Scope::Sample(_) => return None,
-    };
-    reduce_values(func, wrap, values, ctx)
-}
-
-/// Reduce a window's gathered per-sample `values` by `func`. A non-finite
-/// result (overflow, or the circular-std singularity) poisons.
-fn reduce_values<P: MetricProvider>(
-    func: Func,
-    wrap: Option<WrapPeriod>,
-    mut values: Vec<f64>,
-    ctx: &mut Ctx<'_, P>,
-) -> Option<f64> {
-    let (first, last) = (values.first().copied()?, values.last().copied()?);
-    let value = match func {
-        Func::Avg => values.iter().sum::<f64>() / values.len() as f64,
-        Func::Min => values.iter().copied().fold(f64::INFINITY, f64::min),
-        Func::Max => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        Func::First => first,
-        Func::Last => last,
-        Func::Delta => match wrap {
-            Some(period) => period.delta(&values),
-            None => last - first,
-        },
-        Func::Spread => match wrap {
-            Some(period) => period.spread(&mut values),
-            None => {
-                let min = values.iter().copied().fold(f64::INFINITY, f64::min);
-                let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                max - min
-            }
-        },
-        Func::Std => match wrap {
-            Some(period) => period.std(&values),
-            None => population_std(&values),
-        },
-        // The checker rejects var on a wrapping angle, so it is always linear.
-        Func::Var => population_variance(&values),
-        // The checker never emits `abs`, `sqrt`, or `norm` as an aggregate.
-        // They are their own scalar `CExpr` nodes.
-        Func::Abs | Func::Sqrt | Func::Norm => return None,
-    };
-    ctx.finite_or_poison(value)
+        AggregatePlan::Buffered(buffered) => {
+            let mut values = mem::take(&mut ctx.aggregate_scratch);
+            values.clear();
+            let result =
+                try_for_each_window_value(ctx, source, arg, scope, |value| values.push(value))
+                    .and_then(|()| buffered.reduce(&mut values))
+                    .and_then(|value| ctx.finite_or_poison(value));
+            ctx.aggregate_scratch = values;
+            result
+        }
+    }
 }
 
 /// Population standard deviation (divided by N) of the window's values.

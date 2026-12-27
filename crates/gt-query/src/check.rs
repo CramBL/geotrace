@@ -347,6 +347,33 @@ pub(crate) enum CExpr {
     Sqrt(Box<CExpr>),
 }
 
+impl CExpr {
+    pub(crate) fn references_channel(&self) -> bool {
+        match self {
+            Self::Agg {
+                source: AggSource::Channel(_),
+                ..
+            }
+            | Self::Channel(_)
+            | Self::Norm(_) => true,
+            Self::Agg {
+                source: AggSource::Points,
+                arg,
+                ..
+            }
+            | Self::Abs(arg)
+            | Self::Neg(arg)
+            | Self::Not(arg)
+            | Self::Sqrt(arg) => arg.references_channel(),
+            Self::Power { base, .. } => base.references_channel(),
+            Self::Arith { lhs, rhs, .. }
+            | Self::Cmp { lhs, rhs, .. }
+            | Self::Logic { lhs, rhs, .. } => lhs.references_channel() || rhs.references_channel(),
+            Self::Const(_) | Self::Metric(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CmpOp {
     Eq,
