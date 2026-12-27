@@ -45,7 +45,8 @@ case "$command" in
         ' > "$context/parent-config"
         sed "/^FROM scratch$/r $context/parent-config" docker/ci/cross/Dockerfile \
             > "$context/docker/ci/cross/Dockerfile"
-        docker build --platform "$platform" --file "$context/docker/ci/cross/Dockerfile" \
+        docker build --platform "$platform" --provenance=false --sbom=false \
+            --file "$context/docker/ci/cross/Dockerfile" \
             --build-arg "BASE_IMAGE=$parent" \
             --build-arg "SOURCE_REVISION=$(git rev-parse HEAD)" \
             --tag "$image" "$context"

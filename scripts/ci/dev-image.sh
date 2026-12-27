@@ -32,7 +32,8 @@ context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
 cp --parents "${inputs[@]}" "$context"
 
-docker build --platform linux/amd64 --target "$target" --file "$context/Dockerfile" \
+docker build --platform linux/amd64 --provenance=false --sbom=false \
+    --target "$target" --file "$context/Dockerfile" \
     --build-arg "SOURCE_REVISION=$(git rev-parse HEAD)" \
     --tag "$image" "$context"
 
