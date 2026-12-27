@@ -81,7 +81,22 @@ impl EntryMatches {
         self.words
             .iter()
             .enumerate()
+            .filter(|(_, word)| **word != 0)
             .flat_map(|(word_index, word)| set_bits(*word, word_index * BITS_PER_WORD))
+    }
+
+    pub(crate) fn matched_indices_vec(&self) -> Vec<usize> {
+        let mut indices = Vec::with_capacity(self.match_count);
+        for (word_index, &word) in self.words.iter().enumerate() {
+            let mut remaining = word;
+            let base = word_index * BITS_PER_WORD;
+            while remaining != 0 {
+                let bit = remaining.trailing_zeros() as usize;
+                remaining &= remaining.wrapping_sub(1);
+                indices.push(base.saturating_add(bit));
+            }
+        }
+        indices
     }
 
     fn word(&self, word_index: usize) -> u64 {

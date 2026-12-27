@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use strum::{Display, EnumIter};
 
 use super::matches::EntryMatches;
@@ -11,13 +13,14 @@ pub enum FilterGroupOperator {
 
 impl FilterGroupOperator {
     /// Returns `None` when the group has no participating conditions.
-    pub fn compose(self, conditions: &[&EntryMatches]) -> Option<EntryMatches> {
-        if conditions.is_empty() {
-            return None;
+    pub fn compose<'a>(self, conditions: &[&'a EntryMatches]) -> Option<Cow<'a, EntryMatches>> {
+        match conditions {
+            [] => None,
+            [only] => Some(Cow::Borrowed(*only)),
+            many => Some(Cow::Owned(match self {
+                Self::All => EntryMatches::intersection(many),
+                Self::Any => EntryMatches::union(many),
+            })),
         }
-        Some(match self {
-            Self::All => EntryMatches::intersection(conditions),
-            Self::Any => EntryMatches::union(conditions),
-        })
     }
 }

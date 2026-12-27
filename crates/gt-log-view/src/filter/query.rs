@@ -181,12 +181,12 @@ fn scan_entries_in_chunks_of(
     words_per_chunk: NonZeroUsize,
 ) -> Option<EntryMatches> {
     let entries = log.entries();
-    let services: Vec<_> = log.services_by_first_appearance().collect();
+    let prepared = compiled.prepare_for_log(log);
     let entries_per_chunk = words_per_chunk.get().saturating_mul(BITS_PER_WORD);
     let scan_chunk = |(chunk_index, chunk): (usize, &[LogEntry])| {
         is_current().then(|| {
-            MatchChunk::of(chunk.iter().enumerate().map(|(offset, _)| {
-                compiled.matches_entry(log, chunk_index * entries_per_chunk + offset, &services)
+            MatchChunk::of(chunk.iter().enumerate().map(|(offset, entry)| {
+                prepared.matches_entry(log, chunk_index * entries_per_chunk + offset, entry)
             }))
         })
     };
@@ -307,16 +307,55 @@ mod tests {
             .map(|index| format!("2026-01-01 00:00:00 service{index}: logged\n"))
             .collect();
         text.push_str("2026-01-01 00:00:01 navsyncd[123]: logged\n");
+        text.push_str("2026-01-01 00:00:02 otherd[456]: logged\n");
         let log = test_util::parsed_log_of_text(&text);
-        let matches = scan_entries(
+        let navsyncd_matches = scan_entries(
             &log,
             &FilterPattern::Service("navsyncd".into()).compile().unwrap(),
             &|| true,
         )
         .unwrap();
         assert_eq!(
-            matches.matched_entry_indices().collect::<Vec<_>>(),
+            navsyncd_matches.matched_entry_indices().collect::<Vec<_>>(),
             [usize::from(u16::MAX) + 1]
+        );
+        let boundary_name = format!("service{}", u16::MAX);
+        let boundary_matches = scan_entries(
+            &log,
+            &FilterPattern::Service(boundary_name).compile().unwrap(),
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(
+            boundary_matches.matched_entry_indices().collect::<Vec<_>>(),
+            [usize::from(u16::MAX)]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::non_ascii_query("CAFÉ", vec![0, 1])]
+    #[case::ascii_query_matches_kelvin_sign("k-node", vec![2, 3])]
+    fn hostname_conditions_preserve_unicode_case_folding(
+        #[case] query: &str,
+        #[case] expected: Vec<usize>,
+    ) {
+        const KELVIN_SIGN: &str = "K";
+        let text = format!(
+            "2026-01-01 00:00:00 café svc: a\n\
+             2026-01-01 00:00:01 CAFÉ svc: b\n\
+             2026-01-01 00:00:02 {KELVIN_SIGN}-node svc: c\n\
+             2026-01-01 00:00:03 K-node svc: d\n"
+        );
+        let log = test_util::parsed_log_of_text(&text);
+        let matches = scan_entries(
+            &log,
+            &FilterPattern::Hostname(query.into()).compile().unwrap(),
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(
+            matches.matched_entry_indices().collect::<Vec<_>>(),
+            expected
         );
     }
 
