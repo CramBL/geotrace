@@ -440,3 +440,40 @@ fn observation_carriers_preserve_dop_continuity_and_reported_carrier_dop() {
         vec![vec![[0.0, 0.9], [1.0, 1.0], [2.0, 1.1]]]
     );
 }
+
+#[test]
+fn global_complete_reports_preserve_zero_baselines_for_absent_constellations() {
+    let points: Vec<_> = points_at(&[0, 1, 2])
+        .into_iter()
+        .map(|point| {
+            let satellites = Satellites::new(
+                Some(point.tpv.time()),
+                None,
+                vec![Satellite::new(
+                    Constellation::Gps,
+                    1,
+                    Some(45.0),
+                    Some(90.0),
+                    Some(40.0),
+                    true,
+                )],
+            );
+            NavPoint::new(point.tpv, Some(satellites))
+        })
+        .collect();
+
+    let output = series(points);
+    assert!(!output.present.contains(Constellation::Glonass));
+    assert_eq!(
+        drawn_runs(&output, MetricKind::GlonassFix, usize::MAX),
+        vec![vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]]
+    );
+    assert_eq!(
+        drawn_runs(&output, MetricKind::GlonassSeen, usize::MAX),
+        vec![vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]]
+    );
+    assert_eq!(
+        drawn_runs(&output, MetricKind::SlipGlonass, usize::MAX),
+        vec![vec![[1.0, 0.0], [2.0, 0.0]]]
+    );
+}

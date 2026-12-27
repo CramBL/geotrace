@@ -93,6 +93,9 @@ impl MetricSeries {
     pub fn from_timed_runs(runs: Vec<Vec<TimedMetricSample>>) -> Self {
         let mut result = Self::default();
         for mut run in runs {
+            if run.is_empty() {
+                continue;
+            }
             run.sort_by(|left, right| {
                 left.time
                     .cmp(&right.time)
@@ -100,24 +103,18 @@ impl MetricSeries {
                     .then_with(|| left.compare_at_same_time(right))
             });
             run.dedup_by_key(|sample| sample.time);
-            let mut available = Vec::new();
-            for sample in run {
-                if sample.value.is_some() {
-                    available.push(sample);
-                } else {
-                    result.push_available_run(std::mem::take(&mut available));
-                }
+            for segment in run.split(|sample| sample.value.is_none()) {
+                result.push_available_run(segment);
             }
-            result.push_available_run(available);
         }
         result
     }
 
-    fn push_available_run(&mut self, samples: Vec<TimedMetricSample>) {
+    fn push_available_run(&mut self, samples: &[TimedMetricSample]) {
         if samples.is_empty() {
             return;
         }
-        let keyed = samples.into_iter().filter_map(|sample| {
+        let keyed = samples.iter().filter_map(|sample| {
             let value = sample.value?;
             Some(KeyedSample::with_meta(
                 [sample.time.as_secs_f64_with_subseconds(), value],
