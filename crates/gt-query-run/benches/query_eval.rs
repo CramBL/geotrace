@@ -1,5 +1,5 @@
-//! Throughput of channel-source, windowed point, and skip-heavy query
-//! evaluation.
+//! Throughput of query run snapshotting, channel-source, windowed point, and
+//! skip-heavy query evaluation.
 
 #![expect(
     clippy::expect_used,
@@ -8,13 +8,14 @@
 
 use std::hint;
 
-use criterion::{Criterion, Throughput};
+use criterion::{BatchSize, Criterion, Throughput};
 use geotrace_sdk_units::ChannelUnit;
 use gt_bench_util::{WorkloadAxis, benchmark_case_name, benchmark_entry_point};
 use gt_query::{ChannelSchema, QueryMetric, TrackInput};
 use gt_query_run::test_util::LoadedState;
 use gt_query_run::{PreparedRun, QuerySession, RunResults, TrackProvider};
 use gt_types::coordinates::{Latitude, Longitude};
+use gt_types::satellites::{Constellation, Satellite, Satellites};
 use gt_types::time_types::GpsTime;
 use gt_types::tpv::TimePositionVelocity;
 use gt_types::{Channel, FileIdx, LoadedFile, NavPoint, TrackIdx, TrackRef};
@@ -111,6 +112,32 @@ impl WorkloadAxis for SkipWorkload {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SnapshotPointCount {
+    Points10000,
+    Points50000,
+}
+
+impl SnapshotPointCount {
+    const fn count(self) -> usize {
+        match self {
+            Self::Points10000 => 10_000,
+            Self::Points50000 => 50_000,
+        }
+    }
+}
+
+impl WorkloadAxis for SnapshotPointCount {
+    const VARIANTS: &'static [Self] = &[Self::Points10000, Self::Points50000];
+
+    fn case_label(self) -> &'static str {
+        match self {
+            Self::Points10000 => "10000",
+            Self::Points50000 => "50000",
+        }
+    }
+}
+
 fn benchmark_timestamp(offset_millis: i64) -> Timestamp {
     Timestamp::UNIX_EPOCH
         + SignedDuration::from_secs(BASE_UNIX_SECS)
@@ -158,6 +185,53 @@ fn synthetic_accel_channel(count: usize, start: Timestamp, step: SignedDuration)
         boot_times: vec![None; count],
         values,
     }
+}
+
+fn synthetic_multi_constellation_points(
+    count: usize,
+    start: Timestamp,
+    step: SignedDuration,
+) -> Vec<NavPoint> {
+    const CONSTELLATIONS: [Constellation; 4] = [
+        Constellation::Gps,
+        Constellation::Glonass,
+        Constellation::Galileo,
+        Constellation::Beidou,
+    ];
+    (0..count)
+        .map(|index| {
+            let phase = index as f64;
+            let time = GpsTime::from_utc(start + step * (index as i32));
+            let speed_mps = 12.0 + 3.0 * (phase * 0.05).sin();
+            let heading_deg = (350.0 + phase * 0.5) % 360.0;
+            let tpv = TimePositionVelocity::builder()
+                .time(time)
+                .lat(Latitude::new(55.5 + phase * 1e-5))
+                .lon(Longitude::new(12.25 + phase * 1e-5))
+                .velocity(Velocity::new::<meter_per_second>(speed_mps))
+                .heading(Angle::new::<degree>(heading_deg))
+                .build();
+            let mut satellites = Vec::with_capacity(CONSTELLATIONS.len() * 6);
+            for (constellation_idx, &constellation) in CONSTELLATIONS.iter().enumerate() {
+                for slot in 0..6_u32 {
+                    let prn = slot + 1;
+                    let elevation = 15.0 + (slot as f32) * 11.0;
+                    let azimuth =
+                        ((constellation_idx as f32) * 90.0 + (slot as f32) * 14.0) % 360.0;
+                    let snr = 32.0 + ((index as u32 + slot) % 12) as f32;
+                    satellites.push(Satellite::new(
+                        constellation,
+                        prn,
+                        Some(elevation),
+                        Some(azimuth),
+                        Some(snr),
+                        slot < 4,
+                    ));
+                }
+            }
+            NavPoint::new(tpv, Some(Satellites::new(Some(time), None, satellites)))
+        })
+        .collect()
 }
 
 fn file_with_track_and_channel(points: Vec<NavPoint>, channel: Channel) -> LoadedFile {
@@ -337,7 +411,79 @@ fn bench_skip_heavy(criterion: &mut Criterion) {
     group.finish();
 }
 
+fn bench_start_run(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("query_start_run");
+    group.sample_size(20);
+    let query = "points | where velocity > 5 m/s";
+
+    for &size in SnapshotPointCount::VARIANTS {
+        let total_points = size.count();
+        let points_per_track = total_points / SNAPSHOT_TRACK_COUNT;
+        let tracks = (0..SNAPSHOT_TRACK_COUNT)
+            .map(|track_idx| {
+                let start =
+                    benchmark_timestamp(track_idx as i64 * (points_per_track as i64 + 600) * 1_000);
+                let step = SignedDuration::from_secs(1);
+                let points = synthetic_multi_constellation_points(points_per_track, start, step);
+                let channel = synthetic_accel_channel(points_per_track, start, step);
+                let mut track = gt_test_utils::loaded_track_with_points(points);
+                track.channels.push(channel);
+                track
+            })
+            .collect();
+        let state = LoadedState::of(gt_test_utils::loaded_file_with_tracks(tracks));
+        let schema = state.schema();
+        let case = benchmark_case_name!("start_run", size);
+
+        let mut check_session = QuerySession::new();
+        check_session.set_text(query.to_owned());
+        check_session.sync_checks(&schema);
+        let prepared = check_session
+            .start_run(state.inputs())
+            .expect("benchmark query prepares");
+        assert_eq!(
+            prepared.track_count(),
+            SNAPSHOT_TRACK_COUNT,
+            "{case} snapshots every track"
+        );
+        let outcome = prepared.execute();
+        check_session.finish_run(outcome);
+        assert!(
+            matches!(
+                check_session.results(),
+                Some(RunResults::Points(results))
+                    if results.queries.first().is_some_and(|panel_query| {
+                        panel_query.summary.match_count > 0 && panel_query.summary.skipped == 0
+                    })
+            ),
+            "{case} evaluates snapshot with matches and zero skips"
+        );
+
+        group.throughput(Throughput::Elements(total_points as u64));
+        group.bench_function(&case, |bencher| {
+            bencher.iter_batched(
+                || {
+                    let mut session = QuerySession::new();
+                    session.set_text(query.to_owned());
+                    session.sync_checks(&schema);
+                    session
+                },
+                |mut session| {
+                    let prepared = session
+                        .start_run(hint::black_box(state.inputs()))
+                        .expect("benchmark query prepares");
+                    (session, prepared)
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+
+    group.finish();
+}
+
 const BASE_UNIX_SECS: i64 = 1_748_000_000;
+const SNAPSHOT_TRACK_COUNT: usize = 2;
 const WINDOWED_POINT_COUNT: usize = 20_000;
 const SKIP_METRIC_POINT_COUNT: usize = 50_000;
 const SKIP_CHANNEL_POINT_COUNT: usize = 20_000;
@@ -345,5 +491,6 @@ const SKIP_CHANNEL_POINT_COUNT: usize = 20_000;
 benchmark_entry_point!(
     bench_channel_source,
     bench_windowed_points,
-    bench_skip_heavy
+    bench_skip_heavy,
+    bench_start_run
 );

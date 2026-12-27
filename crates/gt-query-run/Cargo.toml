@@ -45,7 +45,7 @@ gt-test-utils = { path = "../gt-test-utils" }
 gt-track-builder = { path = "../gt-track-builder" }
 rstest.workspace = true
 
-# Measures channel-source, windowed point, and skip-heavy query evaluation throughput.
+# Measures channel-source, windowed point, skip-heavy evaluation, and run snapshot throughput.
 [[bench]]
 name = "query_eval"
 harness = false
