@@ -38,7 +38,7 @@ use hdf5::{Dataset, Extents, Group, SimpleExtents};
 use jiff::civil::Date;
 
 use crate::day_index;
-use crate::{ArchiveError, Column, attributes, dates};
+use crate::{ArchiveError, Column, DatasetShape, attributes, dates};
 
 /// An interrupted delete found in an index, and what recovering it costs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,34 +286,59 @@ impl ArchiveLayout<'_> {
     ) -> Result<usize, ArchiveError> {
         let index = self.parent.group(self.index_name)?;
         let stored: Vec<i32> = Column::new(&index, day_index::DAY).read()?;
-        let mut kept_rows: Vec<Range<usize>> = Vec::with_capacity(stored.len());
+        let mut kept_rows: Vec<Range<usize>> = Vec::new();
+        let mut kept_days: Vec<i32> = Vec::with_capacity(stored.len());
         for (row, &day) in stored.iter().enumerate() {
             if keep(dates::date_from_epoch_days(day)?) {
-                kept_rows.push(row..row + 1);
+                kept_days.push(day);
+                match kept_rows.last_mut() {
+                    Some(last) if last.end == row => last.end = row + 1,
+                    _ => kept_rows.push(row..row + 1),
+                }
             }
         }
-        let removed = stored.len() - kept_rows.len();
+        let removed = stored.len() - kept_days.len();
         if removed == 0 {
             return Ok(0);
         }
 
         // The surviving entries, read before the rows they index start moving.
-        let mut entries: Vec<(&str, ColumnValues)> = Vec::new();
-        for name in self.index_columns() {
-            let kept = ColumnValues::read_rows(&index.dataset(name)?, &kept_rows)?;
-            entries.push((name, kept));
+        let kept_days = ColumnValues::I32(kept_days);
+        let day_offsets = ColumnValues::read_rows(&index.dataset(day_index::OFFSET)?, &kept_rows)?;
+        let day_counts = ColumnValues::read_rows(&index.dataset(day_index::COUNT)?, &kept_rows)?;
+        let kept_fetched_at =
+            ColumnValues::read_rows(&index.dataset(day_index::FETCHED_AT)?, &kept_rows)?;
+        let kept_hosts = ColumnValues::read_rows(&index.dataset(day_index::HOST)?, &kept_rows)?;
+        let mut extra_day_entries: Vec<(&str, ColumnValues)> =
+            Vec::with_capacity(self.day_columns.len());
+        for &name in self.day_columns {
+            extra_day_entries.push((
+                name,
+                ColumnValues::read_rows(&index.dataset(name)?, &kept_rows)?,
+            ));
         }
 
         let mut progress =
             ColumnRewriteProgress::starting(self.columns_a_delete_rewrites(), report);
         DeleteState::InFlight.write(&index)?;
-        let offsets = self.compact_rows(&index, &kept_rows, &mut progress)?;
-        for (name, kept) in entries {
-            let surviving = if name == day_index::OFFSET {
-                kept.row_numbers_like(&offsets)?
-            } else {
-                kept
-            };
+        let offsets = self.compact_rows(
+            DayExtentColumns {
+                offsets: &day_offsets,
+                counts: &day_counts,
+            },
+            &mut progress,
+        )?;
+        let rebased_day_offsets = day_offsets.row_numbers_like(&offsets)?;
+        for (name, surviving) in [
+            (day_index::DAY, kept_days),
+            (day_index::OFFSET, rebased_day_offsets),
+            (day_index::COUNT, day_counts),
+            (day_index::FETCHED_AT, kept_fetched_at),
+            (day_index::HOST, kept_hosts),
+        ]
+        .into_iter()
+        .chain(extra_day_entries)
+        {
             surviving.overwrite(&Column::new(&index, name))?;
             progress.record_rewritten_column();
         }
@@ -334,8 +359,8 @@ impl ArchiveLayout<'_> {
         names
     }
 
-    /// Rewrite every data column with the rows `kept_rows` of the day index
-    /// name, reporting where each of those days ends up.
+    /// Rewrite every data column with the surviving rows, reporting where each
+    /// surviving day ends up.
     ///
     /// Every level is planned from its extent columns first: they hold one
     /// value per row of the level above, so reading them costs little. The
@@ -343,26 +368,42 @@ impl ArchiveLayout<'_> {
     /// holds in memory to a single column's surviving rows.
     fn compact_rows(
         &self,
-        index: &Group,
-        kept_rows: &[Range<usize>],
+        DayExtentColumns {
+            offsets: day_offsets,
+            counts: day_counts,
+        }: DayExtentColumns<'_>,
         progress: &mut ColumnRewriteProgress<'_>,
     ) -> Result<Vec<u64>, ArchiveError> {
         let mut plans: Vec<RowPlan> = Vec::with_capacity(self.levels.len());
-        let mut parent_group = index;
-        let mut parent_extent = ExtentColumns {
-            offset: day_index::OFFSET,
-            count: day_index::COUNT,
-        };
-        let mut parent_rows = kept_rows.to_vec();
+        let mut parent_group_and_extent: Option<(&Group, ExtentColumns<'_>)> = None;
+        let mut parent_rows: Vec<Range<usize>> = Vec::new();
         for level in self.levels {
-            let plan = RowPlan::of(&read_extents(parent_group, parent_extent, &parent_rows)?)?;
-            parent_group = level.group;
+            let extents = match parent_group_and_extent {
+                None => {
+                    let offsets = day_offsets.to_row_numbers()?;
+                    let counts = day_counts.to_row_numbers()?;
+                    extents_from_columns(
+                        ExtentColumns {
+                            offset: day_index::OFFSET,
+                            count: day_index::COUNT,
+                        },
+                        ExtentNumbers {
+                            offsets: &offsets,
+                            counts: &counts,
+                        },
+                    )?
+                }
+                Some((parent_group, parent_extent)) => {
+                    read_extents(parent_group, parent_extent, &parent_rows)?
+                }
+            };
+            let plan = RowPlan::of(&extents)?;
             parent_rows.clone_from(&plan.kept);
             plans.push(plan);
             let Some(extent) = level.extent else {
                 break;
             };
-            parent_extent = extent;
+            parent_group_and_extent = Some((level.group, extent));
         }
 
         for (position, level) in self.levels.iter().enumerate() {
@@ -441,7 +482,7 @@ impl RowPlan {
         order.sort_by_key(|&at| extents.get(at).map(|range| range.start));
 
         let mut offsets = vec![0_u64; extents.len()];
-        let mut kept: Vec<Range<usize>> = Vec::with_capacity(extents.len());
+        let mut kept: Vec<Range<usize>> = Vec::new();
         let mut reached = 0_usize;
         for at in order {
             let (Some(range), Some(offset)) = (extents.get(at), offsets.get_mut(at)) else {
@@ -456,10 +497,23 @@ impl RowPlan {
             *offset = u64::try_from(reached)
                 .map_err(|err| ArchiveError::Corrupt(format!("row offset {reached}: {err}")))?;
             reached += range.len();
-            kept.push(range.clone());
+            match kept.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => kept.push(range.clone()),
+            }
         }
         Ok(Self { offsets, kept })
     }
+}
+
+struct DayExtentColumns<'a> {
+    offsets: &'a ColumnValues,
+    counts: &'a ColumnValues,
+}
+
+struct ExtentNumbers<'a> {
+    offsets: &'a [u64],
+    counts: &'a [u64],
 }
 
 /// The ranges `rows` of `group` name in the level below it.
@@ -472,6 +526,19 @@ fn read_extents(
         ColumnValues::read_rows(&group.dataset(extent.offset)?, rows)?.into_row_numbers()?;
     let counts =
         ColumnValues::read_rows(&group.dataset(extent.count)?, rows)?.into_row_numbers()?;
+    extents_from_columns(
+        extent,
+        ExtentNumbers {
+            offsets: &offsets,
+            counts: &counts,
+        },
+    )
+}
+
+fn extents_from_columns(
+    extent: ExtentColumns<'_>,
+    ExtentNumbers { offsets, counts }: ExtentNumbers<'_>,
+) -> Result<Vec<Range<usize>>, ArchiveError> {
     if offsets.len() != counts.len() {
         return Err(ArchiveError::Corrupt(format!(
             "{} holds {} rows against {}'s {}",
@@ -483,12 +550,15 @@ fn read_extents(
     }
 
     let mut extents = Vec::with_capacity(offsets.len());
-    for (at, (&offset, &count)) in offsets.iter().zip(&counts).enumerate() {
+    for (at, (&offset, &count)) in offsets.iter().zip(counts).enumerate() {
         let start = usize::try_from(offset)
             .map_err(|err| ArchiveError::Corrupt(format!("row {at} offset {offset}: {err}")))?;
         let rows = usize::try_from(count)
             .map_err(|err| ArchiveError::Corrupt(format!("row {at} count {count}: {err}")))?;
-        extents.push(start..start + rows);
+        let end = start.checked_add(rows).ok_or_else(|| {
+            ArchiveError::Corrupt(format!("row {at} extent {start} + {rows} overflows"))
+        })?;
+        extents.push(start..end);
     }
     Ok(extents)
 }
@@ -530,6 +600,39 @@ impl ColumnValues {
         }
     }
 
+    /// Build replacement row numbers in `dataset`'s stored integer type after
+    /// checking `kept` against `dataset`'s row count.
+    fn rebased_row_numbers(
+        dataset: &Dataset,
+        kept: &[Range<usize>],
+        numbers: &[u64],
+    ) -> Result<Self, ArchiveError> {
+        let stored = dataset.dtype()?;
+        if !(stored.is::<i32>()
+            || stored.is::<i64>()
+            || stored.is::<u8>()
+            || stored.is::<u32>()
+            || stored.is::<u64>()
+            || stored.is::<f64>()
+            || stored.is::<VarLenUnicode>())
+        {
+            return Err(ArchiveError::Corrupt(format!(
+                "column {} holds a type an archive cannot store",
+                dataset.name()
+            )));
+        }
+        validate_ranges(dataset, kept)?;
+        if stored.is::<u64>() {
+            Ok(Self::U64(numbers.to_vec()))
+        } else if stored.is::<u32>() {
+            u64s_to_u32s(numbers).map(Self::U32)
+        } else {
+            Err(ArchiveError::Corrupt(
+                "an extent column holds a type that cannot number rows".to_owned(),
+            ))
+        }
+    }
+
     /// Create the column under `name` and write these rows into it.
     fn create(&self, group: &Group, name: &str, layout: &ColumnLayout) -> Result<(), ArchiveError> {
         match self {
@@ -556,6 +659,18 @@ impl ColumnValues {
         }
     }
 
+    fn to_row_numbers(&self) -> Result<Vec<u64>, ArchiveError> {
+        match self {
+            Self::U64(values) => Ok(values.clone()),
+            Self::U32(values) => Ok(values.iter().copied().map(u64::from).collect()),
+            Self::I32(_) | Self::I64(_) | Self::U8(_) | Self::F64(_) | Self::Text(_) => {
+                Err(ArchiveError::Corrupt(
+                    "an extent column holds a type that cannot number rows".to_owned(),
+                ))
+            }
+        }
+    }
+
     /// These rows as the row numbers an extent column addresses rows with.
     fn into_row_numbers(self) -> Result<Vec<u64>, ArchiveError> {
         match self {
@@ -573,14 +688,7 @@ impl ColumnValues {
     fn row_numbers_like(&self, numbers: &[u64]) -> Result<Self, ArchiveError> {
         match self {
             Self::U64(_) => Ok(Self::U64(numbers.to_vec())),
-            Self::U32(_) => numbers
-                .iter()
-                .map(|&number| {
-                    u32::try_from(number)
-                        .map_err(|err| ArchiveError::Corrupt(format!("row number {number}: {err}")))
-                })
-                .collect::<Result<Vec<u32>, ArchiveError>>()
-                .map(Self::U32),
+            Self::U32(_) => u64s_to_u32s(numbers).map(Self::U32),
             Self::I32(_) | Self::I64(_) | Self::U8(_) | Self::F64(_) | Self::Text(_) => {
                 Err(ArchiveError::Corrupt(
                     "an extent column holds a type that cannot number rows".to_owned(),
@@ -590,26 +698,58 @@ impl ColumnValues {
     }
 }
 
+fn u64s_to_u32s(numbers: &[u64]) -> Result<Vec<u32>, ArchiveError> {
+    numbers
+        .iter()
+        .map(|&number| {
+            u32::try_from(number)
+                .map_err(|err| ArchiveError::Corrupt(format!("row number {number}: {err}")))
+        })
+        .collect()
+}
+
+fn validate_ranges(
+    dataset: &Dataset,
+    ranges: &[Range<usize>],
+) -> Result<(DatasetShape, usize), ArchiveError> {
+    let name = dataset.name();
+    let shape = DatasetShape::of(dataset, &name)?;
+    let mut total_rows = 0_usize;
+    for range in ranges {
+        if range.end > shape.rows {
+            return Err(ArchiveError::Corrupt(format!(
+                "{name} holds {} rows, requested {}..{}",
+                shape.rows, range.start, range.end
+            )));
+        }
+        total_rows += range.len();
+    }
+    Ok((shape, total_rows))
+}
+
 /// Read the rows `ranges` cover, rejecting a range past the end of `dataset`.
 fn read_ranges<T: hdf5::H5Type + Clone>(
     dataset: &Dataset,
     ranges: &[Range<usize>],
 ) -> Result<Vec<T>, ArchiveError> {
-    let available =
-        dataset.shape().first().copied().ok_or_else(|| {
-            ArchiveError::Corrupt(format!("{} has no dimensions", dataset.name()))
-        })?;
-    let mut values = Vec::new();
+    let (shape, total_rows) = validate_ranges(dataset, ranges)?;
+    if total_rows == 0 {
+        return Ok(Vec::new());
+    }
+    let mut non_empty = ranges.iter().filter(|range| !range.is_empty());
+    if let (Some(only), None) = (non_empty.next(), non_empty.next()) {
+        return crate::read_dataset_slice(dataset, only.clone(), shape);
+    }
+    let mut values = Vec::with_capacity(total_rows);
     for range in ranges {
-        if range.end > available {
-            return Err(ArchiveError::Corrupt(format!(
-                "{} holds {available} rows, requested {}..{}",
-                dataset.name(),
-                range.start,
-                range.end
-            )));
+        if range.is_empty() {
+            continue;
         }
-        values.extend(dataset.read_slice_1d::<T, _>(range.clone())?.to_vec());
+        values.extend(crate::read_dataset_slice::<T>(
+            dataset,
+            range.clone(),
+            shape,
+        )?);
     }
     Ok(values)
 }
@@ -628,10 +768,9 @@ fn rewrite_column(
 ) -> Result<(), ArchiveError> {
     let dataset = group.dataset(name)?;
     let layout = ColumnLayout::of(&dataset)?;
-    let read = ColumnValues::read_rows(&dataset, kept)?;
     let surviving = match rebased_offsets {
-        Some(offsets) => read.row_numbers_like(offsets)?,
-        None => read,
+        Some(offsets) => ColumnValues::rebased_row_numbers(&dataset, kept, offsets)?,
+        None => ColumnValues::read_rows(&dataset, kept)?,
     };
     drop(dataset);
     group.unlink(name)?;
@@ -646,13 +785,12 @@ fn create_column<T: hdf5::H5Type>(
 ) -> Result<(), ArchiveError> {
     let dataset = group
         .new_dataset::<T>()
-        .shape(Extents::Simple(SimpleExtents::resizable([0])))
+        .shape(Extents::Simple(SimpleExtents::resizable([values.len()])))
         .chunk(layout.chunk.clone())
         .set_filters(&layout.filters)
         .create(name)?;
-    dataset.resize([values.len()])?;
     if !values.is_empty() {
-        dataset.write_slice(values, 0..values.len())?;
+        dataset.write_raw(values)?;
     }
     Ok(())
 }
@@ -672,3 +810,52 @@ fn overwrite_column<T: hdf5::H5Type>(
 /// later costs the file a header block past the rows a delete is about to
 /// free, which pins the file's length.
 pub const DELETE_IN_FLIGHT_ATTR: &str = "delete_in_flight";
+
+#[cfg(test)]
+mod tests {
+    use std::slice;
+
+    use hdf5::File;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::ColumnFormat;
+
+    #[test]
+    fn rebased_rewrite_rejects_out_of_bounds_kept_range() {
+        let dir = TempDir::new().expect("temp dir");
+        let file = File::create(dir.path().join("rebased.h5")).expect("create");
+        let group = file.create_group("maps").expect("group");
+        let format = ColumnFormat {
+            chunk_rows: 8,
+            deflate_level: 1,
+        };
+        Column::create::<u64>(&group, "offset", format).expect("column");
+        Column::new(&group, "offset")
+            .append(&[0_u64, 10])
+            .expect("append");
+
+        let err = rewrite_column(
+            &group,
+            "offset",
+            slice::from_ref(&(0..3)),
+            Some(&[0, 5, 10]),
+        )
+        .expect_err("truncated offset column");
+        assert!(
+            err.to_string().contains("holds 2 rows, requested 0..3"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn row_plan_coalesces_adjacent_extents_and_preserves_empty_extent_checks() {
+        let plan = RowPlan::of(&[5..10, 0..5, 10..10, 15..20]).expect("plan");
+        assert_eq!(plan.offsets, [5, 0, 10, 10]);
+        assert_eq!(plan.kept, [0..10, 15..20]);
+
+        let standalone_empty = RowPlan::of(&[0..4, 10..10]).expect("plan with empty");
+        assert_eq!(standalone_empty.offsets, [0, 4]);
+        assert_eq!(standalone_empty.kept, [0..4, 10..10]);
+    }
+}
