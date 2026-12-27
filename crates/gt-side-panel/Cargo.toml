@@ -36,7 +36,9 @@ rustc-hash.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 geotrace-sdk-units = { path = "../../sdk/rust/geotrace-sdk-units" }
+gt-bench-util = { path = "../gt-bench-util" }
 gt-filter = { path = "../gt-filter" }
 gt-history = { path = "../gt-history" }
 gt-loader = { path = "../gt-loader" }
@@ -45,8 +47,14 @@ gt-loader = { path = "../gt-loader" }
 gt-side-panel = { path = ".", features = ["test-util"] }
 gt-test-utils = { path = "../gt-test-utils", features = ["history", "snapshot"] }
 gt-track-builder = { path = "../gt-track-builder" }
+gt-types = { path = "../gt-types", features = ["fixtures"] }
 gt-ui-types = { path = "../gt-ui-types" }
 rstest.workspace = true
+
+# Measures side-panel frame time for expanded lists, satellite reports, events, and track columns.
+[[bench]]
+name = "side_panel_frame"
+harness = false
 
 [lints]
 workspace = true

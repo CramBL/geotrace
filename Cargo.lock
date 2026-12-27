@@ -3178,9 +3178,11 @@ dependencies = [
 name = "gt-side-panel"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "egui",
  "egui-phosphor",
  "geotrace-sdk-units",
+ "gt-bench-util",
  "gt-filter",
  "gt-fmt",
  "gt-history",
