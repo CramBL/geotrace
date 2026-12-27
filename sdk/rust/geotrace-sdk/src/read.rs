@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::mem;
 use std::path::Path;
 
 use geotrace_sdk_units::{ChannelUnit, snr};
@@ -450,7 +451,10 @@ fn attach_satellite_data(
     check_len("tracked_sats", "azimuth", tracked_rows, ts_azimuth.len())?;
     check_len("tracked_sats", "snr", tracked_rows, ts_snr.len())?;
 
-    let mut tracked_by_report: Vec<Vec<Satellite>> = vec![Vec::new(); r];
+    let mut tracked_by_report: Vec<Vec<Satellite>> = count_rows_per_slot(&ts_rep_idx, r)
+        .into_iter()
+        .map(Vec::with_capacity)
+        .collect();
     for (record, (&rep_idx, constellation_code, &prn, &in_fix, &elevation, &azimuth, &snr)) in
         ts_rep_idx
             .iter()
@@ -485,10 +489,13 @@ fn attach_satellite_data(
         .push(sat);
     }
 
-    let mut evidence_by_point = vec![SatelliteEvidence::default(); nav_points.len()];
-    for (report, (&np_idx, (gps_us, sys_us))) in nav_point_idx
-        .iter()
-        .zip(report_gps_times.iter().zip(report_sys_times.iter()))
+    let mut attached_by_point = Vec::with_capacity(nav_points.len());
+    attached_by_point.resize_with(nav_points.len(), AttachedPointSatellites::default);
+    for (report, (((np_idx, gps_us), sys_us), tracked)) in nav_point_idx
+        .into_iter()
+        .zip(report_gps_times)
+        .zip(report_sys_times)
+        .zip(tracked_by_report)
         .enumerate()
     {
         let recorded = RecordedFixTimestamps {
@@ -498,7 +505,7 @@ fn attach_satellite_data(
                     dataset: "gps_time_us",
                 },
                 report,
-                *gps_us,
+                gps_us,
             )?,
             sys: decode_optional_timestamp(
                 FieldLocation {
@@ -506,14 +513,14 @@ fn attach_satellite_data(
                     dataset: "sys_time_us",
                 },
                 report,
-                *sys_us,
+                sys_us,
             )?,
         };
         let Some(time) = NavFixTime::from_recorded(recorded) else {
             return Err(Error::ReportWithoutTimestamp { report });
         };
-        let all_evidence = row_addressed_by_index(
-            &mut evidence_by_point,
+        let slot = row_addressed_by_index(
+            &mut attached_by_point,
             "nav_points",
             FieldLocation {
                 group: "sat_reports",
@@ -522,18 +529,48 @@ fn attach_satellite_data(
             report,
             np_idx,
         )?;
-        let evidence = SatelliteEvidence::from(&SatelliteReport {
-            time,
-            tracked: tracked_by_report.get(report).cloned().unwrap_or_default(),
-        });
-        all_evidence.usage.extend(evidence.usage);
-        all_evidence.observations.extend(evidence.observations);
+        slot.push(SatelliteReport { time, tracked });
     }
-    for (point, evidence) in nav_points.iter_mut().zip(evidence_by_point) {
-        point.set_satellite_evidence(evidence);
+    for (point, attached) in nav_points.iter_mut().zip(attached_by_point) {
+        match attached {
+            AttachedPointSatellites::Empty => {}
+            AttachedPointSatellites::Multiple(evidence) => point.set_satellite_evidence(evidence),
+            AttachedPointSatellites::Single(report) => point.set_legacy_satellites(report),
+        }
     }
 
     Ok(nav_points)
+}
+
+#[derive(Default)]
+enum AttachedPointSatellites {
+    #[default]
+    Empty,
+    Multiple(SatelliteEvidence),
+    Single(SatelliteReport),
+}
+
+impl AttachedPointSatellites {
+    fn push(&mut self, report: SatelliteReport) {
+        match self {
+            Self::Empty => *self = Self::Single(report),
+            Self::Single(_) => {
+                let Self::Single(first) = mem::take(self) else {
+                    return;
+                };
+                let mut evidence = SatelliteEvidence::from(&first);
+                let next = SatelliteEvidence::from(&report);
+                evidence.usage.extend(next.usage);
+                evidence.observations.extend(next.observations);
+                *self = Self::Multiple(evidence);
+            }
+            Self::Multiple(evidence) => {
+                let next = SatelliteEvidence::from(&report);
+                evidence.usage.extend(next.usage);
+                evidence.observations.extend(next.observations);
+            }
+        }
+    }
 }
 
 fn read_markers(file: &SizeCheckedFile) -> Result<Vec<Marker>, Error> {
@@ -856,6 +893,18 @@ fn read_bundled_logs(file: &SizeCheckedFile) -> Result<Vec<BundledLog>, Error> {
     }
     bundled_logs.sort_by(|a, b| a.name().cmp(b.name()));
     Ok(bundled_logs)
+}
+
+pub(crate) fn count_rows_per_slot(indices: &[u64], slot_count: usize) -> Vec<usize> {
+    let mut counts = vec![0_usize; slot_count];
+    for &index in indices {
+        if let Ok(slot) = usize::try_from(index)
+            && let Some(count) = counts.get_mut(slot)
+        {
+            *count += 1;
+        }
+    }
+    counts
 }
 
 /// The row of `table` that `index` addresses, or [`Error::IndexPastTable`]
