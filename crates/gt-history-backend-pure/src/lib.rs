@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -144,10 +145,10 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
                 let Ok(rec_grp) = id_grp.group(&rec_name) else {
                     continue;
                 };
-                let Ok(attrs) = rec_grp.decodable_attrs() else {
+                let Ok(decoded) = rec_grp.decodable_attrs_with_names() else {
                     continue;
                 };
-                if let Some(meta) = recording_meta_from_attrs(&attrs) {
+                if let Some(meta) = recording_meta_from_attrs(&decoded.values) {
                     let tracks = copy::read_track_table(&rec_grp);
                     let shelved_tracks = tracks
                         .iter()
@@ -161,18 +162,14 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
                         meta,
                         total_tracks: tracks.len(),
                         shelved_tracks,
-                        title: string_attr(&attrs, GTD_META_TITLE_ATTR),
-                        device: string_attr(&attrs, GTD_META_DEVICE_ATTR),
-                        notes: string_attr(&attrs, GTD_META_NOTES_ATTR),
-                        travel_mode: string_attr(&attrs, GTD_META_TRAVEL_MODE_ATTR),
+                        title: string_attr(&decoded.values, GTD_META_TITLE_ATTR),
+                        device: string_attr(&decoded.values, GTD_META_DEVICE_ATTR),
+                        notes: string_attr(&decoded.values, GTD_META_NOTES_ATTR),
+                        travel_mode: string_attr(&decoded.values, GTD_META_TRAVEL_MODE_ATTR),
                         channels: copy::read_channel_summaries(&rec_grp),
                         log_attachments: copy::log_attachments_in_attrs(
-                            &attrs,
-                            &rec_grp
-                                .attr_datatypes()
-                                .map_err(classify_hdf5_error)?
-                                .into_keys()
-                                .collect::<Vec<_>>(),
+                            &decoded.values,
+                            &decoded.names,
                         ),
                     });
                 }
@@ -560,24 +557,26 @@ fn matches_attrs(meta: &RecordingMeta, attrs: &BTreeMap<String, AttrValue>) -> b
     )
 }
 
+pub fn extract_meta_from_path(path: &Path) -> Result<RecordingMeta, DbError> {
+    let gtd_size_bytes = fs::metadata(path)?.len();
+    let file = File::open(path).map_err(classify_hdf5_error)?;
+    extract_meta_from_file(&file, gtd_size_bytes)
+}
+
 /// Extract recording metadata from raw GTD file bytes.
 pub fn extract_meta(bytes: &[u8]) -> Result<RecordingMeta, DbError> {
     let file = File::from_bytes(bytes.to_vec()).map_err(classify_hdf5_error)?;
+    extract_meta_from_file(&file, bytes.len() as u64)
+}
 
+fn extract_meta_from_file(file: &File, gtd_size_bytes: u64) -> Result<RecordingMeta, DbError> {
     let nav_grp = file.group("nav_points").map_err(classify_hdf5_error)?;
-    let nav_shape = nav_grp
-        .dataset("time")
-        .map_err(classify_hdf5_error)?
-        .shape()
-        .map_err(classify_hdf5_error)?;
+    let nav_time = nav_grp.dataset("time").map_err(classify_hdf5_error)?;
+    let nav_shape = nav_time.shape().map_err(classify_hdf5_error)?;
     let nav_point_count = nav_shape.first().copied().unwrap_or(0);
 
     let time_range = if nav_point_count > 0 {
-        let times = nav_grp
-            .dataset("time")
-            .map_err(classify_hdf5_error)?
-            .read::<i64>()
-            .map_err(classify_hdf5_error)?;
+        let times = nav_time.read::<i64>().map_err(classify_hdf5_error)?;
         NavPointTimeRange::covering(&times)
     } else {
         None
@@ -621,7 +620,7 @@ pub fn extract_meta(bytes: &[u8]) -> Result<RecordingMeta, DbError> {
         sat_report_count,
         marker_count,
         event_marker_count,
-        gtd_size_bytes: bytes.len() as u64,
+        gtd_size_bytes,
         debug_tag: None,
     })
 }

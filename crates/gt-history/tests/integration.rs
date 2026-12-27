@@ -7111,3 +7111,29 @@ fn recording_meta_reads_legacy_raw_identity_and_returns_none_for_malformed_recor
         None
     );
 }
+
+#[test_log::test]
+fn extract_meta_from_path_matches_extract_meta_and_reports_io_and_format_errors() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let gtd_path = dir.path().join("sample.gtd");
+    let bytes = make_gtd_bytes(1_000_000, 12);
+    fs::write(&gtd_path, &bytes).expect("write gtd");
+
+    assert_eq!(
+        gt_history::extract_meta_from_path(&gtd_path).expect("extract from path"),
+        gt_history::extract_meta(&bytes).expect("extract from bytes")
+    );
+
+    let missing_path = dir.path().join("missing.gtd");
+    assert!(matches!(
+        gt_history::extract_meta_from_path(&missing_path),
+        Err(DbError::Io(_))
+    ));
+
+    let invalid_path = dir.path().join("invalid.gtd");
+    fs::write(&invalid_path, b"not an hdf5 file").expect("write invalid file");
+    assert!(matches!(
+        gt_history::extract_meta_from_path(&invalid_path),
+        Err(DbError::Backend(_))
+    ));
+}
