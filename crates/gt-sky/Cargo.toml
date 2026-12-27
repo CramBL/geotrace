@@ -17,9 +17,16 @@ smallvec.workspace = true
 strum.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-test-utils = { path = "../gt-test-utils", features = ["snapshot"] }
 jiff.workspace = true
 rstest.workspace = true
+
+# Measures sky trail scrub lookups, display counts, and 60 Hz plot frames.
+[[bench]]
+name = "sky_trails"
+harness = false
 
 [lints]
 workspace = true

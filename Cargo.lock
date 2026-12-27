@@ -3206,7 +3206,9 @@ dependencies = [
 name = "gt-sky"
 version = "0.20.0"
 dependencies = [
+ "criterion",
  "egui",
+ "gt-bench-util",
  "gt-test-utils",
  "gt-types",
  "gt-ui-theme",
