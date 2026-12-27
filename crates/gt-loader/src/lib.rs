@@ -20,8 +20,8 @@ use gt_types::time_types::{EventTime, FixTimestamp, GpsTime, SysTime};
 use gt_types::{
     AlterationWording, BootClockBackwardStep, Channel, CustomMarker, EventMarker, EventMarkerStyle,
     FileSource, Latitude, LoadWarning, LoadedFile, Longitude, MarkerColor, MarkerIcon, NavPoint,
-    RecordedLatitude, RecordedLongitude, SystemBootComparison, SystemBootTimePair,
-    TimePositionVelocity, TravelMode,
+    Prn, RecordedLatitude, RecordedLongitude, SatelliteIdentity, SatelliteIdentitySet,
+    SystemBootComparison, SystemBootTimePair, TimePositionVelocity, TravelMode,
 };
 use jiff::SignedDuration;
 
@@ -697,6 +697,7 @@ fn from_nav_file(
     let mut longitudes_out_of_range: Vec<CoordinateOutOfRange> = Vec::new();
     let mut satellite_alterations = SatelliteAlterations::default();
     let mut evidence_alterations = navigation::EvidenceAlterations::default();
+    let mut seen_satellites = SatelliteIdentitySet::default();
 
     for (record, sdk_point) in nav_file.nav_points().iter().enumerate() {
         let lat = RecordedLatitude::from_degrees(sdk_point.fix.lat.as_degrees());
@@ -743,10 +744,14 @@ fn from_nav_file(
             .maybe_eph_m(sdk_point.fix.eph_m.map(|v| v as f32))
             .build();
 
-        let satellites = sdk_point
-            .satellites()
-            .as_ref()
-            .map(|report| convert_satellite_report(report, record, &mut satellite_alterations));
+        let satellites = sdk_point.satellites().as_ref().map(|report| {
+            convert_satellite_report(
+                report,
+                record,
+                &mut satellite_alterations,
+                &mut seen_satellites,
+            )
+        });
         let point = NavPoint {
             tpv,
             satellites,
@@ -755,6 +760,7 @@ fn from_nav_file(
                 sdk_point,
                 record,
                 &mut evidence_alterations,
+                &mut seen_satellites,
             )?,
         };
         if !point.has_unreported_position() {
@@ -768,7 +774,7 @@ fn from_nav_file(
         nav_points.push(point);
     }
 
-    let mut markers = Vec::new();
+    let mut markers = Vec::with_capacity(nav_file.markers().len());
     let mut dropped_markers = Vec::new();
     let mut unrecognized_marker_icons = Vec::new();
     for marker in nav_file.markers() {
@@ -778,7 +784,7 @@ fn from_nav_file(
         }
     }
 
-    let mut event_markers = Vec::new();
+    let mut event_markers = Vec::with_capacity(nav_file.event_markers().len());
     let mut dropped_event_markers = Vec::new();
     for event_marker in nav_file.event_markers() {
         match convert_event_marker(event_marker) {
@@ -933,7 +939,9 @@ fn convert_satellite_report(
     report: &SatelliteReport,
     record: usize,
     alterations: &mut SatelliteAlterations,
+    seen: &mut SatelliteIdentitySet,
 ) -> Satellites {
+    seen.clear();
     let mut satellites: Vec<Satellite> = Vec::with_capacity(report.tracked.len());
     let mut repeated: Vec<IndexedMergedSatelliteRows> = Vec::new();
     for row in &report.tracked {
@@ -946,15 +954,21 @@ fn convert_satellite_report(
             row.snr,
             row.in_fix,
         );
-
-        let same_satellite = satellites
-            .iter_mut()
-            .enumerate()
-            .find(|(_, output_satellite)| {
-                output_satellite.constellation() == constellation
-                    && output_satellite.prn() == row.prn
-            });
-        if let Some((index, satellite)) = same_satellite {
+        let identity = SatelliteIdentity {
+            constellation,
+            prn: Prn::new(row.prn),
+        };
+        if seen.insert(identity) {
+            satellites.push(converted);
+        } else if let Some((index, satellite)) =
+            satellites
+                .iter_mut()
+                .enumerate()
+                .find(|(_, output_satellite)| {
+                    output_satellite.constellation() == constellation
+                        && output_satellite.prn() == row.prn
+                })
+        {
             satellite.absorb_repeated_row(converted);
             match repeated
                 .iter_mut()
@@ -969,15 +983,15 @@ fn convert_satellite_report(
                     },
                 }),
             }
-        } else {
-            satellites.push(converted);
         }
     }
 
-    repeated.sort_unstable_by_key(|counted| counted.satellite_index);
-    alterations
-        .satellites_merged_from_several_rows
-        .extend(repeated.into_iter().map(|counted| counted.merged));
+    if !repeated.is_empty() {
+        repeated.sort_unstable_by_key(|counted| counted.satellite_index);
+        alterations
+            .satellites_merged_from_several_rows
+            .extend(repeated.into_iter().map(|counted| counted.merged));
+    }
 
     let gps_time = report.gps_time().map(GpsTime::from_utc);
     let sys_time = report.sys_time().map(SysTime::from_utc);

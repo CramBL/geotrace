@@ -281,7 +281,7 @@ impl SatelliteObservationReport {
                     .iter()
                     .filter(|satellite| satellite.identity.constellation == requested)
                 {
-                    if !seen.insert(satellite.identity.prn) {
+                    if seen.insert(satellite.identity.prn).is_none() {
                         overflow.insert(satellite.identity);
                     }
                 }
@@ -290,9 +290,10 @@ impl SatelliteObservationReport {
             SatelliteQueryScope::Global => {
                 let mut seen = PerConstellation::<PrnBitSet>::default();
                 for satellite in &self.satellites {
-                    if !seen
+                    if seen
                         .get_mut(satellite.identity.constellation)
                         .insert(satellite.identity.prn)
+                        .is_none()
                     {
                         overflow.insert(satellite.identity);
                     }
@@ -550,6 +551,27 @@ impl NavPoint {
     }
 }
 
+#[derive(Default)]
+pub struct SatelliteIdentitySet {
+    bits: PerConstellation<PrnBitSet>,
+    overflow: OverflowIdentities,
+}
+
+impl SatelliteIdentitySet {
+    pub fn clear(&mut self) {
+        let Self { bits, overflow } = self;
+        *bits = PerConstellation::default();
+        overflow.clear();
+    }
+
+    pub fn insert(&mut self, identity: SatelliteIdentity) -> bool {
+        self.bits
+            .get_mut(identity.constellation)
+            .insert(identity.prn)
+            .unwrap_or_else(|| self.overflow.insert(identity))
+    }
+}
+
 pub struct SatelliteUsageIndex {
     scope: SatelliteScope,
     coverage: SatelliteCoverage,
@@ -665,12 +687,12 @@ struct PrnBitSet {
 }
 
 impl PrnBitSet {
-    fn insert(&mut self, prn: Prn) -> bool {
-        let Some(word) = self.word_mut(prn) else {
-            return false;
-        };
-        *word |= 1u64 << (prn.value() % u64::BITS);
-        true
+    fn insert(&mut self, prn: Prn) -> Option<bool> {
+        let word = self.word_mut(prn)?;
+        let mask = 1u64 << (prn.value() % u64::BITS);
+        let is_new = *word & mask == 0;
+        *word |= mask;
+        Some(is_new)
     }
 
     fn word_mut(&mut self, prn: Prn) -> Option<&mut u64> {
@@ -765,9 +787,9 @@ struct PrnMemberships {
 impl PrnMemberships {
     fn record(&mut self, prn: Prn, membership: SatelliteMembership) -> bool {
         match membership {
-            SatelliteMembership::Unknown => self.unknown.insert(prn),
-            SatelliteMembership::Unused => self.unused.insert(prn),
-            SatelliteMembership::Used => self.used.insert(prn),
+            SatelliteMembership::Unknown => self.unknown.insert(prn).is_some(),
+            SatelliteMembership::Unused => self.unused.insert(prn).is_some(),
+            SatelliteMembership::Used => self.used.insert(prn).is_some(),
         }
     }
 
@@ -850,10 +872,16 @@ impl OverflowMemberships {
 struct OverflowIdentities(Option<FxHashSet<SatelliteIdentity>>);
 
 impl OverflowIdentities {
-    fn insert(&mut self, identity: SatelliteIdentity) {
+    fn clear(&mut self) {
+        if let Some(set) = &mut self.0 {
+            set.clear();
+        }
+    }
+
+    fn insert(&mut self, identity: SatelliteIdentity) -> bool {
         self.0
             .get_or_insert_with(FxHashSet::default)
-            .insert(identity);
+            .insert(identity)
     }
 
     fn count(&self) -> Option<u32> {

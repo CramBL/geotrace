@@ -36,9 +36,9 @@ pub use query::DisplayMode;
 pub use sat_label::{SatLabelAnchor, SatLabelTier};
 pub use satellite_evidence::{
     ReportSatelliteCount, ResolvedSatelliteMembership, SatelliteCoverage, SatelliteEvidence,
-    SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
-    SatelliteQueryScope, SatelliteReportMetadata, SatelliteScope, SatelliteUsage,
-    SatelliteUsageIndex, SatelliteUsageReport, UtilizationEvidence,
+    SatelliteIdentity, SatelliteIdentitySet, SatelliteMembership, SatelliteObservation,
+    SatelliteObservationReport, SatelliteQueryScope, SatelliteReportMetadata, SatelliteScope,
+    SatelliteUsage, SatelliteUsageIndex, SatelliteUsageReport, UtilizationEvidence,
 };
 pub use sky_evidence::{
     NearbySkyEvidence, SkyCounts, SkyEvidence, SkyEvidenceTimeBounds, SkyGeometry, SkySatellite,
