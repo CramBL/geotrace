@@ -254,14 +254,14 @@ impl RunTimestamps {
     }
 }
 
-/// One timestamp per entry of one session: the anchor of an anchored entry, and for every other
-/// entry one derived from the anchors around it. `no_anchor_fallback` timestamps a session
-/// whose lines all arrived without one.
+/// Appends one timestamp per entry of one session into `timestamps`: the anchor of an anchored
+/// entry, and for every other entry one derived from the anchors around it. `no_anchor_fallback`
+/// timestamps a session whose lines all arrived without one.
 pub(crate) fn interpolate_timestamps(
     anchors: &[Option<Timestamp>],
     no_anchor_fallback: Timestamp,
-) -> Vec<Timestamp> {
-    let mut timestamps = Vec::with_capacity(anchors.len());
+    timestamps: &mut Vec<Timestamp>,
+) {
     let mut previous_anchor: Option<Timestamp> = None;
     let mut run_length = 0;
     for anchor in anchors {
@@ -285,7 +285,6 @@ pub(crate) fn interpolate_timestamps(
         RunTimestamps::Copied(previous_anchor.unwrap_or(no_anchor_fallback))
             .timestamps_of_run(run_length),
     );
-    timestamps
 }
 
 /// Entries either side of a backwards timestamp step that are read for a clock

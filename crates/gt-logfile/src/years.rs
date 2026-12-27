@@ -2,6 +2,7 @@ use std::fmt;
 use std::ops::Range;
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::Offset;
 
 use crate::{
@@ -172,32 +173,59 @@ pub(crate) fn resolve_entry_anchors(
     year_reference: Timestamp,
     year_resolution: YearResolution,
 ) -> Result<Vec<Option<Timestamp>>, UnresolvedYear> {
+    if !entries
+        .iter()
+        .any(|entry| matches!(entry.timestamp, Some(RawTimestamp::Yearless(_))))
+    {
+        return Ok(entries
+            .iter()
+            .map(|entry| match entry.timestamp {
+                Some(RawTimestamp::Absolute(timestamp)) => Some(timestamp),
+                Some(RawTimestamp::Yearless(_)) | None => None,
+            })
+            .collect());
+    }
     let unsynchronised_ranges: Vec<Range<usize>> = boot_session_ranges
         .iter()
         .map(BootSessionRange::unsynchronised_entries)
         .filter(|range| !range.is_empty())
         .collect();
-    let is_synchronised = |index: usize| {
-        unsynchronised_ranges
-            .get(unsynchronised_ranges.partition_point(|range| range.end <= index))
-            .is_none_or(|range| !range.contains(&index))
-    };
-    let yearless: Vec<_> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| match entry.timestamp {
-            Some(RawTimestamp::Yearless(timestamp)) => Some(YearlessAnchor {
-                line_number: entry.line_number,
-                timestamp,
-                message: entry.message,
-                synchronised: is_synchronised(index),
-            }),
-            _ => None,
-        })
-        .collect();
-    let mut resolved = resolve_anchors(&yearless, summary, year_reference, year_resolution)
-        .map_err(|failure| failure.into_unresolved_year(text))?
-        .into_iter();
+    let mut unsync_cursor = 0_usize;
+    let mut yearless = Vec::new();
+    let mut all_synchronised = true;
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(RawTimestamp::Yearless(timestamp)) = entry.timestamp else {
+            continue;
+        };
+        if yearless.is_empty() {
+            yearless.reserve(entries.len().saturating_sub(index));
+        }
+        while unsynchronised_ranges
+            .get(unsync_cursor)
+            .is_some_and(|range| range.end <= index)
+        {
+            unsync_cursor += 1;
+        }
+        let synchronised = unsynchronised_ranges
+            .get(unsync_cursor)
+            .is_none_or(|range| !range.contains(&index));
+        all_synchronised &= synchronised;
+        yearless.push(YearlessAnchor {
+            line_number: entry.line_number,
+            timestamp,
+            message: entry.message,
+            synchronised,
+        });
+    }
+    let mut resolved = resolve_anchors(
+        &yearless,
+        all_synchronised,
+        summary,
+        year_reference,
+        year_resolution,
+    )
+    .map_err(|failure| failure.into_unresolved_year(text))?
+    .into_iter();
     Ok(entries
         .iter()
         .map(|entry| match entry.timestamp {
@@ -220,15 +248,11 @@ pub(crate) fn resolve_entry_anchors(
 /// synchronised anchor.
 fn resolve_anchors(
     anchors: &[YearlessAnchor],
+    all_synchronised: bool,
     summary: Option<&SummaryBlock>,
     year_reference: Timestamp,
     year_resolution: YearResolution,
 ) -> Result<Vec<Timestamp>, YearResolutionFailure> {
-    let synchronised: Vec<YearlessAnchor> = anchors
-        .iter()
-        .copied()
-        .filter(|anchor| anchor.synchronised)
-        .collect();
     let summary = summary.filter(|_| year_resolution == YearResolution::Infer);
     // The resolver drops "Logs begin at" for a first entry without a synchronised clock: the bound
     // is the time of its reset clock.
@@ -238,6 +262,21 @@ fn resolve_anchors(
             .filter(|_| anchors.first().is_some_and(|anchor| anchor.synchronised)),
         end: summary.and_then(|summary| summary.logs_end_at),
     };
+    if all_synchronised {
+        return match year_resolution {
+            YearResolution::PlaceLastEntryInYear(year) => {
+                resolve_backward_from_last_entry_year(anchors, year)
+            }
+            YearResolution::IgnoreSummaryBounds | YearResolution::Infer => {
+                bounds.resolve_sequence(anchors, year_reference)
+            }
+        };
+    }
+    let synchronised: Vec<YearlessAnchor> = anchors
+        .iter()
+        .copied()
+        .filter(|anchor| anchor.synchronised)
+        .collect();
     let mut synchronised_resolved = match year_resolution {
         YearResolution::PlaceLastEntryInYear(year) => {
             resolve_backward_from_last_entry_year(&synchronised, year)?
@@ -278,17 +317,22 @@ fn resolve_backward_from_last_entry_year(
     let Some((last, earlier)) = anchors.split_last() else {
         return Ok(Vec::new());
     };
-    let mut following = last.timestamp.in_year(year).ok_or(YearResolutionFailure {
-        anchor: *last,
-        conflict: YearConflict::LackDate { year },
-        resolved_entry_count: 0,
-    })?;
+    let mut day_cache = DayMidnightCache::default();
+    let mut following =
+        day_cache
+            .timestamp_in_year(last.timestamp, year)
+            .ok_or(YearResolutionFailure {
+                anchor: *last,
+                conflict: YearConflict::LackDate { year },
+                resolved_entry_count: 0,
+            })?;
+    let mut following_year = year;
     let mut adjacent = *last;
     let mut resolved = Vec::with_capacity(anchors.len());
     resolved.push(following);
     for anchor in earlier.iter().rev().copied() {
-        let following_year = utc_year(following);
-        let calendar_step = anchor.timestamp.in_year(following_year).map_or_else(
+        let same_year = day_cache.timestamp_in_year(anchor.timestamp, following_year);
+        let calendar_step = same_year.map_or_else(
             || anchor.timestamp.calendar_step_from(adjacent.timestamp),
             |candidate| candidate.duration_since(following),
         );
@@ -297,14 +341,21 @@ fn resolve_backward_from_last_entry_year(
         } else {
             following_year
         };
-        following = anchor
-            .timestamp
-            .latest_in_year_or_before(anchor_year)
-            .ok_or(YearResolutionFailure {
-                anchor,
-                conflict: YearConflict::LackDate { year: anchor_year },
-                resolved_entry_count: resolved.len(),
-            })?;
+        let (placed, placed_year) = if anchor_year == following_year
+            && let Some(candidate) = same_year
+        {
+            (candidate, anchor_year)
+        } else {
+            day_cache
+                .latest_in_year_or_before(anchor.timestamp, anchor_year)
+                .ok_or(YearResolutionFailure {
+                    anchor,
+                    conflict: YearConflict::LackDate { year: anchor_year },
+                    resolved_entry_count: resolved.len(),
+                })?
+        };
+        following = placed;
+        following_year = placed_year;
         resolved.push(following);
         adjacent = anchor;
     }
@@ -372,9 +423,13 @@ struct ExporterBounds {
 }
 
 impl ExporterBounds {
-    fn date_in_year(timestamp: YearlessTimestamp, year: i32) -> Result<Timestamp, YearConflict> {
-        timestamp
-            .in_year(year)
+    fn date_in_year(
+        timestamp: YearlessTimestamp,
+        year: i32,
+        day_cache: &mut DayMidnightCache,
+    ) -> Result<Timestamp, YearConflict> {
+        day_cache
+            .timestamp_in_year(timestamp, year)
             .ok_or(YearConflict::LackDate { year })
     }
 
@@ -436,9 +491,10 @@ impl ExporterBounds {
         let Some(pivot) = ordered.next().copied() else {
             return Ok(Vec::new());
         };
+        let mut day_cache = DayMidnightCache::default();
         let mut adjacent = pivot;
         let mut previous = self
-            .place_in_year(pivot.timestamp, year)
+            .place_in_year(pivot.timestamp, year, &mut day_cache)
             .and_then(|candidate| match direction {
                 FileDirection::Forward => Ok(candidate),
                 FileDirection::Backward => pivot_ceiling.within_ceiling(candidate),
@@ -448,11 +504,13 @@ impl ExporterBounds {
                 conflict,
                 resolved_entry_count: 0,
             })?;
+        let mut previous_year = year;
         let mut resolved = Vec::with_capacity(anchors.len());
         resolved.push(previous);
+        let first_line_number = anchors.first().map(|first| first.line_number);
+        let last_line_number = anchors.last().map(|last| last.line_number);
         for entry in ordered.copied() {
-            let previous_year = utc_year(previous);
-            let same_year = entry.timestamp.in_year(previous_year);
+            let same_year = day_cache.timestamp_in_year(entry.timestamp, previous_year);
             let calendar_step = same_year.map_or_else(
                 || entry.timestamp.calendar_step_from(adjacent.timestamp),
                 |candidate| candidate.duration_since(previous),
@@ -461,35 +519,42 @@ impl ExporterBounds {
                 FileDirection::Forward => calendar_step < -format::YEAR_ROLLOVER_THRESHOLD,
                 FileDirection::Backward => calendar_step > format::YEAR_ROLLOVER_THRESHOLD,
             };
-            let is_last_entry = anchors
-                .last()
-                .is_some_and(|last| last.line_number == entry.line_number);
-            let is_first_entry = anchors
-                .first()
-                .is_some_and(|first| first.line_number == entry.line_number);
-            let exact_logs_end_at = self
-                .in_the_second_of_logs_end_at(entry.timestamp)
-                .filter(|_| matches!(direction, FileDirection::Forward) && is_last_entry);
+            let is_last_entry = last_line_number == Some(entry.line_number);
+            let is_first_entry = first_line_number == Some(entry.line_number);
+            let exact_logs_end_at = if matches!(direction, FileDirection::Forward) && is_last_entry
+            {
+                self.in_the_second_of_logs_end_at(entry.timestamp, &mut day_cache)
+            } else {
+                None
+            };
             let bounds_constraint = if is_first_entry || is_last_entry {
                 BoundsConstraint::Require
             } else {
                 BoundsConstraint::Prefer
             };
             let placement = match exact_logs_end_at {
-                Some(exact_logs_end_at) => self.within_bounds(exact_logs_end_at),
+                Some((exact_logs_end_at, end_year)) => self
+                    .within_bounds(exact_logs_end_at)
+                    .map(|placed| (placed, end_year)),
                 None => self.place_chronologically(
-                    entry.timestamp,
-                    previous_year,
-                    direction,
-                    rollover,
-                    bounds_constraint,
+                    ChronologicalPlacement {
+                        timestamp: entry.timestamp,
+                        previous_year,
+                        same_year,
+                        direction,
+                        rollover,
+                        bounds_constraint,
+                    },
+                    &mut day_cache,
                 ),
             };
-            previous = placement.map_err(|conflict| YearResolutionFailure {
+            let (placed, placed_year) = placement.map_err(|conflict| YearResolutionFailure {
                 anchor: entry,
                 conflict,
                 resolved_entry_count: resolved.len(),
             })?;
+            previous = placed;
+            previous_year = placed_year;
             resolved.push(previous);
             adjacent = entry;
         }
@@ -503,8 +568,9 @@ impl ExporterBounds {
         &self,
         timestamp: YearlessTimestamp,
         year: i32,
+        day_cache: &mut DayMidnightCache,
     ) -> Result<Timestamp, YearConflict> {
-        self.within_bounds(Self::date_in_year(timestamp, year)?)
+        self.within_bounds(Self::date_in_year(timestamp, year, day_cache)?)
     }
 
     /// After a rollover the next year is tried first, otherwise the same year.
@@ -513,44 +579,65 @@ impl ExporterBounds {
     /// Skips the next year when the same year lacks the date.
     fn place_chronologically(
         &self,
-        timestamp: YearlessTimestamp,
-        previous_year: i32,
-        direction: FileDirection,
-        rollover: bool,
-        bounds_constraint: BoundsConstraint,
-    ) -> Result<Timestamp, YearConflict> {
+        ChronologicalPlacement {
+            timestamp,
+            previous_year,
+            same_year,
+            direction,
+            rollover,
+            bounds_constraint,
+        }: ChronologicalPlacement,
+        day_cache: &mut DayMidnightCache,
+    ) -> Result<(Timestamp, i32), YearConflict> {
         let next_year = previous_year.saturating_add(direction.year_step());
         let (first_year, second_year) = if rollover {
             (next_year, previous_year)
         } else {
             (previous_year, next_year)
         };
-        let first_candidate = Self::date_in_year(timestamp, first_year);
+        let first_candidate = if !rollover {
+            same_year.ok_or(YearConflict::LackDate { year: first_year })
+        } else {
+            Self::date_in_year(timestamp, first_year, day_cache)
+        };
         if !rollover && first_candidate.is_err() {
-            return first_candidate;
+            return first_candidate.map(|placed| (placed, first_year));
         }
         let within_bounds = |candidate| self.within_bounds(candidate);
         let first_conflict = match first_candidate.and_then(within_bounds) {
-            Ok(placed) => return Ok(placed),
+            Ok(placed) => return Ok((placed, first_year)),
             Err(conflict) => conflict,
         };
-        let second_candidate = Self::date_in_year(timestamp, second_year);
+        let second_candidate = if rollover {
+            same_year.ok_or(YearConflict::LackDate { year: second_year })
+        } else {
+            Self::date_in_year(timestamp, second_year, day_cache)
+        };
         if let Ok(placed) = second_candidate.and_then(within_bounds) {
-            return Ok(placed);
+            return Ok((placed, second_year));
         }
         match bounds_constraint {
-            BoundsConstraint::Prefer => {
-                first_candidate.or(second_candidate).or(Err(first_conflict))
-            }
+            BoundsConstraint::Prefer => first_candidate
+                .map(|placed| (placed, first_year))
+                .or_else(|_| second_candidate.map(|placed| (placed, second_year)))
+                .or(Err(first_conflict)),
             BoundsConstraint::Require => Err(first_conflict),
         }
     }
 
-    fn in_the_second_of_logs_end_at(&self, timestamp: YearlessTimestamp) -> Option<Timestamp> {
+    fn in_the_second_of_logs_end_at(
+        &self,
+        timestamp: YearlessTimestamp,
+        day_cache: &mut DayMidnightCache,
+    ) -> Option<(Timestamp, i32)> {
         let end = self.end?;
-        timestamp.in_year(utc_year(end)).filter(|candidate| {
-            gt_types::floored_unix_second(*candidate) == gt_types::floored_unix_second(end)
-        })
+        let end_year = utc_year(end);
+        day_cache
+            .timestamp_in_year(timestamp, end_year)
+            .filter(|candidate| {
+                gt_types::floored_unix_second(*candidate) == gt_types::floored_unix_second(end)
+            })
+            .map(|candidate| (candidate, end_year))
     }
 
     /// "Logs end at" admits every timestamp inside its own second.
@@ -575,6 +662,16 @@ impl ExporterBounds {
             _ => Ok(candidate),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct ChronologicalPlacement {
+    timestamp: YearlessTimestamp,
+    previous_year: i32,
+    same_year: Option<Timestamp>,
+    direction: FileDirection,
+    rollover: bool,
+    bounds_constraint: BoundsConstraint,
 }
 
 #[derive(Clone, Copy)]
@@ -621,6 +718,72 @@ impl PivotCeiling {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CachedDayMidnight {
+    year: i32,
+    month: i8,
+    day: i8,
+    midnight_secs: i64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DayMidnightCache {
+    cached: Option<CachedDayMidnight>,
+}
+
+impl DayMidnightCache {
+    fn timestamp_in_year(&mut self, timestamp: YearlessTimestamp, year: i32) -> Option<Timestamp> {
+        let month = timestamp.month();
+        let day = timestamp.day();
+        let midnight_secs = match self.cached {
+            Some(cached) if cached.year == year && cached.month == month && cached.day == day => {
+                cached.midnight_secs
+            }
+            _ => {
+                let year_i16 = i16::try_from(year).ok()?;
+                let date = Date::new(year_i16, month, day).ok()?;
+                let Ok(midnight) = Offset::UTC.to_timestamp(date.at(0, 0, 0, 0)) else {
+                    return timestamp.in_year(year);
+                };
+                let midnight_secs = midnight.as_second();
+                self.cached = Some(CachedDayMidnight {
+                    year,
+                    month,
+                    day,
+                    midnight_secs,
+                });
+                midnight_secs
+            }
+        };
+        let time = timestamp.time();
+        let day_secs = i64::from(time.hour()) * SECONDS_PER_HOUR
+            + i64::from(time.minute()) * SECONDS_PER_MINUTE
+            + i64::from(time.second());
+        let total_secs = midnight_secs.checked_add(day_secs)?;
+        let nanos = time.subsec_nanosecond();
+        if nanos == 0 {
+            Timestamp::from_second(total_secs).ok()
+        } else {
+            let total_nanos = i128::from(total_secs)
+                .checked_mul(NANOS_PER_SECOND)?
+                .checked_add(i128::from(nanos))?;
+            Timestamp::from_nanosecond(total_nanos).ok()
+        }
+    }
+
+    fn latest_in_year_or_before(
+        &mut self,
+        timestamp: YearlessTimestamp,
+        year: i32,
+    ) -> Option<(Timestamp, i32)> {
+        (0..=format::LEAP_YEAR_SEARCH_YEARS).find_map(|offset| {
+            let candidate_year = year.checked_sub(offset)?;
+            self.timestamp_in_year(timestamp, candidate_year)
+                .map(|placed| (placed, candidate_year))
+        })
+    }
+}
+
 fn utc_year(timestamp: Timestamp) -> i32 {
     i32::from(Offset::UTC.to_datetime(timestamp).year())
 }
@@ -645,3 +808,74 @@ const LOGS_BEGIN_AT: &str = "Logs begin at";
 const LOGS_END_AT: &str = "Logs end at";
 
 const REFERENCE_DATE: &str = "Reference date";
+
+const SECONDS_PER_MINUTE: i64 = 60;
+
+const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
+
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+    use rstest::rstest;
+
+    use super::*;
+    use crate::format::{LogFormat, RawTimestamp};
+    use crate::test_util;
+
+    #[rstest]
+    #[case::same_day_consecutive(
+        2026,
+        &["May 29 00:00:00 a", "May 29 12:34:56.789000 b", "May 29 23:59:59.999999 c"],
+        &[
+            Some(test_util::utc(2026, 5, 29, 0, 0, 0)),
+            Some(test_util::utc(2026, 5, 29, 12, 34, 56) + SignedDuration::from_micros(789_000)),
+            Some(test_util::utc(2026, 5, 29, 23, 59, 59) + SignedDuration::from_micros(999_999)),
+        ]
+    )]
+    #[case::day_and_month_rollover(
+        2024,
+        &["Feb 28 23:59:59 a", "Feb 29 12:00:00 b", "Mar  1 00:00:00 c"],
+        &[
+            Some(test_util::utc(2024, 2, 28, 23, 59, 59)),
+            Some(test_util::utc(2024, 2, 29, 12, 0, 0)),
+            Some(test_util::utc(2024, 3, 1, 0, 0, 0)),
+        ]
+    )]
+    #[case::non_leap_feb_29_rejected(
+        2025,
+        &["Feb 28 23:59:59 a", "Feb 29 12:00:00 b"],
+        &[Some(test_util::utc(2025, 2, 28, 23, 59, 59)), None]
+    )]
+    #[case::pre_epoch_subsecond(
+        1969,
+        &["Dec 31 23:59:59.500000 a", "Dec 31 23:59:59 b"],
+        &[
+            Some(test_util::utc(1969, 12, 31, 23, 59, 59) + SignedDuration::from_micros(500_000)),
+            Some(test_util::utc(1969, 12, 31, 23, 59, 59)),
+        ]
+    )]
+    fn day_midnight_cache_matches_gregorian_calendar_across_rollovers(
+        #[case] year: i32,
+        #[case] lines: &[&str],
+        #[case] expected: &[Option<Timestamp>],
+    ) {
+        let mut cache = DayMidnightCache::default();
+        for (line, expected_ts) in lines.iter().zip(expected) {
+            let format = if line.contains('.') {
+                LogFormat::SyslogShortMicro
+            } else {
+                LogFormat::SyslogShort
+            };
+            let (RawTimestamp::Yearless(ts), _) =
+                format::parse_line(line, format).expect("valid syslog line")
+            else {
+                panic!("expected yearless timestamp");
+            };
+            let cached = cache.timestamp_in_year(ts, year);
+            assert_eq!(cached, *expected_ts);
+            assert_eq!(cached, ts.in_year(year));
+        }
+    }
+}
