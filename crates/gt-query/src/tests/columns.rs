@@ -189,6 +189,17 @@ fn a_channel_source_column_reduces_the_samples_its_match_indexes() {
     let query = check(&parse(src).unwrap(), &schema).expect(src);
     let column = aggregate_column(&query, "max(@accel.x)");
     assert_eq!(column.value_over_match(&provider, 0..2), Some(3.0));
+    let timeline = provider.channel_timeline("accel");
+    assert_eq!(column.value_over_channel_match(&timeline, 0..2), Some(3.0));
+    assert_eq!(column.value_over_channel_match(&timeline, 1..1), None);
+    assert_eq!(column.value_over_channel_match(&timeline, 0..4), None);
+
+    let points_query = test_util::checked("points | window 2 | table avg(velocity)");
+    let points_column = aggregate_column(&points_query, "avg(velocity)");
+    assert_eq!(
+        points_column.value_over_channel_match(&timeline, 0..2),
+        None
+    );
 }
 
 #[test]

@@ -278,14 +278,14 @@ impl AggregateColumn {
         if rows.is_empty() {
             return None;
         }
-        let mut ctx = Ctx {
-            provider,
-            missing: BTreeSet::new(),
-            missing_channels: BTreeSet::new(),
-            non_finite: false,
-        };
         match &self.source {
             CheckedSource::Points => {
+                let mut ctx = Ctx {
+                    provider,
+                    missing: BTreeSet::new(),
+                    missing_channels: BTreeSet::new(),
+                    non_finite: false,
+                };
                 // The channel span is the closed time extent of the match's
                 // points, as a count window's is.
                 let span = TimeSpan::covering(
@@ -301,20 +301,53 @@ impl AggregateColumn {
             }
             CheckedSource::Channel(name) => {
                 let timeline = provider.channel_timeline(name);
-                let columns = timeline.columns.max(1);
-                let values = timeline
-                    .values
-                    .get(rows.start * columns..rows.end * columns)?;
-                eval_num(
-                    &mut ctx,
-                    &self.expr,
-                    Scope::SampleWindow {
-                        rows: values,
-                        columns,
-                    },
-                )
+                self.value_over_channel_match(&timeline, rows)
             }
         }
+    }
+
+    /// This column's value over one channel-source match, reducing `rows` of
+    /// `timeline`. Returns `None` when `rows` is empty or out of bounds, when
+    /// this column is not a channel-source aggregate, or when the aggregate
+    /// reduces a non-finite value.
+    pub fn value_over_channel_match(
+        &self,
+        timeline: &ChannelTimeline,
+        rows: Range<usize>,
+    ) -> Option<f64> {
+        if rows.is_empty() || !matches!(self.source, CheckedSource::Channel(_)) {
+            return None;
+        }
+        let columns = timeline.columns.max(1);
+        let start = rows.start.checked_mul(columns)?;
+        let end = rows.end.checked_mul(columns)?;
+        let values = timeline.values.get(start..end)?;
+        let mut ctx = Ctx {
+            provider: &NoProvider,
+            missing: BTreeSet::new(),
+            missing_channels: BTreeSet::new(),
+            non_finite: false,
+        };
+        eval_num(
+            &mut ctx,
+            &self.expr,
+            Scope::SampleWindow {
+                rows: values,
+                columns,
+            },
+        )
+    }
+}
+
+struct NoProvider;
+
+impl MetricProvider for NoProvider {
+    fn len(&self) -> usize {
+        0
+    }
+
+    fn value(&self, _metric: QueryMetric, _index: usize) -> Option<f64> {
+        None
     }
 }
 

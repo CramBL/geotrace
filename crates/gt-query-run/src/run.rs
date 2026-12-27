@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gt_query::{
-    AggregateColumn, CheckedQuery, DrawContribution, Params, PipelineOutput, QueryOutput,
-    RunSummary, TableColumn, TrackInput, TrackMatches,
+    AggregateColumn, ChannelTimeline, CheckedQuery, DrawContribution, MetricProvider as _, Params,
+    PipelineOutput, QueryOutput, RunSummary, TableColumn, TrackInput, TrackMatches,
 };
 use gt_types::{Channel, DisplayMode, LoadedFile, NavPoint, TrackRef};
 use gt_ui_types::QueryMatches;
@@ -260,14 +260,13 @@ impl PreparedRun {
             .iter()
             .filter_map(|tm| {
                 let provider = providers.iter().find(|(tr, _)| *tr == tm.track)?;
+                let timeline = provider.1.channel_timeline(name);
+                let matches =
+                    channel_matches_with_aggregates_valued(&tm.ranges, &output.columns, &timeline);
                 Some(ChannelTrackResult {
                     track: tm.track,
-                    matches: matches_with_aggregates_valued(
-                        &tm.ranges,
-                        &output.columns,
-                        &provider.1,
-                    ),
-                    timeline: gt_query::MetricProvider::channel_timeline(&provider.1, name),
+                    matches,
+                    timeline,
                     unit: self
                         .tracks
                         .iter()
@@ -477,6 +476,24 @@ fn matches_with_aggregates_valued(
             rows: rows.clone(),
             aggregates: gt_query::aggregate_columns(columns)
                 .map(|column| column.value_over_match(provider, rows.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
+fn channel_matches_with_aggregates_valued(
+    ranges: &[Range<usize>],
+    columns: &[TableColumn],
+    timeline: &ChannelTimeline,
+) -> Vec<MatchValues> {
+    let aggregates: Vec<&AggregateColumn> = gt_query::aggregate_columns(columns).collect();
+    ranges
+        .iter()
+        .map(|rows| MatchValues {
+            rows: rows.clone(),
+            aggregates: aggregates
+                .iter()
+                .map(|column| column.value_over_channel_match(timeline, rows.clone()))
                 .collect(),
         })
         .collect()
