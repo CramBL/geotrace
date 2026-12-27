@@ -287,12 +287,16 @@ impl JammingScheduler {
         if let Some(first) = days.first() {
             self.selection.adopt_default(*first);
         }
-        for day in days {
-            if calendar::day_outlook(day, today) != DayOutlook::Fetchable {
-                continue;
+        let fetchable: Vec<Date> = days
+            .into_iter()
+            .filter(|&day| calendar::day_outlook(day, today) == DayOutlook::Fetchable)
+            .collect();
+        if !fetchable.is_empty() {
+            let archived_dates = store.read().archived_dates();
+            for day in fetchable {
+                let needs_fetch = archived_dates.as_ref().map(|dates| !dates.contains(&day));
+                self.days.request_recording_day(day, needs_fetch);
             }
-            let needs_fetch = store.read().contains(day).map(|archived| !archived);
-            self.days.request_recording_day(day, needs_fetch);
         }
         self.start_next();
     }
@@ -303,9 +307,16 @@ impl JammingScheduler {
     /// archive to write them to.
     pub fn backfill(&mut self, from: Date, to: Date) -> Option<usize> {
         let store = self.store.clone()?;
+        let mut archived_dates = None;
         let total = self.days.start_backfill(
             calendar::fetchable_days(from, to, calendar::today_utc()),
-            |day| store.read().contains(day).map(|archived| !archived),
+            |day| {
+                let dates = archived_dates.get_or_insert_with(|| store.read().archived_dates());
+                match dates {
+                    Ok(dates) => Ok(!dates.contains(&day)),
+                    Err(err) => Err(err.to_string()),
+                }
+            },
         );
         log::info!("Backfilling interference for {total} days between {from} and {to}");
         self.start_next();

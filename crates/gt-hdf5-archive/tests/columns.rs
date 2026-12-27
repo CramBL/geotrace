@@ -1,5 +1,7 @@
 //! The column primitives, against a real HDF5 file in a temp directory.
 
+use std::collections::BTreeSet;
+
 use gt_hdf5_archive::day_index::{self, DayIndex, RowPlacement};
 use gt_hdf5_archive::{Column, ColumnFormat, attributes, dates};
 use hdf5::{File, Group};
@@ -253,6 +255,20 @@ fn entries_come_back_oldest_first() {
             .collect::<Vec<Date>>(),
         [day(0), day(1), day(2)]
     );
+    assert_eq!(
+        index
+            .entries_with_rows()
+            .expect("entries with rows")
+            .into_iter()
+            .map(|indexed| (indexed.row, indexed.entry.day))
+            .collect::<Vec<_>>(),
+        [(1, day(0)), (2, day(1)), (0, day(2))]
+    );
+    assert_eq!(
+        index.archived_dates().expect("archived dates"),
+        BTreeSet::from([day(0), day(1), day(2)])
+    );
+    assert_eq!(index.extent_at_row(0, day(2)).expect("extent at row"), 0..1);
 }
 
 #[rstest]

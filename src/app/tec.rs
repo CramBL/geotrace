@@ -9,7 +9,7 @@
 //! is in flight at a time, and the transport spaces requests
 //! [`transport::REQUEST_INTERVAL`] apart.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Instant;
@@ -183,7 +183,7 @@ impl TecMapScheduler {
         if let Some(days) = self.day_index_read.read_the_day_index_of(
             &self.ctx,
             self.store.as_ref(),
-            archived_days_of,
+            ReadOnlyIonexStore::archived_dates,
         ) {
             self.archived_days = days;
         }
@@ -227,17 +227,24 @@ impl TecMapScheduler {
             .iter()
             .flat_map(|day| quiet_time::background_days(*day))
             .collect();
-        for day in &recording_days {
-            background.remove(day);
-            self.days
-                .request_recording_day(*day, day_needs_fetch(store.read(), *day, today));
-        }
-        for day in background {
-            if calendar::fetchable_products(day, today).is_empty() {
-                continue;
+        if !recording_days.is_empty() {
+            let archived_products = store.read().archived_products();
+            for day in &recording_days {
+                background.remove(day);
+                let needs_fetch = archived_products
+                    .as_ref()
+                    .map(|products| day_needs_fetch(products, *day, today));
+                self.days.request_recording_day(*day, needs_fetch);
             }
-            self.days
-                .request_background_day(day, day_needs_fetch(store.read(), day, today));
+            for day in background {
+                if calendar::fetchable_products(day, today).is_empty() {
+                    continue;
+                }
+                let needs_fetch = archived_products
+                    .as_ref()
+                    .map(|products| day_needs_fetch(products, day, today));
+                self.days.request_background_day(day, needs_fetch);
+            }
         }
         self.start_next();
     }
@@ -257,9 +264,15 @@ impl TecMapScheduler {
         let store = self.store.clone()?;
         let today = Offset::UTC.to_datetime(Timestamp::now()).date();
         let fetchable = calendar::fetchable_days(from, to, today);
-        let total = self
-            .days
-            .start_backfill(fetchable, |day| day_needs_fetch(store.read(), day, today));
+        let mut archived_products = None;
+        let total = self.days.start_backfill(fetchable, |day| {
+            let products =
+                archived_products.get_or_insert_with(|| store.read().archived_products());
+            match products {
+                Ok(products) => Ok(day_needs_fetch(products, day, today)),
+                Err(err) => Err(err.to_string()),
+            }
+        });
         log::info!("Backfilling TEC maps for {total} days between {from} and {to}");
         self.start_next();
         Some(total)
@@ -621,14 +634,14 @@ impl TecMapScheduler {
 /// settled maps yet. A past day archived from [`IonexProduct::Final`] is never
 /// requested again.
 fn day_needs_fetch(
-    store: &ReadOnlyIonexStore,
+    archived_products: &BTreeMap<Date, IonexProduct>,
     day: Date,
     today_utc: Date,
-) -> Result<bool, IonexStoreError> {
-    let Some(product) = store.archived_product(day)? else {
-        return Ok(true);
+) -> bool {
+    let Some(&product) = archived_products.get(&day) else {
+        return true;
     };
-    Ok(product == IonexProduct::Rapid || day >= today_utc)
+    product == IonexProduct::Rapid || day >= today_utc
 }
 
 /// One archived day's samples of the context line: the value over the
@@ -673,15 +686,6 @@ pub(super) fn read_archived_maps(
         .inspect_err(|err| log::error!("Reading the archived TEC maps for {day}: {err}"))
         .ok()
         .flatten()
-}
-
-/// Every day the archive holds maps for.
-fn archived_days_of(store: &ReadOnlyIonexStore) -> Result<BTreeSet<Date>, IonexStoreError> {
-    Ok(store
-        .archived_days()?
-        .into_iter()
-        .map(|archived| archived.day)
-        .collect())
 }
 
 /// Fetch `day` from the first mirror that has it, parse the file, and add its

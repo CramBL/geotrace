@@ -274,8 +274,9 @@ fn synthetic_day(
     reason = "benchmark lookup fails immediately on archive read errors"
 )]
 fn lookup_products(store: &ReadOnlyIonexStore, days: &[Date]) -> Vec<Option<IonexProduct>> {
+    let archived = store.archived_products().expect("archived products");
     days.iter()
-        .map(|&target| store.archived_product(target).expect("archived product"))
+        .map(|target| archived.get(target).copied())
         .collect()
 }
 

@@ -1,5 +1,6 @@
 //! Round-trip days of maps through a real archive file in a temp directory.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use gt_hdf5_archive::day_index;
@@ -320,6 +321,49 @@ fn every_archived_day_is_listed_oldest_first() {
             .iter()
             .all(|entry| entry.fetched_at == fetched_at())
     );
+    assert_eq!(
+        store.archived_dates().expect("archived dates"),
+        BTreeSet::from([day(0), day(1), day(2)])
+    );
+    assert_eq!(
+        store.archived_products().expect("archived products"),
+        BTreeMap::from([
+            (day(0), IonexProduct::Final),
+            (day(1), IonexProduct::Rapid),
+            (day(2), IonexProduct::Final),
+        ])
+    );
+}
+
+#[test]
+fn archived_products_rejects_an_unknown_product_code() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join(FILE_NAME);
+    {
+        let store = IonexStore::open_or_create(&path).expect("open");
+        store
+            .insert_or_replace_day(
+                day(0),
+                HOST,
+                fetched_at(),
+                IonexProduct::Final,
+                &day_with_a_gap(day(0)).expect("a day with a gap"),
+            )
+            .expect("insert");
+    }
+    {
+        let file = hdf5::File::open_rw(&path).expect("raw open");
+        file.group(schema::DAYS_GROUP)
+            .and_then(|group| group.dataset(schema::DAY_PRODUCT))
+            .and_then(|dataset| dataset.write_slice(&[99_u8], 0..1))
+            .expect("corrupt product code");
+    }
+
+    let store = ReadOnlyIonexStore::open_existing_read_only(&path).expect("open read-only");
+    match store.archived_products() {
+        Err(IonexStoreError::Corrupt(detail)) => assert!(detail.contains("99"), "{detail}"),
+        other => panic!("corrupt product code succeeded: {other:?}"),
+    }
 }
 
 /// Two days share the value columns, so each must read only its own rows.

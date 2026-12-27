@@ -5,6 +5,7 @@
 //!
 //! Days are immutable once stored: the host does not republish a settled day.
 
+use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -138,6 +139,13 @@ impl ReadOnlyJamStore {
                 host: entry.host,
             })
             .collect())
+    }
+
+    pub fn archived_dates(&self) -> Result<BTreeSet<Date>, JamStoreError> {
+        let mut archive = self.archive.lock();
+        let file = archive.open_read_only()?;
+        let days = file.group(schema::DAYS_GROUP)?;
+        Ok(DayIndex::new(&days).archived_dates()?)
     }
 
     /// Whether `day` has already been stored.
