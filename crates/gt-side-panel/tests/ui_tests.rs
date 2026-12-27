@@ -22,7 +22,7 @@ use gt_history::{HistoryAccess, ReadOnlyDatabase};
 use gt_history_types::RecordingMeta;
 use gt_loaded_files::{FileHistory, LoadedFiles, RecordingNames};
 use gt_side_panel::{
-    DetachRequest, EVERY_TRACK_PASSES_THE_FILTER_HOVER, FilterPanelState, NodeKey,
+    CheckState, DetachRequest, EVERY_TRACK_PASSES_THE_FILTER_HOVER, FilterPanelState, NodeKey,
     ONLY_A_STORED_TRACK_CAN_BE_SHELVED_HOVER, PanelContext, SHELVE_FILTERED_DATA_LABEL,
     SHELVE_SELECTED_TRACKS_LABEL, SHELVE_TRACK_LABEL, SidePanelEvent, SnapCostingTarget,
     SnapPanelView, SnapRowView, TreeState, test_util,
@@ -32,11 +32,10 @@ use gt_test_utils::{
     By, FileParts, HarnessInteraction as _, Node, NodeT as _, Queryable as _, TestHarness,
 };
 use gt_types::coordinates::{Latitude, Longitude};
-use gt_types::fixtures::{self, FixKind};
-use gt_types::time_types::GpsTime;
-use gt_types::tpv::TimePositionVelocity;
+use gt_types::fixtures::{self, FixKind, NavPointSpec};
+use gt_types::time_types::{EventTime, SysTime};
 use gt_types::{
-    CustomMarker, DataCategory, FileIdx, FixRef, FixStats, LoadWarning, MarkerIcon,
+    CustomMarker, DataCategory, EventMarker, FileIdx, FixRef, FixStats, LoadWarning, MarkerIcon,
     MarkerRequirement, NavPoint, PointIdx, SolutionState, TrackIdx, TrackRef,
 };
 use gt_ui_components::MetadataView;
@@ -3112,43 +3111,39 @@ fn expanding_track_points_virtualizes_rows_and_preserves_pin_and_reveal() {
     );
 
     let second_track = TrackRef::new(FileIdx::new(0), TrackIdx::new(1));
+    let before_reveal = tree_row(&harness, "#2").rect();
+    assert!(
+        before_reveal.top() > 600.0,
+        "second track starts below the 600px viewport before reveal, got {before_reveal:?}"
+    );
     harness
         .state_mut()
         .tree
         .reveal(NodeKey::Track(second_track));
     harness.run();
+    let after_reveal = tree_row(&harness, "#2").rect();
     assert!(
-        harness
-            .inner
-            .query_all(By::new().label_contains("#2"))
-            .count()
-            >= 2,
-        "revealing the track below a virtualized list scrolls it into view"
+        after_reveal.top() >= 0.0 && after_reveal.bottom() <= 600.0,
+        "revealing the track below a virtualized list scrolls it into view, got {after_reveal:?}"
+    );
+    assert!(
+        harness.inner.query_by_label(&first_label).is_none(),
+        "first track point is clipped out once scrolled down to the second track"
     );
 }
 
 #[test]
 fn expanding_satellite_reports_virtualizes_sparse_report_rows() {
-    let start = test_util::utc(12, 0, 0);
-    let points: Vec<NavPoint> = (0_i64..400)
-        .map(|index| {
-            let time = start + SignedDuration::from_secs(index);
-            let lat = Latitude::new(55.0);
-            let lon = Longitude::new(12.0 + index as f64 * 0.0001);
-            if index % 4 == 0 {
-                fixtures::nav_point(time, lat, lon, FixKind::Measured)
+    let points = fixtures::nav_points_from_specs(test_util::utc(12, 0, 0), 400, 1_000, |index| {
+        NavPointSpec {
+            fix: if index % 4 == 0 {
+                FixKind::Measured
             } else {
-                NavPoint::new(
-                    TimePositionVelocity::builder()
-                        .time(GpsTime::from_utc(time))
-                        .lat(lat)
-                        .lon(lon)
-                        .build(),
-                    None,
-                )
-            }
-        })
-        .collect();
+                FixKind::GhostWithoutHeading
+            },
+            eph_m: None,
+        }
+    });
     let file = gt_test_utils::build_file("sparse_sat.gtd", &points, FileParts::default());
     let mut files = LoadedFiles::new();
     files.push(file, FileHistory::None);
@@ -3223,5 +3218,121 @@ fn expanding_custom_markers_virtualizes_rows() {
     assert!(
         rendered_markers > 0 && rendered_markers < 40,
         "expected only visible custom marker rows, got {rendered_markers}"
+    );
+}
+
+#[test]
+fn expanding_events_virtualizes_prefix_rows_and_preserves_filter_and_toggles() {
+    let start = test_util::utc(12, 0, 0);
+    let points = gt_test_utils::fixtures::nav_points_from(start, 200, 1);
+    let mut markers = Vec::new();
+    for subsystem in 0..10 {
+        for leaf in 0..10 {
+            let path = format!("sys_{subsystem:02}/evt_{leaf:02}");
+            for repeat in 0..2 {
+                markers.push(EventMarker::new(
+                    EventTime::new(
+                        SysTime::from_utc(start + SignedDuration::from_secs(repeat)),
+                        None,
+                    ),
+                    path.clone(),
+                    None,
+                    Latitude::new(55.0),
+                    Longitude::new(12.0),
+                ));
+            }
+        }
+    }
+    let file = gt_test_utils::build_file(
+        "events.gtd",
+        &points,
+        FileParts {
+            event_markers: markers,
+            ..FileParts::default()
+        },
+    );
+    let mut files = LoadedFiles::new();
+    files.push(file, FileHistory::None);
+    let mut state = make_state_from_files(files);
+    state.tree.toggle_expand_file(FileIdx::new(0));
+    state.tree.toggle_expand_track(first_track());
+    state
+        .tree
+        .toggle_category_expanded(first_track(), DataCategory::EventMarker);
+
+    let mut harness = make_harness_with_a_tall_panel(state);
+    harness.run();
+
+    let rendered_event_labels = harness
+        .inner
+        .query_all(By::new().label_contains("evt_").include_labels())
+        .count();
+    assert!(
+        rendered_event_labels > 0 && rendered_event_labels < 40,
+        "expected virtualized event rows, got {rendered_event_labels}"
+    );
+    assert!(
+        harness
+            .inner
+            .query(By::new().label("sys_00  20").include_labels())
+            .is_some(),
+        "top-level prefix displays total rolled-up count"
+    );
+
+    if let Some(track_node) = harness.state_mut().tree.track_node_mut(first_track()) {
+        track_node.event_filter = "sys_09/evt_09".to_owned();
+    }
+    harness.run();
+    assert!(
+        harness
+            .inner
+            .query(By::new().label("sys_09  20").include_labels())
+            .is_some(),
+        "filtered parent keeps full ancestor count"
+    );
+    assert!(
+        harness
+            .inner
+            .query(By::new().label("evt_09  2").include_labels())
+            .is_some(),
+        "filtered leaf renders when brought into view by filtering"
+    );
+    assert!(
+        harness
+            .inner
+            .query(By::new().label("sys_00  20").include_labels())
+            .is_none(),
+        "non-matching prefix is hidden by filter"
+    );
+
+    let leaf_y = harness
+        .inner
+        .get(By::new().label("evt_09  2").include_labels())
+        .rect()
+        .center()
+        .y;
+    let checkbox = harness
+        .inner
+        .query_all(By::new().label(ICON_CHECK_SQUARE))
+        .find(|node| (node.rect().center().y - leaf_y).abs() < 6.0)
+        .expect("checkbox beside filtered leaf");
+    checkbox.click();
+    harness.run();
+
+    assert_eq!(
+        harness
+            .state()
+            .tree
+            .track_node(first_track())
+            .and_then(|node| node.event_paths.nodes.get("sys_09/evt_09").copied()),
+        Some(CheckState::Off)
+    );
+    assert_eq!(
+        harness
+            .state()
+            .tree
+            .track_node(first_track())
+            .and_then(|node| node.event_paths.nodes.get("sys_09").copied()),
+        Some(CheckState::Mixed)
     );
 }
