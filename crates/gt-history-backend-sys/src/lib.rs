@@ -1,3 +1,4 @@
+use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,12 @@ use gt_history_types::{
 
 pub mod copy;
 
+pub fn extract_meta_from_path(path: &Path) -> Result<RecordingMeta, DbError> {
+    let gtd_size_bytes = fs::metadata(path)?.len();
+    let file = hdf5::File::open(path).map_err(|e| DbError::Backend(e.to_string()))?;
+    extract_meta_from_file(&file, gtd_size_bytes)
+}
+
 /// Extract recording metadata from raw GTD file bytes.
 ///
 /// libhdf5 reads from a path, so the bytes are staged
@@ -19,9 +26,15 @@ pub mod copy;
 /// range from every `nav_points/time` entry.
 pub fn extract_meta(bytes: &[u8]) -> Result<RecordingMeta, DbError> {
     let tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(tmp.path(), bytes)?;
+    fs::write(tmp.path(), bytes)?;
     let file = hdf5::File::open(tmp.path()).map_err(|e| DbError::Backend(e.to_string()))?;
+    extract_meta_from_file(&file, bytes.len() as u64)
+}
 
+fn extract_meta_from_file(
+    file: &hdf5::File,
+    gtd_size_bytes: u64,
+) -> Result<RecordingMeta, DbError> {
     let nav = file
         .group("nav_points")
         .map_err(|e| DbError::Backend(e.to_string()))?;
@@ -42,8 +55,12 @@ pub fn extract_meta(bytes: &[u8]) -> Result<RecordingMeta, DbError> {
     // Count rows in an optional data group's index dataset. Absent groups
     // contribute zero.
     let count_rows = |group: &str, dataset: &str| -> u64 {
+        if !file.link_exists(group) {
+            return 0;
+        }
         file.group(group)
             .ok()
+            .filter(|g| g.link_exists(dataset))
             .and_then(|g| g.dataset(dataset).ok())
             .map(|d| d.shape().first().copied().unwrap_or(0) as u64)
             .unwrap_or(0)
@@ -62,7 +79,7 @@ pub fn extract_meta(bytes: &[u8]) -> Result<RecordingMeta, DbError> {
         .fold(0, u64::saturating_add),
         marker_count: count_rows("markers", "time"),
         event_marker_count: count_rows("event_markers", "sys_time_us"),
-        gtd_size_bytes: bytes.len() as u64,
+        gtd_size_bytes,
         debug_tag: None,
     })
 }

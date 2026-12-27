@@ -21,13 +21,13 @@ use gt_history_backend_pure::{PureDb, ReadOnlyPureDb};
 #[cfg(feature = "backend-sys")]
 use gt_history_backend_sys::{ReadOnlySysDb, SysDb};
 
-/// Re-export `extract_meta` from the active backend so the default build does
-/// not pull in the pure backend (and `hdf5-pure`) just for it.
+/// Re-export metadata extractors from the active backend so the default build
+/// does not pull in the pure backend (and `hdf5-pure`) just for them.
 #[cfg(feature = "backend-pure")]
-pub use gt_history_backend_pure::extract_meta;
+pub use gt_history_backend_pure::{extract_meta, extract_meta_from_path};
 
 #[cfg(feature = "backend-sys")]
-pub use gt_history_backend_sys::extract_meta;
+pub use gt_history_backend_sys::{extract_meta, extract_meta_from_path};
 
 // Pure-Rust backend
 #[cfg(feature = "backend-pure")]

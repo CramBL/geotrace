@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +19,8 @@ use gt_history_types::{
     TRACK_STATE_DATASET, TRACKS_GROUP, TrackLayoutVisibility, TrackRange, TrackState,
     UI_STATE_GROUP, UI_STATE_VERSION_ATTR, UiStateVersionReporter, UnreadableTrackColumn,
 };
-use hdf5::Group;
+use hdf5::file::FileSpaceStrategy;
+use hdf5::{Group, IndexType, IterationOrder};
 use thiserror::Error;
 
 pub(crate) use identity_rename::{
@@ -117,51 +119,122 @@ pub(crate) fn matches_attrs(meta: &RecordingMeta, group: &Group) -> bool {
     )
 }
 
-fn has_attr(attr_names: Option<&[String]>, name: &str) -> bool {
-    attr_names.is_none_or(|names| names.iter().any(|existing| existing == name))
+#[derive(Clone, Copy, Default)]
+struct RecordingAttrMask(u16);
+
+impl RecordingAttrMask {
+    fn all() -> Self {
+        Self(u16::MAX)
+    }
+
+    fn scan(group: &Group) -> Result<Self, hdf5::Error> {
+        let mut mask = Self::default();
+        group.iter_attrs(IndexType::Name, IterationOrder::Native, |name, _| {
+            mask.record(name);
+            Ok(())
+        })?;
+        Ok(mask)
+    }
+
+    fn scan_with_attachments(group: &Group) -> Result<(Self, Vec<String>), hdf5::Error> {
+        let mut mask = Self::default();
+        let mut attachment_keys = Vec::new();
+        group.iter_attrs(IndexType::Name, IterationOrder::Native, |name, _| {
+            mask.record(name);
+            if LogAttachmentId::from_attr_key(name).is_some() {
+                attachment_keys.push(name.to_owned());
+            }
+            Ok(())
+        })?;
+        Ok((mask, attachment_keys))
+    }
+
+    fn record(&mut self, name: &str) {
+        let bit = match name {
+            ATTR_IDENTITY => Self::IDENTITY,
+            ATTR_START_US => Self::START_US,
+            ATTR_END_US => Self::END_US,
+            ATTR_NAV_POINT_COUNT => Self::NAV_POINT_COUNT,
+            ATTR_SAT_REPORT_COUNT => Self::SAT_REPORT_COUNT,
+            ATTR_MARKER_COUNT => Self::MARKER_COUNT,
+            ATTR_EVENT_MARKER_COUNT => Self::EVENT_MARKER_COUNT,
+            ATTR_GTD_SIZE_BYTES => Self::GTD_SIZE_BYTES,
+            ATTR_DEBUG_TAG => Self::DEBUG_TAG,
+            GTD_META_TITLE_ATTR => Self::TITLE,
+            GTD_META_DEVICE_ATTR => Self::DEVICE,
+            GTD_META_NOTES_ATTR => Self::NOTES,
+            GTD_META_TRAVEL_MODE_ATTR => Self::TRAVEL_MODE,
+            _ => 0,
+        };
+        self.0 |= bit;
+    }
+
+    fn contains(self, bits: u16) -> bool {
+        (self.0 & bits) == bits
+    }
+
+    const IDENTITY: u16 = 1 << 0;
+    const START_US: u16 = 1 << 1;
+    const END_US: u16 = 1 << 2;
+    const NAV_POINT_COUNT: u16 = 1 << 3;
+    const SAT_REPORT_COUNT: u16 = 1 << 4;
+    const MARKER_COUNT: u16 = 1 << 5;
+    const EVENT_MARKER_COUNT: u16 = 1 << 6;
+    const GTD_SIZE_BYTES: u16 = 1 << 7;
+    const DEBUG_TAG: u16 = 1 << 8;
+    const TITLE: u16 = 1 << 9;
+    const DEVICE: u16 = 1 << 10;
+    const NOTES: u16 = 1 << 11;
+    const TRAVEL_MODE: u16 = 1 << 12;
+
+    const REQUIRED_META: u16 = Self::START_US
+        | Self::NAV_POINT_COUNT
+        | Self::SAT_REPORT_COUNT
+        | Self::MARKER_COUNT
+        | Self::EVENT_MARKER_COUNT;
 }
 
-fn read_recording_meta_with_names(
-    group: &Group,
-    attr_names: Option<&[String]>,
-) -> Option<RecordingMeta> {
-    if !has_attr(attr_names, ATTR_START_US)
-        || !has_attr(attr_names, ATTR_NAV_POINT_COUNT)
-        || !has_attr(attr_names, ATTR_SAT_REPORT_COUNT)
-        || !has_attr(attr_names, ATTR_MARKER_COUNT)
-        || !has_attr(attr_names, ATTR_EVENT_MARKER_COUNT)
-    {
+fn read_recording_meta_with_mask(group: &Group, mask: RecordingAttrMask) -> Option<RecordingMeta> {
+    if !mask.contains(RecordingAttrMask::REQUIRED_META) {
         return None;
     }
 
-    let read_i64 = |name: &str| {
-        has_attr(attr_names, name)
+    let read_i64 = |bit: u16, name: &str| {
+        mask.contains(bit)
             .then(|| group.attr(name).and_then(|a| a.read_scalar::<i64>()).ok())
             .flatten()
     };
-    let read_u64 = |name: &str| {
-        has_attr(attr_names, name)
+    let read_u64 = |bit: u16, name: &str| {
+        mask.contains(bit)
             .then(|| group.attr(name).and_then(|a| a.read_scalar::<u64>()).ok())
             .flatten()
     };
 
-    let start_us = read_i64(ATTR_START_US)?;
-    let end_us = read_i64(ATTR_END_US).unwrap_or(start_us);
-    let nav_point_count = read_u64(ATTR_NAV_POINT_COUNT)?;
+    let start_us = read_i64(RecordingAttrMask::START_US, ATTR_START_US)?;
+    let end_us = read_i64(RecordingAttrMask::END_US, ATTR_END_US).unwrap_or(start_us);
+    let nav_point_count = read_u64(RecordingAttrMask::NAV_POINT_COUNT, ATTR_NAV_POINT_COUNT)?;
 
     Some(RecordingMeta {
         time_range: NavPointTimeRange::from_stored_attributes(nav_point_count, start_us..=end_us),
         nav_point_count,
-        sat_report_count: read_u64(ATTR_SAT_REPORT_COUNT)?,
-        marker_count: read_u64(ATTR_MARKER_COUNT)?,
-        event_marker_count: read_u64(ATTR_EVENT_MARKER_COUNT)?,
-        gtd_size_bytes: read_u64(ATTR_GTD_SIZE_BYTES).unwrap_or(0),
-        debug_tag: RecordingDebugTag::from_attribute_value(read_u64(ATTR_DEBUG_TAG)),
+        sat_report_count: read_u64(RecordingAttrMask::SAT_REPORT_COUNT, ATTR_SAT_REPORT_COUNT)?,
+        marker_count: read_u64(RecordingAttrMask::MARKER_COUNT, ATTR_MARKER_COUNT)?,
+        event_marker_count: read_u64(
+            RecordingAttrMask::EVENT_MARKER_COUNT,
+            ATTR_EVENT_MARKER_COUNT,
+        )?,
+        gtd_size_bytes: read_u64(RecordingAttrMask::GTD_SIZE_BYTES, ATTR_GTD_SIZE_BYTES)
+            .unwrap_or(0),
+        debug_tag: RecordingDebugTag::from_attribute_value(read_u64(
+            RecordingAttrMask::DEBUG_TAG,
+            ATTR_DEBUG_TAG,
+        )),
     })
 }
 
 fn read_recording_meta(group: &Group) -> Option<RecordingMeta> {
-    read_recording_meta_with_names(group, group.attr_names().ok().as_deref())
+    let mask = RecordingAttrMask::scan(group).unwrap_or_else(|_| RecordingAttrMask::all());
+    read_recording_meta_with_mask(group, mask)
 }
 
 fn read_group_string_attr(group: &Group, name: &str) -> Result<String, InternalError> {
@@ -293,7 +366,7 @@ pub(crate) fn inspect_existing_database(
     let has_persistent_fsm = file.fcpl().is_ok_and(|fcpl| {
         matches!(
             fcpl.file_space_strategy(),
-            hdf5::file::FileSpaceStrategy::FreeSpaceManager { persist: true, .. }
+            FileSpaceStrategy::FreeSpaceManager { persist: true, .. }
         )
     });
     let has_unindexed_recordings = if has_pending_rename || has_replacement_stage {
@@ -301,7 +374,7 @@ pub(crate) fn inspect_existing_database(
     } else {
         let root = file.group("/")?;
         let mut unindexed = Vec::new();
-        collect_unindexed_recording_paths(&root, "/", &mut unindexed)?;
+        collect_unindexed_recording_paths(&root, "/", None, &mut unindexed)?;
         !unindexed.is_empty()
     };
     Ok(ExistingDatabasePlan {
@@ -311,6 +384,18 @@ pub(crate) fn inspect_existing_database(
         has_persistent_fsm,
         has_unindexed_recordings,
     })
+}
+
+fn indexed_identity_for_storage_name(storage_name: &str) -> Option<Cow<'_, str>> {
+    if storage_name.contains('/') {
+        return None;
+    }
+    if let Some(decoded) = gt_history_types::identity_from_group_name(storage_name)
+        && gt_history_types::identity_group_name(&decoded) == storage_name
+    {
+        return Some(Cow::Owned(decoded));
+    }
+    Some(Cow::Borrowed(storage_name))
 }
 
 fn is_indexed_recording_path(path: &str, identity: &str) -> bool {
@@ -330,28 +415,42 @@ fn is_indexed_recording_path(path: &str, identity: &str) -> bool {
 fn collect_unindexed_recording_paths(
     group: &Group,
     path: &str,
+    expected_identity: Option<&str>,
     out: &mut Vec<String>,
 ) -> Result<(), InternalError> {
-    let attr_names = group.attr_names().ok();
-    if has_attr(attr_names.as_deref(), ATTR_IDENTITY)
-        && read_recording_meta_with_names(group, attr_names.as_deref()).is_some()
+    let mask = RecordingAttrMask::scan(group).unwrap_or_else(|_| RecordingAttrMask::all());
+    if mask.contains(RecordingAttrMask::IDENTITY | RecordingAttrMask::REQUIRED_META)
         && let Some(identity) = recording_identity(group)
     {
-        if !is_indexed_recording_path(path, &identity) {
-            out.push(path.to_owned());
+        if expected_identity == Some(identity.as_str()) {
+            return Ok(());
         }
-        return Ok(());
+        if read_recording_meta_with_mask(group, mask).is_some() {
+            if !is_indexed_recording_path(path, &identity) {
+                out.push(path.to_owned());
+            }
+            return Ok(());
+        }
     }
 
-    for name in group.member_names()? {
+    let children_expected_identity = path
+        .strip_prefix("/by_identity/")
+        .and_then(indexed_identity_for_storage_name);
+    for name in group.member_names_by(IndexType::Name, IterationOrder::Native)? {
+        let Ok(child) = group.group(&name) else {
+            continue;
+        };
         let child_path = if path == "/" {
             format!("/{name}")
         } else {
             format!("{path}/{name}")
         };
-        if let Ok(child) = group.group(&name) {
-            collect_unindexed_recording_paths(&child, &child_path, out)?;
-        }
+        collect_unindexed_recording_paths(
+            &child,
+            &child_path,
+            children_expected_identity.as_deref(),
+            out,
+        )?;
     }
     Ok(())
 }
@@ -427,7 +526,7 @@ pub(crate) fn repair_unindexed_recordings(
 
     let root = file.group("/")?;
     let mut paths = Vec::new();
-    collect_unindexed_recording_paths(&root, "/", &mut paths)?;
+    collect_unindexed_recording_paths(&root, "/", None, &mut paths)?;
     if paths.is_empty() {
         if resolved_stages > 0 {
             file.flush()?;
@@ -1071,6 +1170,9 @@ fn read_track_table(rec_grp: &Group) -> Vec<TrackRange> {
 /// summarize to nothing. Sorted by name, matching how the SDK's reader orders
 /// them.
 fn read_channel_summaries(rec_grp: &Group) -> Vec<ChannelSummary> {
+    if !rec_grp.link_exists(GTD_CHANNELS_GROUP) {
+        return Vec::new();
+    }
     let Ok(root) = rec_grp.group(GTD_CHANNELS_GROUP) else {
         return Vec::new();
     };
@@ -1082,17 +1184,47 @@ fn read_channel_summaries(rec_grp: &Group) -> Vec<ChannelSummary> {
         .into_iter()
         .filter_map(|name| {
             let grp = root.group(&name).ok()?;
-            let sample_count = grp
-                .dataset(GTD_CHANNEL_TIME_DATASET)
-                .ok()
-                .and_then(|d| d.shape().first().copied())
-                .unwrap_or(0) as u64;
+            let sample_count = if grp.link_exists(GTD_CHANNEL_TIME_DATASET) {
+                grp.dataset(GTD_CHANNEL_TIME_DATASET)
+                    .ok()
+                    .and_then(|d| d.shape().first().copied())
+                    .unwrap_or(0) as u64
+            } else {
+                0
+            };
+            let mut has_unit = false;
+            let mut has_description = false;
+            let mut has_components = false;
+            if grp
+                .iter_attrs(IndexType::Name, IterationOrder::Native, |attr_name, _| {
+                    match attr_name {
+                        GTD_CHANNEL_UNIT_ATTR => has_unit = true,
+                        GTD_CHANNEL_DESCRIPTION_ATTR => has_description = true,
+                        GTD_CHANNEL_COMPONENTS_ATTR => has_components = true,
+                        _ => {}
+                    }
+                    Ok(())
+                })
+                .is_err()
+            {
+                has_unit = true;
+                has_description = true;
+                has_components = true;
+            }
             Some(ChannelSummary {
                 name,
-                unit: read_group_string_attr(&grp, GTD_CHANNEL_UNIT_ATTR).ok(),
-                description: read_group_string_attr(&grp, GTD_CHANNEL_DESCRIPTION_ATTR).ok(),
-                components: read_group_string_array_attr(&grp, GTD_CHANNEL_COMPONENTS_ATTR)
-                    .unwrap_or_default(),
+                unit: has_unit
+                    .then(|| read_group_string_attr(&grp, GTD_CHANNEL_UNIT_ATTR).ok())
+                    .flatten(),
+                description: has_description
+                    .then(|| read_group_string_attr(&grp, GTD_CHANNEL_DESCRIPTION_ATTR).ok())
+                    .flatten(),
+                components: if has_components {
+                    read_group_string_array_attr(&grp, GTD_CHANNEL_COMPONENTS_ATTR)
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
                 sample_count,
             })
         })
@@ -1818,12 +1950,23 @@ pub(crate) fn list_recordings(
     let file = hdf5::File::open(db_path)?;
     let by_id = file.group("by_identity")?;
     let mut entries = Vec::new();
-    for storage_name in by_id.member_names()? {
+    for storage_name in by_id.member_names_by(IndexType::Name, IterationOrder::Native)? {
         if let Ok(id_grp) = by_id.group(&storage_name) {
             let identity = identity_for_group(&id_grp, &storage_name);
-            for rec_name in id_grp.member_names()? {
+            for rec_name in id_grp.member_names_by(IndexType::Name, IterationOrder::Native)? {
                 if let Ok(rec_grp) = id_grp.group(&rec_name) {
-                    let Some(meta) = read_recording_meta(&rec_grp) else {
+                    let (mask, attachment_keys) = match RecordingAttrMask::scan_with_attachments(
+                        &rec_grp,
+                    ) {
+                        Ok(scanned) => scanned,
+                        Err(err) => {
+                            log::error!(
+                                "Could not read the attributes of the history recording identity={identity:?}, group={rec_name:?}: it is listed with none of the logs stored with it: {err}"
+                            );
+                            (RecordingAttrMask::all(), Vec::new())
+                        }
+                    };
+                    let Some(meta) = read_recording_meta_with_mask(&rec_grp, mask) else {
                         log::warn!(
                             "Skipping malformed history recording identity={identity:?}, group={rec_name:?}: missing metadata"
                         );
@@ -1834,14 +1977,23 @@ pub(crate) fn list_recordings(
                         .iter()
                         .filter(|t| t.state == TrackState::Shelved)
                         .count();
-                    let log_attachments = match rec_grp.attr_names() {
-                        Ok(attr_names) => log_attachments_in_attrs(&rec_grp, attr_names),
-                        Err(err) => {
-                            log::error!(
-                                "Could not read the attributes of the history recording identity={identity:?}, group={rec_name:?}: it is listed with none of the logs stored with it: {err}"
-                            );
-                            Vec::new()
-                        }
+                    let read_optional_string = |bit: u16, attr: &str| {
+                        mask.contains(bit)
+                            .then(|| read_group_string_attr(&rec_grp, attr).ok())
+                            .flatten()
+                    };
+                    let title = read_optional_string(RecordingAttrMask::TITLE, GTD_META_TITLE_ATTR);
+                    let device =
+                        read_optional_string(RecordingAttrMask::DEVICE, GTD_META_DEVICE_ATTR);
+                    let notes = read_optional_string(RecordingAttrMask::NOTES, GTD_META_NOTES_ATTR);
+                    let travel_mode = read_optional_string(
+                        RecordingAttrMask::TRAVEL_MODE,
+                        GTD_META_TRAVEL_MODE_ATTR,
+                    );
+                    let log_attachments = if attachment_keys.is_empty() {
+                        Vec::new()
+                    } else {
+                        log_attachments_in_attrs(&rec_grp, attachment_keys)
                     };
 
                     entries.push(RecordingEntry {
@@ -1852,11 +2004,10 @@ pub(crate) fn list_recordings(
                         meta,
                         total_tracks: tracks.len(),
                         shelved_tracks,
-                        title: read_group_string_attr(&rec_grp, GTD_META_TITLE_ATTR).ok(),
-                        device: read_group_string_attr(&rec_grp, GTD_META_DEVICE_ATTR).ok(),
-                        notes: read_group_string_attr(&rec_grp, GTD_META_NOTES_ATTR).ok(),
-                        travel_mode: read_group_string_attr(&rec_grp, GTD_META_TRAVEL_MODE_ATTR)
-                            .ok(),
+                        title,
+                        device,
+                        notes,
+                        travel_mode,
                         channels: read_channel_summaries(&rec_grp),
                         log_attachments,
                     });

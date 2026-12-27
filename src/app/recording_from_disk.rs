@@ -7,15 +7,13 @@
 //! prompt for the whole batch, which offers the stored version or the file on
 //! disk.
 
-use std::borrow::Cow;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Label, RichText};
 use gt_store::{
-    HistoryAccess, ReadOnlyHistoryDatabase as _, ReadOnlyRecordings, RecordingEntry, RecordingMeta,
-    StoredTrackSnapshot, TrackState,
+    DbError, HistoryAccess, ReadOnlyHistoryDatabase as _, ReadOnlyRecordings, RecordingEntry,
+    RecordingMeta, StoredTrackSnapshot, TrackState,
 };
 
 use super::anchored_dialog::AnchoredDialogKind;
@@ -54,20 +52,21 @@ impl RecordingFromDisk {
     /// `None` where reading the bytes failed, and where they hold something
     /// other than a recording. The load job that follows reports the error.
     fn recording_meta(&self) -> Option<RecordingMeta> {
-        let bytes: Cow<'_, [u8]> = match &self.content {
-            RecordingContent::Path(path) => match fs::read(path) {
-                Ok(bytes) => Cow::Owned(bytes),
-                Err(e) => {
+        let extracted = match &self.content {
+            RecordingContent::Path(path) => match gt_store::extract_meta_from_path(path) {
+                Ok(meta) => Ok(meta),
+                Err(DbError::Io(e)) => {
                     log::warn!(
                         "Could not read {} to look it up in the recording history: {e}",
                         path.display()
                     );
                     return None;
                 }
+                Err(e) => Err(e),
             },
-            RecordingContent::Bytes(bytes) => Cow::Borrowed(bytes),
+            RecordingContent::Bytes(bytes) => gt_store::extract_meta(bytes),
         };
-        match gt_store::extract_meta(&bytes) {
+        match extracted {
             Ok(mut meta) => {
                 meta.debug_tag = self.mode.debug_tag();
                 Some(meta)
@@ -528,6 +527,8 @@ pub(in crate::app) const NO_SHELVED_TRACK_HOVER: &str =
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, iter};
+
     use gt_store::{HistoryDatabase as _, Recordings, TrackRange};
 
     use crate::app::association_batches::AssociationBatches;
@@ -579,5 +580,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["ride.gtd"]
         );
+    }
+
+    #[test]
+    fn screen_against_history_reads_path_recordings_directly_from_disk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db_path = dir.path().join("history.h5");
+        let bytes = recordings::sample_bytes();
+        recordings::store_recording(
+            &db_path,
+            &bytes,
+            &[TrackRange {
+                start: 0,
+                end: recordings::SAMPLE_POINT_COUNT,
+                state: TrackState::Live,
+            }],
+        );
+        let stored_path = dir.path().join("stored.gtd");
+        fs::write(&stored_path, &bytes).expect("write stored recording");
+        let missing_path = dir.path().join("missing.gtd");
+
+        let db = Recordings::open_or_create(&db_path).expect("reopen the database");
+        let mut batches = AssociationBatches::default();
+        let submission = batches.begin_submission(iter::empty());
+        let screened = screen_against_history(
+            &db,
+            vec![
+                RecordingFromDisk {
+                    arrival: submission.recording(),
+                    filename: "stored.gtd".to_owned(),
+                    content: RecordingContent::Path(stored_path),
+                    mode: loader::GtdLoadMode::Regular,
+                },
+                RecordingFromDisk {
+                    arrival: submission.recording(),
+                    filename: "missing.gtd".to_owned(),
+                    content: RecordingContent::Path(missing_path),
+                    mode: loader::GtdLoadMode::Regular,
+                },
+            ],
+        );
+
+        assert_eq!(screened.already_in_history.len(), 1);
+        assert_eq!(
+            screened.already_in_history[0].from_disk.filename,
+            "stored.gtd"
+        );
+        assert_eq!(screened.new_to_history.len(), 1);
+        assert_eq!(screened.new_to_history[0].filename, "missing.gtd");
     }
 }

@@ -1,7 +1,7 @@
 //! Throughput of history database open, listing, single-recording metadata
 //! lookup, and on-disk GTD metadata extraction.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::{fs, hint};
 
 use criterion::{Criterion, Throughput};
@@ -158,23 +158,6 @@ fn seed_history(recording_count: RecordingCount) -> SeededHistory {
 
 #[expect(
     clippy::expect_used,
-    reason = "benchmark lookup fails immediately on database read errors"
-)]
-fn lookup_recording_meta(db: &Database, target: &DatabaseRef) -> Option<RecordingMeta> {
-    db.recording_meta(target).expect("recording meta")
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "benchmark metadata read fails immediately on I/O or format errors"
-)]
-fn read_meta_from_disk(path: &Path) -> RecordingMeta {
-    let bytes = fs::read(path).expect("read gtd file");
-    gt_history::extract_meta(&bytes).expect("extract meta")
-}
-
-#[expect(
-    clippy::expect_used,
     reason = "benchmark open fails immediately on database open errors"
 )]
 fn bench_open_or_create(criterion: &mut Criterion) {
@@ -221,22 +204,28 @@ fn bench_list_recordings(criterion: &mut Criterion) {
     group.finish();
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "benchmark lookup fails immediately on database read errors"
+)]
 fn bench_recording_meta(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("history_recording_meta");
     for &recording_count in RecordingCount::VARIANTS {
         let seeded = seed_history(recording_count);
         let case = benchmark_case_name!("recording_meta", recording_count);
 
-        let meta = lookup_recording_meta(&seeded.db, &seeded.target_ref);
+        let meta = seeded
+            .db
+            .recording_meta(&seeded.target_ref)
+            .expect("recording meta");
         assert_eq!(meta, Some(seeded.target_meta), "{case} meta");
 
         group.throughput(Throughput::Elements(1));
         group.bench_function(&case, |bencher| {
             bencher.iter(|| {
-                lookup_recording_meta(
-                    hint::black_box(&seeded.db),
-                    hint::black_box(&seeded.target_ref),
-                )
+                hint::black_box(&seeded.db)
+                    .recording_meta(hint::black_box(&seeded.target_ref))
+                    .expect("recording meta")
             });
         });
     }
@@ -245,7 +234,7 @@ fn bench_recording_meta(criterion: &mut Criterion) {
 
 #[expect(
     clippy::expect_used,
-    reason = "benchmark fixture creation fails immediately on I/O errors"
+    reason = "benchmark fixture creation and metadata reads fail immediately on error"
 )]
 fn bench_extract_meta_from_disk(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("history_extract_meta_from_disk");
@@ -256,7 +245,7 @@ fn bench_extract_meta_from_disk(criterion: &mut Criterion) {
         fs::write(&gtd_path, &bytes).expect("write gtd fixture");
         let case = benchmark_case_name!("extract_meta_from_disk", points);
 
-        let meta = read_meta_from_disk(&gtd_path);
+        let meta = gt_history::extract_meta_from_path(&gtd_path).expect("extract meta from path");
         assert_eq!(
             meta.nav_point_count,
             points.point_count() as u64,
@@ -266,7 +255,10 @@ fn bench_extract_meta_from_disk(criterion: &mut Criterion) {
 
         group.throughput(Throughput::Bytes(bytes.len() as u64));
         group.bench_function(&case, |bencher| {
-            bencher.iter(|| read_meta_from_disk(hint::black_box(&gtd_path)));
+            bencher.iter(|| {
+                gt_history::extract_meta_from_path(hint::black_box(&gtd_path))
+                    .expect("extract meta from path")
+            });
         });
     }
     group.finish();

@@ -38,8 +38,9 @@ pub use gt_history::{
     StoredTrackRowIndex, StoredTrackSnapshot, StoredTrackSnapshotUpdate, StoredTrackSplitRule,
     StoredTrackSummary, StoredTrackTable, StoredTrackTableSummary, StoredTrackTimeRange,
     StoredUtcTimeRange, StoredYearResolution, TrackLayoutVisibility, TrackRange, TrackState,
-    UiStateVersionReporter, UiStateVersionTooNew, extract_meta, format_count_suffix,
-    identity_from_group_name, identity_group_name, listed_track_rows, make_group_name,
+    UiStateVersionReporter, UiStateVersionTooNew, extract_meta, extract_meta_from_path,
+    format_count_suffix, identity_from_group_name, identity_group_name, listed_track_rows,
+    make_group_name,
 };
 pub use gt_ionex_store::{
     ArchivedDayMetadata, ArchivedMapDay, IonexStore, IonexStoreError, NodeQuery, ReadOnlyIonexStore,

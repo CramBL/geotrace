@@ -325,13 +325,16 @@ fn write_group_into(parent: &mut GroupBuilder, node: &GroupNode) -> Result<(), I
     Ok(())
 }
 
-/// Recursively read an HDF5 group (its attributes, datasets, and subgroups) into an
-/// owned `GroupNode`.
-fn snapshot_group(src: &Group, name: &str) -> Result<GroupNode, InternalError> {
+fn snapshot_group_with_attrs(
+    src: &Group,
+    name: &str,
+    attrs: Vec<(String, AttrValue)>,
+    unreadable_log_attachments: Vec<LogAttachmentId>,
+) -> Result<GroupNode, InternalError> {
     let mut node = GroupNode {
-        unreadable_log_attachments: Vec::new(),
+        unreadable_log_attachments,
         name: name.to_owned(),
-        attrs: src.decodable_attrs()?.into_iter().collect(),
+        attrs,
         datasets: Vec::new(),
         groups: Vec::new(),
     };
@@ -364,6 +367,17 @@ fn snapshot_group(src: &Group, name: &str) -> Result<GroupNode, InternalError> {
     Ok(node)
 }
 
+/// Recursively read an HDF5 group (its attributes, datasets, and subgroups) into an
+/// owned `GroupNode`.
+fn snapshot_group(src: &Group, name: &str) -> Result<GroupNode, InternalError> {
+    snapshot_group_with_attrs(
+        src,
+        name,
+        src.decodable_attrs()?.into_iter().collect(),
+        Vec::new(),
+    )
+}
+
 fn snapshot_by_identity(file: &File) -> Result<Vec<GroupNode>, InternalError> {
     let by_id = file.root().group("by_identity")?;
     let mut identity_nodes = Vec::new();
@@ -378,14 +392,20 @@ fn snapshot_by_identity(file: &File) -> Result<Vec<GroupNode>, InternalError> {
         };
         for rec_name in id_grp.groups()? {
             let rec_grp = id_grp.group(&rec_name)?;
-            let mut recording = snapshot_group(&rec_grp, &rec_name)?;
-            recording.unreadable_log_attachments = rec_grp
-                .attr_datatypes()?
-                .into_keys()
-                .filter(|key| !recording.attrs.iter().any(|(existing, _)| existing == key))
+            let decoded = rec_grp.decodable_attrs_with_names()?;
+            let mut unreadable_log_attachments: Vec<LogAttachmentId> = decoded
+                .names
+                .into_iter()
+                .filter(|key| !decoded.values.contains_key(key))
                 .filter_map(|key| LogAttachmentId::from_attr_key(&key))
                 .collect();
-            recording.unreadable_log_attachments.sort();
+            unreadable_log_attachments.sort();
+            let recording = snapshot_group_with_attrs(
+                &rec_grp,
+                &rec_name,
+                decoded.values.into_iter().collect(),
+                unreadable_log_attachments,
+            )?;
             id_node.groups.push(recording);
         }
         identity_nodes.push(id_node);
@@ -1253,10 +1273,8 @@ pub(crate) fn log_attachments(
     let root = file.root();
     let by_id = root.group("by_identity")?;
     let rec_grp = open_recording_group(&by_id, identity, RecordingGroupName(group_name))?;
-    Ok(log_attachments_in_attrs(
-        &rec_grp.decodable_attrs()?,
-        &rec_grp.attr_datatypes()?.into_keys().collect::<Vec<_>>(),
-    ))
+    let decoded = rec_grp.decodable_attrs_with_names()?;
+    Ok(log_attachments_in_attrs(&decoded.values, &decoded.names))
 }
 
 /// The attachments a recording's attributes hold, for a caller that has read
