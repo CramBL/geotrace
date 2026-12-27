@@ -301,24 +301,31 @@ impl HistoryDatabase for SysDb {
     fn open_or_create(path: &Path) -> Result<Self, DbError> {
         let _guard = DB_LOCK.lock();
         if path.exists() {
-            let (schema_version, pending_rename) = {
+            let plan = {
                 let file = hdf5::File::open(path).map_err(classify_open_error)?;
                 let schema_version = ReadOnlySysDb::schema_version(&file);
                 if schema_version != crate::copy::RENAME_SCHEMA_VERSION {
                     ReadOnlySysDb::require_supported_schema(schema_version)?;
                 }
-                let pending_rename = crate::copy::validate_pending_renames(&file, schema_version)?;
-                (schema_version, pending_rename)
+                crate::copy::inspect_existing_database(&file, schema_version)?
             };
             // A native rename stage requires in-place recovery to preserve hard links.
-            if !pending_rename && !crate::copy::is_native_writable(path) {
+            let migrated = if !plan.has_pending_rename
+                && !plan.has_persistent_fsm
+                && !crate::copy::is_native_writable(path)
+            {
                 log::info!(
                     "Migrating history database at {} to the native HDF5 format",
                     path.display()
                 );
                 crate::copy::migrate_to_native(path)?;
+                true
+            } else {
+                false
+            };
+            if plan.needs_repair() || migrated {
+                crate::copy::repair_unindexed_recordings(path, plan.schema_version)?;
             }
-            crate::copy::repair_unindexed_recordings(path, schema_version)?;
         } else {
             Self::create_new(path)?;
         }

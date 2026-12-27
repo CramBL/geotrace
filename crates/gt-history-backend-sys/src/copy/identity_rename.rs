@@ -355,7 +355,7 @@ fn pending_stage_names(meta: &Group) -> Result<Vec<String>, hdf5::Error> {
         .collect())
 }
 
-pub(crate) fn validate_pending_renames(
+pub(super) fn validate_pending_renames(
     file: &File,
     schema_version: i64,
 ) -> Result<bool, InternalError> {

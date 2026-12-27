@@ -23,7 +23,6 @@ use thiserror::Error;
 
 pub(crate) use identity_rename::{
     RENAME_SCHEMA_VERSION, recording_has_independent_links, rename_identity,
-    validate_pending_renames,
 };
 
 mod identity_rename;
@@ -118,9 +117,33 @@ pub(crate) fn matches_attrs(meta: &RecordingMeta, group: &Group) -> bool {
     )
 }
 
-fn read_recording_meta(group: &Group) -> Option<RecordingMeta> {
-    let read_i64 = |name: &str| group.attr(name).and_then(|a| a.read_scalar::<i64>()).ok();
-    let read_u64 = |name: &str| group.attr(name).and_then(|a| a.read_scalar::<u64>()).ok();
+fn has_attr(attr_names: Option<&[String]>, name: &str) -> bool {
+    attr_names.is_none_or(|names| names.iter().any(|existing| existing == name))
+}
+
+fn read_recording_meta_with_names(
+    group: &Group,
+    attr_names: Option<&[String]>,
+) -> Option<RecordingMeta> {
+    if !has_attr(attr_names, ATTR_START_US)
+        || !has_attr(attr_names, ATTR_NAV_POINT_COUNT)
+        || !has_attr(attr_names, ATTR_SAT_REPORT_COUNT)
+        || !has_attr(attr_names, ATTR_MARKER_COUNT)
+        || !has_attr(attr_names, ATTR_EVENT_MARKER_COUNT)
+    {
+        return None;
+    }
+
+    let read_i64 = |name: &str| {
+        has_attr(attr_names, name)
+            .then(|| group.attr(name).and_then(|a| a.read_scalar::<i64>()).ok())
+            .flatten()
+    };
+    let read_u64 = |name: &str| {
+        has_attr(attr_names, name)
+            .then(|| group.attr(name).and_then(|a| a.read_scalar::<u64>()).ok())
+            .flatten()
+    };
 
     let start_us = read_i64(ATTR_START_US)?;
     let end_us = read_i64(ATTR_END_US).unwrap_or(start_us);
@@ -135,6 +158,10 @@ fn read_recording_meta(group: &Group) -> Option<RecordingMeta> {
         gtd_size_bytes: read_u64(ATTR_GTD_SIZE_BYTES).unwrap_or(0),
         debug_tag: RecordingDebugTag::from_attribute_value(read_u64(ATTR_DEBUG_TAG)),
     })
+}
+
+fn read_recording_meta(group: &Group) -> Option<RecordingMeta> {
+    read_recording_meta_with_names(group, group.attr_names().ok().as_deref())
 }
 
 fn read_group_string_attr(group: &Group, name: &str) -> Result<String, InternalError> {
@@ -234,28 +261,85 @@ fn open_identity_group(
         })
 }
 
+pub(crate) struct ExistingDatabasePlan {
+    pub(crate) schema_version: i64,
+    pub(crate) has_pending_rename: bool,
+    pub(crate) has_replacement_stage: bool,
+    pub(crate) has_persistent_fsm: bool,
+    pub(crate) has_unindexed_recordings: bool,
+}
+
+impl ExistingDatabasePlan {
+    pub(crate) fn needs_repair(&self) -> bool {
+        self.has_pending_rename || self.has_replacement_stage || self.has_unindexed_recordings
+    }
+}
+
+pub(crate) fn inspect_existing_database(
+    file: &hdf5::File,
+    schema_version: i64,
+) -> Result<ExistingDatabasePlan, InternalError> {
+    let has_pending_rename = identity_rename::validate_pending_renames(file, schema_version)?;
+    let has_replacement_stage = if file.link_exists("meta")
+        && let Ok(meta_grp) = file.group("meta")
+    {
+        meta_grp
+            .member_names()?
+            .iter()
+            .any(|name| name.starts_with(REPLACEMENT_STAGE_PREFIX))
+    } else {
+        false
+    };
+    let has_persistent_fsm = file.fcpl().is_ok_and(|fcpl| {
+        matches!(
+            fcpl.file_space_strategy(),
+            hdf5::file::FileSpaceStrategy::FreeSpaceManager { persist: true, .. }
+        )
+    });
+    let has_unindexed_recordings = if has_pending_rename || has_replacement_stage {
+        false
+    } else {
+        let root = file.group("/")?;
+        let mut unindexed = Vec::new();
+        collect_unindexed_recording_paths(&root, "/", &mut unindexed)?;
+        !unindexed.is_empty()
+    };
+    Ok(ExistingDatabasePlan {
+        schema_version,
+        has_pending_rename,
+        has_replacement_stage,
+        has_persistent_fsm,
+        has_unindexed_recordings,
+    })
+}
+
 fn is_indexed_recording_path(path: &str, identity: &str) -> bool {
     let Some((parent, _)) = path.rsplit_once('/') else {
         return false;
     };
-    if parent
-        == format!(
-            "/by_identity/{}",
-            gt_history_types::identity_group_name(identity)
-        )
-    {
-        return true;
+    let Some(storage_name) = parent.strip_prefix("/by_identity/") else {
+        return false;
+    };
+    if storage_name.contains('/') {
+        return false;
     }
-    !identity.contains('/') && parent == format!("/by_identity/{identity}")
+    (!identity.contains('/') && storage_name == identity)
+        || storage_name == gt_history_types::identity_group_name(identity)
 }
 
-fn collect_recording_group_paths(
+fn collect_unindexed_recording_paths(
     group: &Group,
     path: &str,
     out: &mut Vec<String>,
 ) -> Result<(), InternalError> {
-    if read_recording_meta(group).is_some() && recording_identity(group).is_some() {
-        out.push(path.to_owned());
+    let attr_names = group.attr_names().ok();
+    if has_attr(attr_names.as_deref(), ATTR_IDENTITY)
+        && read_recording_meta_with_names(group, attr_names.as_deref()).is_some()
+        && let Some(identity) = recording_identity(group)
+    {
+        if !is_indexed_recording_path(path, &identity) {
+            out.push(path.to_owned());
+        }
         return Ok(());
     }
 
@@ -266,7 +350,7 @@ fn collect_recording_group_paths(
             format!("{path}/{name}")
         };
         if let Ok(child) = group.group(&name) {
-            collect_recording_group_paths(&child, &child_path, out)?;
+            collect_unindexed_recording_paths(&child, &child_path, out)?;
         }
     }
     Ok(())
@@ -343,7 +427,7 @@ pub(crate) fn repair_unindexed_recordings(
 
     let root = file.group("/")?;
     let mut paths = Vec::new();
-    collect_recording_group_paths(&root, "/", &mut paths)?;
+    collect_unindexed_recording_paths(&root, "/", &mut paths)?;
     if paths.is_empty() {
         if resolved_stages > 0 {
             file.flush()?;
