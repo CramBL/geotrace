@@ -49,8 +49,8 @@ enum LookupOffset {
 
 impl LookupOffset {
     fn query_time(self, trails: &SkyTrails) -> GpsTime {
-        let index = trails.epochs.len() * 3 / 4;
-        let base = trails.epochs.get(index).map_or_else(
+        let index = trails.epochs().len() * 3 / 4;
+        let base = trails.epochs().get(index).map_or_else(
             || GpsTime::from_utc(fixtures::utc_instant(2026, 1, 1, 12, 0)),
             |epoch| epoch.time,
         );
@@ -118,7 +118,7 @@ impl PlotBenchState {
             PlotFrameMode::WarmScrub => (step % 4) as f32 * 3.0,
             PlotFrameMode::ColdResize => 0.0,
         };
-        let scrub = trails.time_range.map(|range| {
+        let scrub = trails.time_range().map(|range| {
             let span_ms = range.end.signed_duration_since(range.start).as_millis() as i64;
             let offset_ms = if span_ms > 0 {
                 ((step as i64) * SCRUB_STEP_MS) % span_ms
@@ -235,9 +235,9 @@ fn build_trails(epoch_count: usize) -> SkyTrails {
     });
 
     let trails = gt_sky::extract_trails(&track);
-    assert_eq!(trails.trails.len(), SATELLITE_COUNT);
-    assert_eq!(trails.epochs.len(), epoch_count);
-    assert_eq!(trails.slips.len(), SLIP_COUNT);
+    assert_eq!(trails.trails().len(), SATELLITE_COUNT);
+    assert_eq!(trails.epochs().len(), epoch_count);
+    assert_eq!(trails.slips().len(), SLIP_COUNT);
     trails
 }
 
@@ -268,7 +268,7 @@ fn bench_display_counts(criterion: &mut Criterion, fixtures: &[(EpochCount, SkyT
             assert_eq!(counts.len(), CONSTELLATION_COUNTS.len(), "{case}");
             assert!(total_shown >= SATELLITE_COUNT / 2, "{case}");
 
-            group.throughput(Throughput::Elements(trails.trails.len() as u64));
+            group.throughput(Throughput::Elements(trails.trails().len() as u64));
             group.bench_function(&case, |bencher| {
                 bencher.iter(|| {
                     trails.display_counts_at(hint::black_box(query_time), hint::black_box(filter))
@@ -288,18 +288,18 @@ fn bench_marker_at(criterion: &mut Criterion, fixtures: &[(EpochCount, SkyTrails
             let query_time = offset.query_time(trails);
             let case = benchmark_case_name!("marker_at", *epochs, offset);
             let found = trails
-                .trails
+                .trails()
                 .iter()
                 .filter_map(|trail| trail.marker_at(query_time))
                 .count();
             assert!(found >= SATELLITE_COUNT / 2, "{case}");
 
-            group.throughput(Throughput::Elements(trails.trails.len() as u64));
+            group.throughput(Throughput::Elements(trails.trails().len() as u64));
             group.bench_function(&case, |bencher| {
                 bencher.iter(|| {
                     let query = hint::black_box(query_time);
                     let mut hits = 0usize;
-                    for trail in &trails.trails {
+                    for trail in trails.trails() {
                         if trail.marker_at(query).is_some() {
                             hits += 1;
                         }
@@ -330,7 +330,11 @@ fn bench_plot_frames(criterion: &mut Criterion, fixtures: &[(EpochCount, SkyTrai
                 .count();
             assert!(path_count >= SATELLITE_COUNT, "{case} rendered trail paths");
 
-            let sample_count: usize = trails.trails.iter().map(|trail| trail.samples.len()).sum();
+            let sample_count: usize = trails
+                .trails()
+                .iter()
+                .map(|trail| trail.samples().len())
+                .sum();
             group.throughput(Throughput::Elements(sample_count as u64));
             group.bench_function(&case, |bencher| {
                 bencher.iter_with_large_drop(|| state.run_frame(trails, mode));

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use egui::Vec2;
 use gt_types::satellites::{Constellation, Prn, SlipCause, Snr};
 use gt_types::{
     GeneratedMarkerKind, GpsTime, GpsTimeRange, LoadedTrack, PointIdx, SatelliteMembership,
@@ -14,8 +15,10 @@ use gt_types::{
 use smallvec::SmallVec;
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
+use crate::projection;
+
 /// The report index and preceding report index for this constellation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EpochIdx {
     index: usize,
     previous: Option<usize>,
@@ -35,7 +38,7 @@ impl EpochIdx {
 }
 
 /// One satellite's position at one report epoch, a vertex of a [`SkyTrail`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrailSample {
     pub time: GpsTime,
     /// The report this sample came from.
@@ -43,14 +46,52 @@ pub struct TrailSample {
     /// The track point this sample came from, so the scrubber can
     /// cross-highlight the map through the existing highlight channel.
     pub point_index: PointIdx,
-    pub azimuth: f32,
-    pub elevation: f32,
+    azimuth: f32,
+    elevation: f32,
+    unit_disc: Vec2,
     pub snr: Option<Snr>,
     pub membership: SatelliteMembership,
     pub usage_report_index: Option<usize>,
 }
 
 impl TrailSample {
+    pub(crate) fn new(
+        TrailSampleInit {
+            time,
+            epoch,
+            point_index,
+            azimuth,
+            elevation,
+            snr,
+            membership,
+            usage_report_index,
+        }: TrailSampleInit,
+    ) -> Self {
+        Self {
+            time,
+            epoch,
+            point_index,
+            azimuth,
+            elevation,
+            unit_disc: projection::unit_disc_position(azimuth, elevation),
+            snr,
+            membership,
+            usage_report_index,
+        }
+    }
+
+    pub fn azimuth(&self) -> f32 {
+        self.azimuth
+    }
+
+    pub fn elevation(&self) -> f32 {
+        self.elevation
+    }
+
+    pub fn unit_disc(&self) -> Vec2 {
+        self.unit_disc
+    }
+
     pub fn in_fix(&self) -> bool {
         self.membership == SatelliteMembership::Used
     }
@@ -59,45 +100,95 @@ impl TrailSample {
 /// One satellite's path across the sky over a track: the polyline through
 /// its azimuth/elevation at every report epoch where it had a sky position.
 /// Epochs where the satellite lacked azimuth or elevation are simply gaps.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SkyTrail {
     pub constellation: Constellation,
     pub prn: Prn,
-    /// Recorded report order.
-    pub samples: Vec<TrailSample>,
+    samples: Vec<TrailSample>,
+    ever_in_fix: bool,
+    has_used_or_unknown_membership: bool,
+    is_time_monotonic: bool,
 }
 
 impl SkyTrail {
+    pub(crate) fn new(constellation: Constellation, prn: Prn, samples: Vec<TrailSample>) -> Self {
+        let mut ever_in_fix = false;
+        let mut has_used_or_unknown_membership = false;
+        let mut is_time_monotonic = true;
+        let mut previous_time = None;
+        for sample in &samples {
+            ever_in_fix |= sample.in_fix();
+            has_used_or_unknown_membership |= sample.membership != SatelliteMembership::Unused;
+            if previous_time.is_some_and(|previous| sample.time < previous) {
+                is_time_monotonic = false;
+            }
+            previous_time = Some(sample.time);
+        }
+        Self {
+            constellation,
+            prn,
+            samples,
+            ever_in_fix,
+            has_used_or_unknown_membership,
+            is_time_monotonic,
+        }
+    }
+
+    pub fn samples(&self) -> &[TrailSample] {
+        &self.samples
+    }
+
+    pub fn ever_in_fix(&self) -> bool {
+        self.ever_in_fix
+    }
+
+    pub fn has_used_or_unknown_membership(&self) -> bool {
+        self.has_used_or_unknown_membership
+    }
+
+    pub fn is_time_monotonic(&self) -> bool {
+        self.is_time_monotonic
+    }
+
     pub fn marker_at(&self, time: GpsTime) -> Option<TrailMarker<'_>> {
+        if self.is_time_monotonic {
+            self.marker_at_monotonic(time)
+        } else {
+            self.marker_at_linear(time)
+        }
+    }
+
+    fn marker_at_monotonic(&self, time: GpsTime) -> Option<TrailMarker<'_>> {
+        let index = self.samples.partition_point(|sample| sample.time < time);
+        if let Some(sample) = self.samples.get(index)
+            && sample.time == time
+        {
+            return Some(TrailMarker::exact(sample));
+        }
+        let earlier = self.samples.get(index.checked_sub(1)?)?;
+        let later = self.samples.get(index)?;
+        if !later.epoch.follows(earlier.epoch) {
+            return None;
+        }
+        Some(TrailMarker::interpolated(
+            SampleBracket { earlier, later },
+            time,
+        ))
+    }
+
+    fn marker_at_linear(&self, time: GpsTime) -> Option<TrailMarker<'_>> {
         if let Some(sample) = self.samples.iter().find(|sample| sample.time == time) {
-            return Some(TrailMarker {
-                sample,
-                azimuth: sample.azimuth,
-                elevation: sample.elevation,
-            });
+            return Some(TrailMarker::exact(sample));
         }
         let [earlier, later] = self.samples.windows(2).find(
             |pair| matches!(pair, [a, b] if a.time < time && time < b.time && b.epoch.follows(a.epoch)),
         )? else {
             return None;
         };
-        let fraction = time.signed_duration_since(earlier.time).as_secs_f64()
-            / later.time.signed_duration_since(earlier.time).as_secs_f64();
-        Some(TrailMarker {
-            sample: earlier,
-            azimuth: earlier.azimuth + (later.azimuth - earlier.azimuth) * fraction as f32,
-            elevation: earlier.elevation + (later.elevation - earlier.elevation) * fraction as f32,
-        })
-    }
-
-    pub fn ever_in_fix(&self) -> bool {
-        self.samples.iter().any(TrailSample::in_fix)
-    }
-
-    pub fn has_used_or_unknown_membership(&self) -> bool {
-        self.samples
-            .iter()
-            .any(|sample| sample.membership != SatelliteMembership::Unused)
+        Some(TrailMarker::interpolated(
+            SampleBracket { earlier, later },
+            time,
+        ))
     }
 }
 
@@ -105,8 +196,45 @@ impl SkyTrail {
 pub struct TrailMarker<'a> {
     /// Membership and time refer to this recorded sample, including during interpolation.
     pub sample: &'a TrailSample,
-    pub azimuth: f32,
-    pub elevation: f32,
+    azimuth: f32,
+    elevation: f32,
+    unit_disc: Option<Vec2>,
+}
+
+impl<'a> TrailMarker<'a> {
+    fn exact(sample: &'a TrailSample) -> Self {
+        Self {
+            sample,
+            azimuth: sample.azimuth(),
+            elevation: sample.elevation(),
+            unit_disc: Some(sample.unit_disc()),
+        }
+    }
+
+    fn interpolated(SampleBracket { earlier, later }: SampleBracket<'a>, time: GpsTime) -> Self {
+        let fraction = time.signed_duration_since(earlier.time).as_secs_f64()
+            / later.time.signed_duration_since(earlier.time).as_secs_f64();
+        Self {
+            sample: earlier,
+            azimuth: earlier.azimuth() + (later.azimuth() - earlier.azimuth()) * fraction as f32,
+            elevation: earlier.elevation()
+                + (later.elevation() - earlier.elevation()) * fraction as f32,
+            unit_disc: None,
+        }
+    }
+
+    pub fn azimuth(&self) -> f32 {
+        self.azimuth
+    }
+
+    pub fn elevation(&self) -> f32 {
+        self.elevation
+    }
+
+    pub fn unit_disc(&self) -> Vec2 {
+        self.unit_disc
+            .unwrap_or_else(|| projection::unit_disc_position(self.azimuth, self.elevation))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -132,7 +260,7 @@ pub struct TrailDisplayCount {
 }
 
 /// One report epoch on the track's timeline - the scrubber walks these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TrailEpoch {
     pub time: GpsTime,
     pub point_index: PointIdx,
@@ -145,33 +273,110 @@ pub struct TrailEpoch {
 /// detected transition. `from` is used for both causes: `to` is unavailable for
 /// a lost-lock slip, and the from/to drift for an SNR drop is one report epoch,
 /// negligible at plot scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlipMark {
     pub constellation: Constellation,
     pub prn: Prn,
-    pub azimuth: f32,
-    pub elevation: f32,
+    azimuth: f32,
+    elevation: f32,
+    unit_disc: Vec2,
     pub cause: SlipCause,
+    trail_ever_in_fix: bool,
+    trail_has_used_or_unknown_membership: bool,
+}
+
+impl SlipMark {
+    pub(crate) fn new(
+        SlipMarkInit {
+            constellation,
+            prn,
+            azimuth,
+            elevation,
+            cause,
+        }: SlipMarkInit,
+        owner: Option<&SkyTrail>,
+    ) -> Self {
+        Self {
+            constellation,
+            prn,
+            azimuth,
+            elevation,
+            unit_disc: projection::unit_disc_position(azimuth, elevation),
+            cause,
+            trail_ever_in_fix: owner.is_some_and(SkyTrail::ever_in_fix),
+            trail_has_used_or_unknown_membership: owner
+                .is_some_and(SkyTrail::has_used_or_unknown_membership),
+        }
+    }
+
+    pub fn azimuth(&self) -> f32 {
+        self.azimuth
+    }
+
+    pub fn elevation(&self) -> f32 {
+        self.elevation
+    }
+
+    pub fn unit_disc(&self) -> Vec2 {
+        self.unit_disc
+    }
+
+    pub fn trail_ever_in_fix(&self) -> bool {
+        self.trail_ever_in_fix
+    }
+
+    pub fn trail_has_used_or_unknown_membership(&self) -> bool {
+        self.trail_has_used_or_unknown_membership
+    }
 }
 
 /// Every satellite's trail over a track, plus the report-epoch timeline and
 /// overall time span the window needs to normalize the time-ramp and drive
 /// the scrubber.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SkyTrails {
-    /// Sorted by constellation then PRN, so the legend and draw order are
-    /// stable.
-    pub trails: Vec<SkyTrail>,
-    /// Observation reports in recorded order.
-    pub epochs: Vec<TrailEpoch>,
-    /// Earliest and latest observation times.
-    pub time_range: Option<GpsTimeRange>,
-    /// Cycle slips detected over the track, placed on the sky. Empty when the
-    /// track has no slip markers.
-    pub slips: Vec<SlipMark>,
+    trails: Vec<SkyTrail>,
+    epochs: Vec<TrailEpoch>,
+    epochs_time_monotonic: bool,
+    time_range: Option<GpsTimeRange>,
+    slips: Vec<SlipMark>,
 }
 
 impl SkyTrails {
+    pub(crate) fn new(
+        trails: Vec<SkyTrail>,
+        epochs: Vec<TrailEpoch>,
+        time_range: Option<GpsTimeRange>,
+        slips: Vec<SlipMark>,
+    ) -> Self {
+        let epochs_time_monotonic = epochs
+            .windows(2)
+            .all(|pair| matches!(pair, [a, b] if a.time <= b.time));
+        Self {
+            trails,
+            epochs,
+            epochs_time_monotonic,
+            time_range,
+            slips,
+        }
+    }
+
+    pub fn trails(&self) -> &[SkyTrail] {
+        &self.trails
+    }
+
+    pub fn epochs(&self) -> &[TrailEpoch] {
+        &self.epochs
+    }
+
+    pub fn time_range(&self) -> Option<GpsTimeRange> {
+        self.time_range
+    }
+
+    pub fn slips(&self) -> &[SlipMark] {
+        &self.slips
+    }
+
     /// The distinct constellations present, in `Constellation` order. Relies
     /// on `trails` being sorted by constellation (as [`extract_trails`]
     /// produces).
@@ -192,39 +397,64 @@ impl SkyTrails {
         time: GpsTime,
         filter: TrailMembershipFilter,
     ) -> SmallVec<[TrailDisplayCount; Constellation::COUNT]> {
-        self.constellations()
-            .map(|constellation| {
-                let mut count = TrailDisplayCount {
-                    constellation,
-                    shown: 0,
-                    before_membership_filters: 0,
-                    used: Some(0),
-                };
-                for trail in self
-                    .trails
-                    .iter()
-                    .filter(|trail| trail.constellation == constellation)
-                {
-                    let Some(marker) = trail.marker_at(time) else {
+        let mut counts: SmallVec<[TrailDisplayCount; Constellation::COUNT]> = SmallVec::new();
+        for trail in &self.trails {
+            let count = match counts.last_mut() {
+                Some(last) if last.constellation == trail.constellation => last,
+                _ => {
+                    counts.push(TrailDisplayCount {
+                        constellation: trail.constellation,
+                        shown: 0,
+                        before_membership_filters: 0,
+                        used: Some(0),
+                    });
+                    let Some(last) = counts.last_mut() else {
                         continue;
                     };
-                    count.before_membership_filters += 1;
-                    if filter.allows(trail, marker) {
-                        count.shown += 1;
-                        count.used = count
-                            .used
-                            .filter(|_| marker.sample.membership != SatelliteMembership::Unknown)
-                            .map(|used| used + usize::from(marker.sample.in_fix()));
-                    }
+                    last
                 }
-                count
-            })
-            .collect()
+            };
+            let Some(marker) = trail.marker_at(time) else {
+                continue;
+            };
+            count.before_membership_filters += 1;
+            if filter.allows(trail, marker) {
+                count.shown += 1;
+                count.used = count
+                    .used
+                    .filter(|_| marker.sample.membership != SatelliteMembership::Unknown)
+                    .map(|used| used + usize::from(marker.sample.in_fix()));
+            }
+        }
+        counts
+    }
+
+    pub fn floor_epoch(&self, time: GpsTime) -> Option<&TrailEpoch> {
+        if self.epochs_time_monotonic {
+            let index = self.epochs.partition_point(|epoch| epoch.time <= time);
+            self.epochs.get(index.checked_sub(1)?)
+        } else {
+            self.epochs
+                .iter()
+                .filter(|epoch| epoch.time <= time)
+                .max_by_key(|epoch| epoch.time)
+        }
+    }
+}
+
+impl Default for SkyTrails {
+    fn default() -> Self {
+        Self {
+            trails: Vec::new(),
+            epochs: Vec::new(),
+            epochs_time_monotonic: true,
+            time_range: None,
+            slips: Vec::new(),
+        }
     }
 }
 
 /// Extract every satellite's sky trail from a track.
-///
 pub fn extract_trails(track: &LoadedTrack) -> SkyTrails {
     let mut by_satellite: BTreeMap<(Constellation, Prn), Vec<TrailSample>> = BTreeMap::new();
     let mut epochs: Vec<TrailEpoch> = Vec::new();
@@ -270,7 +500,7 @@ pub fn extract_trails(track: &LoadedTrack) -> SkyTrails {
                 by_satellite
                     .entry((constellation, satellite.identity.prn))
                     .or_default()
-                    .push(TrailSample {
+                    .push(TrailSample::new(TrailSampleInit {
                         time,
                         epoch,
                         point_index,
@@ -279,7 +509,7 @@ pub fn extract_trails(track: &LoadedTrack) -> SkyTrails {
                         snr: satellite.measurements.snr,
                         membership: resolved.membership,
                         usage_report_index: resolved.usage_report_index,
-                    });
+                    }));
             }
             for constellation in Constellation::iter().filter(|constellation| {
                 observation
@@ -298,27 +528,45 @@ pub fn extract_trails(track: &LoadedTrack) -> SkyTrails {
         .min()
         .zip(epochs.iter().map(|epoch| epoch.time).max())
         .map(|(first, last)| GpsTimeRange::new(first, last));
-    let trails = by_satellite
+    let trails: Vec<SkyTrail> = by_satellite
         .into_iter()
-        .map(|((constellation, prn), samples)| SkyTrail {
-            constellation,
-            prn,
-            samples,
-        })
+        .map(|((constellation, prn), samples)| SkyTrail::new(constellation, prn, samples))
         .collect();
+    let slips = extract_slips(track, &trails);
 
-    SkyTrails {
-        trails,
-        epochs,
-        time_range,
-        slips: extract_slips(track),
-    }
+    SkyTrails::new(trails, epochs, time_range, slips)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TrailSampleInit {
+    pub time: GpsTime,
+    pub epoch: EpochIdx,
+    pub point_index: PointIdx,
+    pub azimuth: f32,
+    pub elevation: f32,
+    pub snr: Option<Snr>,
+    pub membership: SatelliteMembership,
+    pub usage_report_index: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SlipMarkInit {
+    pub constellation: Constellation,
+    pub prn: Prn,
+    pub azimuth: f32,
+    pub elevation: f32,
+    pub cause: SlipCause,
+}
+
+struct SampleBracket<'a> {
+    earlier: &'a TrailSample,
+    later: &'a TrailSample,
 }
 
 /// Collect the cycle-slip marks from a track's generated markers, each placed
 /// at the slipped satellite's last-known sky position (the `from` side).
 /// Slips whose `from` sample lacks an azimuth or elevation are skipped.
-fn extract_slips(track: &LoadedTrack) -> Vec<SlipMark> {
+fn extract_slips(track: &LoadedTrack, trails: &[SkyTrail]) -> Vec<SlipMark> {
     track
         .generated_markers
         .iter()
@@ -328,23 +576,79 @@ fn extract_slips(track: &LoadedTrack) -> Vec<SlipMark> {
         })
         .flatten()
         .filter_map(|slip| {
-            Some(SlipMark {
-                constellation: slip.constellation,
-                prn: slip.prn,
-                azimuth: slip.from.azimuth?,
-                elevation: slip.from.elevation?,
-                cause: slip.cause,
-            })
+            let owner = trails
+                .binary_search_by_key(&(slip.constellation, slip.prn), |trail| {
+                    (trail.constellation, trail.prn)
+                })
+                .ok()
+                .and_then(|index| trails.get(index));
+            Some(SlipMark::new(
+                SlipMarkInit {
+                    constellation: slip.constellation,
+                    prn: slip.prn,
+                    azimuth: slip.from.azimuth?,
+                    elevation: slip.from.elevation?,
+                    cause: slip.cause,
+                },
+                owner,
+            ))
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use gt_types::satellites::Constellation;
+    use gt_types::satellites::{Constellation, Prn, SatSample, Slip, SlipCause, SlipEvent, Snr};
+    use gt_types::{
+        GeneratedMarker, GeneratedMarkerKind, GpsTime, Latitude, Longitude, SatelliteCoverage,
+        SatelliteMembership, SatelliteReportMetadata, SatelliteScope, mercator,
+    };
+    use jiff::SignedDuration;
+    use rstest::rstest;
 
-    use super::{PointIdx, TrailMembershipFilter};
+    use super::{
+        EpochIdx, PointIdx, SkyTrail, SkyTrails, TrailEpoch, TrailMembershipFilter, TrailSample,
+        TrailSampleInit,
+    };
+    use crate::projection;
     use crate::test_util::{self, Azimuth, Elevation};
+
+    fn sample_at(
+        secs: i64,
+        epoch: EpochIdx,
+        Azimuth(azimuth): Azimuth,
+        Elevation(elevation): Elevation,
+        membership: SatelliteMembership,
+    ) -> TrailSample {
+        TrailSample::new(TrailSampleInit {
+            time: test_util::at(secs),
+            epoch,
+            point_index: PointIdx::new(0),
+            azimuth,
+            elevation,
+            snr: Some(Snr::new(test_util::FIXTURE_SNR_DB)),
+            membership,
+            usage_report_index: None,
+        })
+    }
+
+    fn trail_epoch(secs: i64, observation_index: usize) -> TrailEpoch {
+        let time = test_util::at(secs);
+        TrailEpoch {
+            time,
+            point_index: PointIdx::new(observation_index),
+            observation_index,
+            metadata: SatelliteReportMetadata {
+                gps_time: Some(time),
+                sys_time: None,
+                normalized_time: time,
+                input_order: observation_index as u64,
+                scope: SatelliteScope::Global,
+                coverage: SatelliteCoverage::Complete,
+                reported_count: None,
+            },
+        }
+    }
 
     #[test]
     fn display_counts_separate_used_and_shown_per_constellation() {
@@ -490,12 +794,9 @@ mod tests {
 
     #[test]
     fn slips_are_placed_at_their_from_position() {
-        use gt_types::satellites::{SatSample, Slip, SlipCause, SlipEvent, Snr};
-        use gt_types::{GeneratedMarker, GeneratedMarkerKind, Latitude, Longitude, mercator};
-
         let placeable = Slip {
             constellation: Constellation::Gps,
-            prn: gt_types::satellites::Prn::new(5),
+            prn: Prn::new(5),
             cause: SlipCause::LostLock,
             from: SatSample {
                 elevation: Some(30.0),
@@ -532,9 +833,82 @@ mod tests {
         let slips = super::extract_trails(&track).slips;
         assert_eq!(slips.len(), 1);
         assert_eq!(slips[0].constellation, Constellation::Gps);
-        assert_eq!(slips[0].azimuth, 120.0);
-        assert_eq!(slips[0].elevation, 30.0);
+        assert_eq!(slips[0].azimuth(), 120.0);
+        assert_eq!(slips[0].elevation(), 30.0);
+        assert_eq!(
+            slips[0].unit_disc(),
+            projection::unit_disc_position(120.0, 30.0)
+        );
         assert_eq!(slips[0].cause, SlipCause::LostLock);
+        assert!(!slips[0].trail_ever_in_fix());
+        assert!(!slips[0].trail_has_used_or_unknown_membership());
+    }
+
+    #[test]
+    fn extracted_slips_precompute_owner_membership_flags() {
+        let lat = Latitude::new(55.0);
+        let lon = Longitude::new(12.0);
+        let mut track =
+            gt_test_utils::loaded_track_with_points(vec![test_util::nav_point_reporting(
+                0,
+                Some(vec![
+                    test_util::sat(
+                        Constellation::Gps,
+                        5,
+                        Some(Azimuth(40.0)),
+                        Some(Elevation(45.0)),
+                        true,
+                    ),
+                    test_util::sat(
+                        Constellation::Gps,
+                        12,
+                        Some(Azimuth(120.0)),
+                        Some(Elevation(30.0)),
+                        false,
+                    ),
+                ]),
+            )]);
+        let slip_for = |prn| Slip {
+            constellation: Constellation::Gps,
+            prn: Prn::new(prn),
+            cause: SlipCause::LostLock,
+            from: SatSample {
+                elevation: Some(30.0),
+                azimuth: Some(120.0),
+                snr: Some(Snr::new(38.0)),
+            },
+            to: None,
+        };
+        track.generated_markers = vec![GeneratedMarker {
+            time: test_util::start(),
+            kind: GeneratedMarkerKind::Slip(SlipEvent {
+                slips: vec![slip_for(5), slip_for(12), slip_for(99)],
+            }),
+            lat,
+            lon,
+            merc: mercator::normalize(lat, lon),
+        }];
+
+        let slips = super::extract_trails(&track).slips;
+        assert_eq!(slips.len(), 3);
+        assert!(
+            (
+                slips[0].trail_ever_in_fix(),
+                slips[0].trail_has_used_or_unknown_membership()
+            ) == (true, true)
+        );
+        assert!(
+            (
+                slips[1].trail_ever_in_fix(),
+                slips[1].trail_has_used_or_unknown_membership()
+            ) == (false, false)
+        );
+        assert!(
+            (
+                slips[2].trail_ever_in_fix(),
+                slips[2].trail_has_used_or_unknown_membership()
+            ) == (false, false)
+        );
     }
 
     #[test]
@@ -616,9 +990,13 @@ mod tests {
         )]);
         let sample = super::extract_trails(&track).trails[0].samples[0];
         assert_eq!(sample.point_index, PointIdx::new(0));
-        assert_eq!(sample.azimuth, 45.0);
-        assert_eq!(sample.elevation, 60.0);
-        assert_eq!(sample.snr.map(gt_types::satellites::Snr::value), Some(40.0));
+        assert_eq!(sample.azimuth(), 45.0);
+        assert_eq!(sample.elevation(), 60.0);
+        assert_eq!(
+            sample.unit_disc(),
+            projection::unit_disc_position(45.0, 60.0)
+        );
+        assert_eq!(sample.snr.map(Snr::value), Some(40.0));
         assert!(sample.in_fix());
     }
 
@@ -719,5 +1097,226 @@ mod tests {
         assert!(trails.trails.is_empty());
         assert!(trails.epochs.is_empty());
         assert_eq!(trails.time_range, None);
+    }
+
+    #[rstest]
+    #[case::before_first(-1_000)]
+    #[case::exact_first(0)]
+    #[case::between_consecutive(1_000)]
+    #[case::exact_duplicate_first_tie_break(2_000)]
+    #[case::between_duplicate_and_following(3_000)]
+    #[case::exact_before_gap(4_000)]
+    #[case::inside_epoch_gap(5_000)]
+    #[case::exact_after_gap(6_000)]
+    #[case::between_final_pair(7_500)]
+    #[case::exact_last(8_000)]
+    #[case::after_last(10_000)]
+    fn monotonic_marker_at_matches_linear_scan(#[case] offset_ms: i64) {
+        let trail = SkyTrail::new(
+            Constellation::Gps,
+            Prn::new(5),
+            vec![
+                sample_at(
+                    0,
+                    EpochIdx::new(0),
+                    Azimuth(10.0),
+                    Elevation(20.0),
+                    SatelliteMembership::Used,
+                ),
+                sample_at(
+                    2,
+                    EpochIdx::new(1),
+                    Azimuth(30.0),
+                    Elevation(40.0),
+                    SatelliteMembership::Used,
+                ),
+                sample_at(
+                    2,
+                    EpochIdx::new(2),
+                    Azimuth(35.0),
+                    Elevation(45.0),
+                    SatelliteMembership::Unused,
+                ),
+                sample_at(
+                    4,
+                    EpochIdx::new(3),
+                    Azimuth(55.0),
+                    Elevation(65.0),
+                    SatelliteMembership::Used,
+                ),
+                // Skipped epoch 4 leaves a gap between t=4 and t=6.
+                sample_at(
+                    6,
+                    EpochIdx::new(5),
+                    Azimuth(75.0),
+                    Elevation(55.0),
+                    SatelliteMembership::Used,
+                ),
+                sample_at(
+                    8,
+                    EpochIdx::new(6),
+                    Azimuth(95.0),
+                    Elevation(35.0),
+                    SatelliteMembership::Used,
+                ),
+            ],
+        );
+        assert!(trail.is_time_monotonic());
+
+        let query = GpsTime::from_utc(test_util::start() + SignedDuration::from_millis(offset_ms));
+        let expected = trail.marker_at_linear(query);
+        let actual = trail.marker_at(query);
+        assert_eq!(actual, expected);
+
+        if offset_ms == 2_000 {
+            let marker = actual.expect("exact match on duplicate timestamp");
+            assert_eq!(marker.azimuth(), 30.0);
+            assert_eq!(marker.sample.epoch, EpochIdx::new(1));
+        }
+        if offset_ms == 3_000 {
+            let marker = actual.expect("interpolates after last duplicate");
+            assert_eq!(marker.sample.epoch, EpochIdx::new(2));
+            assert_eq!(marker.azimuth(), 45.0);
+        }
+        if offset_ms == 5_000 {
+            assert_eq!(actual, None);
+        }
+    }
+
+    #[test]
+    fn non_monotonic_trail_falls_back_to_linear_scan() {
+        let trail = SkyTrail::new(
+            Constellation::Gps,
+            Prn::new(5),
+            vec![
+                sample_at(
+                    10,
+                    EpochIdx::new(0),
+                    Azimuth(40.0),
+                    Elevation(60.0),
+                    SatelliteMembership::Used,
+                ),
+                sample_at(
+                    12,
+                    EpochIdx::new(1),
+                    Azimuth(60.0),
+                    Elevation(40.0),
+                    SatelliteMembership::Used,
+                ),
+                // Clock stepped back to t=4 while epochs continue.
+                sample_at(
+                    4,
+                    EpochIdx::new(2),
+                    Azimuth(80.0),
+                    Elevation(30.0),
+                    SatelliteMembership::Used,
+                ),
+                sample_at(
+                    6,
+                    EpochIdx::new(3),
+                    Azimuth(100.0),
+                    Elevation(50.0),
+                    SatelliteMembership::Used,
+                ),
+            ],
+        );
+        assert!(!trail.is_time_monotonic());
+
+        for secs in [3, 4, 5, 6, 8, 10, 11, 12, 14] {
+            let query = test_util::at(secs);
+            assert_eq!(trail.marker_at(query), trail.marker_at_linear(query));
+        }
+        let interpolated = trail.marker_at(test_util::at(5)).expect("interpolated");
+        assert_eq!(
+            (interpolated.azimuth(), interpolated.elevation()),
+            (90.0, 40.0)
+        );
+        let exact = trail.marker_at(test_util::at(4)).expect("exact");
+        assert_eq!(exact.azimuth(), 80.0);
+    }
+
+    #[test]
+    fn empty_and_single_sample_trails_stay_monotonic() {
+        let empty = SkyTrail::new(Constellation::Gps, Prn::new(1), Vec::new());
+        assert!(empty.is_time_monotonic());
+        assert_eq!(empty.marker_at(test_util::at(0)), None);
+
+        let single = SkyTrail::new(
+            Constellation::Gps,
+            Prn::new(1),
+            vec![sample_at(
+                5,
+                EpochIdx::new(0),
+                Azimuth(45.0),
+                Elevation(60.0),
+                SatelliteMembership::Used,
+            )],
+        );
+        assert!(single.is_time_monotonic());
+        assert_eq!(single.marker_at(test_util::at(4)), None);
+        assert_eq!(
+            single.marker_at(test_util::at(5)).map(|m| m.azimuth()),
+            Some(45.0)
+        );
+        assert_eq!(single.marker_at(test_util::at(6)), None);
+    }
+
+    #[test]
+    fn floor_epoch_handles_monotonic_duplicates_and_non_monotonic_epochs() {
+        let monotonic = SkyTrails::new(
+            Vec::new(),
+            vec![
+                trail_epoch(0, 0),
+                trail_epoch(2, 1),
+                trail_epoch(2, 2),
+                trail_epoch(5, 3),
+            ],
+            None,
+            Vec::new(),
+        );
+        assert_eq!(monotonic.floor_epoch(test_util::at(-1)), None);
+        assert_eq!(
+            monotonic
+                .floor_epoch(test_util::at(0))
+                .map(|epoch| epoch.observation_index),
+            Some(0)
+        );
+        assert_eq!(
+            monotonic
+                .floor_epoch(test_util::at(2))
+                .map(|epoch| epoch.observation_index),
+            Some(2)
+        );
+        assert_eq!(
+            monotonic
+                .floor_epoch(test_util::at(4))
+                .map(|epoch| epoch.observation_index),
+            Some(2)
+        );
+        assert_eq!(
+            monotonic
+                .floor_epoch(test_util::at(10))
+                .map(|epoch| epoch.observation_index),
+            Some(3)
+        );
+
+        let non_monotonic = SkyTrails::new(
+            Vec::new(),
+            vec![trail_epoch(10, 0), trail_epoch(4, 1), trail_epoch(8, 2)],
+            None,
+            Vec::new(),
+        );
+        assert_eq!(
+            non_monotonic
+                .floor_epoch(test_util::at(6))
+                .map(|epoch| epoch.observation_index),
+            Some(1)
+        );
+        assert_eq!(
+            non_monotonic
+                .floor_epoch(test_util::at(9))
+                .map(|epoch| epoch.observation_index),
+            Some(2)
+        );
     }
 }

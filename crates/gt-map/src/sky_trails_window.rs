@@ -171,7 +171,7 @@ impl SkyTrailsWindow {
         // Resolve a requested instant now that the track's span is known.
         if let Some(at) = self.pending_scrub_to.take()
             && let (Some(first), Some(total_secs)) = (
-                trails.time_range.map(|range| range.start),
+                trails.time_range().map(|range| range.start),
                 track_total_secs(trails),
             )
         {
@@ -263,7 +263,7 @@ impl WindowBody<'_> {
             highlight,
         } = self;
         let (Some(first), Some(total_secs)) = (
-            trails.time_range.map(|range| range.start),
+            trails.time_range().map(|range| range.start),
             track_total_secs(trails),
         ) else {
             ui.label("This track has no satellite reports");
@@ -301,7 +301,7 @@ impl WindowBody<'_> {
         // channel before `show()` runs. Otherwise the map point for the current
         // instant stays highlighted the whole time the window is open.
         if highlight.plot_hover_point.is_none()
-            && let Some(epoch) = floor_epoch(trails, scrub_time)
+            && let Some(epoch) = trails.floor_epoch(scrub_time)
         {
             apply_scrub_highlight(highlight, track_ref, epoch);
         }
@@ -649,7 +649,7 @@ fn dimmed_if_off(text: String, on: bool) -> RichText {
 /// for a single-report track. Reads the span [`SkyTrails`] already computed,
 /// so the window and the plot's time ramp cannot diverge.
 fn track_total_secs(trails: &SkyTrails) -> Option<f64> {
-    let range = trails.time_range?;
+    let range = trails.time_range()?;
     Some(secs_between(range.start, range.end))
 }
 
@@ -666,16 +666,6 @@ fn duration_from_secs(secs: f64) -> SignedDuration {
 /// The time `secs` track-seconds after `first`.
 fn offset_time(first: GpsTime, secs: f64) -> GpsTime {
     GpsTime::from_utc(first.utc() + SignedDuration::from_millis((secs * 1000.0).round() as i64))
-}
-
-/// The last report epoch at or before `time` - the report in effect at the
-/// scrubbed instant, driving the stats and the map highlight.
-fn floor_epoch(trails: &SkyTrails, time: GpsTime) -> Option<&TrailEpoch> {
-    trails
-        .epochs
-        .iter()
-        .filter(|epoch| epoch.time <= time)
-        .max_by_key(|epoch| epoch.time)
 }
 
 /// Where on the scrubber `at` falls, given the track's `first` epoch and span.
@@ -1291,7 +1281,7 @@ mod tests {
         // No plot hover this frame: the window points the map at the scrubbed
         // point (epoch 4 of the demo track).
         let highlight = run_body_with_highlight(&MapHighlight::default());
-        let expected = demo_trails().epochs[4].point_index;
+        let expected = demo_trails().epochs()[4].point_index;
         assert_eq!(
             highlight.plot_hover_point,
             Some(FixRef::new(test_util::track0(), expected))
@@ -1403,7 +1393,7 @@ mod tests {
     #[test]
     fn opening_at_an_instant_scrubs_to_it() {
         let trails = demo_trails();
-        let first = trails.epochs[0].time;
+        let first = trails.epochs()[0].time;
         let total = super::track_total_secs(&trails).expect("has epochs");
 
         assert!(
@@ -1609,7 +1599,7 @@ mod tests {
 
     #[test]
     fn offset_time_advances_from_the_first_epoch() {
-        let first = demo_trails().epochs[0].time;
+        let first = demo_trails().epochs()[0].time;
         let at_three = super::offset_time(first, 3.0);
         assert_eq!(at_three.utc(), first.utc() + SignedDuration::from_secs(3));
     }
@@ -1750,21 +1740,6 @@ mod tests {
     }
 
     #[test]
-    fn floor_epoch_is_the_report_in_effect() {
-        let trails = demo_trails();
-        let first = trails.epochs[0].time;
-        // Between epoch 2 (t=2s) and 3 (t=3s): the report in effect is epoch 2.
-        let mid = super::floor_epoch(&trails, super::offset_time(first, 2.5)).expect("floor");
-        assert_eq!(mid.time, trails.epochs[2].time);
-        // Exactly on an epoch returns that epoch.
-        let exact = super::floor_epoch(&trails, trails.epochs[4].time).expect("floor");
-        assert_eq!(exact.time, trails.epochs[4].time);
-        // Past the end clamps to the last epoch.
-        let past = super::floor_epoch(&trails, super::offset_time(first, 99.0)).expect("floor");
-        assert_eq!(past.time, trails.epochs[7].time);
-    }
-
-    #[test]
     fn invalidate_closes_and_drops_the_track() {
         let mut window = SkyTrailsWindow::default();
         window.open_track(test_util::track0());
@@ -1811,7 +1786,7 @@ mod tests {
             .size(egui::vec2(560.0, 440.0))
             .ui_state(
                 move |ui, width: &mut f32| {
-                    let Some(epoch) = trails.epochs.first() else {
+                    let Some(epoch) = trails.epochs().first() else {
                         return;
                     };
                     let counts = trails.display_counts_at(
@@ -1840,7 +1815,7 @@ mod tests {
     #[test]
     fn scrub_highlight_points_at_the_epochs_map_point() {
         let trails = demo_trails();
-        let epoch = trails.epochs[3];
+        let epoch = trails.epochs()[3];
         let mut highlight = MapHighlight::default();
         super::apply_scrub_highlight(&mut highlight, test_util::track0(), &epoch);
         assert_eq!(

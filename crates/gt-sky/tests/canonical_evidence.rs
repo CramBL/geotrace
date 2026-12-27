@@ -255,12 +255,12 @@ fn complementary_scopes_preserve_rows_trail_membership_and_borrowed_context() {
     target.navigation.used_count = Some(20);
     let track = gt_test_utils::loaded_track_with_points(vec![source, target]);
     let trails = gt_sky::extract_trails(&track);
-    assert!(trails.trails.iter().all(|trail| trail.ever_in_fix()));
+    assert!(trails.trails().iter().all(|trail| trail.ever_in_fix()));
     assert_eq!(
         trails
-            .trails
+            .trails()
             .iter()
-            .map(|trail| trail.samples[0].usage_report_index)
+            .map(|trail| trail.samples()[0].usage_report_index)
             .collect::<Vec<_>>(),
         vec![Some(0), Some(1)]
     );
@@ -400,8 +400,8 @@ fn geometry_selection_filters_before_report_ordering() {
     assert!(point.supports_sky_geometry(SkyGeometry::Azimuth));
     assert!(!point.supports_sky_geometry(SkyGeometry::Position));
     let trails = gt_sky::extract_trails(&gt_test_utils::loaded_track_with_points(vec![point]));
-    assert_eq!(trails.epochs.len(), 1);
-    assert_eq!(trails.trails.len(), 0);
+    assert_eq!(trails.epochs().len(), 1);
+    assert_eq!(trails.trails().len(), 0);
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn independent_samples_keep_scope_time_and_trail_gaps() {
         observation(500),
     ];
     let trails = gt_sky::extract_trails(&gt_test_utils::loaded_track_with_points(vec![point]));
-    let samples = &trails.trails[0].samples;
+    let samples = trails.trails()[0].samples();
     assert_eq!(
         samples.iter().map(|sample| sample.time).collect::<Vec<_>>(),
         vec![time(0), time(2_000), time(3_000), time(500)]
@@ -430,8 +430,8 @@ fn independent_samples_keep_scope_time_and_trail_gaps() {
     assert!(!samples[1].epoch.follows(samples[0].epoch));
     assert!(samples[2].epoch.follows(samples[1].epoch));
     assert!(!samples[3].epoch.follows(samples[2].epoch));
-    assert_eq!(trails.epochs[3].observation_index, 3);
-    assert_eq!(trails.epochs[3].metadata.normalized_time, time(2_000));
+    assert_eq!(trails.epochs()[3].observation_index, 3);
+    assert_eq!(trails.epochs()[3].metadata.normalized_time, time(2_000));
     assert!(
         samples
             .iter()
@@ -449,9 +449,9 @@ fn an_unrelated_scope_preserves_the_previous_trail_epoch() {
     point.satellite_evidence.observations = vec![observation(0), unrelated, observation(2_000)];
     let trails = gt_sky::extract_trails(&gt_test_utils::loaded_track_with_points(vec![point]));
     assert!(
-        trails.trails[0].samples[1]
+        trails.trails()[0].samples()[1]
             .epoch
-            .follows(trails.trails[0].samples[0].epoch)
+            .follows(trails.trails()[0].samples()[0].epoch)
     );
 }
 
@@ -712,7 +712,7 @@ fn displayed_markers_and_counts_share_polling_times_and_membership_filters(
         expected
     );
     let markers = trails
-        .trails
+        .trails()
         .iter()
         .filter_map(|trail| {
             trail
@@ -769,7 +769,7 @@ fn relevant_reports_break_display_interpolation(#[case] omitted: bool) {
     points.insert(2, missing);
     let trails = gt_sky::extract_trails(&gt_test_utils::loaded_track_with_points(points));
     let gps = trails
-        .trails
+        .trails()
         .iter()
         .find(|trail| trail.constellation == Constellation::Gps)
         .expect("GPS trail");
@@ -836,11 +836,15 @@ fn repeated_times_select_the_first_recorded_sample_or_pair(
     repeated[0].satellite_evidence.usage[0].satellites[0].membership = SatelliteMembership::Unknown;
     points.extend(repeated);
     let trails = gt_sky::extract_trails(&gt_test_utils::loaded_track_with_points(points));
-    let marker = trails.trails[0]
+    let marker = trails.trails()[0]
         .marker_at(time(scrub_ms))
         .expect("selected marker");
     assert_eq!(
-        (marker.sample.time, marker.sample.membership, marker.azimuth),
+        (
+            marker.sample.time,
+            marker.sample.membership,
+            marker.azimuth()
+        ),
         (time(source_ms), membership, azimuth)
     );
     let count = trails.display_counts_at(
@@ -864,7 +868,7 @@ fn backward_time_boundary_breaks_interpolation_between_forward_samples() {
     .points();
     points.swap(2, 3);
     let trails = gt_sky::extract_trails(&gt_test_utils::loaded_track_with_points(points));
-    assert!(trails.trails[0].marker_at(time(1_500)).is_none());
+    assert!(trails.trails()[0].marker_at(time(1_500)).is_none());
     let count = trails.display_counts_at(
         time(1_500),
         TrailMembershipFilter {
