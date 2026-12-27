@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gt_analysis::loss_of_lock::{self, SECS_PER_MIN, SlipRatePerPoint};
 use gt_analysis::satellite_utilization::{self, UtilPerPoint};
-use gt_filter::GlobalFilter;
+use gt_filter::{GlobalFilter, TimeWindow};
 use gt_query::{
     ChannelSamples, ChannelTimeline, MetricProvider, Params, QueryMetric, TimeSpan, Unit,
 };
@@ -352,6 +352,30 @@ impl ResolvedChannel<'_> {
     /// The samples the filter's time window keeps, each with its own timestamp
     /// in Unix seconds, in the order the file stored them.
     fn timeline_inside_time_window(&self, filter: &GlobalFilter) -> ChannelTimeline {
+        match filter.time_window() {
+            TimeWindow::Empty => {
+                return ChannelTimeline {
+                    times: Vec::new(),
+                    values: Vec::new(),
+                    columns: self.columns,
+                };
+            }
+            TimeWindow::All => {
+                let sample_count = self.channel.times.len();
+                let mut times = Vec::with_capacity(sample_count);
+                let mut values = Vec::with_capacity(sample_count.saturating_mul(self.columns));
+                for (position, time) in self.channel.times.iter().enumerate() {
+                    times.push(unix_seconds(time));
+                    values.extend(self.row_in_base_units(position));
+                }
+                return ChannelTimeline {
+                    times,
+                    values,
+                    columns: self.columns,
+                };
+            }
+            TimeWindow::From(_) | TimeWindow::Until(_) | TimeWindow::Between(_) => {}
+        }
         let mut times = Vec::new();
         let mut values = Vec::new();
         for (position, time) in self.channel.times.iter().enumerate() {
@@ -1378,6 +1402,16 @@ mod tests {
         assert_eq!(timeline.columns, 3);
         assert_eq!(timeline.times, vec![base + 2.0]);
         assert_eq!(timeline.values, vec![2.0, 2.1, 2.2]);
+
+        let empty_filter = GlobalFilter::default().with_time_window(TimeWindow::Empty);
+        let empty_slice = SliceProvider::new(
+            TrackProvider::new(&points, &channels, None),
+            TimeFilteredPoints::of(&points, &empty_filter),
+        );
+        let empty_timeline = empty_slice.channel_timeline("accel");
+        assert_eq!(empty_timeline.columns, 3);
+        assert!(empty_timeline.times.is_empty());
+        assert!(empty_timeline.values.is_empty());
     }
 
     /// A channel sample is kept by its own timestamp, independent of the
