@@ -1,4 +1,6 @@
-use std::cell::Cell;
+use std::fmt::Write as _;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gt_logfile::YearResolution;
 use rstest::rstest;
@@ -101,7 +103,7 @@ fn obsolete_jobs_and_completions_cannot_replace_newer_results() {
     let first = search
         .request(&fixture.logs, "aba", SourceSearchScope::SearchWholeLog)
         .unwrap();
-    let old_result = first.scan(|| true).unwrap();
+    let old_result = first.scan(&|| true).unwrap();
     let generation = first.generation;
     let latest = search
         .request(&fixture.logs, "beta", SourceSearchScope::SearchWholeLog)
@@ -118,12 +120,12 @@ fn obsolete_jobs_and_completions_cannot_replace_newer_results() {
     let work = search
         .request(&fixture.logs, "a", SourceSearchScope::SearchWholeLog)
         .unwrap();
-    let checks = Cell::new(0);
+    let checks = AtomicUsize::new(0);
     assert_eq!(
-        work.scan(|| {
-            checks.set(checks.get() + 1);
-            checks.get() < 4
-        }),
+        work.scan_in_chunks_of(
+            &|| checks.fetch_add(1, Ordering::Relaxed) < 2,
+            NonZeroUsize::new(1).expect("positive chunk size"),
+        ),
         None
     );
     let shared = Arc::clone(&search.shared);
@@ -241,6 +243,69 @@ fn chronology_rebuilds_preserve_source_results_and_unload_cancels_work() {
     let mut empty = SourceSearch::new(fixture.id);
     assert!(empty.update(&fixture.logs, "", SourceSearchScope::SearchWholeLog));
     assert_eq!(empty.status(), &SourceSearchStatus::ReportUnavailableLog);
+}
+
+#[rstest]
+#[case::kelvin_sign("k", format!("2026-01-01 00:00:00 svc: 300{KELVIN_SIGN} and K\n"), vec![(1, 28..31), (1, 36..37)])]
+#[case::long_s("s", format!("2026-01-01 00:00:00 svc: ma{LONG_S}s\n"), vec![(1, 20..21), (1, 27..29), (1, 29..30)])]
+#[case::unicode_query("größe", "2026-01-01 00:00:00 svc: Größe GRÖSSE\n".to_owned(), vec![(1, 25..32)])]
+fn ascii_fast_path_falls_back_for_unicode_case_folding(
+    #[case] query: &str,
+    #[case] text: String,
+    #[case] expected: Vec<(u32, Range<usize>)>,
+) {
+    let fixture = Fixture::of(&text);
+    let mut search = SourceSearch::new(fixture.id);
+    fixture.finish(&mut search, query, SourceSearchScope::SearchWholeLog);
+    assert_eq!(
+        search
+            .occurrences()
+            .iter()
+            .map(|hit| (hit.line_number(), hit.byte_range()))
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+const KELVIN_SIGN: &str = "K";
+
+const LONG_S: &str = "ſ";
+
+#[rstest]
+#[case::whole_log(SourceSearchScope::SearchWholeLog)]
+#[case::filtered_entries(SourceSearchScope::SearchFilteredEntries)]
+fn parallel_chunked_scan_preserves_ascending_line_and_byte_order(#[case] scope: SourceSearchScope) {
+    let mut text = String::new();
+    for line in 0..10_000_usize {
+        if line % 2 == 0 {
+            writeln!(text, "2026-01-01 00:00:00 svc: hit alpha HIT {line}").ok();
+        } else {
+            writeln!(text, "2026-01-01 00:00:00 svc: hit beta HIT {line}").ok();
+        }
+    }
+    let mut fixture = Fixture::of(&text);
+    if scope == SourceSearchScope::SearchFilteredEntries {
+        let (stack, _) = fixture.logs.filter_stack_mut_by_id(fixture.id).unwrap();
+        stack.set_live_filter_text("alpha");
+        stack.wait_for_queries();
+    }
+    let mut search = SourceSearch::new(fixture.id);
+    let work = search.request(&fixture.logs, "hit", scope).unwrap();
+    let parallel = work.scan(&|| true).unwrap().unwrap();
+    let single_chunk = work
+        .scan_in_chunks_of(
+            &|| true,
+            NonZeroUsize::new(usize::MAX).expect("positive chunk size"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(parallel, single_chunk);
+    assert!(!parallel.is_empty());
+    assert!(parallel.windows(2).all(|pair| {
+        let (first, second) = (&pair[0], &pair[1]);
+        (first.line_number(), first.byte_range().start)
+            < (second.line_number(), second.byte_range().start)
+    }));
 }
 
 const SOURCE: &str = "2026-01-01 00:00:00 svc: café CAFÉ aba aba [x]\r\n \t\r\n--- Device reboot ---\n2026-01-01 00:00:01 svc: beta\n";

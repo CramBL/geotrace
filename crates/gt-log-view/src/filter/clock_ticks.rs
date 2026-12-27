@@ -25,36 +25,6 @@ pub enum TimestampTick {
     Strong,
 }
 
-/// The UTC day, hour and minute a timestamp falls in, each counted from the
-/// epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClockFields {
-    day: i64,
-    hour: i64,
-    minute: i64,
-}
-
-impl ClockFields {
-    fn of(timestamp: Timestamp) -> Self {
-        let seconds = gt_types::floored_unix_second(timestamp);
-        Self {
-            day: seconds.div_euclid(SECONDS_PER_DAY),
-            hour: seconds.div_euclid(SECONDS_PER_HOUR),
-            minute: seconds.div_euclid(SECONDS_PER_MINUTE),
-        }
-    }
-
-    fn tick_after(self, previous: Self) -> TimestampTick {
-        if self.hour != previous.hour {
-            return TimestampTick::Strong;
-        }
-        match self.minute == previous.minute {
-            true => TimestampTick::Weak,
-            false => TimestampTick::Plain,
-        }
-    }
-}
-
 /// The divider row the line table opens a new UTC day with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DayDivider {
@@ -100,7 +70,7 @@ impl ClockTicks {
         let mut session = sessions.next();
         let mut row_ticks = Vec::with_capacity(visible.len());
         let mut day_dividers = Vec::new();
-        let mut previous: Option<ClockFields> = None;
+        let mut previous: Option<ClockBounds> = None;
         let mut opens_a_session = true;
         for (visible_row, entry_index) in visible.entry_indices().enumerate() {
             while session.is_some_and(|open: &BootSession| open.entry_range.end <= entry_index) {
@@ -114,16 +84,25 @@ impl ClockTicks {
                 row_ticks.push(TimestampTick::default());
                 continue;
             };
-            let fields = ClockFields::of(timestamp);
-            let tick = match (previous, opens_a_session) {
-                (Some(previous), false) => fields.tick_after(previous),
-                _ => TimestampTick::Strong,
+            let seconds = gt_types::floored_unix_second(timestamp);
+            let tick = match &mut previous {
+                Some(bounds) => {
+                    let step = bounds.advance(seconds);
+                    if step.crossed_day {
+                        day_dividers.push(DayDivider::following(&day_dividers, visible_row));
+                    }
+                    if opens_a_session {
+                        TimestampTick::Strong
+                    } else {
+                        step.tick
+                    }
+                }
+                None => {
+                    previous = Some(ClockBounds::containing(seconds));
+                    TimestampTick::Strong
+                }
             };
-            if previous.is_some_and(|previous| previous.day != fields.day) {
-                day_dividers.push(DayDivider::following(&day_dividers, visible_row));
-            }
             row_ticks.push(tick);
-            previous = Some(fields);
             opens_a_session = false;
         }
         Self {
@@ -177,11 +156,123 @@ impl ClockTicks {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ClockStep {
+    tick: TimestampTick,
+    crossed_day: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ClockBounds {
+    minute_start: i64,
+    minute_end: i64,
+    hour_start: i64,
+    hour_end: i64,
+    day_start: i64,
+    day_end: i64,
+}
+
+impl ClockBounds {
+    fn containing(seconds: i64) -> Self {
+        let minute = seconds.div_euclid(SECONDS_PER_MINUTE);
+        let hour = minute.div_euclid(MINUTES_PER_HOUR);
+        let day = hour.div_euclid(HOURS_PER_DAY);
+        let minute_start = minute.saturating_mul(SECONDS_PER_MINUTE);
+        let hour_start = hour.saturating_mul(SECONDS_PER_HOUR);
+        let day_start = day.saturating_mul(SECONDS_PER_DAY);
+        Self {
+            minute_start,
+            minute_end: minute_start.saturating_add(SECONDS_PER_MINUTE),
+            hour_start,
+            hour_end: hour_start.saturating_add(SECONDS_PER_HOUR),
+            day_start,
+            day_end: day_start.saturating_add(SECONDS_PER_DAY),
+        }
+    }
+
+    fn advance(&mut self, seconds: i64) -> ClockStep {
+        if seconds >= self.minute_start && seconds < self.minute_end {
+            return ClockStep {
+                tick: TimestampTick::Weak,
+                crossed_day: false,
+            };
+        }
+        if seconds >= self.hour_start && seconds < self.hour_end {
+            let next_minute_end = self.minute_end.saturating_add(SECONDS_PER_MINUTE);
+            if seconds >= self.minute_end && seconds < next_minute_end {
+                self.minute_start = self.minute_end;
+                self.minute_end = next_minute_end;
+            } else {
+                let minute_start = seconds
+                    .div_euclid(SECONDS_PER_MINUTE)
+                    .saturating_mul(SECONDS_PER_MINUTE);
+                self.minute_start = minute_start;
+                self.minute_end = minute_start.saturating_add(SECONDS_PER_MINUTE);
+            }
+            return ClockStep {
+                tick: TimestampTick::Plain,
+                crossed_day: false,
+            };
+        }
+        if seconds >= self.day_start && seconds < self.day_end {
+            let minute = seconds.div_euclid(SECONDS_PER_MINUTE);
+            let hour = minute.div_euclid(MINUTES_PER_HOUR);
+            self.minute_start = minute.saturating_mul(SECONDS_PER_MINUTE);
+            self.minute_end = self.minute_start.saturating_add(SECONDS_PER_MINUTE);
+            self.hour_start = hour.saturating_mul(SECONDS_PER_HOUR);
+            self.hour_end = self.hour_start.saturating_add(SECONDS_PER_HOUR);
+            return ClockStep {
+                tick: TimestampTick::Strong,
+                crossed_day: false,
+            };
+        }
+        *self = Self::containing(seconds);
+        ClockStep {
+            tick: TimestampTick::Strong,
+            crossed_day: true,
+        }
+    }
+}
+
+/// The UTC day, hour and minute a timestamp falls in, each counted from the
+/// epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClockFields {
+    day: i64,
+    hour: i64,
+    minute: i64,
+}
+
+impl ClockFields {
+    fn of(timestamp: Timestamp) -> Self {
+        let seconds = gt_types::floored_unix_second(timestamp);
+        Self {
+            day: seconds.div_euclid(SECONDS_PER_DAY),
+            hour: seconds.div_euclid(SECONDS_PER_HOUR),
+            minute: seconds.div_euclid(SECONDS_PER_MINUTE),
+        }
+    }
+
+    fn tick_after(self, previous: Self) -> TimestampTick {
+        if self.hour != previous.hour {
+            return TimestampTick::Strong;
+        }
+        match self.minute == previous.minute {
+            true => TimestampTick::Weak,
+            false => TimestampTick::Plain,
+        }
+    }
+}
+
 const SECONDS_PER_MINUTE: i64 = 60;
 
-const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
+const MINUTES_PER_HOUR: i64 = 60;
 
-const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
+const HOURS_PER_DAY: i64 = 24;
+
+const SECONDS_PER_HOUR: i64 = MINUTES_PER_HOUR * SECONDS_PER_MINUTE;
+
+const SECONDS_PER_DAY: i64 = HOURS_PER_DAY * SECONDS_PER_HOUR;
 
 #[cfg(test)]
 mod tests {
@@ -529,6 +620,38 @@ mod tests {
                 expected[row]
             );
             previous = Some(entry);
+        }
+    }
+
+    #[test]
+    fn clock_bounds_match_direct_clock_fields_across_forward_backward_and_pre_epoch_steps() {
+        let instants = [
+            "1969-12-31 23:58:59",
+            "1969-12-31 23:59:00.5",
+            "1969-12-31 23:59:59.5",
+            "1970-01-01 00:00:00",
+            "1970-01-01 00:00:59",
+            "1970-01-01 00:01:00",
+            "1970-01-01 00:05:10",
+            "1970-01-01 00:02:10",
+            "1970-01-01 03:00:00",
+            "1970-01-01 01:00:00",
+            "1970-01-02 01:00:00",
+            "1970-01-01 23:59:59",
+        ];
+        let mut previous_fields = ClockFields::of(at(instants[0]));
+        let mut bounds = ClockBounds::containing(gt_types::floored_unix_second(at(instants[0])));
+        for text in instants.iter().skip(1) {
+            let timestamp = at(text);
+            let fields = ClockFields::of(timestamp);
+            let step = bounds.advance(gt_types::floored_unix_second(timestamp));
+            assert_eq!(step.tick, fields.tick_after(previous_fields), "{text}");
+            assert_eq!(
+                step.crossed_day,
+                fields.day != previous_fields.day,
+                "{text}"
+            );
+            previous_fields = fields;
         }
     }
 

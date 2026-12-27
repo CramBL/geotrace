@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,8 +7,10 @@ use std::thread;
 use gt_logfile::ParsedLog;
 use gt_ui_types::LoadedLogId;
 use parking_lot::Mutex;
-use regex::RegexBuilder;
+use rayon::prelude::*;
+use regex::{Regex, RegexBuilder};
 
+use crate::filter::AsciiTerm;
 use crate::{LoadedLogs, VisibleEntries};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -315,32 +318,79 @@ impl SearchWork {
 
     fn run(self, shared: &SearchCompletion) {
         if let Some(result) =
-            self.scan(|| shared.generation.load(Ordering::SeqCst) == self.generation)
+            self.scan(&|| shared.generation.load(Ordering::Relaxed) == self.generation)
         {
             shared.complete(self.generation, result);
         }
     }
 
-    fn scan(&self, is_current: impl Fn() -> bool) -> Option<Result<Vec<SourceOccurrence>, String>> {
+    fn scan(
+        &self,
+        is_current: &(impl Fn() -> bool + Sync),
+    ) -> Option<Result<Vec<SourceOccurrence>, String>> {
+        self.scan_in_chunks_of(is_current, SEARCH_ROWS_PER_CHUNK)
+    }
+
+    fn scan_in_chunks_of(
+        &self,
+        is_current: &(impl Fn() -> bool + Sync),
+        rows_per_chunk: NonZeroUsize,
+    ) -> Option<Result<Vec<SourceOccurrence>, String>> {
         if !is_current() {
             return None;
         }
-        let pattern = match RegexBuilder::new(&regex::escape(&self.text))
-            .case_insensitive(true)
-            .build()
-        {
-            Ok(pattern) => pattern,
-            Err(error) => return Some(Err(error.to_string())),
+        let matcher = match SourceSearchMatcher::compile(&self.text) {
+            Ok(matcher) => matcher,
+            Err(error) => return Some(Err(error)),
         };
-        let mut occurrences = Vec::new();
         let count = self
             .entries
             .as_ref()
             .map_or(self.parsed.source_line_count(), |entries| entries.len());
-        for row in 0..count {
-            if !is_current() {
-                return None;
-            }
+        if count == 0 {
+            return Some(Ok(Vec::new()));
+        }
+        let chunk_rows = rows_per_chunk.get();
+        let chunk_count = count.div_ceil(chunk_rows);
+        let scan_chunk = |chunk_index: usize| {
+            let start = chunk_index.saturating_mul(chunk_rows);
+            let end = start.saturating_add(chunk_rows).min(count);
+            self.scan_row_range(start..end, &matcher, is_current)
+        };
+        if chunk_count == 1 {
+            return scan_chunk(0);
+        }
+
+        let chunks: Option<Vec<Result<Vec<SourceOccurrence>, String>>> =
+            match gt_logfile::log_worker_pool() {
+                Some(pool) => {
+                    pool.install(|| (0..chunk_count).into_par_iter().map(scan_chunk).collect())
+                }
+                None => (0..chunk_count).map(scan_chunk).collect(),
+            };
+        let chunks = match chunks?.into_iter().collect::<Result<Vec<_>, _>>() {
+            Ok(chunks) => chunks,
+            Err(error) => return Some(Err(error)),
+        };
+        let total_occurrences = chunks.iter().map(Vec::len).sum();
+        let mut occurrences = Vec::with_capacity(total_occurrences);
+        for hits in chunks {
+            occurrences.extend(hits);
+        }
+        Some(Ok(occurrences))
+    }
+
+    fn scan_row_range(
+        &self,
+        rows: Range<usize>,
+        matcher: &SourceSearchMatcher,
+        is_current: &(impl Fn() -> bool + Sync),
+    ) -> Option<Result<Vec<SourceOccurrence>, String>> {
+        if !is_current() {
+            return None;
+        }
+        let mut occurrences = Vec::new();
+        for row in rows {
             let line_number = match &self.entries {
                 Some(entries) => entries
                     .entry_index(row)
@@ -356,22 +406,64 @@ impl SearchWork {
             let Some(source) = self.parsed.source_line(line_number) else {
                 continue;
             };
-            for found in pattern.find_iter(source) {
-                if !is_current() {
-                    return None;
-                }
-                occurrences.push(SourceOccurrence {
-                    log: self.log,
-                    line_number,
-                    byte_range: found.range(),
-                });
-            }
+            matcher.push_matches(self.log, line_number, source, &mut occurrences);
         }
         Some(Ok(occurrences))
     }
 }
 
+struct SourceSearchMatcher {
+    ascii: Option<AsciiTerm>,
+    regex: Regex,
+}
+
+impl SourceSearchMatcher {
+    fn compile(text: &str) -> Result<Self, String> {
+        let regex = RegexBuilder::new(&regex::escape(text))
+            .case_insensitive(true)
+            .build()
+            .map_err(|error| error.to_string())?;
+        let ascii = (text.is_ascii() && !text.is_empty()).then(|| AsciiTerm::new(text));
+        Ok(Self { ascii, regex })
+    }
+
+    fn push_matches(
+        &self,
+        log: LoadedLogId,
+        line_number: u32,
+        source: &str,
+        occurrences: &mut Vec<SourceOccurrence>,
+    ) {
+        if let Some(ascii) = &self.ascii
+            && source.is_ascii()
+        {
+            let mut searched_to = 0;
+            while let Some(byte_range) = ascii.find_from(source, searched_to) {
+                searched_to = byte_range.end;
+                occurrences.push(SourceOccurrence {
+                    log,
+                    line_number,
+                    byte_range,
+                });
+            }
+            return;
+        }
+        for found in self.regex.find_iter(source) {
+            occurrences.push(SourceOccurrence {
+                log,
+                line_number,
+                byte_range: found.range(),
+            });
+        }
+    }
+}
+
 const SEARCH_THREAD_NAME: &str = "log-source-search";
+
+const SEARCH_ROWS_PER_CHUNK: NonZeroUsize = match NonZeroUsize::new(4_096) {
+    Some(rows) => rows,
+    None => NonZeroUsize::MIN,
+};
 
 #[cfg(test)]
 mod tests;

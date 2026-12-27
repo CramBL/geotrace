@@ -1,6 +1,9 @@
 //! One log's filters: the live filter, and the chips added from it.
 
-use std::{iter, mem, ops::Range, sync::Arc};
+use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
+use std::{iter, mem};
 
 use gt_history_types::{
     StoredLogFilter, StoredLogFilterCondition, StoredLogFilterEffects, StoredLogFilterGroup,
@@ -999,24 +1002,28 @@ impl FilterStack {
                 self.visible_composition_generation.wrapping_add(1);
         }
         let entry_count = self.entry_count();
-        let composed_groups: Vec<EntryMatches> = self
-            .groups
-            .iter()
-            .filter(|_| self.table_application == TableFilterApplication::Active)
-            .filter_map(|group| {
-                let conditions: Vec<&EntryMatches> = self
-                    .group_table_conditions(group.id)
-                    .map(LogFilter::matches)
-                    .collect();
-                group.operator.compose(&conditions)
-            })
-            .collect();
-        let group_matches: Vec<_> = composed_groups.iter().collect();
-        let visible = FilterGroupOperator::All
-            .compose(&group_matches)
-            .map_or(VisibleEntries::All { entry_count }, |matches| {
-                VisibleEntries::Matching(matches.matched_entry_indices().collect())
-            });
+        let visible = if self.table_application != TableFilterApplication::Active {
+            VisibleEntries::All { entry_count }
+        } else {
+            let composed_groups: Vec<Cow<'_, EntryMatches>> = self
+                .groups
+                .iter()
+                .filter_map(|group| {
+                    let conditions: Vec<&EntryMatches> = self
+                        .group_table_conditions(group.id)
+                        .map(LogFilter::matches)
+                        .collect();
+                    group.operator.compose(&conditions)
+                })
+                .collect();
+            let group_matches: Vec<&EntryMatches> =
+                composed_groups.iter().map(Cow::as_ref).collect();
+            FilterGroupOperator::All
+                .compose(&group_matches)
+                .map_or(VisibleEntries::All { entry_count }, |matches| {
+                    VisibleEntries::Matching(matches.matched_indices_vec())
+                })
+        };
         if *self.visible != visible {
             self.visible_revision = self.visible_revision.wrapping_add(1);
             self.clock_ticks = Arc::new(ClockTicks::of(&self.log, &visible));

@@ -2,7 +2,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gt_history_types::{StoredLogFilterCondition, StoredLogLevel};
-use gt_logfile::{LogLevelKind, ParsedLog};
+use gt_logfile::{
+    LogEntry, LogLevelKind, ParsedLog, RecognisedLevel, RecognisedMessage, RecognisedService,
+};
 use regex::{Regex, RegexBuilder};
 use strum::{Display, EnumIter};
 
@@ -116,11 +118,10 @@ impl FilterPattern {
                 if text.is_empty() {
                     return Ok(CompiledFilter::matching_nothing());
                 }
-                let exact = case_insensitive_regex(&format!("\\A{}\\z", regex::escape(text)))
-                    .map_err(|err| InvalidFilterPattern(err.to_string()))?;
+                let exact = ExactTextMatcher::compile(text)?;
                 return Ok(CompiledFilter(match self {
-                    Self::Service(_) => Matcher::Service(Box::new(exact)),
-                    _ => Matcher::Hostname(Box::new(exact)),
+                    Self::Service(_) => Matcher::Service(exact),
+                    _ => Matcher::Hostname(exact),
                 }));
             }
             Self::Level(level) => return Ok(CompiledFilter(Matcher::Level(*level))),
@@ -198,34 +199,17 @@ impl CompiledFilter {
         }
     }
 
-    pub(crate) fn matches_entry(&self, log: &ParsedLog, index: usize, services: &[&str]) -> bool {
-        let Some(entry) = log.entries().get(index) else {
-            return false;
+    pub(crate) fn prepare_for_log(&self, log: &ParsedLog) -> PreparedEntryMatcher<'_> {
+        let matching_service_slots = match &self.0 {
+            Matcher::Service(exact) => log
+                .services_by_first_appearance()
+                .map(|service| exact.is_match(service))
+                .collect(),
+            _ => Vec::new(),
         };
-        let message = log.message(entry);
-        let metadata = log.recognised_messages().get(index).copied();
-        match &self.0 {
-            Matcher::Service(exact) => metadata
-                .and_then(|m| m.service())
-                .and_then(|service| {
-                    if service.slot() == u16::MAX {
-                        service.identity_in(message)
-                    } else {
-                        services
-                            .get(usize::from(service.slot()))
-                            .copied()
-                            .or_else(|| service.identity_in(message))
-                    }
-                })
-                .is_some_and(|service| exact.is_match(service)),
-            Matcher::Hostname(exact) => metadata
-                .and_then(|m| m.hostname())
-                .and_then(|span| message.get(span))
-                .is_some_and(|host| exact.is_match(host)),
-            Matcher::Level(kind) => metadata
-                .and_then(|m| m.level())
-                .is_some_and(|level| level.kind() == *kind),
-            _ => self.matches(message),
+        PreparedEntryMatcher {
+            filter: self,
+            matching_service_slots,
         }
     }
 
@@ -234,17 +218,31 @@ impl CompiledFilter {
             return Vec::new();
         };
         let metadata = log.recognised_messages().get(index).copied();
-        let span = match &self.0 {
-            Matcher::Service(_) => metadata
-                .and_then(|message| message.service())
-                .map(|service| service.span()),
-            Matcher::Hostname(_) => metadata.and_then(|message| message.hostname()),
-            Matcher::Level(_) => metadata
-                .and_then(|message| message.level())
-                .map(|level| level.span()),
-            _ => return self.match_spans(log.message(entry)),
+        let message = log.message(entry);
+        let (matched, span) = match &self.0 {
+            Matcher::Service(exact) => {
+                let service = metadata.and_then(RecognisedMessage::service);
+                let matched = service
+                    .and_then(|service| service.identity_in(message))
+                    .is_some_and(|identity| exact.is_match(identity));
+                (matched, service.map(RecognisedService::span))
+            }
+            Matcher::Hostname(exact) => {
+                let span = metadata.and_then(RecognisedMessage::hostname);
+                let matched = span
+                    .clone()
+                    .and_then(|range| message.get(range))
+                    .is_some_and(|host| exact.is_match(host));
+                (matched, span)
+            }
+            Matcher::Level(kind) => {
+                let level = metadata.and_then(RecognisedMessage::level);
+                let matched = level.is_some_and(|level| level.kind() == *kind);
+                (matched, level.map(RecognisedLevel::span))
+            }
+            _ => return self.match_spans(message),
         };
-        if self.matches_entry(log, index, &[]) {
+        if matched {
             span.into_iter().collect()
         } else {
             Vec::new()
@@ -304,14 +302,80 @@ fn merged_spans(mut spans: Vec<Range<usize>>, message: &str) -> Vec<Range<usize>
     merged
 }
 
+pub(crate) struct PreparedEntryMatcher<'a> {
+    filter: &'a CompiledFilter,
+    matching_service_slots: Vec<bool>,
+}
+
+impl PreparedEntryMatcher<'_> {
+    pub(crate) fn matches_entry(&self, log: &ParsedLog, index: usize, entry: &LogEntry) -> bool {
+        match &self.filter.0 {
+            Matcher::AllTerms(_) | Matcher::Regex(_) => self.filter.matches(log.message(entry)),
+            Matcher::MatchesNothing => false,
+            Matcher::Service(exact) => log
+                .recognised_messages()
+                .get(index)
+                .and_then(|metadata| metadata.service())
+                .is_some_and(|service| {
+                    let slot = service.slot();
+                    if slot != u16::MAX
+                        && let Some(&matched) = self.matching_service_slots.get(usize::from(slot))
+                    {
+                        return matched;
+                    }
+                    service
+                        .identity_in(log.message(entry))
+                        .is_some_and(|identity| exact.is_match(identity))
+                }),
+            Matcher::Hostname(exact) => log
+                .recognised_messages()
+                .get(index)
+                .and_then(|metadata| metadata.hostname())
+                .and_then(|span| log.message(entry).get(span))
+                .is_some_and(|host| exact.is_match(host)),
+            Matcher::Level(kind) => log
+                .recognised_messages()
+                .get(index)
+                .and_then(|metadata| metadata.level())
+                .is_some_and(|level| level.kind() == *kind),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ExactTextMatcher {
+    ascii: Option<Box<str>>,
+    regex: Box<Regex>,
+}
+
+impl ExactTextMatcher {
+    fn compile(text: &str) -> Result<Self, InvalidFilterPattern> {
+        let regex = case_insensitive_regex(&format!("\\A{}\\z", regex::escape(text)))
+            .map_err(|err| InvalidFilterPattern(err.to_string()))?;
+        Ok(Self {
+            ascii: text.is_ascii().then(|| Box::from(text)),
+            regex: Box::new(regex),
+        })
+    }
+
+    fn is_match(&self, candidate: &str) -> bool {
+        if let Some(ascii) = &self.ascii
+            && candidate.is_ascii()
+        {
+            return candidate.eq_ignore_ascii_case(ascii);
+        }
+        self.regex.is_match(candidate)
+    }
+}
+
 #[derive(Debug)]
 enum Matcher {
     AllTerms(Vec<PlainTerm>),
-    Hostname(Box<Regex>),
+    Hostname(ExactTextMatcher),
     Level(LogLevelKind),
     MatchesNothing,
     Regex(Box<Regex>),
-    Service(Box<Regex>),
+    Service(ExactTextMatcher),
 }
 
 /// One whitespace-separated term of a plain filter, matched as a
@@ -363,12 +427,12 @@ impl PlainTerm {
 
 /// A term compared byte for byte, folding the case of ASCII letters alone.
 #[derive(Debug)]
-struct AsciiTerm {
+pub(crate) struct AsciiTerm {
     lowercase: Box<[u8]>,
 }
 
 impl AsciiTerm {
-    fn new(term: &str) -> Self {
+    pub(crate) fn new(term: &str) -> Self {
         Self {
             lowercase: term.to_ascii_lowercase().into_bytes().into_boxed_slice(),
         }
@@ -376,7 +440,7 @@ impl AsciiTerm {
 
     /// Where this term next occurs in `message` at or after the byte offset
     /// `from`. An empty term occurs at `from`.
-    fn find_from(&self, message: &str, from: usize) -> Option<Range<usize>> {
+    pub(crate) fn find_from(&self, message: &str, from: usize) -> Option<Range<usize>> {
         let Some(&first_lowercase) = self.lowercase.first() else {
             return Some(from..from);
         };
@@ -384,8 +448,12 @@ impl AsciiTerm {
         let haystack = message.as_bytes();
         let mut searched_to = from;
         while let Some(rest) = haystack.get(searched_to..) {
-            let candidate_start = memchr::memchr2(first_lowercase, first_uppercase, rest)
-                .map(|hit| searched_to.saturating_add(hit))?;
+            let candidate_start = if first_lowercase == first_uppercase {
+                memchr::memchr(first_lowercase, rest)
+            } else {
+                memchr::memchr2(first_lowercase, first_uppercase, rest)
+            }
+            .map(|hit| searched_to.saturating_add(hit))?;
             let candidate_end = candidate_start.saturating_add(self.lowercase.len());
             match haystack.get(candidate_start..candidate_end) {
                 Some(candidate) if candidate.eq_ignore_ascii_case(&self.lowercase) => {
