@@ -92,9 +92,10 @@ RUN cargo binstall --no-confirm --locked --maximum-resolution-timeout 60 \
     cargo-shear@1.14.1 \
     zizmor@1.33.1
 
-# Make the Rust toolchain and installed binaries writable by any user so that
-# containers can be run with --user $(id -u):$(id -g).
-RUN chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"
+# Make the Rust toolchain, installed binaries, and target mount point writable
+# by any user so containers can run with --user $(id -u):$(id -g) under Docker.
+RUN mkdir -p /workspace/target \
+    && chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME" /workspace/target
 
 ARG SOURCE_REVISION=""
 LABEL org.opencontainers.image.source="https://github.com/CramBL/geotrace" \
@@ -153,5 +154,6 @@ RUN git clone --depth=1 https://github.com/microsoft/vcpkg /opt/vcpkg \
 ENV VCPKG_ROOT=/opt/vcpkg
 ENV PATH="${PATH}:/opt/vcpkg"
 
-# Ensure non-root users can write to vcpkg buildtrees, downloads, and packages at runtime
-RUN chmod -R a+rwX /opt/vcpkg
+# Ensure non-root users can write to vcpkg and CMake build volume mount points.
+RUN mkdir -p /workspace/sdk/c/build /workspace/sdk/cpp/build \
+    && chmod -R a+rwX /opt/vcpkg /workspace/sdk
