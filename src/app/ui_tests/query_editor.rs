@@ -386,7 +386,7 @@ fn push_file_with_channel(harness: &mut Harness<App>, name: &str, unit: &str) {
     let file = LoadedFile {
         metadata: gt_test_utils::empty_file_metadata(),
         tracks: vec![LoadedTrack {
-            channels: vec![channel],
+            channels: Arc::new(vec![channel]),
             ..gt_test_utils::loaded_track_with_points(vec![])
         }],
         event_marker_styles: FxHashMap::default(),

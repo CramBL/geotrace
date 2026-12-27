@@ -1764,7 +1764,7 @@ fn render_channels_section(
     }
 
     ui.indent(("channels", track_ref), |ui| {
-        for channel in &track.channels {
+        for channel in track.channels.iter() {
             let unit = channel
                 .unit
                 .as_ref()

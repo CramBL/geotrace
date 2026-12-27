@@ -113,7 +113,11 @@ fn full_recording_reference_survives_missing_pairs_backward_steps_and_resegmenta
     .bytes()
     .unwrap();
     let file = gt_loader::load_bytes(&bytes, "clock.gtd".to_owned()).unwrap();
-    let points: Vec<_> = file.tracks.iter().flat_map(|track| &track.points).collect();
+    let points: Vec<_> = file
+        .tracks
+        .iter()
+        .flat_map(|track| track.points.iter())
+        .collect();
     assert_eq!(
         points
             .iter()
@@ -192,7 +196,7 @@ fn full_recording_reference_survives_missing_pairs_backward_steps_and_resegmenta
     let comparisons: Vec<_> = rebuilt
         .tracks
         .iter()
-        .flat_map(|track| &track.points)
+        .flat_map(|track| track.points.iter())
         .map(|point| point.tpv.system_boot_comparison())
         .collect();
     assert_eq!(
@@ -205,7 +209,7 @@ fn full_recording_reference_survives_missing_pairs_backward_steps_and_resegmenta
     let filtered: Vec<_> = rebuilt
         .tracks
         .iter()
-        .flat_map(|track| &track.points)
+        .flat_map(|track| track.points.iter())
         .skip(4)
         .collect();
     assert_eq!(filtered[0].tpv.system_boot_delta().unwrap().as_micros(), 1);
@@ -260,7 +264,11 @@ fn stored_order_reference_preserves_microseconds_at_large_uptime_and_backward_sy
     .bytes()
     .unwrap();
     let file = gt_loader::load_bytes(&bytes, "clock.gtd".to_owned()).unwrap();
-    let points: Vec<_> = file.tracks.iter().flat_map(|track| &track.points).collect();
+    let points: Vec<_> = file
+        .tracks
+        .iter()
+        .flat_map(|track| track.points.iter())
+        .collect();
     assert_eq!(points.len(), 3);
     assert_eq!(
         points
@@ -312,7 +320,7 @@ fn permanent_deletion_preserves_retained_readings_and_selects_a_new_reference() 
     assert_eq!(
         file.tracks
             .iter()
-            .flat_map(|track| &track.points)
+            .flat_map(|track| track.points.iter())
             .map(|point| point.tpv.system_boot_delta().unwrap().as_micros())
             .collect::<Vec<_>>(),
         [0, 1]
@@ -377,7 +385,11 @@ fn effective_repair_configuration_and_shifted_system_time_are_preserved(
     };
     let effective = explicit.or(tag);
     assert_eq!(file.metadata.debug_time_repair_threshold, effective);
-    let points: Vec<_> = file.tracks.iter().flat_map(|track| &track.points).collect();
+    let points: Vec<_> = file
+        .tracks
+        .iter()
+        .flat_map(|track| track.points.iter())
+        .collect();
     assert!(
         points
             .iter()

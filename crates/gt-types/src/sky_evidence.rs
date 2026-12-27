@@ -498,6 +498,8 @@ impl<'a> NearestSkySearch<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use jiff::Timestamp;
     use proptest::collection;
     use proptest::prelude::*;
@@ -532,14 +534,14 @@ mod tests {
                 fix_stats: None,
                 sky_evidence_bounds,
             },
-            points,
+            points: Arc::new(points),
             geometry: TrackGeometry::NoValidPosition,
             lod: TrackLod::default(),
             sat_label_anchors: Vec::new(),
             custom_markers: Vec::new(),
             generated_markers: Vec::new(),
             event_markers: Vec::new(),
-            channels: Vec::new(),
+            channels: Arc::new(Vec::new()),
         }
     }
 

@@ -706,6 +706,8 @@ const CONTEXT_METRICS: [MetricKind; 4] = [
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gt_types::{
         Channel, GpsTime, Latitude, Longitude, MetricKind, NavPoint, TimePositionVelocity,
     };
@@ -931,7 +933,7 @@ mod tests {
             .collect();
         let mut track = gt_test_utils::loaded_track_with_points(points);
         if let Some(name) = channel {
-            track.channels = vec![Channel {
+            track.channels = Arc::new(vec![Channel {
                 name: name.to_owned(),
                 unit: None,
                 period: None,
@@ -942,7 +944,7 @@ mod tests {
                     .collect(),
                 boot_times: vec![None; 20],
                 values: (0..20).map(|index| 500.0 + index as f64).collect(),
-            }];
+            }]);
         }
         let file = gt_test_utils::loaded_file_with_tracks(vec![track]);
         let series_cache = series::build_all_series(&[file], AnalysisConfig::default());

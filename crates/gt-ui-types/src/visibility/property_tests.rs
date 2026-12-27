@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gt_track_builder::{FixPlacementRule, segment};
 use gt_types::fixtures::FixKind;
 use gt_types::{
@@ -143,7 +145,7 @@ impl VisibilityScenario {
                 | ElementCase::MalformedNoFix
         );
         let index = usize::from(position_case);
-        let fix = &mut fixture.files[0].tracks[0].points[index];
+        let fix = &mut Arc::make_mut(&mut fixture.files[0].tracks[0].points)[index];
         match self.element {
             ElementCase::HeadinglessUnknown | ElementCase::SummaryFix => {
                 *fix = gt_types::fixtures::nav_point(

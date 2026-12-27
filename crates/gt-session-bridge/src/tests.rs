@@ -2,7 +2,7 @@ use std::io::ErrorKind;
 use std::mem;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::sync::mpsc as sync_mpsc;
+use std::sync::{Arc, mpsc as sync_mpsc};
 use std::time::{Duration, Instant};
 
 use geotrace_sdk::{Angle, NavFileBuilder, NavFix, NavFixTime, Velocity};
@@ -870,17 +870,20 @@ fn metric_definitions_are_listed_without_recordings() {
 fn metric_discovery_pages_channel_metadata_and_conflicts() {
     let mut first = gt_test_utils::loaded_track_with_points(Vec::new());
     let oversized_label = "x".repeat(MAX_REPLY_BYTES);
-    first.channels.push(fixtures::vector_channel(
+    Arc::make_mut(&mut first.channels).push(fixtures::vector_channel(
         "a_large",
         None,
         &[&oversized_label],
         vec![],
         vec![],
     ));
-    first
-        .channels
-        .push(fixtures::scalar_channel("accel.x", None, vec![], vec![]));
-    first.channels.push(fixtures::vector_channel(
+    Arc::make_mut(&mut first.channels).push(fixtures::scalar_channel(
+        "accel.x",
+        None,
+        vec![],
+        vec![],
+    ));
+    Arc::make_mut(&mut first.channels).push(fixtures::vector_channel(
         "accel",
         Some("g"),
         &["x", "y", "bad label", "x"],
@@ -888,20 +891,20 @@ fn metric_discovery_pages_channel_metadata_and_conflicts() {
         vec![],
     ));
     let mut second = first.clone();
-    second.channels = vec![fixtures::vector_channel(
+    second.channels = Arc::new(vec![fixtures::vector_channel(
         "accel",
         Some("mg"),
         &["x", "y", "bad label", "x"],
         vec![],
         vec![],
-    )];
+    )]);
     let mut incompatible = second.clone();
-    incompatible.channels = vec![fixtures::scalar_channel(
+    incompatible.channels = Arc::new(vec![fixtures::scalar_channel(
         "accel",
         Some("deg"),
         vec![],
         vec![],
-    )];
+    )]);
     let mut files = LoadedFiles::new();
     for tracks in [vec![first, second], vec![incompatible]] {
         files.push(
@@ -1370,9 +1373,12 @@ fn inspection_pages_tracks_and_rejects_old_session_and_track_references() {
 #[test]
 fn query_check_uses_loaded_channels_and_requires_a_standalone_channel_source() {
     let mut track = gt_test_utils::loaded_track_with_points(Vec::new());
-    track
-        .channels
-        .push(fixtures::scalar_channel("accel", Some("g"), vec![], vec![]));
+    Arc::make_mut(&mut track.channels).push(fixtures::scalar_channel(
+        "accel",
+        Some("g"),
+        vec![],
+        vec![],
+    ));
     let mut files = LoadedFiles::new();
     files.push(
         gt_test_utils::loaded_file_with_tracks(vec![track]),
@@ -1475,7 +1481,7 @@ async fn query_diagnostics_exceeding_the_frame_limit_return_an_error() {
         Server::bind(fixture.endpoint.clone(), move || wake.try_send(()).unwrap()).unwrap();
     let oversized_label = "x".repeat(MAX_REPLY_BYTES);
     let mut track = gt_test_utils::loaded_track_with_points(Vec::new());
-    track.channels.push(fixtures::vector_channel(
+    Arc::make_mut(&mut track.channels).push(fixtures::vector_channel(
         "accel",
         Some("g"),
         &[&oversized_label],

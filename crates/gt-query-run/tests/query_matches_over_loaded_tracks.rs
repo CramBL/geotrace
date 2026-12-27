@@ -149,7 +149,7 @@ fn file_named(filename: &str, points: Vec<NavPoint>, channels: Vec<Channel>) -> 
             ..gt_test_utils::empty_file_metadata()
         },
         tracks: vec![LoadedTrack {
-            channels,
+            channels: Arc::new(channels),
             metadata,
             ..gt_test_utils::loaded_track_with_points(points)
         }],

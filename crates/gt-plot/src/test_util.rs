@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use egui::accesskit::Role;
 use egui::epaint::Shape;
@@ -55,7 +56,7 @@ pub fn fixes(count: usize, step_secs: i64) -> Vec<NavPoint> {
 pub fn recording(points: Vec<NavPoint>, channels: Vec<Channel>) -> LoadedFile {
     let mut track = gt_test_utils::loaded_track_with_points(points);
     track.metadata.duration = track.metadata.time_range.duration();
-    track.channels = channels;
+    track.channels = Arc::new(channels);
     gt_test_utils::loaded_file_with_tracks(vec![track])
 }
 

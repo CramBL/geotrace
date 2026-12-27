@@ -2,6 +2,7 @@
 //! the metadata that the track builder measures for their fixes.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gt_types::channel::Channel;
 use gt_types::{
@@ -85,13 +86,13 @@ pub fn loaded_track_with_points(points: Vec<NavPoint>) -> LoadedTrack {
     LoadedTrack {
         metadata,
         geometry,
-        points,
+        points: Arc::new(points),
         lod: gt_types::track::TrackLod::default(),
         sat_label_anchors: Vec::new(),
         custom_markers: Vec::new(),
         generated_markers: Vec::new(),
         event_markers: Vec::new(),
-        channels: Vec::new(),
+        channels: Arc::new(Vec::new()),
     }
 }
 

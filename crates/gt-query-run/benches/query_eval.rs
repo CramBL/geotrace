@@ -7,6 +7,7 @@
 )]
 
 use std::hint;
+use std::sync::Arc;
 
 use criterion::{BatchSize, Criterion, Throughput};
 use geotrace_sdk_units::ChannelUnit;
@@ -236,7 +237,7 @@ fn synthetic_multi_constellation_points(
 
 fn file_with_track_and_channel(points: Vec<NavPoint>, channel: Channel) -> LoadedFile {
     let mut track = gt_test_utils::loaded_track_with_points(points);
-    track.channels.push(channel);
+    track.channels = Arc::new(vec![channel]);
     gt_test_utils::loaded_file_with_tracks(vec![track])
 }
 
@@ -427,7 +428,7 @@ fn bench_start_run(criterion: &mut Criterion) {
                 let points = synthetic_multi_constellation_points(points_per_track, start, step);
                 let channel = synthetic_accel_channel(points_per_track, start, step);
                 let mut track = gt_test_utils::loaded_track_with_points(points);
-                track.channels.push(channel);
+                track.channels = Arc::new(vec![channel]);
                 track
             })
             .collect();

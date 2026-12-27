@@ -6257,7 +6257,7 @@ fn progressive_navigation_facts_and_estimates_survive_history_reopening(
     for (source, (before, after)) in original
         .nav_points()
         .iter()
-        .zip(direct.tracks[0].points.iter().zip(&track.points))
+        .zip(direct.tracks[0].points.iter().zip(track.points.iter()))
     {
         assert_eq!(before.navigation, after.navigation);
         assert_eq!(
@@ -6337,7 +6337,7 @@ fn conformance_recording_retains_facts_and_derived_track_after_history(
                 .map(|marker| (marker.time, &marker.kind, marker.lat, marker.lon))
                 .collect::<Vec<_>>()
         );
-        for (before, after) in before.points.iter().zip(&after.points) {
+        for (before, after) in before.points.iter().zip(after.points.iter()) {
             assert_eq!(before.navigation, after.navigation);
             assert_eq!(
                 before.satellite_evidence.usage,
@@ -6538,7 +6538,7 @@ fn navigation_only_source_facts_and_inferred_positions_survive_history() {
             .collect::<Vec<_>>()
     };
     assert_eq!(events(track), events(direct_track));
-    for (before, after) in direct_track.points.iter().zip(&track.points) {
+    for (before, after) in direct_track.points.iter().zip(track.points.iter()) {
         assert_eq!(before.tpv.position(), after.tpv.position());
         assert_eq!(before.navigation, after.navigation);
         assert_eq!(
@@ -6632,7 +6632,7 @@ fn boot_clock_readings_and_reference_survive_history_reopening_and_shelving(
     let comparisons = |file: &LoadedFile| {
         file.tracks
             .iter()
-            .flat_map(|track| &track.points)
+            .flat_map(|track| track.points.iter())
             .map(|point| point.tpv.system_boot_comparison())
             .collect::<Vec<_>>()
     };

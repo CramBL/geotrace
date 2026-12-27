@@ -1,6 +1,7 @@
 //! Latency of satellite count resolution and nearest sky-evidence lookup.
 
 use std::hint;
+use std::sync::Arc;
 
 use criterion::{Criterion, Throughput};
 use gt_bench_util::{WorkloadAxis, benchmark_case_name, benchmark_entry_point};
@@ -275,7 +276,7 @@ impl EvidencePlacement {
                 fix_stats: None,
                 sky_evidence_bounds,
             },
-            points,
+            points: Arc::new(points),
             geometry: TrackGeometry::Measured(MeasuredTrackGeometry {
                 resolved_positions: Vec::new(),
                 bounding_box,
@@ -289,7 +290,7 @@ impl EvidencePlacement {
             custom_markers: Vec::new(),
             generated_markers: Vec::new(),
             event_markers: Vec::new(),
-            channels: Vec::new(),
+            channels: Arc::new(Vec::new()),
         }
     }
 }

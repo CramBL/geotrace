@@ -404,7 +404,7 @@ mod tests {
                 ..gt_test_utils::empty_track_metadata()
             },
             geometry: gt_test_utils::track_geometry(&points),
-            points,
+            points: Arc::new(points),
             lod: TrackLod::default(),
             sat_label_anchors: vec![
                 anchor(0, SatLabelTier::Endpoint),
@@ -430,7 +430,7 @@ mod tests {
                 lat,
                 lon,
             )],
-            channels: Vec::new(),
+            channels: Arc::new(Vec::new()),
         };
         LoadedFile {
             metadata: gt_test_utils::empty_file_metadata(),
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn ordinary_and_estimated_counts_follow_resolved_navigation_state() {
         let mut files = vec![fixture()];
-        let points = &mut files[0].tracks[0].points;
+        let points = Arc::make_mut(&mut files[0].tracks[0].points);
         points[0].navigation.state = Some(SolutionState::Fix);
         points[0].navigation.used_count = Some(0);
         points[1].navigation.state = Some(SolutionState::Unknown);

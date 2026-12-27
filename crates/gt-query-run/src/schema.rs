@@ -11,7 +11,7 @@ use uom::si::angle::degree;
 pub fn schema_from_files(files: &[LoadedFile]) -> ChannelSchema {
     let mut schema = ChannelSchema::new();
     for file in files {
-        for channel in file.tracks.iter().flat_map(|t| &t.channels) {
+        for channel in file.tracks.iter().flat_map(|t| t.channels.iter()) {
             if let Some(merged) = schema.get_mut(&channel.name) {
                 if !channel_units_compatible(merged.unit.as_ref(), channel.unit.as_ref()) {
                     merged.conflicts.push(ChannelConflict::Unit {

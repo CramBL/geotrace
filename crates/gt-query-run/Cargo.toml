@@ -34,6 +34,7 @@ rustc-hash.workspace = true
 uom.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 criterion.workspace = true
 geotrace-sdk = { path = "../../sdk/rust/geotrace-sdk" }
 gt-bench-util = { path = "../gt-bench-util" }

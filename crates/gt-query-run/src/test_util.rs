@@ -271,7 +271,7 @@ pub fn file_with_channels(channels: Vec<Channel>) -> LoadedFile {
     LoadedFile {
         metadata: gt_test_utils::empty_file_metadata(),
         tracks: vec![LoadedTrack {
-            channels,
+            channels: Arc::new(channels),
             ..gt_test_utils::loaded_track_with_points(test_points())
         }],
         event_marker_styles: FxHashMap::default(),

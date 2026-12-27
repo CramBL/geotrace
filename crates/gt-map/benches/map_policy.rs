@@ -3,6 +3,7 @@
 use std::hint;
 use std::iter;
 use std::ops::Range;
+use std::sync::Arc;
 
 use criterion::{Criterion, Throughput};
 use gt_bench_util::{WorkloadAxis, benchmark_case_name, benchmark_entry_point};
@@ -212,8 +213,7 @@ fn bench_candidate_resolution(criterion: &mut Criterion) {
         .first_mut()
         .and_then(|file| file.tracks.first_mut())
         .expect("the marker fixture has one track");
-    let ghost_point = track
-        .points
+    let ghost_point = Arc::make_mut(&mut track.points)
         .get_mut(2)
         .expect("the marker fixture has at least three fixes");
     ghost_point.navigation.state = Some(SolutionState::NoFix);

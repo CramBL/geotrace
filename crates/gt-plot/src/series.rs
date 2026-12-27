@@ -293,7 +293,7 @@ fn build_track_series(
     analysis: AnalysisConfig,
 ) -> TrackSeries {
     let mut present = ConstellationSet::empty();
-    for point in &track.points {
+    for point in track.points.iter() {
         for constellation in point
             .satellite_evidence
             .usage

@@ -514,6 +514,8 @@ pub fn track_passes_filter(track: &LoadedTrack, filter: &GlobalFilter) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use gt_types::coordinates::{Latitude, Longitude};
     use gt_types::{
         GeoBounds, MeasuredTrackGeometry, MercBounds, TimeRange, TrackGeometry, TrackMetadata,
@@ -579,13 +581,13 @@ mod tests {
                     point_set_diameter_m: Length::new::<meter>(self.spread_m),
                     segment_length_range: None,
                 }),
-                points: Vec::new(),
+                points: Arc::new(Vec::new()),
                 lod: gt_types::TrackLod::default(),
                 sat_label_anchors: Vec::new(),
                 custom_markers: Vec::new(),
                 generated_markers: Vec::new(),
                 event_markers: Vec::new(),
-                channels: Vec::new(),
+                channels: Arc::new(Vec::new()),
             }
         }
     }

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gt_analysis::clock_offset::{self, ClockOffsetExcursion};
 use gt_analysis::robust;
@@ -862,14 +863,14 @@ pub fn build_loaded_file_from_partition(
 
             LoadedTrack {
                 metadata,
-                points: track_points_vec,
+                points: Arc::new(track_points_vec),
                 geometry,
                 lod,
                 sat_label_anchors,
                 custom_markers: track_custom,
                 generated_markers: track_generated,
                 event_markers: Vec::new(),
-                channels: track_channels,
+                channels: Arc::new(track_channels),
             }
         })
         .collect();
@@ -909,7 +910,7 @@ pub fn build_loaded_file_from_partition(
     let input_samples: usize = channels.iter().map(|c| c.times.len()).sum();
     let kept_samples: usize = loaded_tracks
         .iter()
-        .flat_map(|t| &t.channels)
+        .flat_map(|t| t.channels.iter())
         .map(|c| c.times.len())
         .sum();
     if let Some(dropped) = input_samples.checked_sub(kept_samples).filter(|&d| d > 0) {
@@ -957,7 +958,7 @@ pub fn build_loaded_file_from_partition(
 pub fn reassemble_channels(tracks: &[LoadedTrack]) -> Vec<Channel> {
     let mut by_name: Vec<Channel> = Vec::new();
     for track in tracks {
-        for channel in &track.channels {
+        for channel in track.channels.iter() {
             if let Some(existing) = by_name.iter_mut().find(|c| c.name == channel.name) {
                 existing.times.extend_from_slice(&channel.times);
                 existing.boot_times.extend_from_slice(&channel.boot_times);

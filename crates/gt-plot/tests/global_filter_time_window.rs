@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::iter;
+use std::sync::Arc;
 
 use gt_filter::GlobalFilter;
 use gt_plot::PlotState;
@@ -56,12 +57,12 @@ fn with_channel(mut file: LoadedFile, channel_name: &str) -> LoadedFile {
             .map(|point| point.tpv.time().utc())
             .collect();
         let values = vec![1.0; times.len()];
-        track.channels = vec![gt_test_utils::fixtures::scalar_channel(
+        track.channels = Arc::new(vec![gt_test_utils::fixtures::scalar_channel(
             channel_name,
             None,
             times,
             values,
-        )];
+        )]);
     }
     file
 }
@@ -270,7 +271,9 @@ fn cross_highlight_searches_map_present_candidates(
 ) {
     let mut file = recording(0, 60, Constellation::Gps);
     if ghost_nearest {
-        file.tracks[0].points[30].navigation.state = Some(SolutionState::NoFix);
+        Arc::make_mut(&mut file.tracks[0].points)[30]
+            .navigation
+            .state = Some(SolutionState::NoFix);
     }
     let files = [file];
     let visibility = TrackDataVisibility::from_loaded(&files);

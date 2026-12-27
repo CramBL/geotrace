@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use egui::epaint::ColorMode;
 use gt_types::fixtures::{self, FixKind};
@@ -1140,7 +1141,7 @@ fn candidate_label_generated_marker_matches_header() {
             point_set_diameter_m: uom::si::f64::Length::new::<uom::si::length::meter>(10.0),
             segment_length_range: None,
         }),
-        points: vec![],
+        points: Arc::new(vec![]),
         lod: gt_types::TrackLod::default(),
         sat_label_anchors: Vec::new(),
         custom_markers: vec![],
@@ -1154,7 +1155,7 @@ fn candidate_label_generated_marker_matches_header() {
             merc: mercator::normalize(lat, lon),
         }],
         event_markers: vec![],
-        channels: vec![],
+        channels: Arc::new(vec![]),
     };
     let file = LoadedFile {
         metadata: FileMetadata {
