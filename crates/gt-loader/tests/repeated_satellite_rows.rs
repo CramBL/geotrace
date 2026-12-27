@@ -304,6 +304,48 @@ fn one_prn_in_two_constellations_stays_two_satellites() {
     );
 }
 
+#[rstest]
+#[case::qzss_nmea_range(SdkConstellation::Qzss, 193)]
+#[case::stack_bitset_end(SdkConstellation::Qzss, 255)]
+#[case::overflow_start(SdkConstellation::Gps, 256)]
+#[case::overflow_max(SdkConstellation::Qzss, u32::MAX)]
+fn repeated_rows_merge_across_bitset_and_overflow_prn_boundaries(
+    #[case] constellation: SdkConstellation,
+    #[case] prn: u32,
+) {
+    let track = load_track_reporting(vec![
+        vec![
+            SatelliteRow {
+                constellation,
+                ..SatelliteRow::gps(prn, 30.0, false)
+            },
+            SatelliteRow {
+                constellation,
+                ..SatelliteRow::gps(prn, HIGHEST_ROW_SNR_DB, true)
+            },
+        ],
+        vec![SatelliteRow {
+            constellation,
+            ..SatelliteRow::gps(prn, 35.0, true)
+        }],
+    ]);
+
+    let first = first_report(&track);
+    assert_eq!(first.satellite_count(), 1);
+    assert_eq!(first.fix_count(), 1);
+    let merged = first.satellites().next().expect("the merged satellite");
+    assert_eq!(
+        merged.snr().map(|snr| snr.value()),
+        Some(HIGHEST_ROW_SNR_DB)
+    );
+    let second = track
+        .points
+        .get(1)
+        .and_then(|point| point.satellites.as_ref())
+        .expect("the second fix has its report");
+    assert_eq!(second.satellite_count(), 1);
+}
+
 /// Two warnings are raised for a file that repeats a satellite: the SDK's,
 /// about the file being malformed, and the loader's, about what the app made
 /// of the repeated rows.

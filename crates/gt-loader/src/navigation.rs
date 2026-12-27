@@ -11,9 +11,10 @@ use geotrace_sdk::{
 use gt_types::satellites::{ConstellationSet, SatSample};
 use gt_types::{
     AlterationWording, GpsTime, LoadWarning, NavigationMetadata, PositionProvenance, Prn,
-    SatelliteCoverage, SatelliteEvidence, SatelliteIdentity, SatelliteMembership,
-    SatelliteObservation, SatelliteObservationReport, SatelliteReportMetadata, SatelliteScope,
-    SatelliteUsage, SatelliteUsageReport, Snr, SolutionDimension, SolutionMethod, SolutionState,
+    SatelliteCoverage, SatelliteEvidence, SatelliteIdentity, SatelliteIdentitySet,
+    SatelliteMembership, SatelliteObservation, SatelliteObservationReport, SatelliteReportMetadata,
+    SatelliteScope, SatelliteUsage, SatelliteUsageReport, Snr, SolutionDimension, SolutionMethod,
+    SolutionState,
 };
 
 use super::{LoadError, SatelliteInRecord};
@@ -69,23 +70,21 @@ pub(super) fn convert_evidence(
     point: &SdkNavPoint,
     record: usize,
     alterations: &mut EvidenceAlterations,
+    seen: &mut SatelliteIdentitySet,
 ) -> Result<SatelliteEvidence, LoadError> {
     let conversion = ReportConversion { point, record };
+    let sdk_evidence = point.satellite_evidence();
+    let mut usage = Vec::with_capacity(sdk_evidence.usage.len());
+    for (sample, report) in sdk_evidence.usage.iter().enumerate() {
+        usage.push(conversion.usage(report, sample, alterations, seen)?);
+    }
+    let mut observations = Vec::with_capacity(sdk_evidence.observations.len());
+    for (sample, report) in sdk_evidence.observations.iter().enumerate() {
+        observations.push(conversion.observations(report, sample, alterations, seen)?);
+    }
     Ok(SatelliteEvidence {
-        usage: point
-            .satellite_evidence()
-            .usage
-            .iter()
-            .enumerate()
-            .map(|(sample, report)| conversion.usage(report, sample, alterations))
-            .collect::<Result<_, _>>()?,
-        observations: point
-            .satellite_evidence()
-            .observations
-            .iter()
-            .enumerate()
-            .map(|(sample, report)| conversion.observations(report, sample, alterations))
-            .collect::<Result<_, _>>()?,
+        usage,
+        observations,
     })
 }
 
@@ -152,8 +151,10 @@ impl ReportConversion<'_> {
         report: &SdkUsageReport,
         sample: usize,
         alterations: &mut EvidenceAlterations,
+        seen: &mut SatelliteIdentitySet,
     ) -> Result<SatelliteUsageReport, LoadError> {
-        let mut satellites: Vec<SatelliteUsage> = Vec::new();
+        seen.clear();
+        let mut satellites: Vec<SatelliteUsage> = Vec::with_capacity(report.satellites.len());
         let mut repeated = Vec::new();
         for row in &report.satellites {
             let identity = SatelliteIdentity {
@@ -165,11 +166,18 @@ impl ReportConversion<'_> {
                 SdkSatelliteMembership::Unused => SatelliteMembership::Unused,
                 _ => SatelliteMembership::Unknown,
             };
-            if let Some(satellite) = satellites
-                .iter_mut()
-                .find(|satellite| satellite.identity == identity)
-            {
-                satellite.membership = satellite.membership.max(membership);
+            if seen.insert(identity) {
+                satellites.push(SatelliteUsage {
+                    identity,
+                    membership,
+                });
+            } else {
+                if let Some(satellite) = satellites
+                    .iter_mut()
+                    .find(|satellite| satellite.identity == identity)
+                {
+                    satellite.membership = satellite.membership.max(membership);
+                }
                 self.record_repeat(
                     &mut repeated,
                     identity,
@@ -178,14 +186,11 @@ impl ReportConversion<'_> {
                         index: sample,
                     },
                 );
-            } else {
-                satellites.push(SatelliteUsage {
-                    identity,
-                    membership,
-                });
             }
         }
-        self.record_repeated_rows(repeated, alterations);
+        if !repeated.is_empty() {
+            self.record_repeated_rows(repeated, alterations);
+        }
         Ok(SatelliteUsageReport {
             metadata: self.metadata(ReportMetadataInput {
                 time: report.time,
@@ -205,8 +210,10 @@ impl ReportConversion<'_> {
         report: &SdkObservationReport,
         sample: usize,
         alterations: &mut EvidenceAlterations,
+        seen: &mut SatelliteIdentitySet,
     ) -> Result<SatelliteObservationReport, LoadError> {
-        let mut satellites: Vec<SatelliteObservation> = Vec::new();
+        seen.clear();
+        let mut satellites: Vec<SatelliteObservation> = Vec::with_capacity(report.satellites.len());
         let mut repeated = Vec::new();
         for row in &report.satellites {
             let identity = SatelliteIdentity {
@@ -221,11 +228,15 @@ impl ReportConversion<'_> {
                     snr: row.snr.map(Snr::new),
                 },
             };
-            if let Some(satellite) = satellites
-                .iter_mut()
-                .find(|satellite| satellite.identity == identity)
-            {
-                satellite.absorb_repeated_row(converted);
+            if seen.insert(identity) {
+                satellites.push(converted);
+            } else {
+                if let Some(satellite) = satellites
+                    .iter_mut()
+                    .find(|satellite| satellite.identity == identity)
+                {
+                    satellite.absorb_repeated_row(converted);
+                }
                 self.record_repeat(
                     &mut repeated,
                     identity,
@@ -234,11 +245,11 @@ impl ReportConversion<'_> {
                         index: sample,
                     },
                 );
-            } else {
-                satellites.push(converted);
             }
         }
-        self.record_repeated_rows(repeated, alterations);
+        if !repeated.is_empty() {
+            self.record_repeated_rows(repeated, alterations);
+        }
         Ok(SatelliteObservationReport {
             metadata: self.metadata(ReportMetadataInput {
                 time: report.time,
