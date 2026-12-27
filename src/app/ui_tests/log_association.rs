@@ -18,12 +18,12 @@ use gt_logfile::{LogChronology, YearResolution};
 use gt_pending_writes::WriteAccess;
 use gt_side_panel::NodeKey;
 use gt_store::{
-    AttachedLog, DatabaseRef, HistoryDatabase as _, LogAttachment, LogAttachmentEntry,
-    LogAttachmentError, LogAttachmentId, LogAttachmentListingEntry, LogAttachments as _,
-    LogContentHash, LogToAttach, ReadOnlyHistoryDatabase as _, ReadOnlyLogAttachments as _,
-    ReadOnlyRecordings, Recordings, RecordingsHandle, StoredLogFilter, StoredLogFilterCondition,
-    StoredLogFilterEffects, StoredLogFilterOperator, StoredLogFilterStack, StoredLogSettings,
-    StoredYearResolution, TrackRange, TrackState,
+    AttachedLog, DatabaseRef, HistoryDatabase as _, LoadedAttachedLog, LogAttachment,
+    LogAttachmentEntry, LogAttachmentError, LogAttachmentId, LogAttachmentListingEntry,
+    LogAttachments as _, LogContentHash, LogToAttach, ReadOnlyHistoryDatabase as _,
+    ReadOnlyLogAttachments as _, ReadOnlyRecordings, Recordings, RecordingsHandle, StoredLogFilter,
+    StoredLogFilterCondition, StoredLogFilterEffects, StoredLogFilterOperator,
+    StoredLogFilterStack, StoredLogSettings, StoredYearResolution, TrackRange, TrackState,
 };
 use gt_test_utils::{
     By, HarnessInteraction as _, SyntheticGtdSpec, SyntheticLogSpec, SyntheticLogTimestamps,
@@ -34,7 +34,7 @@ use gt_types::{AssociationWindow, FileIdx, Latitude, Longitude};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::app::App;
-use crate::app::history_db::{HistoryWorker, RestoredLogAttachment};
+use crate::app::history_db::HistoryWorker;
 use crate::app::loader::{self, AttachedLogRequester, AttachedLogRestore};
 use crate::app::log_viewer::association_dialog::LogAssociationRequest;
 use crate::app::log_viewer::{self, association_dialog, filters};
@@ -1995,7 +1995,7 @@ fn unreadable_attachment_metadata_has_retained_source_feedback_and_readable_sibl
                     settings: entry.attachment.settings,
                 })
                 .map_err(LogAttachmentError::from);
-            RestoredLogAttachment { entry, log }
+            LoadedAttachedLog { entry, log }
         })
         .collect();
     harness.state_mut().restore_attached_logs(

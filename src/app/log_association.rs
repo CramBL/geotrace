@@ -11,14 +11,14 @@ use gt_log_view::{
     LogSaveRequest, PositionSourceSelection, PositionSourceState,
 };
 use gt_pending_writes::WriteAccess;
-use gt_store::{AttachedLog, DatabaseRef, DbError, LogAttachmentError};
+use gt_store::{AttachedLog, DatabaseRef, DbError, LoadedAttachedLog, LogAttachmentError};
 use gt_ui_theme::EM_DASH;
 use gt_ui_types::LoadedLogId;
 
 use crate::settings::InitialPositionSourcePolicy;
 
 use super::App;
-use super::history_db::{ExistingLogAttachment, RestoredLogAttachment};
+use super::history_db::ExistingLogAttachment;
 use super::load_failures::{LoadFailure, LoadFailureCause, LoadReadRequest, LoadSource};
 use super::loader::AttachedLogRequester;
 use super::log_viewer::association_dialog::{
@@ -276,7 +276,7 @@ impl App {
     pub(super) fn restore_attached_logs(
         &mut self,
         recording: &DatabaseRef,
-        attachments: Result<Vec<RestoredLogAttachment>, DbError>,
+        attachments: Result<Vec<LoadedAttachedLog>, DbError>,
         requested_by: AttachedLogRequester,
     ) {
         let attachments = match attachments {
@@ -293,7 +293,7 @@ impl App {
                 .map(|restored| restored.entry.clone())
                 .collect(),
         );
-        for RestoredLogAttachment { entry, log } in attachments {
+        for LoadedAttachedLog { entry, log } in attachments {
             self.load_attachment_that_was_read_back(
                 LogAttachmentRef {
                     recording: recording.clone(),

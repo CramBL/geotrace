@@ -7,16 +7,15 @@
 //! written once and checked against its attribute's content hash on every
 //! read.
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-    string::FromUtf8Error,
-};
+use std::path::{Path, PathBuf};
+use std::string::FromUtf8Error;
+use std::sync::Arc;
+use std::{fs, io};
 
 use gt_history::{
     DatabaseRef, DbError, HistoryDatabase, LogAttachment, LogAttachmentEntry, LogAttachmentId,
-    LogContentHash, ReadOnlyHistoryDatabase, StoredLogFilterStack, StoredLogSettings,
-    StoredYearResolution, log_attachment,
+    LogAttachmentListingEntry, LogContentHash, ReadOnlyHistoryDatabase, StoredLogFilterStack,
+    StoredLogSettings, StoredYearResolution, log_attachment,
 };
 use jiff::Timestamp;
 use thiserror::Error;
@@ -40,6 +39,11 @@ pub struct AttachedLog {
     pub text: String,
     pub settings: StoredLogSettings,
     pub parse_year_reference: Timestamp,
+}
+
+pub struct LoadedAttachedLog {
+    pub entry: LogAttachmentListingEntry,
+    pub log: Result<AttachedLog, LogAttachmentError>,
 }
 
 #[derive(Debug, Error)]
@@ -88,51 +92,37 @@ pub trait ReadOnlyLogAttachments: ReadOnlyHistoryDatabase {
         db_ref: &DatabaseRef,
         id: LogAttachmentId,
     ) -> Result<AttachedLog, LogAttachmentError> {
-        let attachment = self
+        let entry = self
             .log_attachment(db_ref, id)?
-            .ok_or(LogAttachmentError::UnknownAttachment { id })?
-            .attachment;
+            .ok_or(LogAttachmentError::UnknownAttachment { id })?;
+        load_attached_log_entry(self, db_ref, id, &entry.attachment, &mut None)
+    }
 
-        let path = id.file_path(&log_attachment::logs_directory_for_database(self.path()));
-        let bytes = read_compressed_log(&path).map_err(|source| match source.kind() {
-            io::ErrorKind::NotFound => LogAttachmentError::MissingLog {
-                id,
-                path: path.clone(),
-            },
-            _ => LogAttachmentError::Io {
-                path: path.clone(),
-                source,
-            },
-        })?;
-
-        let found = LogContentHash::of_log_bytes(&bytes);
-        if found != attachment.content_hash {
-            return Err(LogAttachmentError::ContentHashMismatch {
-                id,
-                expected: attachment.content_hash,
-                found,
-            });
-        }
-
-        let parse_year_reference = match attachment.settings.year_reference {
-            Some(reference) => reference,
-            None => {
-                let recording = self
-                    .list_recordings()?
-                    .into_iter()
-                    .find(|entry| &entry.db_ref == db_ref)
-                    .ok_or_else(|| DbError::Backend(format!("Recording {db_ref} is missing")))?;
-                Timestamp::from_microsecond(recording.meta.stored_end_us())
-                    .unwrap_or(Timestamp::UNIX_EPOCH)
-            }
-        };
-        Ok(AttachedLog {
-            name: attachment.name,
-            text: String::from_utf8(bytes)
-                .map_err(|source| LogAttachmentError::NotUtf8 { id, source })?,
-            settings: attachment.settings,
-            parse_year_reference,
-        })
+    fn load_attached_logs(&self, db_ref: &DatabaseRef) -> Result<Vec<LoadedAttachedLog>, DbError> {
+        let entries = self.log_attachments(db_ref)?;
+        let mut fallback_year_reference = None;
+        Ok(entries
+            .into_iter()
+            .map(|entry| {
+                let log = match &entry.attachment {
+                    Ok(attachment) => load_attached_log_entry(
+                        self,
+                        db_ref,
+                        entry.id,
+                        attachment,
+                        &mut fallback_year_reference,
+                    ),
+                    Err(source) => Err(LogAttachmentError::Database(
+                        DbError::UnreadableLogAttachment {
+                            recording: db_ref.clone(),
+                            id: entry.id,
+                            source: Arc::clone(source),
+                        },
+                    )),
+                };
+                LoadedAttachedLog { entry, log }
+            })
+            .collect())
     }
 }
 
@@ -205,13 +195,9 @@ pub trait LogAttachments: HistoryDatabase {
         id: LogAttachmentId,
         settings: StoredLogSettings,
     ) -> Result<(), LogAttachmentError> {
-        let mut updated = self
-            .log_attachment(db_ref, id)?
-            .ok_or(LogAttachmentError::UnknownAttachment { id })?
-            .attachment;
-        updated.settings = settings;
-        self.write_log_attachment_attribute(db_ref, id, &updated)?;
-        Ok(())
+        update_attached_log(self, db_ref, id, |attachment| {
+            attachment.settings = settings;
+        })
     }
 
     fn set_attached_log_filters(
@@ -220,13 +206,9 @@ pub trait LogAttachments: HistoryDatabase {
         id: LogAttachmentId,
         filters: StoredLogFilterStack,
     ) -> Result<(), LogAttachmentError> {
-        let mut settings = self
-            .log_attachment(db_ref, id)?
-            .ok_or(LogAttachmentError::UnknownAttachment { id })?
-            .attachment
-            .settings;
-        settings.filters = filters;
-        self.set_attached_log_settings(db_ref, id, settings)
+        update_attached_log(self, db_ref, id, |attachment| {
+            attachment.settings.filters = filters;
+        })
     }
 
     fn set_attached_log_year_resolution(
@@ -235,17 +217,80 @@ pub trait LogAttachments: HistoryDatabase {
         id: LogAttachmentId,
         year_resolution: StoredYearResolution,
     ) -> Result<(), LogAttachmentError> {
-        let mut settings = self
-            .log_attachment(db_ref, id)?
-            .ok_or(LogAttachmentError::UnknownAttachment { id })?
-            .attachment
-            .settings;
-        settings.year_resolution = year_resolution;
-        self.set_attached_log_settings(db_ref, id, settings)
+        update_attached_log(self, db_ref, id, |attachment| {
+            attachment.settings.year_resolution = year_resolution;
+        })
     }
 }
 
 impl<T: HistoryDatabase + ?Sized> LogAttachments for T {}
+
+fn load_attached_log_entry<T: ReadOnlyHistoryDatabase + ?Sized>(
+    db: &T,
+    db_ref: &DatabaseRef,
+    id: LogAttachmentId,
+    attachment: &LogAttachment,
+    fallback_year_reference: &mut Option<Timestamp>,
+) -> Result<AttachedLog, LogAttachmentError> {
+    let path = id.file_path(&log_attachment::logs_directory_for_database(db.path()));
+    let bytes = read_compressed_log(&path).map_err(|source| match source.kind() {
+        io::ErrorKind::NotFound => LogAttachmentError::MissingLog {
+            id,
+            path: path.clone(),
+        },
+        _ => LogAttachmentError::Io {
+            path: path.clone(),
+            source,
+        },
+    })?;
+
+    let found = LogContentHash::of_log_bytes(&bytes);
+    if found != attachment.content_hash {
+        return Err(LogAttachmentError::ContentHashMismatch {
+            id,
+            expected: attachment.content_hash,
+            found,
+        });
+    }
+
+    let parse_year_reference = match attachment.settings.year_reference {
+        Some(reference) => reference,
+        None => match *fallback_year_reference {
+            Some(reference) => reference,
+            None => {
+                let meta = db
+                    .recording_meta(db_ref)?
+                    .ok_or_else(|| DbError::Backend(format!("Recording {db_ref} is missing")))?;
+                let reference = Timestamp::from_microsecond(meta.stored_end_us())
+                    .unwrap_or(Timestamp::UNIX_EPOCH);
+                *fallback_year_reference = Some(reference);
+                reference
+            }
+        },
+    };
+    Ok(AttachedLog {
+        name: attachment.name.clone(),
+        text: String::from_utf8(bytes)
+            .map_err(|source| LogAttachmentError::NotUtf8 { id, source })?,
+        settings: attachment.settings.clone(),
+        parse_year_reference,
+    })
+}
+
+fn update_attached_log<T: HistoryDatabase + ?Sized>(
+    db: &mut T,
+    db_ref: &DatabaseRef,
+    id: LogAttachmentId,
+    update: impl FnOnce(&mut LogAttachment),
+) -> Result<(), LogAttachmentError> {
+    let mut updated = db
+        .log_attachment(db_ref, id)?
+        .ok_or(LogAttachmentError::UnknownAttachment { id })?
+        .attachment;
+    update(&mut updated);
+    db.write_log_attachment_attribute(db_ref, id, &updated)?;
+    Ok(())
+}
 
 /// Compress `bytes` into `path`, creating the logs directory on the first
 /// attachment.

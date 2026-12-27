@@ -188,6 +188,11 @@ impl ReadOnlyHistoryDatabase for ReadOnlyPureDb {
             .map_err(Into::into)
     }
 
+    fn recording_meta(&self, db_ref: &DatabaseRef) -> Result<Option<RecordingMeta>, DbError> {
+        let _guard = DB_LOCK.lock();
+        copy::recording_meta(&self.path, db_ref).map_err(Into::into)
+    }
+
     fn is_duplicate(&self, meta: &RecordingMeta) -> Result<bool, DbError> {
         let _guard = DB_LOCK.lock();
         let file = File::open(&self.path).map_err(classify_hdf5_error)?;
@@ -270,6 +275,10 @@ impl ReadOnlyHistoryDatabase for PureDb {
 
     fn list_recordings(&self) -> Result<Vec<RecordingEntry>, DbError> {
         self.read_only.list_recordings()
+    }
+
+    fn recording_meta(&self, db_ref: &DatabaseRef) -> Result<Option<RecordingMeta>, DbError> {
+        self.read_only.recording_meta(db_ref)
     }
 
     fn contains(&self, db_ref: &DatabaseRef) -> Result<bool, DbError> {

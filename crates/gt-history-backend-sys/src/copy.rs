@@ -1795,6 +1795,23 @@ pub(crate) fn contains_recording(
     Ok(find_identity_group(&by_id, identity, Some(group_name))?.is_some())
 }
 
+pub(crate) fn recording_meta(
+    db_path: &Path,
+    db_ref: &DatabaseRef,
+) -> Result<Option<RecordingMeta>, InternalError> {
+    let file = hdf5::File::open(db_path)?;
+    let Ok(by_id) = file.group("by_identity") else {
+        return Ok(None);
+    };
+    let Some((_, id_grp)) =
+        find_identity_group(&by_id, &db_ref.identity, Some(&db_ref.group_name))?
+    else {
+        return Ok(None);
+    };
+    let rec_grp = id_grp.group(&db_ref.group_name)?;
+    Ok(read_recording_meta(&rec_grp))
+}
+
 pub(crate) fn list_recordings(
     db_path: &std::path::Path,
 ) -> Result<Vec<RecordingEntry>, InternalError> {

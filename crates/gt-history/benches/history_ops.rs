@@ -161,11 +161,7 @@ fn seed_history(recording_count: RecordingCount) -> SeededHistory {
     reason = "benchmark lookup fails immediately on database read errors"
 )]
 fn lookup_recording_meta(db: &Database, target: &DatabaseRef) -> Option<RecordingMeta> {
-    db.list_recordings()
-        .expect("list recordings")
-        .into_iter()
-        .find(|entry| &entry.db_ref == target)
-        .map(|entry| entry.meta)
+    db.recording_meta(target).expect("recording meta")
 }
 
 #[expect(

@@ -27,13 +27,13 @@ use gt_pending_writes::{PendingWriteGuard, PendingWrites, WriteAccess, WriteKind
 use gt_side_panel::VisibilityStoreReceipt;
 use gt_store::{
     AttachedLog, DatabaseRef, DbError, HistoryAccess, HistoryDatabase, HistoryEntries,
-    HistoryOpenSelection, HistoryRenameOutcome, IdentityRename, LogAttachmentEntry,
-    LogAttachmentError, LogAttachmentId, LogAttachmentListingEntry, LogAttachments as _,
-    LogContentHash, LogToAttach, PruneMode, ReadOnlyHistoryDatabase, ReadOnlyLogAttachments as _,
-    ReadOnlyRecordings, RecordingIdentityMove, RecordingUiState, Recordings, RecordingsHandle,
-    StoredLayoutRevision, StoredLogSettings, StoredRecording, StoredTrackRowIndex,
-    StoredTrackSnapshot, StoredTrackSnapshotUpdate, StoredTrackTable, StoredTrackTableSummary,
-    TrackRange, TrackState, UiStateVersionReporter, UiStateVersionTooNew,
+    HistoryOpenSelection, HistoryRenameOutcome, IdentityRename, LoadedAttachedLog,
+    LogAttachmentEntry, LogAttachmentError, LogAttachmentId, LogAttachments as _, LogContentHash,
+    LogToAttach, PruneMode, ReadOnlyHistoryDatabase, ReadOnlyLogAttachments as _,
+    RecordingIdentityMove, RecordingUiState, Recordings, RecordingsHandle, StoredLayoutRevision,
+    StoredLogSettings, StoredRecording, StoredTrackRowIndex, StoredTrackSnapshot,
+    StoredTrackSnapshotUpdate, StoredTrackTable, StoredTrackTableSummary, TrackRange, TrackState,
+    UiStateVersionReporter, UiStateVersionTooNew,
 };
 use gt_track_builder::SegmentationConfig;
 use gt_ui_types::LoadedLogId;
@@ -470,11 +470,6 @@ impl WriteRequest {
     }
 }
 
-pub struct RestoredLogAttachment {
-    pub entry: LogAttachmentListingEntry,
-    pub log: Result<AttachedLog, LogAttachmentError>,
-}
-
 /// The attachment a recording already holds a log as, found by content hash.
 pub struct ExistingLogAttachment {
     pub id: LogAttachmentId,
@@ -495,7 +490,7 @@ pub struct SessionRestoration {
     pub file: LoadedFileId,
     pub observation: StoredTrackSnapshot,
     pub snap: Result<Option<Vec<u8>>, DbError>,
-    pub attachments: Result<Vec<RestoredLogAttachment>, DbError>,
+    pub attachments: Result<Vec<LoadedAttachedLog>, DbError>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -780,7 +775,7 @@ pub enum Response {
     /// The logs a recording carries, one entry per attachment it holds.
     AttachedLogsLoaded {
         db_ref: DatabaseRef,
-        attachments: Result<Vec<RestoredLogAttachment>, DbError>,
+        attachments: Result<Vec<LoadedAttachedLog>, DbError>,
     },
     AutoPruned(Result<AutoPruneOutcome, DbError>),
     DeleteRecordingsRejected {
@@ -1914,7 +1909,7 @@ fn handle_read_request(
             }
         }
         ReadRequest::LoadAttachedLogs(db_ref) => {
-            let attachments = self::read_attached_logs(db, &db_ref);
+            let attachments = db.load_attached_logs(&db_ref);
             Response::AttachedLogsLoaded {
                 db_ref,
                 attachments,
@@ -1927,7 +1922,7 @@ fn handle_read_request(
                 Box::new(SessionRestoration {
                     file,
                     snap: db.snap_blob(db_ref),
-                    attachments: self::read_attached_logs(db, db_ref),
+                    attachments: db.load_attached_logs(db_ref),
                     observation,
                 })
             });
@@ -1966,21 +1961,6 @@ fn handle_read_request(
             }
         }
     }
-}
-
-fn read_attached_logs(
-    db: &ReadOnlyRecordings,
-    db_ref: &DatabaseRef,
-) -> Result<Vec<RestoredLogAttachment>, DbError> {
-    db.log_attachments(db_ref).map(|entries| {
-        entries
-            .into_iter()
-            .map(|entry| RestoredLogAttachment {
-                log: db.load_attached_log(db_ref, entry.id),
-                entry,
-            })
-            .collect()
-    })
 }
 
 fn handle_write_request(
@@ -2342,7 +2322,7 @@ mod tests {
     use gt_loaded_files::{FileHistory, LoadedFiles};
     use gt_log_view::{AttachmentSettingsState, AttachmentSettingsStatus, LoadedLog, LoadedLogs};
     use gt_pending_writes::WriteAccess;
-    use gt_store::{StoredYearResolution, TrackRange};
+    use gt_store::{ReadOnlyRecordings, StoredYearResolution, TrackRange};
     use gt_test_utils::pending_writes;
     use gt_types::AssociationWindow;
     use jiff::Timestamp;
