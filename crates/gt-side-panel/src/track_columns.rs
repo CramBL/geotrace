@@ -102,8 +102,10 @@ pub fn paint_column_cell(
     align: egui::Align2,
 ) -> egui::Rect {
     let (_, rect) = ui.allocate_space(egui::vec2(width, ui.spacing().interact_size.y));
-    ui.painter()
-        .text(align.pos_in_rect(&rect), align, text, font.clone(), color);
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .text(align.pos_in_rect(&rect), align, text, font.clone(), color);
+    }
     rect
 }
 
@@ -248,3 +250,52 @@ const DISTANCE_COLUMN_HEADER: &str = "km";
 
 /// The header over the durations, which are drawn as `h:mm:ss`.
 const DURATION_COLUMN_HEADER: &str = ICON_CLOCK;
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case::visible_cell(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0)),
+        1
+    )]
+    #[case::offscreen_cell(
+        egui::Rect::from_min_size(egui::pos2(0.0, 500.0), egui::vec2(200.0, 200.0)),
+        0
+    )]
+    fn paint_column_cell_allocates_space_and_skips_offscreen_text(
+        #[case] clip_rect: egui::Rect,
+        #[case] expected_text_shapes: usize,
+    ) {
+        let ctx = egui::Context::default();
+        gt_ui_theme::install_app_style(&ctx);
+        let mut allocated = egui::Rect::NOTHING;
+        let mut expected_height = 0.0_f32;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_clip_rect(clip_rect);
+            expected_height = ui.spacing().interact_size.y;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            allocated = paint_column_cell(
+                ui,
+                48.0,
+                "12.3",
+                &font,
+                egui::Color32::WHITE,
+                egui::Align2::RIGHT_CENTER,
+            );
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(allocated.width(), 48.0);
+        assert_eq!(allocated.height(), expected_height);
+        let text_shapes = output
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(clipped.shape, egui::Shape::Text(_)))
+            .count();
+        assert_eq!(text_shapes, expected_text_shapes);
+    }
+}
