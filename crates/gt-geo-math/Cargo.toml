@@ -16,5 +16,14 @@ gt-types = { path = "../gt-types" }
 nalgebra.workspace = true
 smallvec = { workspace = true }
 
+[dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
+
+# Measures geodesic point-set diameter across local, antimeridian, and polar tracks.
+[[bench]]
+name = "point_set_diameter"
+harness = false
+
 [lints]
 workspace = true
