@@ -3,7 +3,7 @@ use std::ops::Range;
 use egui_plot::PlotPoint;
 use gt_analysis::clock_offset::ClockOffsetPlacement;
 use gt_analysis::satellite_utilization::UtilAnomaly;
-use gt_analysis::{SlipAnalysisConfig, SlipThresholds};
+use gt_analysis::{DiagnosticRates, ObservationEpoch, SlipAnalysisConfig, SlipThresholds};
 use gt_egui_mipmap::{KeyedMipMap, KeyedSample, WrapPeriod};
 use gt_types::satellites::{Constellation, ConstellationSet};
 use gt_types::{
@@ -337,7 +337,7 @@ fn build_track_series(
     let diagnostics = build_diagnostic_series(&track.points, analysis);
     metrics.extend(diagnostics.metrics);
     for kind in [MetricKind::Hdop, MetricKind::Vdop, MetricKind::Pdop] {
-        let samples = track.points.iter().enumerate().map(|(point_index, point)| {
+        let series = build_metric_runs(&track.points, |point_index, point, out| {
             let time = point.tpv.time();
             let value = match kind {
                 MetricKind::Hdop => point.navigation.hdop,
@@ -347,9 +347,9 @@ fn build_track_series(
             if value.is_none()
                 && point.navigation.position_provenance == Some(PositionProvenance::SdkSynthesized)
             {
-                return Vec::new();
+                return;
             }
-            vec![TimedMetricSample {
+            out.push(TimedMetricSample {
                 time,
                 value,
                 source: MetricSampleSource {
@@ -358,9 +358,9 @@ fn build_track_series(
                 },
                 fix_time: time,
                 report: None,
-            }]
+            });
         });
-        metrics.insert(kind, build_metric_runs(&track.points, samples));
+        metrics.insert(kind, series);
     }
     metrics.insert(
         MetricKind::SystemBootDeltaMs,
@@ -589,39 +589,33 @@ impl CountMetric {
         Some(Self { scope, quantity })
     }
 
-    fn point_samples(self, point_index: usize, point: &NavPoint) -> Vec<TimedMetricSample> {
-        let mut samples = Vec::new();
-        let resolved = match self.quantity {
-            CountQuantity::Used => point.resolved_used_count(self.scope),
-            CountQuantity::Seen => point.resolved_seen_count(self.scope),
+    fn push_point_samples(
+        self,
+        point_index: usize,
+        point: &NavPoint,
+        samples: &mut Vec<TimedMetricSample>,
+    ) {
+        let has_navigation_count = match self.quantity {
+            CountQuantity::Used if self.scope == SatelliteQueryScope::Global => {
+                if let Some(count) = point.navigation.used_count {
+                    samples.push(TimedMetricSample {
+                        time: point.tpv.time(),
+                        fix_time: point.tpv.time(),
+                        report: None,
+                        value: Some(f64::from(count)),
+                        source: MetricSampleSource {
+                            point_index,
+                            evidence: Some(NavigationEvidenceSource::NavigationCount),
+                        },
+                    });
+                    true
+                } else {
+                    false
+                }
+            }
+            CountQuantity::Used | CountQuantity::Seen => false,
         };
-        let navigation_count =
-            resolved.filter(|count| count.evidence == NavigationEvidenceSource::NavigationCount);
-        if let Some(count) = navigation_count {
-            samples.push(TimedMetricSample {
-                time: point.tpv.time(),
-                fix_time: point.tpv.time(),
-                report: None,
-                value: Some(f64::from(count.count)),
-                source: MetricSampleSource {
-                    point_index,
-                    evidence: Some(count.evidence),
-                },
-            });
-        } else if resolved.is_none()
-            && point.navigation.position_provenance != Some(PositionProvenance::SdkSynthesized)
-        {
-            samples.push(TimedMetricSample {
-                time: point.tpv.time(),
-                fix_time: point.tpv.time(),
-                report: None,
-                value: None,
-                source: MetricSampleSource {
-                    point_index,
-                    evidence: Some(NavigationEvidenceSource::NavigationCount),
-                },
-            });
-        }
+        let mut any_report_resolved = false;
         match self.quantity {
             CountQuantity::Used => {
                 for (index, report) in point.satellite_evidence.usage.iter().enumerate() {
@@ -631,6 +625,7 @@ impl CountMetric {
                         continue;
                     }
                     let count = report.resolved_used_count(self.scope);
+                    any_report_resolved |= count.is_some();
                     samples.push(TimedMetricSample {
                         time: report.metadata.normalized_time,
                         fix_time: point.tpv.time(),
@@ -655,6 +650,7 @@ impl CountMetric {
                         continue;
                     }
                     let count = report.resolved_seen_count(self.scope);
+                    any_report_resolved |= count.is_some();
                     samples.push(TimedMetricSample {
                         time: report.metadata.normalized_time,
                         fix_time: point.tpv.time(),
@@ -672,7 +668,21 @@ impl CountMetric {
                 }
             }
         }
-        samples
+        if !has_navigation_count
+            && !any_report_resolved
+            && point.navigation.position_provenance != Some(PositionProvenance::SdkSynthesized)
+        {
+            samples.push(TimedMetricSample {
+                time: point.tpv.time(),
+                fix_time: point.tpv.time(),
+                report: None,
+                value: None,
+                source: MetricSampleSource {
+                    point_index,
+                    evidence: Some(NavigationEvidenceSource::NavigationCount),
+                },
+            });
+        }
     }
 }
 
@@ -680,43 +690,66 @@ fn build_count_series(points: &[NavPoint]) -> FxHashMap<MetricKind, MetricSeries
     MetricKind::iter()
         .filter_map(|kind| {
             let metric = CountMetric::from_kind(kind)?;
-            let samples = points
-                .iter()
-                .enumerate()
-                .map(|(index, point)| metric.point_samples(index, point));
-            Some((kind, build_metric_runs(points, samples)))
+            let series = build_metric_runs(points, |index, point, out| {
+                metric.push_point_samples(index, point, out);
+            });
+            Some((kind, series))
         })
         .collect()
 }
 
 fn build_metric_runs(
     points: &[NavPoint],
-    samples: impl ExactSizeIterator<Item = Vec<TimedMetricSample>>,
+    mut emit_point_samples: impl FnMut(usize, &NavPoint, &mut Vec<TimedMetricSample>),
 ) -> MetricSeries {
-    debug_assert_eq!(points.len(), samples.len());
     let mut runs = Vec::new();
     let mut run = Vec::new();
+    let mut run_has_value = false;
+    let mut point_samples = Vec::new();
     let mut previous_fix_time = None;
     let mut previous_report_time = None;
-    for (point, mut samples) in points.iter().zip(samples) {
+    for (point_index, point) in points.iter().enumerate() {
         if previous_fix_time.is_some_and(|time| point.tpv.time() < time) {
-            runs.push(std::mem::take(&mut run));
+            if run_has_value {
+                runs.push(std::mem::take(&mut run));
+                run_has_value = false;
+            } else {
+                run.clear();
+            }
             previous_report_time = None;
         }
         previous_fix_time = Some(point.tpv.time());
-        samples.sort_by_key(|sample| sample.report.map(|report| report.input_order));
-        for sample in samples {
+        point_samples.clear();
+        emit_point_samples(point_index, point, &mut point_samples);
+        if point_samples.len() > 1 {
+            point_samples.sort_by_key(|sample| sample.report.map(|report| report.input_order));
+        }
+        for sample in point_samples.drain(..) {
             if sample.report.is_some() {
                 if previous_report_time.is_some_and(|time| sample.time < time) {
-                    runs.push(std::mem::take(&mut run));
+                    if run_has_value {
+                        runs.push(std::mem::take(&mut run));
+                        run_has_value = false;
+                    } else {
+                        run.clear();
+                    }
                 }
                 previous_report_time = Some(sample.time);
             }
+            run_has_value |= sample.value.is_some();
             run.push(sample);
         }
     }
-    runs.push(run);
+    if run_has_value {
+        runs.push(run);
+    }
     MetricSeries::from_timed_runs(runs)
+}
+
+#[derive(Clone, Copy)]
+enum DiagnosticSource {
+    Slips,
+    Utilization,
 }
 
 struct DiagnosticSeries {
@@ -738,107 +771,93 @@ fn build_diagnostic_series(points: &[NavPoint], analysis: AnalysisConfig) -> Dia
         },
     );
     let definitions = [
-        (MetricKind::UtilAll, SatelliteQueryScope::Global, false),
+        (
+            MetricKind::UtilAll,
+            SatelliteQueryScope::Global,
+            DiagnosticSource::Utilization,
+        ),
         (
             MetricKind::UtilGps,
             SatelliteQueryScope::Constellation(Constellation::Gps),
-            false,
+            DiagnosticSource::Utilization,
         ),
         (
             MetricKind::UtilGlonass,
             SatelliteQueryScope::Constellation(Constellation::Glonass),
-            false,
+            DiagnosticSource::Utilization,
         ),
         (
             MetricKind::UtilGalileo,
             SatelliteQueryScope::Constellation(Constellation::Galileo),
-            false,
+            DiagnosticSource::Utilization,
         ),
         (
             MetricKind::UtilBeidou,
             SatelliteQueryScope::Constellation(Constellation::Beidou),
-            false,
+            DiagnosticSource::Utilization,
         ),
         (
             MetricKind::UtilNavic,
             SatelliteQueryScope::Constellation(Constellation::Navic),
-            false,
+            DiagnosticSource::Utilization,
         ),
         (
             MetricKind::UtilQzss,
             SatelliteQueryScope::Constellation(Constellation::Qzss),
-            false,
+            DiagnosticSource::Utilization,
         ),
-        (MetricKind::SlipAll, SatelliteQueryScope::Global, true),
+        (
+            MetricKind::SlipAll,
+            SatelliteQueryScope::Global,
+            DiagnosticSource::Slips,
+        ),
         (
             MetricKind::SlipGps,
             SatelliteQueryScope::Constellation(Constellation::Gps),
-            true,
+            DiagnosticSource::Slips,
         ),
         (
             MetricKind::SlipGlonass,
             SatelliteQueryScope::Constellation(Constellation::Glonass),
-            true,
+            DiagnosticSource::Slips,
         ),
         (
             MetricKind::SlipGalileo,
             SatelliteQueryScope::Constellation(Constellation::Galileo),
-            true,
+            DiagnosticSource::Slips,
         ),
         (
             MetricKind::SlipBeidou,
             SatelliteQueryScope::Constellation(Constellation::Beidou),
-            true,
+            DiagnosticSource::Slips,
         ),
         (
             MetricKind::SlipNavic,
             SatelliteQueryScope::Constellation(Constellation::Navic),
-            true,
+            DiagnosticSource::Slips,
         ),
         (
             MetricKind::SlipQzss,
             SatelliteQueryScope::Constellation(Constellation::Qzss),
-            true,
+            DiagnosticSource::Slips,
         ),
     ];
     let metrics = definitions
         .into_iter()
-        .map(|(kind, scope, slip)| {
-            let mut per_point = vec![Vec::new(); points.len()];
-            let epochs: Vec<_> = if slip {
-                slips
-                    .iter()
-                    .map(|epoch| (epoch.source, &epoch.rates))
-                    .collect()
-            } else {
-                utilization
-                    .iter()
-                    .map(|epoch| (epoch.source, &epoch.rates))
-                    .collect()
+        .map(|(kind, scope, source)| {
+            let series = match source {
+                DiagnosticSource::Utilization => {
+                    build_diagnostic_metric_runs(points, &utilization, scope, |epoch| {
+                        (epoch.source, epoch.rates)
+                    })
+                }
+                DiagnosticSource::Slips => {
+                    build_diagnostic_metric_runs(points, &slips, scope, |epoch| {
+                        (epoch.source, epoch.rates)
+                    })
+                }
             };
-            for (source, rates) in epochs {
-                if !source.metadata.scope.covers(scope) && scope != SatelliteQueryScope::Global {
-                    continue;
-                }
-                let Some(point) = points.get(source.point_index) else {
-                    continue;
-                };
-                if let Some(samples) = per_point.get_mut(source.point_index) {
-                    samples.push(TimedMetricSample {
-                        time: source.metadata.normalized_time,
-                        fix_time: point.tpv.time(),
-                        report: Some(source.metadata),
-                        value: rates.get(scope),
-                        source: MetricSampleSource {
-                            point_index: source.point_index,
-                            evidence: Some(NavigationEvidenceSource::ObservationList(
-                                source.observation_index,
-                            )),
-                        },
-                    });
-                }
-            }
-            (kind, build_metric_runs(points, per_point.into_iter()))
+            (kind, series)
         })
         .collect();
     DiagnosticSeries {
@@ -848,6 +867,41 @@ fn build_diagnostic_series(points: &[NavPoint], analysis: AnalysisConfig) -> Dia
             .filter_map(|epoch| epoch.into_anomaly())
             .collect(),
     }
+}
+
+fn build_diagnostic_metric_runs<E>(
+    points: &[NavPoint],
+    epochs: &[E],
+    scope: SatelliteQueryScope,
+    extract: impl Fn(&E) -> (ObservationEpoch, DiagnosticRates),
+) -> MetricSeries {
+    let mut epoch_index = 0;
+    let series = build_metric_runs(points, |point_index, point, out| {
+        while let Some(epoch) = epochs.get(epoch_index) {
+            let (source, rates) = extract(epoch);
+            if source.point_index != point_index {
+                break;
+            }
+            epoch_index += 1;
+            if !source.metadata.scope.covers(scope) && scope != SatelliteQueryScope::Global {
+                continue;
+            }
+            out.push(TimedMetricSample {
+                time: source.metadata.normalized_time,
+                fix_time: point.tpv.time(),
+                report: Some(source.metadata),
+                value: rates.get(scope),
+                source: MetricSampleSource {
+                    point_index: source.point_index,
+                    evidence: Some(NavigationEvidenceSource::ObservationList(
+                        source.observation_index,
+                    )),
+                },
+            });
+        }
+    });
+    debug_assert_eq!(epoch_index, epochs.len());
+    series
 }
 
 const MICROS_PER_SEC: f64 = 1_000_000.0;
