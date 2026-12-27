@@ -10,7 +10,7 @@ use gt_ui_theme::SatelliteMembershipMark;
 
 use crate::style;
 use crate::trails::{SkyTrail, SkyTrails, SlipMark, TrailMembershipFilter, TrailSample};
-use crate::{grid, heatmap, plot_common, projection};
+use crate::{grid, heatmap, plot_common};
 
 /// The per-frame plot geometry shared by the trail and marker painting.
 #[derive(Clone, Copy)]
@@ -20,8 +20,8 @@ struct Frame {
 }
 
 impl Frame {
-    fn project(self, azimuth: f32, elevation: f32) -> Pos2 {
-        self.center + projection::unit_disc_position(azimuth, elevation) * self.radius
+    fn project_unit_disc(self, unit_disc: Vec2) -> Pos2 {
+        self.center + unit_disc * self.radius
     }
 }
 
@@ -173,7 +173,7 @@ impl<'a> SkyTrailsPlot<'a> {
 
         // No reports means no trails to draw. The mask ring is still drawn
         // above (context), so honor its hover even with nothing else.
-        if self.trails.time_range.is_none() {
+        if self.trails.time_range().is_none() {
             if let Some(mask_deg) = hovered_mask_deg {
                 mask_tooltip(ui, &response, mask_deg);
             }
@@ -194,7 +194,7 @@ impl<'a> SkyTrailsPlot<'a> {
         // The scrub markers drawn this frame, kept for hover: each satellite at
         // the scrubbed instant, with its position matching the drawn dot.
         let mut markers: Vec<(MarkerHover, Pos2)> = Vec::new();
-        for trail in &self.trails.trails {
+        for trail in self.trails.trails() {
             if !self.shown.contains(trail.constellation) {
                 continue;
             }
@@ -232,7 +232,7 @@ impl<'a> SkyTrailsPlot<'a> {
                 continue;
             };
             let report = marker.sample;
-            let pos = frame.project(marker.azimuth, marker.elevation);
+            let pos = frame.project_unit_disc(marker.unit_disc());
             paint_marker(ui, pos, base.gamma_multiply(focus_factor), panel, report);
             // Every drawn marker is a hover target.
             markers.push((
@@ -247,13 +247,13 @@ impl<'a> SkyTrailsPlot<'a> {
         // Slip marks on top of the trails they annotate. A slip on a hidden
         // (never-in-fix) satellite is hidden too, so the toggle never leaves an
         // orphan mark with no trail behind it.
-        for slip in &self.trails.slips {
+        for slip in self.trails.slips() {
             if !self.slip_visible(slip) {
                 continue;
             }
             let color = gt_ui_theme::constellation_color(slip.constellation, dark_mode)
                 .gamma_multiply(self.focus_factor(slip.constellation));
-            paint_slip_mark(ui, frame.project(slip.azimuth, slip.elevation), color);
+            paint_slip_mark(ui, frame.project_unit_disc(slip.unit_disc()), color);
         }
         // Hover precedence, most to least specific: a satellite's scrub marker
         // (the moving current-instant dot, the window's primary target), then a
@@ -265,7 +265,7 @@ impl<'a> SkyTrailsPlot<'a> {
             plot_common::nearest_within(candidates, pointer, style::MARK_HOVER_RADIUS_PX)
         });
         let hovered_slip = pointer.and_then(|pointer| {
-            nearest_slip(&self.trails.slips, frame, pointer, |slip| {
+            nearest_slip(self.trails.slips(), frame, pointer, |slip| {
                 self.slip_visible(slip)
             })
         });
@@ -288,7 +288,7 @@ impl<'a> SkyTrailsPlot<'a> {
             return Vec::new();
         };
         self.trails
-            .trails
+            .trails()
             .iter()
             .filter(|trail| self.shown.contains(trail.constellation))
             .filter_map(|trail| {
@@ -296,7 +296,7 @@ impl<'a> SkyTrailsPlot<'a> {
                 let report = marker.sample;
                 report.in_fix().then(|| {
                     (
-                        frame.project(marker.azimuth, marker.elevation),
+                        frame.project_unit_disc(marker.unit_disc()),
                         heatmap::snr_weight(report.snr),
                     )
                 })
@@ -325,21 +325,11 @@ impl<'a> SkyTrailsPlot<'a> {
         self.show_trails
             && self.shown.contains(slip.constellation)
             && (!filtered
-                || self.slip_trail(slip).is_some_and(|trail| {
-                    if self.in_fix_now {
-                        trail.ever_in_fix()
-                    } else {
-                        trail.has_used_or_unknown_membership()
-                    }
-                }))
-    }
-
-    /// The trail of the satellite a slip belongs to, if it is among the trails.
-    fn slip_trail(&self, slip: &SlipMark) -> Option<&SkyTrail> {
-        self.trails
-            .trails
-            .iter()
-            .find(|trail| trail.constellation == slip.constellation && trail.prn == slip.prn)
+                || if self.in_fix_now {
+                    slip.trail_ever_in_fix()
+                } else {
+                    slip.trail_has_used_or_unknown_membership()
+                })
     }
 }
 
@@ -495,12 +485,12 @@ struct TrailVertex {
 /// last run.
 fn trail_runs(trail: &SkyTrail, frame: Frame, in_fix_only: bool) -> Vec<Vec<TrailVertex>> {
     let vertex = |sample: &TrailSample| TrailVertex {
-        pos: frame.project(sample.azimuth, sample.elevation),
+        pos: frame.project_unit_disc(sample.unit_disc()),
         time: sample.time,
     };
     let mut runs = Vec::new();
     let mut samples = trail
-        .samples
+        .samples()
         .iter()
         .filter(|sample| !in_fix_only || sample.in_fix());
     let Some(first) = samples.next() else {
@@ -587,8 +577,8 @@ impl SkyTrail {
                 prn: self.prn,
             },
             measurements: SatSample {
-                elevation: Some(sample.elevation),
-                azimuth: Some(sample.azimuth),
+                elevation: Some(sample.elevation()),
+                azimuth: Some(sample.azimuth()),
                 snr: sample.snr,
             },
             membership: sample.membership,
@@ -632,8 +622,8 @@ fn show_slip_tooltip(ui: &egui::Ui, response: &egui::Response, slip: &SlipMark) 
     .show(|ui| {
         ui.label(egui::RichText::new(slip_label(slip)).strong());
         let degree = gt_ui_theme::DEGREE_SIGN;
-        ui.label(format!("Elevation {:.0}{degree}", slip.elevation));
-        ui.label(format!("Azimuth {:.0}{degree}", slip.azimuth));
+        ui.label(format!("Elevation {:.0}{degree}", slip.elevation()));
+        ui.label(format!("Azimuth {:.0}{degree}", slip.azimuth()));
     });
 }
 
@@ -663,7 +653,7 @@ fn nearest_slip(
     let candidates = slips
         .iter()
         .filter(|slip| visible(slip))
-        .map(|slip| (slip, frame.project(slip.azimuth, slip.elevation)));
+        .map(|slip| (slip, frame.project_unit_disc(slip.unit_disc())));
     plot_common::nearest_within(candidates, pointer, style::SLIP_MARK_HOVER_RADIUS_PX)
 }
 
@@ -696,8 +686,12 @@ mod tests {
     use rstest::rstest;
 
     use super::{SkyTrail, SkyTrailsPlot, SlipMark};
+    use crate::projection;
     use crate::test_util::{self, Azimuth, Elevation};
-    use crate::trails::{EpochIdx, SkyTrails, TrailEpoch, TrailMembershipFilter, TrailSample};
+    use crate::trails::{
+        EpochIdx, SkyTrails, SlipMarkInit, TrailEpoch, TrailMembershipFilter, TrailSample,
+        TrailSampleInit,
+    };
 
     /// A frame big enough that the test's coordinates are unambiguous.
     fn frame_of_180_px() -> super::Frame {
@@ -844,10 +838,10 @@ mod tests {
 
         let runs = super::trail_runs(&trail, frame, false);
         assert_eq!(runs.len(), 1, "sub-pixel samples collapse into one run");
-        let last = trail.samples.last().expect("has samples");
+        let last = trail.samples().last().expect("has samples");
         assert_eq!(
             runs[0].last().expect("run has vertices").pos,
-            frame.project(last.azimuth, last.elevation),
+            frame.project_unit_disc(last.unit_disc()),
             "the run must reach the trail's final sample"
         );
     }
@@ -868,8 +862,8 @@ mod tests {
         let runs = super::trail_runs(&trail, frame, false);
         // One run each side of the gap, and nothing bridging it.
         assert_eq!(runs.len(), 2, "the gap splits the trail in two");
-        let before_gap = frame.project(90.0, 45.01);
-        let after_gap = frame.project(90.0, 45.02);
+        let before_gap = frame.project_unit_disc(projection::unit_disc_position(90.0, 45.01));
+        let after_gap = frame.project_unit_disc(projection::unit_disc_position(90.0, 45.02));
         assert_eq!(runs[0].last().expect("run has vertices").pos, before_gap);
         assert_eq!(runs[1].first().expect("run has vertices").pos, after_gap);
     }
@@ -884,12 +878,12 @@ mod tests {
             trail_sample_at(0, EpochIdx::new(0), Azimuth(90.0), Elevation(45.0), true),
             trail_sample_at(2, EpochIdx::new(1), Azimuth(90.0), Elevation(45.0), true),
         ]);
-        let trails = SkyTrails {
-            trails: vec![trail],
-            epochs: vec![epoch(0), epoch(2)],
-            slips: Vec::new(),
-            time_range: Some(GpsTimeRange::new(test_util::at(0), test_util::at(2))),
-        };
+        let trails = SkyTrails::new(
+            vec![trail],
+            vec![epoch(0), epoch(2)],
+            Some(GpsTimeRange::new(test_util::at(0), test_util::at(2))),
+            Vec::new(),
+        );
 
         // Half a second past the first report: mid-interpolation, exactly
         // where playback leaves the scrubber.
@@ -1015,7 +1009,7 @@ mod tests {
         Elevation(elevation): Elevation,
         in_fix: bool,
     ) -> TrailSample {
-        TrailSample {
+        TrailSample::new(TrailSampleInit {
             time: test_util::at(secs),
             epoch,
             point_index: PointIdx::new(0),
@@ -1028,16 +1022,12 @@ mod tests {
             } else {
                 SatelliteMembership::Unused
             },
-        }
+        })
     }
 
     /// A trail carrying exactly `samples`.
     fn trail_of(samples: &[TrailSample]) -> SkyTrail {
-        SkyTrail {
-            constellation: Constellation::Gps,
-            prn: Prn::new(5),
-            samples: samples.to_vec(),
-        }
+        SkyTrail::new(Constellation::Gps, Prn::new(5), samples.to_vec())
     }
 
     /// A slip of `cause` on `constellation` `prn`, at the sky position the
@@ -1048,14 +1038,18 @@ mod tests {
         Azimuth(azimuth): Azimuth,
         Elevation(elevation): Elevation,
         cause: SlipCause,
+        owner: Option<&SkyTrail>,
     ) -> SlipMark {
-        SlipMark {
-            constellation,
-            prn: Prn::new(prn),
-            azimuth,
-            elevation,
-            cause,
-        }
+        SlipMark::new(
+            SlipMarkInit {
+                constellation,
+                prn: Prn::new(prn),
+                azimuth,
+                elevation,
+                cause,
+            },
+            owner,
+        )
     }
 
     /// A trail with samples at t0 and t2 - the satellite is absent at the t1
@@ -1079,7 +1073,7 @@ mod tests {
     ) {
         let position = gapped_trail()
             .marker_at(time)
-            .map(|marker| (marker.azimuth, marker.elevation));
+            .map(|marker| (marker.azimuth(), marker.elevation()));
         assert_eq!(position, expected);
     }
 
@@ -1103,7 +1097,7 @@ mod tests {
         // Between reports: interpolated position, earlier report still in
         // effect.
         let marker = trail.marker_at(test_util::at(1)).expect("interpolated");
-        let (az, el, report) = (marker.azimuth, marker.elevation, marker.sample);
+        let (az, el, report) = (marker.azimuth(), marker.elevation(), marker.sample);
         assert_eq!((az, el), (50.0, 50.0));
         assert_eq!(
             report.time,
@@ -1182,15 +1176,21 @@ mod tests {
 
     #[test]
     fn sky_trails_with_slips() {
-        let mut trails = demo_trails();
+        let base = demo_trails();
+        let owner = |constellation, prn| {
+            base.trails()
+                .iter()
+                .find(|trail| trail.constellation == constellation && trail.prn.value() == prn)
+        };
         // Two slip marks (an "×" each), on distinct constellations.
-        trails.slips = vec![
+        let slips = vec![
             slip_mark(
                 Constellation::Gps,
                 5,
                 Azimuth(70.0),
                 Elevation(64.0),
                 SlipCause::LostLock,
+                owner(Constellation::Gps, 5),
             ),
             slip_mark(
                 Constellation::Galileo,
@@ -1198,8 +1198,15 @@ mod tests {
                 Azimuth(45.0),
                 Elevation(46.0),
                 SlipCause::SnrDrop,
+                owner(Constellation::Galileo, 3),
             ),
         ];
+        let trails = SkyTrails::new(
+            base.trails().to_vec(),
+            base.epochs().to_vec(),
+            base.time_range(),
+            slips,
+        );
 
         TrailsPlotScene {
             trails,
@@ -1236,12 +1243,12 @@ mod tests {
         let scrub = test_util::at(4);
         let trails = demo_trails();
         let gps5 = trails
-            .trails
+            .trails()
             .iter()
             .find(|t| t.constellation == Constellation::Gps && t.prn.value() == 5)
             .expect("gps-5 trail");
         let sample = gps5.marker_at(scrub).expect("sample at the epoch").sample;
-        let (azimuth, elevation) = (Azimuth(sample.azimuth), Elevation(sample.elevation));
+        let (azimuth, elevation) = (Azimuth(sample.azimuth()), Elevation(sample.elevation()));
 
         let mut plot = TrailsPlotScene {
             trails: trails.clone(),
@@ -1282,51 +1289,50 @@ mod tests {
                         sample
                     })
                     .collect();
-                SkyTrail {
-                    constellation,
-                    prn: Prn::new(prn),
-                    samples,
-                }
+                SkyTrail::new(constellation, Prn::new(prn), samples)
             };
-        SkyTrails {
-            trails: vec![
-                trail(
-                    Constellation::Gps,
-                    5,
-                    [true, true, true],
-                    Azimuth(40.0),
-                    Azimuth(70.0),
-                    Elevation(62.0),
-                ),
-                trail(
-                    Constellation::Gps,
-                    12,
-                    [true, false, true],
-                    Azimuth(120.0),
-                    Azimuth(150.0),
-                    Elevation(40.0),
-                ),
-                trail(
-                    Constellation::Galileo,
-                    3,
-                    [false, false, false],
-                    Azimuth(200.0),
-                    Azimuth(230.0),
-                    Elevation(30.0),
-                ),
-            ],
-            epochs: vec![epoch(0), epoch(1), epoch(2)],
-            time_range: Some(GpsTimeRange::new(test_util::at(0), test_util::at(2))),
-            // A slip on the never-in-fix Galileo-3: hidden along with its trail
-            // when not-in-fix is off, so no orphan mark is left behind.
-            slips: vec![slip_mark(
+        let trails = vec![
+            trail(
+                Constellation::Gps,
+                5,
+                [true, true, true],
+                Azimuth(40.0),
+                Azimuth(70.0),
+                Elevation(62.0),
+            ),
+            trail(
+                Constellation::Gps,
+                12,
+                [true, false, true],
+                Azimuth(120.0),
+                Azimuth(150.0),
+                Elevation(40.0),
+            ),
+            trail(
                 Constellation::Galileo,
                 3,
-                Azimuth(215.0),
+                [false, false, false],
+                Azimuth(200.0),
+                Azimuth(230.0),
                 Elevation(30.0),
-                SlipCause::LostLock,
-            )],
-        }
+            ),
+        ];
+        // A slip on the never-in-fix Galileo-3: hidden along with its trail
+        // when not-in-fix is off, so no orphan mark is left behind.
+        let slip = slip_mark(
+            Constellation::Galileo,
+            3,
+            Azimuth(215.0),
+            Elevation(30.0),
+            SlipCause::LostLock,
+            trails.get(2),
+        );
+        SkyTrails::new(
+            trails,
+            vec![epoch(0), epoch(1), epoch(2)],
+            Some(GpsTimeRange::new(test_util::at(0), test_util::at(2))),
+            vec![slip],
+        )
     }
 
     #[rstest]
@@ -1485,18 +1491,32 @@ mod tests {
 
     #[test]
     fn unknown_membership_preserves_slips_when_unused_trails_are_hidden() {
-        let mut trails = demo_trails();
-        let trail = &mut trails.trails[0];
-        for sample in &mut trail.samples {
-            sample.membership = SatelliteMembership::Unknown;
-        }
-        let slip = SlipMark {
-            constellation: trail.constellation,
-            prn: trail.prn,
-            azimuth: 45.0,
-            elevation: 35.0,
-            cause: SlipCause::LostLock,
-        };
+        let base = demo_trails();
+        let original = &base.trails()[0];
+        let unknown_samples: Vec<TrailSample> = original
+            .samples()
+            .iter()
+            .copied()
+            .map(|mut sample| {
+                sample.membership = SatelliteMembership::Unknown;
+                sample
+            })
+            .collect();
+        let unknown_trail = SkyTrail::new(original.constellation, original.prn, unknown_samples);
+        let slip = slip_mark(
+            unknown_trail.constellation,
+            unknown_trail.prn.value(),
+            Azimuth(45.0),
+            Elevation(35.0),
+            SlipCause::LostLock,
+            Some(&unknown_trail),
+        );
+        let trails = SkyTrails::new(
+            vec![unknown_trail],
+            base.epochs().to_vec(),
+            base.time_range(),
+            vec![slip],
+        );
         let plot = SkyTrailsPlot::new(&trails, PLOT_DIAMETER_PX).show_not_in_fix(false);
         assert!(plot.slip_visible(&slip));
         assert!(!plot.in_fix_now(true).slip_visible(&slip));
@@ -1526,7 +1546,7 @@ mod tests {
             .measurements
             .elevation = None;
         let trails = crate::extract_trails(&gt_test_utils::loaded_track_with_points(points));
-        let trail = &trails.trails[0];
+        let trail = &trails.trails()[0];
         let runs = super::trail_runs(trail, frame_of_180_px(), false);
         assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
         assert_eq!(
@@ -1814,6 +1834,7 @@ mod tests {
             Azimuth(70.0),
             Elevation(64.0),
             SlipCause::LostLock,
+            None,
         );
         assert_eq!(super::slip_label(&slip), "G05 GPS - lost lock");
     }
@@ -1841,6 +1862,7 @@ mod tests {
             Azimuth(90.0),
             Elevation(0.0),
             SlipCause::LostLock,
+            None,
         )];
         let hit = super::nearest_slip(&slips, frame, pointer, |slip| {
             shown.contains(slip.constellation)
