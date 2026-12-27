@@ -12,6 +12,8 @@ use gt_filter::GlobalFilter;
 use gt_types::{
     FileIdx, LoadedFile, LoadedTrack, PointIdx, SatelliteQueryScope, TimeRange, TrackIdx, TrackRef,
 };
+#[cfg(feature = "test-util")]
+use gt_ui_types::MapHighlight;
 use gt_ui_types::{
     DrawLayerMask, QueryMatches, ResolvedMapHighlight, SkyGlyphVariant, TrackMatchView,
 };
@@ -92,7 +94,7 @@ struct TrackGeometry<'a> {
     walked_level_indices: Option<&'a [u32]>,
 }
 
-impl TrackGeometry<'_> {
+impl<'a> TrackGeometry<'a> {
     /// The chevrons the icon pass draws for this track, in fix order: those
     /// fixes of `viewport_fixes` the walked LOD level keeps, whose time the
     /// filter's window holds, that the query does not hide, and that the map
@@ -131,6 +133,21 @@ impl TrackGeometry<'_> {
         chevrons
     }
 
+    #[cfg(feature = "test-util")]
+    fn for_icon_bench(track: &'a LoadedTrack, track_ref: TrackRef, entry: TrackEntry) -> Self {
+        Self {
+            fi: track_ref.fi,
+            ti: track_ref.index,
+            track,
+            entry,
+            paint_trackline: false,
+            need_blink: false,
+            path: VisiblePath::OffScreen,
+            highlighted_paths: SmallVec::new(),
+            walked_level_indices: None,
+        }
+    }
+
     /// Whether the LOD level the walk covered holds the fix at `pi`. Every
     /// fix passes where the walk covered the full point list. The level's
     /// indices are in fix order.
@@ -157,6 +174,48 @@ impl TrackGeometry<'_> {
             .or(self.entry.ghost_fade())
             .filter(|&fade| fade != TrackIconFade::AllHidden)
     }
+}
+
+#[cfg(feature = "test-util")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards benchmark parameters to the production icon draw path"
+)]
+pub(crate) fn draw_track_icons_for_bench(
+    ui: &Ui,
+    view_rect: egui::Rect,
+    track_ref: TrackRef,
+    track: &LoadedTrack,
+    viewport_fixes: &Vec<usize>,
+    style: &TpvDrawStyle,
+    fade: TrackIconFade,
+    transform: &MercTransform,
+    plan: &MapFramePlan<'_>,
+    highlight: &MapHighlight,
+    icon_meshes: Option<&IconMeshLibrary>,
+) {
+    let Some(entry) = plan.entry(track_ref) else {
+        return;
+    };
+    let geo = TrackGeometry::for_icon_bench(track, track_ref, entry);
+    let chevrons = geo.chevrons_of(viewport_fixes.as_slice(), |pi| {
+        plan.fix_is_semantically_present(track_ref, pi)
+    });
+    tpv_renderer::draw_track_icons(
+        ui,
+        view_rect,
+        geo.fi,
+        geo.ti,
+        geo.track,
+        Some(viewport_fixes),
+        &chevrons,
+        style,
+        fade,
+        transform,
+        highlight,
+        &|pi| plan.fix_is_semantically_present(track_ref, pi),
+        icon_meshes,
+    );
 }
 
 #[derive(bon::Builder)]

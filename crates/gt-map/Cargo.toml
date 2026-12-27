@@ -89,7 +89,7 @@ harness = false
 name = "map_policy"
 harness = false
 
-# Measures sky glyph selection, disc tangent lookup, TEC heatmap framing, and log match clustering.
+# Measures map overlay framing, clustering, interference, and TPV icon paths.
 [[bench]]
 name = "map_overlays"
 harness = false

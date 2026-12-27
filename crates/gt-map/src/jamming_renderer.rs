@@ -217,6 +217,68 @@ fn cell_at_pointer(cells: &[CellShape], pointer: Pos2) -> Option<&CellShape> {
         .find(|cell| contains_point(&cell.outline, pointer))
 }
 
+#[cfg(feature = "test-util")]
+pub(crate) struct JammingBenchFrame {
+    pub(crate) solid_cells: usize,
+    pub(crate) hatch_segments: usize,
+    pub(crate) shapes: Vec<Shape>,
+    pub(crate) hover: Option<(HexObservation, bool)>,
+}
+
+#[cfg(feature = "test-util")]
+pub(crate) fn collect_frame_for_bench(
+    dataset: &JamDataset,
+    transform: &MercTransform,
+    rect: egui::Rect,
+    pointer: Option<Pos2>,
+    dark_mode: bool,
+) -> JammingBenchFrame {
+    let cells = visible_cells(dataset, transform, rect, dark_mode);
+    let mut solid_cells = 0_usize;
+    let mut hatch_segments = 0_usize;
+    let mut shapes = Vec::with_capacity(cells.len());
+
+    for cell in &cells {
+        if cell.low_sample {
+            let Some(bounds) = bounding_rect(&cell.outline) else {
+                continue;
+            };
+            let stroke = Stroke::new(HATCH_STROKE_WIDTH, cell.fill);
+            let span = bounds.width() + bounds.height();
+            let mut offset = 0.0;
+            while offset < span {
+                let line = [
+                    Pos2::new(bounds.left() + offset, bounds.top()),
+                    Pos2::new(bounds.left(), bounds.top() + offset),
+                ];
+                if let Some(clipped) = clip_to_convex(line, &cell.outline) {
+                    shapes.push(Shape::line_segment(clipped, stroke));
+                    hatch_segments += 1;
+                }
+                offset += HATCH_SPACING_PX;
+            }
+        } else {
+            shapes.push(Shape::convex_polygon(
+                cell.outline.clone(),
+                cell.fill,
+                Stroke::NONE,
+            ));
+            solid_cells += 1;
+        }
+    }
+
+    let hover = pointer
+        .and_then(|pos| cell_at_pointer(&cells, pos))
+        .map(|cell| (cell.observation, cell.low_sample));
+
+    JammingBenchFrame {
+        solid_cells,
+        hatch_segments,
+        shapes,
+        hover,
+    }
+}
+
 /// Whether a convex polygon contains a point.
 fn contains_point(polygon: &[Pos2], point: Pos2) -> bool {
     if polygon.len() < 3 {
