@@ -668,7 +668,7 @@ fn a_dataset_where_an_optional_group_belongs_fails_the_read(#[case] name: &str) 
     };
     assert_eq!(
         error.to_string(),
-        format!("HDF5 error: not a group: {name}")
+        format!("HDF5 error: not a group: {name:?}")
     );
 }
 
