@@ -1,10 +1,12 @@
 use std::cmp::Ordering;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use strum::{Display, EnumCount as _, IntoEnumIterator as _};
+use strum::{Display, IntoEnumIterator as _};
 
 use crate::NavPoint;
-use crate::satellites::{Constellation, ConstellationSet, Prn, SatSample, Satellites, Snr};
+use crate::satellites::{
+    Constellation, ConstellationSet, PerConstellation, Prn, SatSample, Satellites, Snr,
+};
 use crate::time_types::{GpsTime, SysTime};
 use crate::tpv::TimePositionVelocity;
 
@@ -498,6 +500,7 @@ impl NavPoint {
         let (usage_index, usage) =
             self.satellite_evidence
                 .select_usage_report(self.tpv.time(), |usage| {
+                    let index = SatelliteUsageIndex::from_report(usage);
                     satellites()
                         .filter(|satellite| {
                             satellite
@@ -506,7 +509,7 @@ impl NavPoint {
                                 .is_some_and(|elevation| elevation >= mask_deg)
                         })
                         .all(|satellite| {
-                            usage.membership(satellite.identity) != SatelliteMembership::Unknown
+                            index.membership(satellite.identity) != SatelliteMembership::Unknown
                         })
                 })?;
         Some(UtilizationEvidence {
@@ -544,6 +547,89 @@ impl NavPoint {
 
     pub fn reported_membership(&self, identity: SatelliteIdentity) -> SatelliteMembership {
         self.resolved_satellite_membership(identity).membership
+    }
+}
+
+pub struct SatelliteUsageIndex {
+    scope: SatelliteScope,
+    coverage: SatelliteCoverage,
+    memberships: PerConstellation<PrnMemberships>,
+    overflow: OverflowMemberships,
+}
+
+impl SatelliteUsageIndex {
+    pub fn from_report(report: &SatelliteUsageReport) -> Self {
+        let mut index = Self {
+            scope: report.metadata.scope,
+            coverage: report.metadata.coverage,
+            memberships: PerConstellation::default(),
+            overflow: OverflowMemberships::default(),
+        };
+        index.populate(report);
+        index
+    }
+
+    pub fn reset(&mut self, report: &SatelliteUsageReport) {
+        self.scope = report.metadata.scope;
+        self.coverage = report.metadata.coverage;
+        self.memberships = PerConstellation::default();
+        self.overflow.clear();
+        self.populate(report);
+    }
+
+    pub fn scope(&self) -> SatelliteScope {
+        self.scope
+    }
+
+    pub fn coverage(&self) -> SatelliteCoverage {
+        self.coverage
+    }
+
+    pub fn contains_identity(&self, identity: SatelliteIdentity) -> bool {
+        match self
+            .memberships
+            .get(identity.constellation)
+            .membership(identity.prn)
+        {
+            PrnLookup::Found(_) => true,
+            PrnLookup::Absent => false,
+            PrnLookup::OutOfRange => self.overflow.contains(identity),
+        }
+    }
+
+    pub fn membership(&self, identity: SatelliteIdentity) -> SatelliteMembership {
+        if !self
+            .scope
+            .covers(SatelliteQueryScope::Constellation(identity.constellation))
+        {
+            return SatelliteMembership::Unknown;
+        }
+        let explicit = match self
+            .memberships
+            .get(identity.constellation)
+            .membership(identity.prn)
+        {
+            PrnLookup::Found(membership) => Some(membership),
+            PrnLookup::Absent => None,
+            PrnLookup::OutOfRange => self.overflow.get(identity),
+        };
+        explicit.unwrap_or(if self.coverage == SatelliteCoverage::Complete {
+            SatelliteMembership::Unused
+        } else {
+            SatelliteMembership::Unknown
+        })
+    }
+
+    fn populate(&mut self, report: &SatelliteUsageReport) {
+        for satellite in &report.satellites {
+            if !self
+                .memberships
+                .get_mut(satellite.identity.constellation)
+                .record(satellite.identity.prn, satellite.membership)
+            {
+                self.overflow.record(satellite);
+            }
+        }
     }
 }
 
@@ -593,6 +679,21 @@ impl PrnBitSet {
             1 => Some(&mut self.word_1),
             2 => Some(&mut self.word_2),
             3 => Some(&mut self.word_3),
+            _ => None,
+        }
+    }
+
+    fn contains(&self, prn: Prn) -> Option<bool> {
+        let word = self.word(prn)?;
+        Some((word & (1u64 << (prn.value() % u64::BITS))) != 0)
+    }
+
+    fn word(&self, prn: Prn) -> Option<u64> {
+        match prn.value() / u64::BITS {
+            0 => Some(self.word_0),
+            1 => Some(self.word_1),
+            2 => Some(self.word_2),
+            3 => Some(self.word_3),
             _ => None,
         }
     }
@@ -648,6 +749,12 @@ impl PrnBitSet {
     }
 }
 
+enum PrnLookup {
+    Absent,
+    Found(SatelliteMembership),
+    OutOfRange,
+}
+
 #[derive(Clone, Copy, Default)]
 struct PrnMemberships {
     unknown: PrnBitSet,
@@ -664,6 +771,22 @@ impl PrnMemberships {
         }
     }
 
+    fn membership(&self, prn: Prn) -> PrnLookup {
+        let Some(used) = self.used.contains(prn) else {
+            return PrnLookup::OutOfRange;
+        };
+        if used {
+            return PrnLookup::Found(SatelliteMembership::Used);
+        }
+        if self.unused.contains(prn) == Some(true) {
+            return PrnLookup::Found(SatelliteMembership::Unused);
+        }
+        if self.unknown.contains(prn) == Some(true) {
+            return PrnLookup::Found(SatelliteMembership::Unknown);
+        }
+        PrnLookup::Absent
+    }
+
     fn has_unresolved_unknown(self) -> bool {
         !self
             .unknown
@@ -676,51 +799,32 @@ impl PrnMemberships {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct PerConstellation<T> {
-    gps: T,
-    glonass: T,
-    galileo: T,
-    beidou: T,
-    navic: T,
-    qzss: T,
-}
-
-impl<T> PerConstellation<T> {
-    fn get_mut(&mut self, constellation: Constellation) -> &mut T {
-        match constellation {
-            Constellation::Gps => &mut self.gps,
-            Constellation::Glonass => &mut self.glonass,
-            Constellation::Galileo => &mut self.galileo,
-            Constellation::Beidou => &mut self.beidou,
-            Constellation::Navic => &mut self.navic,
-            Constellation::Qzss => &mut self.qzss,
-        }
-    }
-
-    fn into_array(self) -> [T; Constellation::COUNT] {
-        let Self {
-            gps,
-            glonass,
-            galileo,
-            beidou,
-            navic,
-            qzss,
-        } = self;
-        [gps, glonass, galileo, beidou, navic, qzss]
-    }
-}
-
 #[derive(Default)]
 struct OverflowMemberships(Option<FxHashMap<SatelliteIdentity, SatelliteMembership>>);
 
 impl OverflowMemberships {
+    fn clear(&mut self) {
+        if let Some(map) = &mut self.0 {
+            map.clear();
+        }
+    }
+
     fn record(&mut self, satellite: &SatelliteUsage) {
         self.0
             .get_or_insert_with(FxHashMap::default)
             .entry(satellite.identity)
             .and_modify(|membership| *membership = (*membership).max(satellite.membership))
             .or_insert(satellite.membership);
+    }
+
+    fn contains(&self, identity: SatelliteIdentity) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|map| map.contains_key(&identity))
+    }
+
+    fn get(&self, identity: SatelliteIdentity) -> Option<SatelliteMembership> {
+        self.0.as_ref()?.get(&identity).copied()
     }
 
     fn used_count(&self) -> Option<u32> {
@@ -1038,5 +1142,118 @@ mod tests {
                 reference_seen_count(&observation, scope)
             );
         }
+
+        #[test]
+        fn usage_index_matches_report_membership_across_reset_and_scopes(
+            first_rows in collection::vec((arb_constellation(), arb_prn(), arb_membership()), 0..32),
+            second_rows in collection::vec((arb_constellation(), arb_prn(), arb_membership()), 0..32),
+            queries in collection::vec((arb_constellation(), arb_prn()), 1..24),
+            first_coverage in prop_oneof![Just(SatelliteCoverage::Complete), Just(SatelliteCoverage::Partial)],
+            first_scope in prop_oneof![
+                Just(SatelliteScope::Global),
+                arb_constellation().prop_map(|c| SatelliteScope::Constellations(ConstellationSet::single(c))),
+            ],
+            second_coverage in prop_oneof![Just(SatelliteCoverage::Complete), Just(SatelliteCoverage::Partial)],
+            second_scope in prop_oneof![
+                Just(SatelliteScope::Global),
+                arb_constellation().prop_map(|c| SatelliteScope::Constellations(ConstellationSet::single(c))),
+            ],
+        ) {
+            let first = SatelliteUsageReport {
+                metadata: SatelliteReportMetadata {
+                    coverage: first_coverage,
+                    ..complete_metadata(first_scope)
+                },
+                satellites: first_rows
+                    .iter()
+                    .map(|&(constellation, prn, membership)| usage_row(constellation, prn, membership))
+                    .collect(),
+            };
+            let second = SatelliteUsageReport {
+                metadata: SatelliteReportMetadata {
+                    coverage: second_coverage,
+                    ..complete_metadata(second_scope)
+                },
+                satellites: second_rows
+                    .iter()
+                    .map(|&(constellation, prn, membership)| usage_row(constellation, prn, membership))
+                    .collect(),
+            };
+
+            let mut index = SatelliteUsageIndex::from_report(&first);
+            prop_assert_eq!(index.scope(), first_scope);
+            prop_assert_eq!(index.coverage(), first_coverage);
+            for &(constellation, prn) in &queries {
+                let identity = SatelliteIdentity {
+                    constellation,
+                    prn: Prn::new(prn),
+                };
+                prop_assert_eq!(index.membership(identity), first.membership(identity));
+                prop_assert_eq!(
+                    index.contains_identity(identity),
+                    first.satellites.iter().any(|sat| sat.identity == identity)
+                );
+            }
+
+            index.reset(&second);
+            prop_assert_eq!(index.scope(), second_scope);
+            prop_assert_eq!(index.coverage(), second_coverage);
+            for &(constellation, prn) in &queries {
+                let identity = SatelliteIdentity {
+                    constellation,
+                    prn: Prn::new(prn),
+                };
+                prop_assert_eq!(index.membership(identity), second.membership(identity));
+                prop_assert_eq!(
+                    index.contains_identity(identity),
+                    second.satellites.iter().any(|sat| sat.identity == identity)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn usage_index_does_not_allocate_for_standard_and_qzss_prns() {
+        let first = SatelliteUsageReport {
+            metadata: complete_metadata(SatelliteScope::Global),
+            satellites: vec![
+                usage_row(Constellation::Gps, 0, SatelliteMembership::Used),
+                usage_row(Constellation::Qzss, 193, SatelliteMembership::Unknown),
+                usage_row(Constellation::Qzss, 193, SatelliteMembership::Used),
+                usage_row(Constellation::Navic, 255, SatelliteMembership::Unused),
+            ],
+        };
+        let second = SatelliteUsageReport {
+            metadata: complete_metadata(SatelliteScope::Global),
+            satellites: vec![usage_row(
+                Constellation::Galileo,
+                127,
+                SatelliteMembership::Used,
+            )],
+        };
+        let mut first_qzss = SatelliteMembership::Unknown;
+        let mut second_galileo = SatelliteMembership::Unknown;
+        let mut second_qzss = SatelliteMembership::Unknown;
+        let allocations = allocation_counter::measure(|| {
+            let mut index = SatelliteUsageIndex::from_report(&first);
+            first_qzss = index.membership(SatelliteIdentity {
+                constellation: Constellation::Qzss,
+                prn: Prn::new(193),
+            });
+            index.reset(&second);
+            second_galileo = index.membership(SatelliteIdentity {
+                constellation: Constellation::Galileo,
+                prn: Prn::new(127),
+            });
+            second_qzss = index.membership(SatelliteIdentity {
+                constellation: Constellation::Qzss,
+                prn: Prn::new(193),
+            });
+        });
+
+        assert_eq!(allocations.count_total, 0);
+        assert_eq!(first_qzss, SatelliteMembership::Used);
+        assert_eq!(second_galileo, SatelliteMembership::Used);
+        assert_eq!(second_qzss, SatelliteMembership::Unused);
     }
 }
