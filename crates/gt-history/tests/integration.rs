@@ -1,5 +1,7 @@
 use std::path::Path;
 #[cfg(feature = "backend-pure")]
+use std::path::PathBuf;
+#[cfg(feature = "backend-pure")]
 use std::slice;
 use std::{env, fs};
 
@@ -39,6 +41,8 @@ use hdf5_pure::{
     FileSpaceStrategy, FixedPointType,
 };
 use rstest::rstest;
+#[cfg(feature = "backend-pure")]
+use tempfile::TempDir;
 
 /// Single-track convenience wrappers over the per-track API.
 trait TestDbExt {
@@ -5583,109 +5587,279 @@ fn inserting_under_a_live_writer_reports_busy_and_keeps_the_database() {
 }
 
 #[cfg(feature = "backend-pure")]
+struct PureLockContentionFixture {
+    _dir: TempDir,
+    path: PathBuf,
+    db: Database,
+    bytes: Vec<u8>,
+    meta: RecordingMeta,
+    new_bytes: Vec<u8>,
+    new_meta: RecordingMeta,
+    tracks: [TrackRange; 1],
+    settings: StoredSegmentation,
+    db_ref: DatabaseRef,
+    reporter: UiStateVersionReporter,
+    attachment_id: LogAttachmentId,
+    original: Vec<u8>,
+}
+
+#[cfg(feature = "backend-pure")]
+#[expect(
+    clippy::expect_used,
+    reason = "test fixture; panicking on setup or I/O failure is the right behaviour"
+)]
+impl PureLockContentionFixture {
+    fn seed() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("recordings.h5");
+        let mut db = Database::open_or_create(&path).expect("create");
+        let bytes = make_gtd_bytes(1_000, 5);
+        let meta = gt_history::extract_meta(&bytes).expect("meta");
+        let new_bytes = make_gtd_bytes(9_000_000, 5);
+        let new_meta = gt_history::extract_meta(&new_bytes).expect("new meta");
+        let tracks = [TrackRange {
+            start: 0,
+            end: meta.nav_point_count,
+            state: TrackState::Live,
+        }];
+        let settings = fixtures::default_segmentation();
+        let db_ref = db.insert_simple("dev", &meta, &bytes).expect("insert");
+        let reporter = UiStateVersionReporter::default();
+        let attachment_id = LogAttachmentId::new_random();
+        db.set_snap_blob(&db_ref, b"snap").expect("set snap blob");
+        db.set_recording_ui_state(
+            &db_ref,
+            &RecordingUiState::with_hidden_track_numbers([0]),
+            &reporter,
+        )
+        .expect("set ui state");
+        db.write_log_attachment_attribute(&db_ref, attachment_id, &log_attachment("first.log"))
+            .expect("write attachment");
+        let original = fs::read(&path).expect("original database");
+        Self {
+            _dir: dir,
+            path,
+            db,
+            bytes,
+            meta,
+            new_bytes,
+            new_meta,
+            tracks,
+            settings,
+            db_ref,
+            reporter,
+            attachment_id,
+            original,
+        }
+    }
+
+    fn write_errors(&mut self) -> [(&'static str, Option<DbError>); 11] {
+        [
+            (
+                "clear_write_lock",
+                Database::clear_write_lock(&self.path).err(),
+            ),
+            (
+                "insert",
+                self.db
+                    .insert_simple("dev", &self.new_meta, &self.new_bytes)
+                    .err(),
+            ),
+            (
+                "replace_recording_in_place",
+                self.db
+                    .replace_recording_in_place(
+                        &self.db_ref,
+                        &self.meta,
+                        &self.tracks,
+                        self.settings,
+                        &self.bytes,
+                    )
+                    .err(),
+            ),
+            (
+                "rename_identity",
+                self.db.rename_identity("dev", "renamed").err(),
+            ),
+            (
+                "set_tracks_shelved",
+                self.db.set_tracks_shelved(&self.db_ref, &[0], true).err(),
+            ),
+            (
+                "set_track_layout",
+                self.db
+                    .set_track_layout(
+                        &self.db_ref,
+                        &self.tracks,
+                        self.settings,
+                        TrackLayoutVisibility::Preserve,
+                    )
+                    .err(),
+            ),
+            (
+                "set_snap_blob",
+                self.db.set_snap_blob(&self.db_ref, b"updated").err(),
+            ),
+            (
+                "set_recording_ui_state",
+                self.db
+                    .set_recording_ui_state(
+                        &self.db_ref,
+                        &RecordingUiState::default(),
+                        &self.reporter,
+                    )
+                    .err(),
+            ),
+            (
+                "write_log_attachment_attribute",
+                self.db
+                    .write_log_attachment_attribute(
+                        &self.db_ref,
+                        LogAttachmentId::new_random(),
+                        &log_attachment("second.log"),
+                    )
+                    .err(),
+            ),
+            (
+                "delete_log_attachment_attribute",
+                self.db
+                    .delete_log_attachment_attribute(&self.db_ref, self.attachment_id)
+                    .err(),
+            ),
+            (
+                "delete_batch",
+                self.db.delete_batch(slice::from_ref(&self.db_ref)).err(),
+            ),
+        ]
+    }
+
+    fn assert_busy_and_unchanged(
+        &self,
+        errors: impl IntoIterator<Item = (&'static str, Option<DbError>)>,
+    ) {
+        for (operation, error) in errors {
+            assert!(
+                matches!(error, Some(DbError::Busy)),
+                "{operation} returned {error:?}"
+            );
+        }
+        assert_eq!(fs::read(&self.path).expect("database"), self.original);
+    }
+}
+
+#[cfg(feature = "backend-pure")]
 #[test_log::test]
 fn pure_backend_operations_under_a_live_writer_report_busy_and_keep_the_database() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("recordings.h5");
-    let mut db = Database::open_or_create(&path).expect("create");
-    let bytes = make_gtd_bytes(1_000, 5);
-    let meta = gt_history::extract_meta(&bytes).expect("meta");
-    let tracks = [TrackRange {
-        start: 0,
-        end: meta.nav_point_count,
-        state: TrackState::Live,
-    }];
-    let settings = fixtures::default_segmentation();
-    let db_ref = db.insert_simple("dev", &meta, &bytes).expect("insert");
-    let reporter = UiStateVersionReporter::default();
-    let attachment_id = LogAttachmentId::new_random();
-    db.set_snap_blob(&db_ref, b"snap").expect("set snap blob");
-    db.set_recording_ui_state(
-        &db_ref,
-        &RecordingUiState::with_hidden_track_numbers([0]),
-        &reporter,
-    )
-    .expect("set ui state");
-    db.write_log_attachment_attribute(&db_ref, attachment_id, &log_attachment("first.log"))
-        .expect("write attachment");
-    let original = fs::read(&path).expect("original database");
+    let mut fixture = PureLockContentionFixture::seed();
 
-    let editor = File::open_rw(&path).expect("editor takes the OS lock");
+    let editor = File::open_rw(&fixture.path).expect("editor takes the OS lock");
 
-    let errors = [
-        ("open_or_create", Database::open_or_create(&path).err()),
+    let read_and_duplicate_errors = [
+        (
+            "open_or_create",
+            Database::open_or_create(&fixture.path).err(),
+        ),
         (
             "open_existing_read_only",
-            ReadOnlyDatabase::open_existing_read_only(&path).err(),
+            ReadOnlyDatabase::open_existing_read_only(&fixture.path).err(),
         ),
-        ("list_recordings", db.list_recordings().err()),
-        ("is_duplicate", db.is_duplicate(&meta).err()),
-        ("contains", db.contains(&db_ref).err()),
-        ("load", db.load(&db_ref).err()),
-        ("stored_track_table", db.stored_track_table(&db_ref).err()),
-        ("snap_blob", db.snap_blob(&db_ref).err()),
+        ("list_recordings", fixture.db.list_recordings().err()),
+        ("is_duplicate", fixture.db.is_duplicate(&fixture.meta).err()),
+        ("contains", fixture.db.contains(&fixture.db_ref).err()),
+        ("load", fixture.db.load(&fixture.db_ref).err()),
+        (
+            "stored_track_table",
+            fixture.db.stored_track_table(&fixture.db_ref).err(),
+        ),
+        ("snap_blob", fixture.db.snap_blob(&fixture.db_ref).err()),
         (
             "recording_ui_state",
-            db.recording_ui_state(&db_ref, &reporter).err(),
+            fixture
+                .db
+                .recording_ui_state(&fixture.db_ref, &fixture.reporter)
+                .err(),
         ),
-        ("log_attachments", db.log_attachments(&db_ref).err()),
+        (
+            "log_attachments",
+            fixture.db.log_attachments(&fixture.db_ref).err(),
+        ),
         (
             "duplicate_insert",
-            db.insert_simple("dev", &meta, &bytes).err(),
-        ),
-        (
-            "replace_recording_in_place",
-            db.replace_recording_in_place(&db_ref, &meta, &tracks, settings, &bytes)
+            fixture
+                .db
+                .insert_simple("dev", &fixture.meta, &fixture.bytes)
                 .err(),
-        ),
-        (
-            "rename_identity",
-            db.rename_identity("dev", "renamed").err(),
-        ),
-        (
-            "set_tracks_shelved",
-            db.set_tracks_shelved(&db_ref, &[0], true).err(),
-        ),
-        (
-            "set_track_layout",
-            db.set_track_layout(&db_ref, &tracks, settings, TrackLayoutVisibility::Preserve)
-                .err(),
-        ),
-        ("set_snap_blob", db.set_snap_blob(&db_ref, b"updated").err()),
-        (
-            "set_recording_ui_state",
-            db.set_recording_ui_state(&db_ref, &RecordingUiState::default(), &reporter)
-                .err(),
-        ),
-        (
-            "write_log_attachment_attribute",
-            db.write_log_attachment_attribute(
-                &db_ref,
-                LogAttachmentId::new_random(),
-                &log_attachment("second.log"),
-            )
-            .err(),
-        ),
-        (
-            "delete_log_attachment_attribute",
-            db.delete_log_attachment_attribute(&db_ref, attachment_id)
-                .err(),
-        ),
-        (
-            "delete_batch",
-            db.delete_batch(slice::from_ref(&db_ref)).err(),
         ),
     ];
+    let write_errors = fixture.write_errors();
 
     drop(editor);
 
-    for (operation, error) in errors {
-        assert!(
-            matches!(error, Some(DbError::Busy)),
-            "{operation} returned {error:?}"
-        );
-    }
-    assert_eq!(fs::read(&path).expect("database"), original);
+    fixture.assert_busy_and_unchanged(read_and_duplicate_errors.into_iter().chain(write_errors));
+}
+
+#[cfg(feature = "backend-pure")]
+#[test_log::test]
+fn pure_backend_operations_under_a_live_reader_allow_reads_and_report_busy_on_writes() {
+    let mut fixture = PureLockContentionFixture::seed();
+
+    let reader = File::open(&fixture.path).expect("reader takes the shared OS lock");
+
+    let _ = Database::open_or_create(&fixture.path).expect("open_or_create shares the read lock");
+    let _ = ReadOnlyDatabase::open_existing_read_only(&fixture.path)
+        .expect("open_existing_read_only shares the read lock");
+    assert_eq!(
+        fixture.db.list_recordings().expect("list_recordings").len(),
+        1
+    );
+    assert!(
+        fixture
+            .db
+            .is_duplicate(&fixture.meta)
+            .expect("is_duplicate")
+    );
+    assert!(fixture.db.contains(&fixture.db_ref).expect("contains"));
+    assert_eq!(
+        fixture.db.load(&fixture.db_ref).expect("load").meta,
+        Some(fixture.meta)
+    );
+    assert_eq!(
+        fixture
+            .db
+            .stored_track_table(&fixture.db_ref)
+            .expect("stored_track_table")
+            .len(),
+        1
+    );
+    assert_eq!(
+        fixture
+            .db
+            .snap_blob(&fixture.db_ref)
+            .expect("snap_blob")
+            .as_deref(),
+        Some(b"snap".as_slice())
+    );
+    assert_eq!(
+        fixture
+            .db
+            .recording_ui_state(&fixture.db_ref, &fixture.reporter)
+            .expect("recording_ui_state"),
+        RecordingUiState::with_hidden_track_numbers([0])
+    );
+    assert_eq!(
+        fixture
+            .db
+            .log_attachments(&fixture.db_ref)
+            .expect("log_attachments")
+            .len(),
+        1
+    );
+
+    let write_errors = fixture.write_errors();
+
+    drop(reader);
+
+    fixture.assert_busy_and_unchanged(write_errors);
 }
 
 #[test_log::test]
