@@ -22,9 +22,16 @@ log.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+gt-bench-util = { path = "../gt-bench-util" }
 gt-hdf5-archive = { path = ".", features = ["test-util"] }
 rstest.workspace = true
 tempfile.workspace = true
+
+# Measures HDF5 archive pruning, column slice reads, day index lookup, and startup open.
+[[bench]]
+name = "archive_ops"
+harness = false
 
 [lints]
 workspace = true
