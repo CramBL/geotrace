@@ -34,6 +34,8 @@ use gt_test_utils::navigation_evidence_fixtures::{self, NavigationDetail};
 use gt_track_builder::{FixPlacementRule, SegmentationConfig};
 use gt_types::{LoadedFile, LoadedTrack, SatelliteQueryScope};
 #[cfg(feature = "backend-sys")]
+use hdf5::file::FileSpaceStrategy as NativeFileSpaceStrategy;
+#[cfg(feature = "backend-sys")]
 use hdf5::types::{FixedUnicode, VarLenUnicode};
 use hdf5::{File as NativeFile, ObjectReference1, ReferencedObject};
 use hdf5_pure::{
@@ -6940,4 +6942,61 @@ fn track_table_summary_reads_unordered_timestamps_and_preserves_tombstone_rows()
             nav_point_count: 6,
         }) if row == StoredTrackRowIndex::new(0)
     ));
+}
+
+#[cfg(feature = "backend-sys")]
+#[test_log::test]
+fn clean_native_open_or_create_leaves_the_database_file_unchanged() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("geotrace.h5");
+    {
+        let mut db = Database::open_or_create(&path).expect("create");
+        let bytes = make_gtd_bytes(1_000, 5);
+        let meta = gt_history::extract_meta(&bytes).expect("meta");
+        db.insert_simple("dev", &meta, &bytes).expect("insert");
+    }
+
+    let before = fs::read(&path).expect("database bytes before reopen");
+    let db = Database::open_or_create(&path).expect("reopen");
+    let after = fs::read(&path).expect("database bytes after reopen");
+
+    assert_eq!(after, before);
+    assert_eq!(db.list_recordings().expect("list").len(), 1);
+}
+
+#[cfg(feature = "backend-sys")]
+#[test_log::test]
+fn native_database_without_persistent_fsm_opens_through_the_write_probe_without_migrating() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("legacy_native.h5");
+    {
+        let file = NativeFile::create(&path).expect("create legacy native file");
+        file.new_attr::<i64>()
+            .create(SCHEMA_VERSION_ATTR)
+            .expect("schema attr")
+            .write_scalar(&CURRENT_SCHEMA_VERSION)
+            .expect("write schema");
+        file.create_group("by_identity").expect("by_identity");
+        file.create_group("meta").expect("meta");
+    }
+
+    let mut db = Database::open_or_create(&path).expect("open via write probe");
+    let strategy = NativeFile::open(&path)
+        .expect("reopen native")
+        .fcpl()
+        .expect("fcpl")
+        .file_space_strategy();
+    assert!(
+        !matches!(
+            strategy,
+            NativeFileSpaceStrategy::FreeSpaceManager { persist: true, .. }
+        ),
+        "a native-writable file without persistent FSM must not be migrated"
+    );
+
+    let bytes = make_gtd_bytes(2_000, 4);
+    let meta = gt_history::extract_meta(&bytes).expect("meta");
+    db.insert_simple("dev", &meta, &bytes)
+        .expect("insert into legacy native database");
+    assert_eq!(db.list_recordings().expect("list").len(), 1);
 }
