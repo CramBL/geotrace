@@ -155,15 +155,16 @@ impl<'a> Column<'a> {
     }
 
     pub fn rows(&self) -> Result<usize, ArchiveError> {
-        self.dataset()?
-            .shape()
-            .first()
-            .copied()
-            .ok_or_else(|| ArchiveError::Corrupt(format!("{} has no dimensions", self.name)))
+        let dataset = self.dataset()?;
+        dataset_rows(&dataset, self.name)
     }
 
     pub fn read<T: hdf5::H5Type + Clone>(&self) -> Result<Vec<T>, ArchiveError> {
-        Ok(self.dataset()?.read_1d::<T>().map(|array| array.to_vec())?)
+        let dataset = self.dataset()?;
+        if dataset.ndim() == 1 {
+            return Ok(dataset.read_raw::<T>()?);
+        }
+        Ok(dataset.read_1d::<T>()?.to_vec())
     }
 
     /// Reads `rows`, rejecting a range outside the column. HDF5 returns
@@ -172,22 +173,23 @@ impl<'a> Column<'a> {
         &self,
         rows: Range<usize>,
     ) -> Result<Vec<T>, ArchiveError> {
-        let available = self.rows()?;
-        if rows.end > available {
+        let dataset = self.dataset()?;
+        let shape = DatasetShape::of(&dataset, self.name)?;
+        if rows.end > shape.rows {
             return Err(ArchiveError::Corrupt(format!(
-                "{} holds {available} rows, requested {}..{}",
-                self.name, rows.start, rows.end
+                "{} holds {} rows, requested {}..{}",
+                self.name, shape.rows, rows.start, rows.end
             )));
         }
-        Ok(self
-            .dataset()?
-            .read_slice_1d::<T, _>(rows)
-            .map(|array| array.to_vec())?)
+        read_dataset_slice(&dataset, rows, shape)
     }
 
     pub fn append(&self, values: &[impl hdf5::H5Type]) -> Result<(), ArchiveError> {
         let dataset = self.dataset()?;
-        let start = self.rows()?;
+        let start = dataset_rows(&dataset, self.name)?;
+        if values.is_empty() {
+            return Ok(());
+        }
         dataset.resize([start + values.len()])?;
         Ok(dataset.write_slice(values, start..start + values.len())?)
     }
@@ -213,5 +215,69 @@ impl<'a> Column<'a> {
 
     pub fn truncate(&self, rows: usize) -> Result<(), ArchiveError> {
         Ok(self.dataset()?.resize([rows])?)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DatasetShape {
+    pub rows: usize,
+    pub is_1d: bool,
+}
+
+impl DatasetShape {
+    pub(crate) fn of(dataset: &Dataset, name: &str) -> Result<Self, ArchiveError> {
+        let shape = dataset.shape();
+        let rows = shape
+            .first()
+            .copied()
+            .ok_or_else(|| ArchiveError::Corrupt(format!("{name} has no dimensions")))?;
+        Ok(Self {
+            rows,
+            is_1d: shape.len() == 1,
+        })
+    }
+}
+
+pub(crate) fn dataset_rows(dataset: &Dataset, name: &str) -> Result<usize, ArchiveError> {
+    Ok(DatasetShape::of(dataset, name)?.rows)
+}
+
+pub(crate) fn read_dataset_slice<T: hdf5::H5Type + Clone>(
+    dataset: &Dataset,
+    rows: Range<usize>,
+    shape: DatasetShape,
+) -> Result<Vec<T>, ArchiveError> {
+    if rows.start == rows.end {
+        return Ok(Vec::new());
+    }
+    if rows.start == 0 && rows.end == shape.rows && shape.is_1d {
+        return Ok(dataset.read_raw::<T>()?);
+    }
+    let array = dataset.read_slice_1d::<T, _>(rows)?;
+    if array.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !array.is_standard_layout() {
+        return Ok(array.to_vec());
+    }
+    let expected_len = array.len();
+    let (vec, offset) = array.into_raw_vec_and_offset();
+    match offset {
+        Some(0) if vec.len() == expected_len => Ok(vec),
+        Some(start) => start
+            .checked_add(expected_len)
+            .and_then(|end| vec.get(start..end))
+            .map(<[T]>::to_vec)
+            .ok_or_else(|| {
+                ArchiveError::Corrupt(format!(
+                    "{} slice buffer out of bounds: offset {start}, len {expected_len}, buffer {}",
+                    dataset.name(),
+                    vec.len()
+                ))
+            }),
+        None => Err(ArchiveError::Backend(format!(
+            "{} slice buffer had no start offset for {expected_len} rows",
+            dataset.name()
+        ))),
     }
 }

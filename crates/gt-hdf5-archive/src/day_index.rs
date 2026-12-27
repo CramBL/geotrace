@@ -97,13 +97,8 @@ impl<'a> DayIndex<'a> {
         let Some(row) = self.row_of(day)? else {
             return Ok(None);
         };
-        let offsets: Vec<u64> = Column::new(self.group, OFFSET).read()?;
-        let counts: Vec<u32> = Column::new(self.group, COUNT).read()?;
-        let (Some(&offset), Some(&count)) = (offsets.get(row), counts.get(row)) else {
-            return Err(ArchiveError::Corrupt(format!(
-                "{day} is indexed at row {row} but has no extent"
-            )));
-        };
+        let offset = read_single_extent_value::<u64>(self.group, OFFSET, row, day)?;
+        let count = read_single_extent_value::<u32>(self.group, COUNT, row, day)?;
         let start = usize::try_from(offset)
             .map_err(|err| ArchiveError::Corrupt(format!("{day} offset {offset}: {err}")))?;
         let count = usize::try_from(count)
@@ -143,6 +138,20 @@ impl<'a> DayIndex<'a> {
         }
     }
 
+    /// Returns `Ok(true)` when any of `columns` has rows past the end of the
+    /// index, or `Err` when any column has fewer rows than the index reaches.
+    pub fn has_unindexed_rows(
+        &self,
+        data: &Group,
+        columns: &[&str],
+        archive_name: &str,
+    ) -> Result<bool, ArchiveError> {
+        Ok(!self
+            .check_unindexed_rows(data, columns, archive_name)?
+            .columns_with_extra
+            .is_empty())
+    }
+
     /// Cut rows past the end of the index from each of `columns`.
     ///
     /// An interrupted store leaves rows no day refers to: data columns are
@@ -155,24 +164,44 @@ impl<'a> DayIndex<'a> {
         columns: &[&str],
         archive_name: &str,
     ) -> Result<(), ArchiveError> {
+        let check = self.check_unindexed_rows(data, columns, archive_name)?;
+        for column in check.columns_with_extra {
+            log::warn!(
+                "Dropping {} unindexed rows from {archive_name} column {:?}",
+                column.extra_rows,
+                column.name
+            );
+            Column::new(data, column.name).truncate(check.indexed)?;
+        }
+        Ok(())
+    }
+
+    fn check_unindexed_rows<'b>(
+        &self,
+        data: &Group,
+        columns: &[&'b str],
+        archive_name: &str,
+    ) -> Result<UnindexedCheck<'b>, ArchiveError> {
         let indexed = self.rows_reached()?;
+        let mut columns_with_extra = Vec::new();
         for &name in columns {
-            let column = Column::new(data, name);
-            let rows = column.rows()?;
+            let rows = Column::new(data, name).rows()?;
             if rows < indexed {
                 return Err(ArchiveError::Corrupt(format!(
                     "{archive_name} column {name} holds {rows} rows but the day index reaches {indexed}"
                 )));
             }
             if rows > indexed {
-                log::warn!(
-                    "Dropping {} unindexed rows from {archive_name} column {name:?}",
-                    rows - indexed
-                );
-                column.truncate(indexed)?;
+                columns_with_extra.push(UnindexedColumn {
+                    name,
+                    extra_rows: rows - indexed,
+                });
             }
         }
-        Ok(())
+        Ok(UnindexedCheck {
+            indexed,
+            columns_with_extra,
+        })
     }
 
     /// How far into the data columns the index reaches.
@@ -187,6 +216,38 @@ impl<'a> DayIndex<'a> {
         }
         Ok(reached)
     }
+}
+
+struct UnindexedColumn<'a> {
+    name: &'a str,
+    extra_rows: usize,
+}
+
+struct UnindexedCheck<'a> {
+    indexed: usize,
+    columns_with_extra: Vec<UnindexedColumn<'a>>,
+}
+
+fn read_single_extent_value<T: hdf5::H5Type + Copy>(
+    group: &Group,
+    column: &str,
+    row: usize,
+    day: Date,
+) -> Result<T, ArchiveError> {
+    let dataset = group.dataset(column)?;
+    let available = crate::dataset_rows(&dataset, column)?;
+    if row >= available {
+        return Err(ArchiveError::Corrupt(format!(
+            "{day} is indexed at row {row} but has no extent"
+        )));
+    }
+    dataset
+        .read_slice_1d::<T, _>(row..row + 1)?
+        .first()
+        .copied()
+        .ok_or_else(|| {
+            ArchiveError::Corrupt(format!("{day} is indexed at row {row} but has no extent"))
+        })
 }
 
 /// Days since the Unix epoch, per stored day.

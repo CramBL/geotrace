@@ -12,8 +12,8 @@ use gt_hdf5_archive::prune::{
     ArchiveLayout, DeclinedRecovery, ExtentColumns, InterruptedDelete, PruneProgressSink, RowLevel,
 };
 use gt_hdf5_archive::{
-    ArchiveError, ArchiveFile, ArchiveFileBeingOpened, Column, ColumnFormat, ReadOnlyDayArchive,
-    WritableDayArchive, attributes, dates, test_util,
+    ArchiveError, ArchiveFile, ArchiveFileBeingOpened, Column, ColumnFormat, OpenArchive,
+    ReadOnlyDayArchive, WritableDayArchive, attributes, dates, test_util,
 };
 use hdf5::File;
 use hdf5::types::VarLenUnicode;
@@ -158,9 +158,8 @@ impl ReadOnlyDayArchive for BenchReadOnlyArchive {
     }
 
     fn interrupted_delete_in(
-        archive: &mut ArchiveFile,
+        file: &OpenArchive<'_>,
     ) -> Result<Option<InterruptedDelete>, Self::Error> {
-        let file = archive.open_read_only()?;
         let rows = file.group(ROWS_GROUP)?;
         let levels = [RowLevel {
             group: &rows,
@@ -168,7 +167,7 @@ impl ReadOnlyDayArchive for BenchReadOnlyArchive {
             extent: None,
         }];
         let layout = ArchiveLayout {
-            parent: &file,
+            parent: file,
             index_name: DAYS_GROUP,
             day_columns: &[],
             levels: &levels,
@@ -219,6 +218,18 @@ impl WritableDayArchive for BenchWritableArchive {
         };
         layout.recover_interrupted_delete(BENCH_ARCHIVE_NAME)?;
         Ok(())
+    }
+
+    fn has_unindexed_rows(file: &OpenArchive<'_>) -> Result<bool, Self::Error> {
+        let days = file.group(DAYS_GROUP)?;
+        let rows = file.group(ROWS_GROUP)?;
+        Ok(
+            DayIndex::new(&days).has_unindexed_rows(
+                &rows,
+                &FLAT_ROW_COLUMNS,
+                BENCH_ARCHIVE_NAME,
+            )?,
+        )
     }
 
     fn drop_unindexed_rows(archive: &mut ArchiveFileBeingOpened) -> Result<(), Self::Error> {
