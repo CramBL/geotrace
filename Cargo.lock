@@ -2286,7 +2286,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-c"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "geotrace-sdk",
  "geotrace-sdk-test-util",
@@ -2301,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-sdk"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bon",
  "geotrace-sdk-macros",
@@ -2334,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-sdk-macros"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "geotrace-sdk",
  "proc-macro2",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-sdk-units"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "insta",
  "proptest",

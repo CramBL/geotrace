@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-py"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "geotrace-sdk",
  "geotrace-sdk-units",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-sdk"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bon",
  "geotrace-sdk-macros",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-sdk-macros"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace-sdk-units"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "strum",
  "thiserror",
