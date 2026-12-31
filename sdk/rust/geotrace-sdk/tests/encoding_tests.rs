@@ -3,6 +3,8 @@
     reason = "test functions mix ? propagation with assert! - both are correct in test code"
 )]
 
+use std::num::NonZeroU32;
+
 use geotrace_sdk::jiff::Timestamp;
 use geotrace_sdk::{
     Angle, Annotation, AnnotationIcon, ChannelUnit, Constellation, Error, EventMarker, MarkerIcon,
@@ -12,7 +14,7 @@ use geotrace_sdk::{
 use geotrace_sdk_test_util as test_util;
 use hdf5_pure::{
     AttrValue, Datatype, DatatypeByteOrder, FileBuilder, FixedPointType, FloatingPointType,
-    FormatError, MantissaNormalization,
+    FormatError, MantissaNormalization, OpaqueType,
 };
 use rstest::rstest;
 
@@ -939,6 +941,8 @@ fn reduced_precision_dop_datatype() -> Result<Datatype, FormatError> {
 #[case::narrow_count("used_count", Ok(Datatype::FixedPoint(FixedPointType::u8())), vec![8])]
 #[case::narrow_dop("hdop", Ok(Datatype::FloatingPoint(FloatingPointType::ieee754_binary32(DatatypeByteOrder::LittleEndian))), 0.9_f32.to_le_bytes().to_vec())]
 #[case::dop_precision("hdop", reduced_precision_dop_datatype(), 0.9_f64.to_le_bytes().to_vec())]
+#[case::vax_dop("hdop", Ok(Datatype::FloatingPoint(FloatingPointType::ieee754_binary64(DatatypeByteOrder::Vax))), 0.9_f64.to_le_bytes().to_vec())]
+#[case::opaque_tag("state", Ok(Datatype::Opaque(OpaqueType::untagged(NonZeroU32::MIN))), vec![1])]
 fn malformed_navigation_column_types_fail_before_conversion(
     #[case] dataset: &str,
     #[case] datatype: Result<Datatype, FormatError>,
