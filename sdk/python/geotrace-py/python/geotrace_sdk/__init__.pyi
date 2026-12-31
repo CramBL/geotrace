@@ -1464,6 +1464,7 @@ class SatelliteUsageReport:
         reported_count: int | None = None,
         gps_time: datetime | None = None,
         sys_time: datetime | None = None,
+        boot_time_us: int | None = None,
     ) -> None:
         """Copy ordered rows with independent source clocks. At least one
         timezone-aware timestamp is required.
@@ -1498,6 +1499,12 @@ class SatelliteUsageReport:
         """Original host timestamp in UTC, or ``None`` when unreported."""
         ...
     @property
+    def boot_time_us(self) -> int | None:
+        """Exact microseconds from the producer's boot-clock origin, or ``None``
+        when absent.
+        """
+        ...
+    @property
     def normalized_time(self) -> datetime | None:
         """Placement timestamp on the common navigation clock, or ``None`` when
         placement is unreported.
@@ -1527,6 +1534,7 @@ class SatelliteObservationReport:
         reported_count: int | None = None,
         gps_time: datetime | None = None,
         sys_time: datetime | None = None,
+        boot_time_us: int | None = None,
     ) -> None:
         """Copy ordered rows with independent source clocks. At least one
         timezone-aware timestamp is required.
@@ -1559,6 +1567,12 @@ class SatelliteObservationReport:
     @property
     def sys_time(self) -> datetime | None:
         """Original host timestamp in UTC, or ``None`` when unreported."""
+        ...
+    @property
+    def boot_time_us(self) -> int | None:
+        """Exact microseconds from the producer's boot-clock origin, or ``None``
+        when absent.
+        """
         ...
     @property
     def normalized_time(self) -> datetime | None:

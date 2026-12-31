@@ -233,9 +233,11 @@ def test_report_equality_includes_scope_coverage_aggregate_and_clocks(
         {"reported_count": 0},
         {"gps_time": T0},
         {"sys_time": T0 + timedelta(seconds=1)},
+        {"boot_time_us": 0},
     ]
     for changes in variants:
         assert original != report_type([], **(arguments | changes))
+    assert original.boot_time_us is None
     assert original.input_order is None
     assert original.normalized_time is None
 
@@ -616,6 +618,125 @@ def test_status_only_loaded_point_equality_includes_all_satellite_evidence(
     assert (first == reopened) is (changed is None)
     assert math.isnan(first.lat) and math.isnan(reopened.lon)
     assert repr(first) == "NavPoint(lat=NaN, lon=NaN)"
+
+
+def test_satellite_report_boot_time_round_trips_with_mixed_presence() -> None:
+    max_boot_time_us = 2**64 - 2
+    readings: list[int | None] = [None, 0, 2**53 + 1, max_boot_time_us, 42]
+    clocks: list[tuple[datetime | None, datetime | None]] = [
+        (None, T0),
+        (T0, T0),
+        (None, T0),
+        (T0, None),
+        (T0, T0),
+    ]
+    builder = NavFileBuilder().add(NavFix(0, 0, gps_time=T0, sys_time=T0))
+    for reading, (gps_time, sys_time) in zip(readings, clocks, strict=True):
+        usage = SatelliteUsageReport(
+            [],
+            scope=GLOBAL,
+            coverage=SatelliteCoverage.COMPLETE,
+            gps_time=gps_time,
+            sys_time=sys_time,
+            boot_time_us=reading,
+        )
+        observation = SatelliteObservationReport(
+            [],
+            scope=GLOBAL,
+            coverage=SatelliteCoverage.COMPLETE,
+            gps_time=gps_time,
+            sys_time=sys_time,
+            boot_time_us=reading,
+        )
+        assert usage.boot_time_us == reading
+        assert observation.boot_time_us == reading
+        builder.add(usage).add(observation)
+
+    loaded = NavFile.from_bytes(builder.finish().to_bytes())
+    point = loaded.points[0]
+    assert [r.boot_time_us for r in point.usage_reports] == readings
+    assert [r.boot_time_us for r in point.observation_reports] == readings
+    assert point.usage_reports[3].sys_time is None
+    assert point.observation_reports[3].sys_time is None
+
+    rewritten = NavFile.from_bytes(loaded.to_bytes()).points[0]
+    assert [r.boot_time_us for r in rewritten.usage_reports] == readings
+    assert [r.boot_time_us for r in rewritten.observation_reports] == readings
+
+
+def test_satellite_reports_without_boot_time_read_as_none() -> None:
+    builder = NavFileBuilder().add(NavFix(0, 0, sys_time=T0))
+    reports: list[SatelliteUsageReport | SatelliteObservationReport] = [
+        SatelliteUsageReport(
+            [], scope=GLOBAL, coverage=SatelliteCoverage.COMPLETE, sys_time=T0
+        ),
+        SatelliteUsageReport(
+            [],
+            scope=GLOBAL,
+            coverage=SatelliteCoverage.COMPLETE,
+            sys_time=T0,
+            boot_time_us=None,
+        ),
+        SatelliteObservationReport(
+            [], scope=GLOBAL, coverage=SatelliteCoverage.COMPLETE, sys_time=T0
+        ),
+        SatelliteObservationReport(
+            [],
+            scope=GLOBAL,
+            coverage=SatelliteCoverage.COMPLETE,
+            sys_time=T0,
+            boot_time_us=None,
+        ),
+    ]
+    for report in reports:
+        assert report.boot_time_us is None
+        builder.add(report)
+
+    point = NavFile.from_bytes(builder.finish().to_bytes()).points[0]
+    assert [r.boot_time_us for r in point.usage_reports] == [None, None]
+    assert [r.boot_time_us for r in point.observation_reports] == [None, None]
+
+    fixture = (
+        Path(__file__).resolve().parents[4]
+        / "tests"
+        / "fixtures"
+        / "gold_dataset"
+        / "navigation_evidence.gtd"
+    )
+    loaded = NavFile.open(fixture)
+    usage_reports = [r for p in loaded.points for r in p.usage_reports]
+    observation_reports = [r for p in loaded.points for r in p.observation_reports]
+    assert usage_reports
+    assert observation_reports
+    assert all(r.boot_time_us is None for r in usage_reports)
+    assert all(r.boot_time_us is None for r in observation_reports)
+
+
+@pytest.mark.parametrize(
+    "report_type", [SatelliteUsageReport, SatelliteObservationReport]
+)
+@pytest.mark.parametrize(
+    ("boot_time_us", "expected_error"),
+    [
+        (-1, OverflowError),
+        (2**64 - 1, ValueError),
+        (2**64, OverflowError),
+        (2**128, OverflowError),
+    ],
+)
+def test_satellite_report_boot_time_rejects_out_of_range_values(
+    report_type: type[SatelliteUsageReport] | type[SatelliteObservationReport],
+    boot_time_us: int,
+    expected_error: type[Exception],
+) -> None:
+    with pytest.raises(expected_error):
+        report_type(
+            [],
+            scope=GLOBAL,
+            coverage=SatelliteCoverage.COMPLETE,
+            sys_time=T0,
+            boot_time_us=boot_time_us,
+        )
 
 
 def test_source_provided_nan_values_keep_ieee_inequality_after_readback(

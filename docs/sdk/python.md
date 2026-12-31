@@ -90,6 +90,9 @@ Each reading accepts `0` through `2**64 - 2`, the same range as `NavFix`'s `boot
 The reserved value `2**64 - 1` raises `ValueError`, and a negative or oversized reading raises `OverflowError`.
 A count of readings that differs from the count of samples raises `ValueError`.
 
+Pass `boot_time_us` to `SatelliteUsageReport` and `SatelliteObservationReport` to record optional boot-clock readings on satellite usage and observation reports.
+Read the readings back with `SatelliteUsageReport.boot_time_us` and `SatelliteObservationReport.boot_time_us`, using the same range and error rules as `NavFix`.
+
 Pair system and boot readings from the same device and observation.
 The producer selects the boot clock: Linux `CLOCK_BOOTTIME` includes suspend, while `CLOCK_MONOTONIC` excludes it.
 The [boot-time example](../../sdk/python/geotrace-py/examples/boot_time.py) uses synthetic `CLOCK_BOOTTIME` readings.

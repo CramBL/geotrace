@@ -12,6 +12,7 @@ the app).
 - Rust `SatelliteUsageReport`, `SatelliteObservationReport` and `SatelliteReport` support optional boot-clock readings persisted in `boot_time_us` datasets.
 - C `GtdSatelliteReportInputV2` and `GtdSatelliteReportInfoV2`, with `gtd_builder_add_satellite_usage_report_v2()`, `gtd_builder_add_satellite_observation_report_v2()`, `gtd_nav_file_get_satellite_usage_report_v2()` and `gtd_nav_file_get_satellite_observation_report_v2()`, support optional boot-clock readings on satellite usage and observation reports.
 - C++ `SatelliteUsageReport::boot_time` and `SatelliteObservationReport::boot_time` support optional boot-clock readings on satellite usage and observation reports.
+- Python `SatelliteUsageReport` and `SatelliteObservationReport` support an optional `boot_time_us` boot-clock reading.
 
 ### Changed
 
