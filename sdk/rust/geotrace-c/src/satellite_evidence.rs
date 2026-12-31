@@ -1,10 +1,11 @@
 use geotrace_sdk::{
-    ConstellationSet, NavFixTime, SatelliteCoverage, SatelliteIdentity, SatelliteMembership,
-    SatelliteObservation, SatelliteReportPlacement, SatelliteScope, SatelliteUsage,
+    BootTime, ConstellationSet, NavFixTime, SatelliteCoverage, SatelliteIdentity,
+    SatelliteMembership, SatelliteObservation, SatelliteReportPlacement, SatelliteScope,
+    SatelliteUsage,
 };
 
 use crate::error::GtdStatus;
-use crate::{GtdConstellation, GtdOptF32, GtdOptU32, GtdTimestamp};
+use crate::{GtdConstellation, GtdOptF32, GtdOptU32, GtdOptU64, GtdTimestamp};
 use crate::{navigation, optf32, timestamp};
 
 /// Membership is independent of satellite observations and navigation state.
@@ -257,8 +258,68 @@ pub struct GtdSatelliteReportInfo {
     pub placement_present: u8,
 }
 
+impl From<GtdSatelliteReportInfoV2> for GtdSatelliteReportInfo {
+    fn from(info: GtdSatelliteReportInfoV2) -> Self {
+        Self {
+            source: info.source.report,
+            row_count: info.row_count,
+            normalized_time: info.normalized_time,
+            input_order: info.input_order,
+            placement_present: info.placement_present,
+        }
+    }
+}
+
+/// Shared input metadata in the unchanged v1 layout, plus an optional boot-clock reading.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GtdSatelliteReportInputV2 {
+    /// Original clocks and recorded scope, coverage and aggregate.
+    pub report: GtdSatelliteReportInput,
+    /// Microseconds from the producer's boot-clock origin. Zero is valid.
+    /// A present `u64::MAX` is invalid. Clock selection is determined by the producer.
+    pub boot_time_us: GtdOptU64,
+}
+
+/// Initialize global complete report metadata with absent timestamps, count and boot time.
+/// Set at least one timestamp before ingestion.
+#[unsafe(no_mangle)]
+pub extern "C" fn gtd_satellite_report_input_v2_init() -> GtdSatelliteReportInputV2 {
+    GtdSatelliteReportInputV2 {
+        report: GtdSatelliteReportInput {
+            gps_time: timestamp::gtd_ts_none(),
+            sys_time: timestamp::gtd_ts_none(),
+            scope: GtdSatelliteScope {
+                kind: GtdSatelliteScopeKind::Global as u32,
+                constellation_mask: 0,
+            },
+            coverage: GtdSatelliteCoverage::Complete as u32,
+            reported_count: GtdOptU32::from(None),
+        },
+        boot_time_us: GtdOptU64::from(None),
+    }
+}
+
+/// All fields are caller-owned.
+/// Absent placement has `normalized_time == gtd_ts_none()`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GtdSatelliteReportInfoV2 {
+    /// Original clocks, boot-clock reading and recorded scope, coverage and aggregate.
+    pub source: GtdSatelliteReportInputV2,
+    /// Number of ordered source rows, including repeated identities.
+    pub row_count: usize,
+    /// Optional report placement time on the common navigation clock.
+    pub normalized_time: GtdTimestamp,
+    /// Zero-based insertion order across both report kinds when placement is present.
+    pub input_order: u64,
+    /// Zero for absent recorder placement, nonzero for present.
+    pub placement_present: u8,
+}
+
 pub(crate) struct RecordedSatelliteReportMetadata<'a> {
     pub(crate) time: NavFixTime,
+    pub(crate) boot_time: Option<BootTime>,
     pub(crate) scope: &'a SatelliteScope,
     pub(crate) coverage: SatelliteCoverage,
     pub(crate) reported_count: Option<u32>,
@@ -266,7 +327,7 @@ pub(crate) struct RecordedSatelliteReportMetadata<'a> {
     pub(crate) placement: Option<SatelliteReportPlacement>,
 }
 
-impl TryFrom<RecordedSatelliteReportMetadata<'_>> for GtdSatelliteReportInfo {
+impl TryFrom<RecordedSatelliteReportMetadata<'_>> for GtdSatelliteReportInfoV2 {
     type Error = GtdStatus;
 
     fn try_from(metadata: RecordedSatelliteReportMetadata<'_>) -> Result<Self, Self::Error> {
@@ -276,18 +337,21 @@ impl TryFrom<RecordedSatelliteReportMetadata<'_>> for GtdSatelliteReportInfo {
             _ => return Err(navigation::invalid_field("coverage")),
         };
         Ok(Self {
-            source: GtdSatelliteReportInput {
-                gps_time: metadata
-                    .time
-                    .gps_time()
-                    .map_or(timestamp::gtd_ts_none(), timestamp::ts_from_datetime),
-                sys_time: metadata
-                    .time
-                    .sys_time()
-                    .map_or(timestamp::gtd_ts_none(), timestamp::ts_from_datetime),
-                scope: GtdSatelliteScope::try_from(metadata.scope)?,
-                coverage,
-                reported_count: metadata.reported_count.into(),
+            source: GtdSatelliteReportInputV2 {
+                report: GtdSatelliteReportInput {
+                    gps_time: metadata
+                        .time
+                        .gps_time()
+                        .map_or(timestamp::gtd_ts_none(), timestamp::ts_from_datetime),
+                    sys_time: metadata
+                        .time
+                        .sys_time()
+                        .map_or(timestamp::gtd_ts_none(), timestamp::ts_from_datetime),
+                    scope: GtdSatelliteScope::try_from(metadata.scope)?,
+                    coverage,
+                    reported_count: metadata.reported_count.into(),
+                },
+                boot_time_us: metadata.boot_time.into(),
             },
             row_count: metadata.row_count,
             normalized_time: metadata

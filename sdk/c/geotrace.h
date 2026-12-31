@@ -753,6 +753,21 @@ typedef struct {
 } GtdSatelliteUsage;
 
 /**
+ * Shared input metadata in the unchanged v1 layout, plus an optional boot-clock reading.
+ */
+typedef struct {
+    /**
+     * Original clocks and recorded scope, coverage and aggregate.
+     */
+    GtdSatelliteReportInput report;
+    /**
+     * Microseconds from the producer's boot-clock origin. Zero is valid.
+     * A present `u64::MAX` is invalid. Clock selection is determined by the producer.
+     */
+    GtdOptU64 boot_time_us;
+} GtdSatelliteReportInputV2;
+
+/**
  * Measurements are optional independently. Measured zero remains present.
  * Present NaN measurements decode as absent after serialization.
  */
@@ -1087,6 +1102,33 @@ typedef struct {
      */
     uint8_t placement_present;
 } GtdSatelliteReportInfo;
+
+/**
+ * All fields are caller-owned.
+ * Absent placement has `normalized_time == gtd_ts_none()`.
+ */
+typedef struct {
+    /**
+     * Original clocks, boot-clock reading and recorded scope, coverage and aggregate.
+     */
+    GtdSatelliteReportInputV2 source;
+    /**
+     * Number of ordered source rows, including repeated identities.
+     */
+    size_t row_count;
+    /**
+     * Optional report placement time on the common navigation clock.
+     */
+    GtdTimestamp normalized_time;
+    /**
+     * Zero-based insertion order across both report kinds when placement is present.
+     */
+    uint64_t input_order;
+    /**
+     * Zero for absent recorder placement, nonzero for present.
+     */
+    uint8_t placement_present;
+} GtdSatelliteReportInfoV2;
 
 /**
  * One satellite data quality issue, returned by `gtd_nav_file_get_satellite_warning()`.
@@ -1567,6 +1609,16 @@ GtdStatus gtd_builder_add_satellite_usage_report(GtdFileBuilder *builder,
                                                  size_t row_count);
 
 /**
+ * Copy all source rows in order after checking the complete report, including optional boot time.
+ * A null @p rows pointer is valid when @p row_count is zero.
+ * Errors leave the builder unchanged. Input buffers may be released after this call.
+ */
+GtdStatus gtd_builder_add_satellite_usage_report_v2(GtdFileBuilder *builder,
+                                                    const GtdSatelliteReportInputV2 *report,
+                                                    const GtdSatelliteUsage *rows,
+                                                    size_t row_count);
+
+/**
  * Copy all source rows in order after checking the complete report.
  * A null @p rows pointer is valid when @p row_count is zero.
  * Errors leave the builder unchanged. Input buffers may be released after this call.
@@ -1575,6 +1627,16 @@ GtdStatus gtd_builder_add_satellite_observation_report(GtdFileBuilder *builder,
                                                        const GtdSatelliteReportInput *report,
                                                        const GtdSatelliteObservation *rows,
                                                        size_t row_count);
+
+/**
+ * Copy all source rows in order after checking the complete report, including optional boot time.
+ * A null @p rows pointer is valid when @p row_count is zero.
+ * Errors leave the builder unchanged. Input buffers may be released after this call.
+ */
+GtdStatus gtd_builder_add_satellite_observation_report_v2(GtdFileBuilder *builder,
+                                                          const GtdSatelliteReportInputV2 *report,
+                                                          const GtdSatelliteObservation *rows,
+                                                          size_t row_count);
 
 /**
  * Validate and canonicalize a channel unit label.
@@ -2036,6 +2098,15 @@ GtdStatus gtd_nav_file_get_satellite_usage_report(const GtdNavFile *file,
                                                   GtdSatelliteReportInfo *out);
 
 /**
+ * Return one canonical usage sample's metadata, including optional boot time, in @p out.
+ * Errors leave @p out unchanged and identify the invalid navigation or report index.
+ */
+GtdStatus gtd_nav_file_get_satellite_usage_report_v2(const GtdNavFile *file,
+                                                     size_t nav_point_index,
+                                                     size_t report_index,
+                                                     GtdSatelliteReportInfoV2 *out);
+
+/**
  * Copy one ordered source row into caller-owned @p out.
  * Errors leave @p out unchanged and identify the invalid navigation, report or row index.
  */
@@ -2053,6 +2124,15 @@ GtdStatus gtd_nav_file_get_satellite_observation_report(const GtdNavFile *file,
                                                         size_t nav_point_index,
                                                         size_t report_index,
                                                         GtdSatelliteReportInfo *out);
+
+/**
+ * Return one canonical observation sample's metadata, including optional boot time, in @p out.
+ * Errors leave @p out unchanged and identify the invalid navigation or report index.
+ */
+GtdStatus gtd_nav_file_get_satellite_observation_report_v2(const GtdNavFile *file,
+                                                           size_t nav_point_index,
+                                                           size_t report_index,
+                                                           GtdSatelliteReportInfoV2 *out);
 
 /**
  * Copy one ordered source row into caller-owned @p out.
@@ -2210,6 +2290,12 @@ GtdNavFixV3 gtd_nav_fix_v3_init(void);
  * Set at least one timestamp before ingestion.
  */
 GtdNavFixV3 gtd_nav_fix_v3_status_only_init(uint32_t state);
+
+/**
+ * Initialize global complete report metadata with absent timestamps, count and boot time.
+ * Set at least one timestamp before ingestion.
+ */
+GtdSatelliteReportInputV2 gtd_satellite_report_input_v2_init(void);
 
 /**
  * Whether @p snr_dbhz is the SNR some receiver firmware sends when it has no measurement:

@@ -2,15 +2,16 @@ use std::mem;
 use std::slice;
 
 use geotrace_sdk::{
-    NavFix, NavFixTime, SatelliteCoverage, SatelliteObservationReport, SatelliteScope,
-    SatelliteUsageReport,
+    BootTime, NavFix, NavFixTime, SatelliteCoverage, SatelliteObservation,
+    SatelliteObservationReport, SatelliteScope, SatelliteUsage, SatelliteUsageReport,
 };
 
 use super::GtdFileBuilder;
 use crate::error::{self, GtdStatus};
 use crate::navigation::TimestampArguments;
 use crate::{
-    GtdNavFixV2, GtdNavFixV3, GtdSatelliteObservation, GtdSatelliteReportInput, GtdSatelliteUsage,
+    GtdNavFixV2, GtdNavFixV3, GtdOptU64, GtdSatelliteObservation, GtdSatelliteReportInput,
+    GtdSatelliteReportInputV2, GtdSatelliteUsage,
 };
 
 /// Copy a navigation fix after checking every timestamp and metadata tag.
@@ -55,22 +56,33 @@ pub unsafe extern "C" fn gtd_builder_add_satellite_usage_report(
         let builder = nonnull_mut!(builder);
         let report = nonnull_ref!(report);
         // SAFETY: the caller supplies `row_count` readable rows for a non-null pointer.
-        let parsed = unsafe { report.parse_rows(rows, row_count, GtdSatelliteUsage::to_sdk) };
-        match parsed {
-            Ok(report) => {
-                builder.recorder_mut().add_satellite_usage_report(
-                    SatelliteUsageReport::builder()
-                        .time(report.time)
-                        .scope(report.scope)
-                        .coverage(report.coverage)
-                        .maybe_reported_count(report.reported_count)
-                        .satellites(report.rows)
-                        .build(),
-                );
-                GtdStatus::GTD_OK
+        let parsed = unsafe {
+            GtdSatelliteReportInputV2 {
+                report: *report,
+                boot_time_us: GtdOptU64::from(None),
             }
-            Err(status) => status,
-        }
+            .parse_rows(rows, row_count, GtdSatelliteUsage::to_sdk)
+        };
+        builder.ingest_parsed_usage_report(parsed)
+    })
+}
+
+/// Copy all source rows in order after checking the complete report, including optional boot time.
+/// A null @p rows pointer is valid when @p row_count is zero.
+/// Errors leave the builder unchanged. Input buffers may be released after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gtd_builder_add_satellite_usage_report_v2(
+    builder: *mut GtdFileBuilder,
+    report: *const GtdSatelliteReportInputV2,
+    rows: *const GtdSatelliteUsage,
+    row_count: usize,
+) -> GtdStatus {
+    error::run_catching_panics(|| {
+        let builder = nonnull_mut!(builder);
+        let report = nonnull_ref!(report);
+        // SAFETY: the caller supplies `row_count` readable rows for a non-null pointer.
+        let parsed = unsafe { report.parse_rows(rows, row_count, GtdSatelliteUsage::to_sdk) };
+        builder.ingest_parsed_usage_report(parsed)
     })
 }
 
@@ -88,22 +100,33 @@ pub unsafe extern "C" fn gtd_builder_add_satellite_observation_report(
         let builder = nonnull_mut!(builder);
         let report = nonnull_ref!(report);
         // SAFETY: the caller supplies `row_count` readable rows for a non-null pointer.
-        let parsed = unsafe { report.parse_rows(rows, row_count, GtdSatelliteObservation::to_sdk) };
-        match parsed {
-            Ok(report) => {
-                builder.recorder_mut().add_satellite_observation_report(
-                    SatelliteObservationReport::builder()
-                        .time(report.time)
-                        .scope(report.scope)
-                        .coverage(report.coverage)
-                        .maybe_reported_count(report.reported_count)
-                        .satellites(report.rows)
-                        .build(),
-                );
-                GtdStatus::GTD_OK
+        let parsed = unsafe {
+            GtdSatelliteReportInputV2 {
+                report: *report,
+                boot_time_us: GtdOptU64::from(None),
             }
-            Err(status) => status,
-        }
+            .parse_rows(rows, row_count, GtdSatelliteObservation::to_sdk)
+        };
+        builder.ingest_parsed_observation_report(parsed)
+    })
+}
+
+/// Copy all source rows in order after checking the complete report, including optional boot time.
+/// A null @p rows pointer is valid when @p row_count is zero.
+/// Errors leave the builder unchanged. Input buffers may be released after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gtd_builder_add_satellite_observation_report_v2(
+    builder: *mut GtdFileBuilder,
+    report: *const GtdSatelliteReportInputV2,
+    rows: *const GtdSatelliteObservation,
+    row_count: usize,
+) -> GtdStatus {
+    error::run_catching_panics(|| {
+        let builder = nonnull_mut!(builder);
+        let report = nonnull_ref!(report);
+        // SAFETY: the caller supplies `row_count` readable rows for a non-null pointer.
+        let parsed = unsafe { report.parse_rows(rows, row_count, GtdSatelliteObservation::to_sdk) };
+        builder.ingest_parsed_observation_report(parsed)
     })
 }
 
@@ -117,17 +140,62 @@ impl GtdFileBuilder {
             Err(status) => status,
         }
     }
+
+    fn ingest_parsed_usage_report(
+        &mut self,
+        parsed: Result<ParsedSatelliteReport<SatelliteUsage>, GtdStatus>,
+    ) -> GtdStatus {
+        match parsed {
+            Ok(report) => {
+                self.recorder_mut().add_satellite_usage_report(
+                    SatelliteUsageReport::builder()
+                        .time(report.time)
+                        .maybe_boot_time(report.boot_time)
+                        .scope(report.scope)
+                        .coverage(report.coverage)
+                        .maybe_reported_count(report.reported_count)
+                        .satellites(report.rows)
+                        .build(),
+                );
+                GtdStatus::GTD_OK
+            }
+            Err(status) => status,
+        }
+    }
+
+    fn ingest_parsed_observation_report(
+        &mut self,
+        parsed: Result<ParsedSatelliteReport<SatelliteObservation>, GtdStatus>,
+    ) -> GtdStatus {
+        match parsed {
+            Ok(report) => {
+                self.recorder_mut().add_satellite_observation_report(
+                    SatelliteObservationReport::builder()
+                        .time(report.time)
+                        .maybe_boot_time(report.boot_time)
+                        .scope(report.scope)
+                        .coverage(report.coverage)
+                        .maybe_reported_count(report.reported_count)
+                        .satellites(report.rows)
+                        .build(),
+                );
+                GtdStatus::GTD_OK
+            }
+            Err(status) => status,
+        }
+    }
 }
 
 struct ParsedSatelliteReport<Row> {
     time: NavFixTime,
+    boot_time: Option<BootTime>,
     scope: SatelliteScope,
     coverage: SatelliteCoverage,
     reported_count: Option<u32>,
     rows: Vec<Row>,
 }
 
-impl GtdSatelliteReportInput {
+impl GtdSatelliteReportInputV2 {
     unsafe fn parse_rows<Input: Copy, Row>(
         self,
         rows: *const Input,
@@ -143,12 +211,13 @@ impl GtdSatelliteReportInput {
             return Err(GtdStatus::GTD_ERR_OUT_OF_RANGE);
         }
         let time = TimestampArguments {
-            gps_time: self.gps_time,
-            sys_time: self.sys_time,
+            gps_time: self.report.gps_time,
+            sys_time: self.report.sys_time,
         }
         .into_nav_fix_time("a satellite report")?;
-        let scope = self.scope.to_sdk()?;
-        let coverage = self.coverage()?;
+        let boot_time = self.boot_time_us.to_boot_time()?;
+        let scope = self.report.scope.to_sdk()?;
+        let coverage = self.report.coverage()?;
         let rows = if row_count == 0 {
             &[][..]
         } else {
@@ -162,9 +231,10 @@ impl GtdSatelliteReportInput {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(ParsedSatelliteReport {
             time,
+            boot_time,
             scope,
             coverage,
-            reported_count: self.reported_count.to_opt(),
+            reported_count: self.report.reported_count.to_opt(),
             rows,
         })
     }
