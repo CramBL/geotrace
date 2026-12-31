@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use geotrace_sdk::{
-    ConstellationSet, PositionProvenance, SatelliteCoverage, SatelliteIdentity,
+    BootTime, ConstellationSet, PositionProvenance, SatelliteCoverage, SatelliteIdentity,
     SatelliteMembership, SatelliteObservation, SatelliteObservationReport, SatelliteScope,
     SatelliteUsage, SatelliteUsageReport, SolutionDimension, SolutionMethod, SolutionState,
 };
@@ -337,7 +337,7 @@ macro_rules! evidence_report {
             /// Copy ordered rows with independent source clocks.
             /// At least one timezone-aware timestamp is required.
             #[new]
-            #[pyo3(signature = (satellites, *, scope, coverage, reported_count=None, gps_time=None, sys_time=None))]
+            #[pyo3(signature = (satellites, *, scope, coverage, reported_count=None, gps_time=None, sys_time=None, boot_time_us=None))]
             fn new(
                 satellites: Vec<PyRef<'_, $row>>,
                 scope: &PySatelliteScope,
@@ -345,11 +345,14 @@ macro_rules! evidence_report {
                 reported_count: Option<u32>,
                 gps_time: Option<PyTimestamp>,
                 sys_time: Option<PyTimestamp>,
+                boot_time_us: Option<u64>,
             ) -> PyResult<Self> {
                 let time = timestamps::nav_fix_time_or_value_error(TimestampArguments { gps_time, sys_time })?;
+                let boot_time = timestamps::boot_time_or_value_error(boot_time_us)?;
                 Ok(Self {
                     inner: $rust::builder()
                         .time(time)
+                        .maybe_boot_time(boot_time)
                         .scope(scope.inner.clone())
                         .coverage(coverage.into())
                         .maybe_reported_count(reported_count)
@@ -393,6 +396,12 @@ macro_rules! evidence_report {
             #[getter]
             fn sys_time(&self) -> Option<PyTimestamp> {
                 self.inner.time.sys_time().map(PyTimestamp)
+            }
+
+            /// Exact microseconds from the producer's boot-clock origin, or `None` when absent.
+            #[getter]
+            fn boot_time_us(&self) -> Option<u64> {
+                self.inner.boot_time.map(BootTime::as_micros)
             }
 
             /// Placement timestamp on the common navigation clock,
