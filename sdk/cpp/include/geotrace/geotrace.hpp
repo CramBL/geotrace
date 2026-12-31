@@ -1429,7 +1429,8 @@ struct Channel {
     std::optional<ChannelUnit> unit;
     // Wrap period, none = linear: a `deg` channel without one is an unbounded angle.
     std::optional<Angle> period;
-    std::string description;             // empty = none
+    /** `std::nullopt` means absent. An empty string is a present description. */
+    std::optional<std::string> description;
     std::vector<std::string> components; // empty = scalar channel
     std::vector<Timestamp> times;
     std::vector<double> values;
@@ -1441,7 +1442,8 @@ struct ChannelView {
     std::optional<ChannelUnit> unit;
     // Wrap period, none = linear: a `deg` channel without one is an unbounded angle.
     std::optional<Angle> period;
-    std::string description;             // empty = none
+    /** `std::nullopt` means absent. An empty string is a present description. */
+    std::optional<std::string> description;
     std::vector<std::string> components; // empty = scalar channel
     std::vector<Timestamp> times;
     std::vector<double> values; // row-major, times.size() * max(components.size(), 1)
@@ -2163,8 +2165,7 @@ class FileBuilder {
         c_api_channel.name = channel.name.c_str();
         c_api_channel.unit = channel.unit ? channel.unit->label().c_str() : nullptr;
         c_api_channel.period_deg = detail::to_c(period_deg);
-        c_api_channel.description =
-            channel.description.empty() ? nullptr : channel.description.c_str();
+        c_api_channel.description = channel.description ? channel.description->c_str() : nullptr;
         c_api_channel.components = components.empty() ? nullptr : components.data();
         c_api_channel.n_components = components.size();
         c_api_channel.times = times.data();
@@ -2339,8 +2340,9 @@ class FileBuilder {
             return true;
         }
         const std::string channel_prefix = "channel \"" + channel.name + "\": the ";
-        if (recorded_nul_byte(GTD_ERR_INVALID_CHANNEL, channel_prefix + "description",
-                              channel.description)) {
+        if (channel.description &&
+            recorded_nul_byte(GTD_ERR_INVALID_CHANNEL, channel_prefix + "description",
+                              *channel.description)) {
             return true;
         }
         std::size_t index = 0;
@@ -2945,8 +2947,9 @@ class [[nodiscard]] NavFile {
         view.period = info.period_deg.present != 0
                           ? std::optional<Angle>{Angle::degrees(info.period_deg.value)}
                           : std::nullopt;
-        view.description =
-            info.description != nullptr ? std::string{info.description} : std::string{};
+        view.description = info.description != nullptr
+                               ? std::optional<std::string>{info.description}
+                               : std::nullopt;
         // The C SDK points `components` at `component_count` labels.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
         view.components.assign(info.components, info.components + info.component_count);

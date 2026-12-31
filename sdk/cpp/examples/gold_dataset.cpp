@@ -345,7 +345,9 @@ geotrace::Channel &channel_for_row(std::vector<geotrace::Channel> &channels,
     if (!period_deg.empty()) {
         channel.period = geotrace::Angle::degrees(required_double(period_deg));
     }
-    channel.description = description;
+    if (!description.empty()) {
+        channel.description = description;
+    }
     if (!components.empty()) {
         channel.components = split(components, ';');
     }
