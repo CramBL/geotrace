@@ -21,7 +21,7 @@ the app).
 ### Changed
 
 - **Breaking:** Rust SDK APIs take and return `jiff::Timestamp` and `jiff::SignedDuration` in place of `chrono::DateTime<Utc>` and `chrono::Duration`, the crate root re-exports `jiff` and `SignedDuration`, and `EventTime` converts from `SystemTime` through `TryFrom`.
-- Updated `hdf5-pure` to 0.49.0-rc.3.
+- Updated `hdf5-pure` to 0.49.0.
 - Multiple satellite reports can associate with one fix.
 - New recordings use GTD version 3, and readers accept versions 1, 2 and 3.
 - The Rust `EventMarkerPoint` struct has a new `time` field of type `EventTime`.
