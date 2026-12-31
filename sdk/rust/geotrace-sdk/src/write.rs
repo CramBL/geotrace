@@ -182,7 +182,7 @@ fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder) {
 }
 
 /// Write the boot-clock readings of a group that stores one reading per row.
-fn write_boot_times(group: &mut GroupBuilder, values: &[u64], chunk: u64) {
+pub(crate) fn write_boot_times(group: &mut GroupBuilder, values: &[u64], chunk: u64) {
     group
         .create_dataset("boot_time_us")
         .with_data::<u64>(values)

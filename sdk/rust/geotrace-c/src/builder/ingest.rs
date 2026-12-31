@@ -129,7 +129,11 @@ pub unsafe extern "C" fn gtd_builder_add_satellite_report(
         }
         builder
             .recorder_mut()
-            .add_satellite_report(SatelliteReport { time, tracked });
+            .add_satellite_report(SatelliteReport {
+                time,
+                boot_time: None,
+                tracked,
+            });
         GtdStatus::GTD_OK
     })
 }

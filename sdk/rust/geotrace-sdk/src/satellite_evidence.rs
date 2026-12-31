@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 use strum::IntoEnumIterator as _;
 
-use crate::{Constellation, NavFixTime, Satellite, SatelliteReport};
+use crate::{BootTime, Constellation, NavFixTime, Satellite, SatelliteReport};
 
 /// Constellation and PRN identify one satellite within a report.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -165,6 +165,8 @@ impl SatelliteReportPlacement {
 pub struct SatelliteUsageReport {
     /// Original receiver and host timestamps.
     pub time: NavFixTime,
+    /// Paired with the host timestamp by the producer, independently of receiver time.
+    pub boot_time: Option<BootTime>,
     /// Absent for evidence without recorder association metadata.
     pub placement: Option<SatelliteReportPlacement>,
     /// Explicit global or constellation-set scope.
@@ -183,6 +185,8 @@ pub struct SatelliteUsageReport {
 pub struct SatelliteObservationReport {
     /// Original receiver and host timestamps.
     pub time: NavFixTime,
+    /// Paired with the host timestamp by the producer, independently of receiver time.
+    pub boot_time: Option<BootTime>,
     /// Absent for evidence without recorder association metadata.
     pub placement: Option<SatelliteReportPlacement>,
     /// Explicit global or constellation-set scope.
@@ -225,6 +229,7 @@ impl SatelliteEvidence {
             return None;
         };
         if usage.time != observations.time
+            || usage.boot_time != observations.boot_time
             || usage.placement.map(|placement| placement.normalized_time)
                 != observations
                     .placement
@@ -259,6 +264,7 @@ impl SatelliteEvidence {
         };
         Some(SatelliteReport {
             time: observations.time,
+            boot_time: observations.boot_time,
             tracked,
         })
     }
@@ -270,6 +276,7 @@ impl From<&SatelliteReport> for SatelliteEvidence {
         Self {
             usage: vec![SatelliteUsageReport {
                 time: report.time,
+                boot_time: report.boot_time,
                 placement: None,
                 scope: SatelliteScope::Global,
                 coverage: SatelliteCoverage::Complete,
@@ -292,6 +299,7 @@ impl From<&SatelliteReport> for SatelliteEvidence {
             }],
             observations: vec![SatelliteObservationReport {
                 time: report.time,
+                boot_time: report.boot_time,
                 placement: None,
                 scope: SatelliteScope::Global,
                 coverage: SatelliteCoverage::Complete,

@@ -1,5 +1,5 @@
 use geotrace_sdk::{
-    Angle, Constellation, ConstellationSet, NavFix, NavFixTime, NavPoint, Satellite,
+    Angle, BootTime, Constellation, ConstellationSet, NavFix, NavFixTime, NavPoint, Satellite,
     SatelliteCoverage, SatelliteEvidence, SatelliteIdentity, SatelliteMembership,
     SatelliteObservation, SatelliteObservationReport, SatelliteReport, SatelliteReportPlacement,
     SatelliteScope, SatelliteUsage, SatelliteUsageReport, SignedDuration,
@@ -14,6 +14,7 @@ fn legacy_report() -> SatelliteReport {
             gps: test_util::base(),
             sys: test_util::base() + SignedDuration::from_secs(2),
         },
+        boot_time: BootTime::from_micros(42_000).ok(),
         tracked: vec![
             Satellite::builder()
                 .constellation(Constellation::Gps)
@@ -47,6 +48,8 @@ fn legacy_split_preserves_individual_rows_and_both_clocks() {
     };
     assert_eq!(usage.time, legacy.time);
     assert_eq!(observations.time, legacy.time);
+    assert_eq!(usage.boot_time, legacy.boot_time);
+    assert_eq!(observations.boot_time, legacy.boot_time);
     assert_eq!(usage.scope, SatelliteScope::Global);
     assert_eq!(observations.scope, SatelliteScope::Global);
     assert_eq!(usage.coverage, SatelliteCoverage::Complete);
@@ -151,6 +154,7 @@ fn absent_complete_empty_and_partial_empty_are_distinct() {
     let absent = SatelliteEvidence::default();
     let empty = SatelliteReport {
         time: NavFixTime::Receiver(test_util::base()),
+        boot_time: None,
         tracked: vec![],
     };
     let complete = SatelliteEvidence::from(&empty);
@@ -208,6 +212,14 @@ fn absent_complete_empty_and_partial_empty_are_distinct() {
             .usage
             .iter_mut()
             .for_each(|r| r.time = NavFixTime::Receiver(test_util::base())))]
+#[case::different_boot_times(|evidence: &mut SatelliteEvidence| evidence
+            .usage
+            .iter_mut()
+            .for_each(|r| r.boot_time = BootTime::from_micros(99_000).ok()))]
+#[case::missing_boot_time_on_one_kind(|evidence: &mut SatelliteEvidence| evidence
+            .observations
+            .iter_mut()
+            .for_each(|r| r.boot_time = None))]
 #[case::unknown_membership(|evidence: &mut SatelliteEvidence| evidence
             .usage
             .iter_mut()
@@ -282,6 +294,7 @@ fn consistent_aggregates_count_distinct_identities() {
 fn legacy_report_handles_bitset_and_overflow_prn_boundaries(#[case] prn: u32) {
     let legacy = SatelliteReport {
         time: NavFixTime::Receiver(test_util::base()),
+        boot_time: None,
         tracked: vec![
             Satellite::builder()
                 .constellation(Constellation::Qzss)

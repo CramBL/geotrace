@@ -96,6 +96,7 @@ fn minimal() -> NavFile {
 
     recorder.add_satellite_report(SatelliteReport {
         time: NavFixTime::Receiver(t0),
+        boot_time: None,
         tracked: vec![
             Satellite::builder()
                 .constellation(Constellation::Gps)

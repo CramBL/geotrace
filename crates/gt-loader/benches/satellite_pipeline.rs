@@ -315,7 +315,11 @@ fn satellite_report(time: NavFixTime, with_duplicates: bool) -> SatelliteReport 
                 .build(),
         );
     }
-    SatelliteReport { time, tracked }
+    SatelliteReport {
+        time,
+        boot_time: None,
+        tracked,
+    }
 }
 
 #[expect(

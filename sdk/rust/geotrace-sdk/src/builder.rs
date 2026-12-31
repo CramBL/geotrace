@@ -1268,6 +1268,7 @@ mod tests {
     fn report(tracked: Vec<Satellite>) -> InternalSatReport {
         InternalSatReport::from_sat_report(&SatelliteReport {
             time: NavFixTime::Receiver(Timestamp::from_second(1_748_000_000).expect("valid")),
+            boot_time: None,
             tracked,
         })
     }
@@ -1478,10 +1479,12 @@ mod tests {
         }
         recorder.add_satellite_report(SatelliteReport {
             time: NavFixTime::Receiver(t0 + SignedDuration::from_millis(500)),
+            boot_time: None,
             tracked: vec![sat(Constellation::Gps, 1)],
         });
         recorder.add_satellite_report(SatelliteReport {
             time: NavFixTime::Receiver(t1),
+            boot_time: None,
             tracked: vec![sat(Constellation::Gps, 2)],
         });
 

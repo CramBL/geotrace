@@ -26,7 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ## Boot timestamps
 
-Use `.boot_time(BootTime::from_micros(reading_us)?)` for a boot-clock reading paired with the host timestamp of a fix, and `.boot_times(readings)` for a channel's samples.
+Use `.boot_time(BootTime::from_micros(reading_us)?)` for a boot-clock reading paired with the host timestamp of a fix or a satellite report, and `.boot_times(readings)` for a channel's samples.
 An event marker takes the time as one `EventTime`, which pairs the host timestamp with an optional boot-clock reading.
 Omission means absent, and zero is valid.
 `BootTime::as_micros` preserves the exact integer value.
