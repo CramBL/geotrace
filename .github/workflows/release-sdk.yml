@@ -288,7 +288,7 @@ jobs:
           # doesn't error on "crate already exists". crates.io returns 403
           # without a User-Agent, so send one or the check always misses.
           publish() {
-            if curl -fsS -A "geotrace-release (+https://github.com/CramBL/geotrace)" "https://crates.io/api/v1/crates/$1/$VERSION" >/dev/null 2>&1; then
+            if curl -fsS -A "geotrace-release (+https://github.com/CramBK/geotrace)" "https://crates.io/api/v1/crates/$1/$VERSION" >/dev/null 2>&1; then
               echo "$1 $VERSION already on crates.io, skipping"
             else
               cargo publish -p "$1" "${@:2}"
@@ -516,12 +516,12 @@ jobs:
           lin_arm="$(dl aarch64-unknown-linux-gnu)"
           lin_x86="$(dl x86_64-unknown-linux-gnu)"
 
-          git clone "https://x-access-token:${TAP_TOKEN}@github.com/CramBL/homebrew-tap.git" tap
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/CramBK/homebrew-tap.git" tap
           mkdir -p tap/Formula
           cat > tap/Formula/geotrace-c.rb <<EOF
           class GeotraceC < Formula
             desc "C/C++ SDK for the GeoTrace .gtd navigation data format"
-            homepage "https://github.com/CramBL/geotrace"
+            homepage "https://github.com/CramBK/geotrace"
             version "${VERSION}"
             license "MIT"
 

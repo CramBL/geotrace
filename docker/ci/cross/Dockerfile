@@ -19,7 +19,7 @@ COPY --from=prepared / /
 
 ARG SOURCE_REVISION
 
-LABEL org.opencontainers.image.source="https://github.com/CramBL/geotrace" \
+LABEL org.opencontainers.image.source="https://github.com/CramBK/geotrace" \
       org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 ENV PATH="/opt/mold/bin:${PATH}"

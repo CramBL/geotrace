@@ -15,12 +15,12 @@ released libraries are static.
 ### Homebrew (Linux, macOS)
 
 ```sh
-brew install CramBL/homebrew-tap/geotrace-c
+brew install CramBK/homebrew-tap/geotrace-c
 ```
 
 ### Release archive (Linux, macOS, Windows)
 
-Download the archive for your target from the [releases page](https://github.com/CramBL/geotrace/releases),
+Download the archive for your target from the [releases page](https://github.com/CramBK/geotrace/releases),
 extract it, and add the extracted root to `CMAKE_PREFIX_PATH`.
 
 | Target | Archive |

@@ -24,11 +24,11 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/CramBL/geotrace"
-Repository = "https://github.com/CramBL/geotrace"
-Documentation = "https://github.com/CramBL/geotrace/blob/trunk/docs/sdk/python.md"
-Changelog = "https://github.com/CramBL/geotrace/blob/trunk/CHANGELOG_SDK.md"
-Issues = "https://github.com/CramBL/geotrace/issues"
+Homepage = "https://github.com/CramBK/geotrace"
+Repository = "https://github.com/CramBK/geotrace"
+Documentation = "https://github.com/CramBK/geotrace/blob/trunk/docs/sdk/python.md"
+Changelog = "https://github.com/CramBK/geotrace/blob/trunk/CHANGELOG_SDK.md"
+Issues = "https://github.com/CramBK/geotrace/issues"
 
 [dependency-groups]
 dev = ["maturin>=1,<2", "mypy>=1.11", "pytest>=8", "ruff>=0.6"]

@@ -14,12 +14,12 @@ headers, the static library, and the `GeoTraceC` CMake package config. The
 ### Homebrew (Linux, macOS)
 
 ```sh
-brew install CramBL/homebrew-tap/geotrace-c
+brew install CramBK/homebrew-tap/geotrace-c
 ```
 
 ### Release archive (Linux, macOS, Windows)
 
-Download the archive for your target from the [releases page](https://github.com/CramBL/geotrace/releases),
+Download the archive for your target from the [releases page](https://github.com/CramBK/geotrace/releases),
 extract it, and add the extracted root to `CMAKE_PREFIX_PATH`.
 
 | Target | Archive |
@@ -39,12 +39,12 @@ target_link_libraries(my_target PRIVATE GeoTrace::C)
 ```
 
 From an archive URL with FetchContent (no Rust toolchain). Replace the URL and
-hash with those from the [releases page](https://github.com/CramBL/geotrace/releases):
+hash with those from the [releases page](https://github.com/CramBK/geotrace/releases):
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(geotrace_c
-    URL      https://github.com/CramBL/geotrace/releases/download/geotrace-sdk-v0.7.0/geotrace-sdk-x86_64-unknown-linux-gnu.tar.gz
+    URL      https://github.com/CramBK/geotrace/releases/download/geotrace-sdk-v0.7.0/geotrace-sdk-x86_64-unknown-linux-gnu.tar.gz
     URL_HASH SHA256=<hash>)
 FetchContent_MakeAvailable(geotrace_c)
 list(APPEND CMAKE_PREFIX_PATH "${geotrace_c_SOURCE_DIR}")

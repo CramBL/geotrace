@@ -26,7 +26,7 @@ Stop active MCP sessions before updating GeoTrace on Windows.
 ### macOS Gatekeeper
 
 GeoTrace releases ship `geotrace` as an unsigned binary.
-If Gatekeeper blocks the binary from the [official release](https://github.com/CramBL/geotrace/releases/latest), remove its quarantine attribute with `xattr`.
+If Gatekeeper blocks the binary from the [official release](https://github.com/CramBK/geotrace/releases/latest), remove its quarantine attribute with `xattr`.
 Substitute the path from your installation.
 
 ```sh

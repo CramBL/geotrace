@@ -83,22 +83,22 @@ GeoTrace is a desktop app for Linux, macOS, and Windows (x86-64 and ARM64).
 Linux / macOS (shell):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/CramBL/geotrace/releases/latest/download/geotrace-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/CramBK/geotrace/releases/latest/download/geotrace-installer.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/CramBL/geotrace/releases/latest/download/geotrace-installer.ps1 | iex
+irm https://github.com/CramBK/geotrace/releases/latest/download/geotrace-installer.ps1 | iex
 ```
 
 Homebrew (Linux / macOS):
 
 ```sh
-brew install CramBL/homebrew-tap/geotrace
+brew install CramBK/homebrew-tap/geotrace
 ```
 
-Windows installer: download the `.msi` for your architecture from the [latest release](https://github.com/CramBL/geotrace/releases/latest).
+Windows installer: download the `.msi` for your architecture from the [latest release](https://github.com/CramBK/geotrace/releases/latest).
 
 GeoTrace checks for a newer release on startup and offers to update.
 Installs from the shell/PowerShell installer update in place, any other install is pointed at the downloads page.

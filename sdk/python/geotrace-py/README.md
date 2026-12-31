@@ -4,7 +4,7 @@ Python bindings for the GeoTrace SDK: read and write `.gtd` GNSS/GPS navigation
 data files.
 
 `.gtd` is the open binary recording format used by
-[GeoTrace](https://github.com/CramBL/geotrace), a desktop application for
+[GeoTrace](https://github.com/CramBK/geotrace), a desktop application for
 visualizing GPS/GNSS navigation data: position traces on a map, satellite signal
 quality, event markers, and filtering.
 
@@ -101,20 +101,20 @@ logging.getLogger("geotrace_sdk").setLevel(logging.DEBUG)
 ## Examples
 
 Runnable examples are in
-[`sdk/python/geotrace-py/examples`](https://github.com/CramBL/geotrace/tree/trunk/sdk/python/geotrace-py/examples):
+[`sdk/python/geotrace-py/examples`](https://github.com/CramBK/geotrace/tree/trunk/sdk/python/geotrace-py/examples):
 
-- [`write_basic`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/write_basic.py): minimal write workflow.
-- [`read_file`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/read_file.py): read a `.gtd` file and print a content summary.
-- [`with_satellites`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/with_satellites.py): pair each fix with a satellite visibility report.
-- [`event_markers`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/event_markers.py): write and read hierarchical event markers.
-- [`from_csv`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/from_csv.py): convert CSV rows into a `.gtd` file.
-- [`from_multiple_sources`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/from_multiple_sources.py): merge fixes and events from separate sources.
-- [`gold_dataset`](https://github.com/CramBL/geotrace/blob/trunk/sdk/python/geotrace-py/examples/gold_dataset.py): build the cross-SDK reference file and verify the round-trip.
+- [`write_basic`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/write_basic.py): minimal write workflow.
+- [`read_file`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/read_file.py): read a `.gtd` file and print a content summary.
+- [`with_satellites`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/with_satellites.py): pair each fix with a satellite visibility report.
+- [`event_markers`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/event_markers.py): write and read hierarchical event markers.
+- [`from_csv`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/from_csv.py): convert CSV rows into a `.gtd` file.
+- [`from_multiple_sources`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/from_multiple_sources.py): merge fixes and events from separate sources.
+- [`gold_dataset`](https://github.com/CramBK/geotrace/blob/trunk/sdk/python/geotrace-py/examples/gold_dataset.py): build the cross-SDK reference file and verify the round-trip.
 
 Full list and per-platform notes:
-[`docs/sdk/python.md`](https://github.com/CramBL/geotrace/blob/trunk/docs/sdk/python.md).
+[`docs/sdk/python.md`](https://github.com/CramBK/geotrace/blob/trunk/docs/sdk/python.md).
 
 ## Links
 
-- Source and issues: <https://github.com/CramBL/geotrace>
-- Changelog: <https://github.com/CramBL/geotrace/blob/trunk/CHANGELOG_SDK.md>
+- Source and issues: <https://github.com/CramBK/geotrace>
+- Changelog: <https://github.com/CramBK/geotrace/blob/trunk/CHANGELOG_SDK.md>
