@@ -288,9 +288,8 @@ Observation-only and partial independent reports remain available through the ne
 See the [Rust model and format reference](rust.md#satellite-evidence-values) for the complete coverage and projection rules.
 
 New writers use GTD v3.
-The compatible application reader is currently in the Unreleased app.
+GeoTrace 0.20.0 (`app/v0.20.0`) and later read GTD v3 files.
 App 0.19.0 and earlier require GTD v1/v2 files.
-Publish the compatible app reader before the synchronized SDK releases, and record its release version in the [release handoff](../../RELEASES.md#gtd-v3-release-order).
 
 ## Bundled raw-text logs
 
