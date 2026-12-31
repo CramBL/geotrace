@@ -1,4 +1,4 @@
-use hdf5_pure::{AttrValue, DeflateLevel, FileBuilder, GroupBuilder};
+use hdf5_pure::{AttrValue, DatasetCreateProperties, DeflateLevel, FileBuilder, GroupBuilder};
 
 use crate::BootTime;
 use crate::builder;
@@ -9,13 +9,55 @@ use crate::fixed_width_string::{
 };
 use crate::format_version::WRITTEN_FORMAT_VERSION;
 use crate::provenance::{SDK_COMMIT_TIME_ATTR, SDK_GIT_COMMIT_ATTR, SDK_VERSION_ATTR};
+use crate::satellite_codec;
 use crate::types::{
     Constellation, DebugTimeRepairTag, EventMarkerColor, MarkerIcon, Meta, NavFile,
 };
 
+pub(crate) struct DatasetProperties {
+    shuffled_1d: DatasetCreateProperties,
+    unshuffled_1d: DatasetCreateProperties,
+    rows_256: DatasetCreateProperties,
+}
+
+impl DatasetProperties {
+    fn fixed_width_rows(row_bytes: u64) -> DatasetCreateProperties {
+        let rows_per_chunk = (CHUNK_SIZE / row_bytes).max(1);
+        DatasetCreateProperties::new()
+            .with_chunks(&[rows_per_chunk, row_bytes])
+            .with_deflate(DEFLATE_LEVEL)
+    }
+
+    fn new() -> Self {
+        Self {
+            shuffled_1d: DatasetCreateProperties::new()
+                .with_chunks(&[CHUNK_SIZE])
+                .with_shuffle()
+                .with_deflate(DEFLATE_LEVEL),
+            unshuffled_1d: DatasetCreateProperties::new()
+                .with_chunks(&[CHUNK_SIZE])
+                .with_deflate(DEFLATE_LEVEL),
+            rows_256: Self::fixed_width_rows(256),
+        }
+    }
+
+    pub(crate) fn shuffled_1d(&self) -> DatasetCreateProperties {
+        self.shuffled_1d.clone()
+    }
+
+    pub(crate) fn unshuffled_1d(&self) -> DatasetCreateProperties {
+        self.unshuffled_1d.clone()
+    }
+
+    fn rows_256(&self) -> DatasetCreateProperties {
+        self.rows_256.clone()
+    }
+}
+
 /// Serialise `nav_file` to HDF5 bytes.
 pub(crate) fn build_hdf5(nav_file: &NavFile) -> Result<Vec<u8>, Error> {
     let mut fb = FileBuilder::new();
+    let properties = DatasetProperties::new();
 
     // Root attributes
     fb.set_attr(
@@ -57,12 +99,12 @@ pub(crate) fn build_hdf5(nav_file: &NavFile) -> Result<Vec<u8>, Error> {
         );
     }
 
-    write_nav_points(nav_file, &mut fb)?;
-    crate::satellite_codec::write(nav_file, &mut fb)?;
-    write_markers(nav_file, &mut fb)?;
-    write_event_markers(nav_file, &mut fb)?;
-    write_channels(nav_file, &mut fb);
-    write_bundled_logs(nav_file, &mut fb);
+    write_nav_points(nav_file, &mut fb, &properties)?;
+    satellite_codec::write(nav_file, &mut fb, &properties)?;
+    write_markers(nav_file, &mut fb, &properties)?;
+    write_event_markers(nav_file, &mut fb, &properties)?;
+    write_channels(nav_file, &mut fb, &properties);
+    write_bundled_logs(nav_file, &mut fb, &properties);
 
     Ok(fb.finish()?)
 }
@@ -88,13 +130,12 @@ fn set_provenance_attrs(fb: &mut FileBuilder, meta: &Meta) {
 /// Write ad-hoc channels as `channels/<name>/{time,value}`, with the channel's
 /// unit, wrap period, description, and (for vector channels) component labels as
 /// attributes on its group.
-fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder) {
+fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder, properties: &DatasetProperties) {
     let channels = nav_file.channels();
     if channels.is_empty() {
         return;
     }
 
-    let chunk = CHUNK_SIZE.max(1);
     let mut root = fb.create_group("channels");
     for channel in channels {
         let n = channel.times.len() as u64;
@@ -128,16 +169,14 @@ fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder) {
                 "units",
                 AttrValue::String(MICROS_SINCE_EPOCH_UNITS.to_owned()),
             )
-            .with_chunks(&[chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.shuffled_1d());
         if channel.boot_times.iter().any(Option::is_some) {
             let boot_times: Vec<u64> = channel
                 .boot_times
                 .iter()
                 .map(|reading| reading.map_or(BootTime::ABSENT_MICROS, BootTime::as_micros))
                 .collect();
-            write_boot_times(&mut grp, &boot_times, chunk);
+            write_boot_times(&mut grp, &boot_times, properties);
         }
         // A scalar channel is a 1-D `[n]` dataset. A vector channel is a 2-D
         // `[n, k]` dataset, so the components stay clock-locked in one column each.
@@ -148,19 +187,24 @@ fn write_channels(nav_file: &NavFile, fb: &mut FileBuilder) {
             let k = channel.component_count() as u64;
             // Keep ~CHUNK_SIZE elements per chunk by dividing the row count by
             // the column count, mirroring how the string datasets chunk by row.
+            let value_properties = DatasetCreateProperties::new()
+                .with_chunks(&[(CHUNK_SIZE / k).max(1), k])
+                .with_shuffle()
+                .with_deflate(DEFLATE_LEVEL);
             value
                 .with_shape(&[n, k])
-                .with_chunks(&[(chunk / k).max(1), k]);
+                .with_create_properties(value_properties);
         } else {
-            value.with_shape(&[n]).with_chunks(&[chunk]);
+            value
+                .with_shape(&[n])
+                .with_create_properties(properties.shuffled_1d());
         }
-        value.with_shuffle().with_deflate(DeflateLevel::Six);
         root.add_group(grp.finish());
     }
     fb.add_group(root.finish());
 }
 
-fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder) {
+fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder, properties: &DatasetProperties) {
     let bundled_logs = nav_file.bundled_logs();
     if bundled_logs.is_empty() {
         return;
@@ -174,15 +218,18 @@ fn write_bundled_logs(nav_file: &NavFile, fb: &mut FileBuilder) {
             .with_data::<u8>(bytes)
             .with_shape(&[bytes.len() as u64])
             .set_attr("encoding", AttrValue::String("utf-8".to_owned()))
-            .with_chunks(&[CHUNK_SIZE])
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.unshuffled_1d());
         root.add_group(grp.finish());
     }
     fb.add_group(root.finish());
 }
 
 /// Write the boot-clock readings of a group that stores one reading per row.
-pub(crate) fn write_boot_times(group: &mut GroupBuilder, values: &[u64], chunk: u64) {
+pub(crate) fn write_boot_times(
+    group: &mut GroupBuilder,
+    values: &[u64],
+    properties: &DatasetProperties,
+) {
     group
         .create_dataset("boot_time_us")
         .with_data::<u64>(values)
@@ -192,12 +239,14 @@ pub(crate) fn write_boot_times(group: &mut GroupBuilder, values: &[u64], chunk: 
             "absent_sentinel",
             AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
         )
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
 }
 
-fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> {
+fn write_nav_points(
+    nav_file: &NavFile,
+    fb: &mut FileBuilder,
+    properties: &DatasetProperties,
+) -> Result<(), Error> {
     let points = nav_file.nav_points();
     let n = points.len();
 
@@ -250,8 +299,6 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
 
     let mut grp = fb.create_group("nav_points");
 
-    let chunk = CHUNK_SIZE;
-
     if points.iter().any(|point| point.fix.boot_time.is_some()) {
         let boot_times: Vec<u64> = points
             .iter()
@@ -262,7 +309,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
                     .map_or(BootTime::ABSENT_MICROS, BootTime::as_micros)
             })
             .collect();
-        write_boot_times(&mut grp, &boot_times, chunk);
+        write_boot_times(&mut grp, &boot_times, properties);
     }
 
     grp.create_dataset("time")
@@ -272,9 +319,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             "units",
             AttrValue::String(MICROS_SINCE_EPOCH_UNITS.to_owned()),
         )
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("gps_time_us")
         .with_data::<u64>(&gps_times)
         .with_shape(&[n as u64])
@@ -286,9 +331,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             "absent_sentinel",
             AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
         )
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("sys_time_us")
         .with_data::<u64>(&sys_times)
         .with_shape(&[n as u64])
@@ -300,47 +343,35 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             "absent_sentinel",
             AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
         )
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("lat")
         .with_data::<f64>(&lats)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("lon")
         .with_data::<f64>(&lons)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("heading")
         .with_data::<f64>(&headings)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
         .set_attr("nan_means", AttrValue::String("absent".into()))
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("speed_mps")
         .with_data::<f64>(&speeds)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("m/s".into()))
         .set_attr("nan_means", AttrValue::String("absent".into()))
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("eph_m")
         .with_data::<f64>(&ephs)
         .with_shape(&[n as u64])
         .set_attr("units", AttrValue::String("metres".into()))
         .set_attr("nan_means", AttrValue::String("absent".into()))
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
 
     for (name, values, encoding) in [
         (
@@ -388,9 +419,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             .with_data::<u8>(&values)
             .with_shape(&[n as u64])
             .set_attr("encoding", AttrValue::String(encoding.into()))
-            .with_chunks(&[chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.shuffled_1d());
     }
     let used_counts: Vec<u32> = points
         .iter()
@@ -399,9 +428,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
     grp.create_dataset("used_count")
         .with_data::<u32>(&used_counts)
         .with_shape(&[n as u64])
-        .with_chunks(&[chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     for (name, values) in [
         (
             "hdop",
@@ -430,9 +457,7 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
             .with_shape(&[n as u64])
             .set_attr("units", AttrValue::String("dimensionless".into()))
             .set_attr("nan_means", AttrValue::String("absent".into()))
-            .with_chunks(&[chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.shuffled_1d());
     }
 
     fb.add_group(grp.finish());
@@ -440,7 +465,11 @@ fn write_nav_points(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Erro
     Ok(())
 }
 
-fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> {
+fn write_markers(
+    nav_file: &NavFile,
+    fb: &mut FileBuilder,
+    properties: &DatasetProperties,
+) -> Result<(), Error> {
     let markers = nav_file.markers();
     if markers.is_empty() {
         return Ok(());
@@ -465,8 +494,6 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
         )?);
     }
 
-    let k_chunk = CHUNK_SIZE.max(1);
-
     let mut grp = fb.create_group("markers");
     grp.create_dataset("time")
         .with_data::<i64>(&times)
@@ -475,23 +502,17 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
             "units",
             AttrValue::String(MICROS_SINCE_EPOCH_UNITS.to_owned()),
         )
-        .with_chunks(&[k_chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("lat")
         .with_data::<f64>(&lats)
         .with_shape(&[k as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
-        .with_chunks(&[k_chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("lon")
         .with_data::<f64>(&lons)
         .with_shape(&[k as u64])
         .set_attr("units", AttrValue::String("degrees".into()))
-        .with_chunks(&[k_chunk])
-        .with_shuffle()
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.shuffled_1d());
     grp.create_dataset("icon")
         .with_data::<u8>(&icons)
         .with_shape(&[k as u64])
@@ -499,10 +520,7 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
             "encoding",
             AttrValue::String(MarkerIcon::encoding_attribute()),
         )
-        .with_chunks(&[k_chunk])
-        .with_deflate(DeflateLevel::Six);
-    // Label rows are 256 B each. Chunk by 32 rows to stay at ~8 KiB per chunk.
-    let label_row_chunk = (CHUNK_SIZE / 256).max(1);
+        .with_create_properties(properties.unshuffled_1d());
     grp.create_dataset("label")
         .with_data::<u8>(&label_flat)
         .with_shape(&[k as u64, 256])
@@ -510,9 +528,7 @@ fn write_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> 
             "encoding",
             AttrValue::String("UTF-8 null-padded to 256 bytes, max 255 content bytes".into()),
         )
-        // Chunk by rows. Shuffle is a no-op for u8 (1-byte elements) so omit it.
-        .with_chunks(&[label_row_chunk, 256])
-        .with_deflate(DeflateLevel::Six);
+        .with_create_properties(properties.rows_256());
     fb.add_group(grp.finish());
 
     Ok(())
@@ -527,7 +543,11 @@ fn encode_field_row<const ROW_BYTES: usize>(
         .map_err(|source| Error::unwritable_field(location, source))
 }
 
-fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), Error> {
+fn write_event_markers(
+    nav_file: &NavFile,
+    fb: &mut FileBuilder,
+    properties: &DatasetProperties,
+) -> Result<(), Error> {
     let em = nav_file.event_markers();
     let styles = nav_file.event_marker_styles();
 
@@ -574,13 +594,9 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             )?);
         }
 
-        let n_chunk = CHUNK_SIZE.max(1);
-        let vp_row_chunk = (CHUNK_SIZE / 256).max(1);
-        let ann_row_chunk = (CHUNK_SIZE / 512).max(1);
-
         let mut grp = fb.create_group("event_markers");
         if em.iter().any(|marker| marker.time.boot_time.is_some()) {
-            write_boot_times(&mut grp, &boot_times, n_chunk);
+            write_boot_times(&mut grp, &boot_times, properties);
         }
         grp.create_dataset("sys_time_us")
             .with_data::<u64>(&sys_times)
@@ -593,24 +609,17 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 "absent_sentinel",
                 AttrValue::String(ABSENT_SENTINEL_LABEL.to_owned()),
             )
-            .with_chunks(&[n_chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.shuffled_1d());
         grp.create_dataset("lat")
             .with_data::<f64>(&lats)
             .with_shape(&[n as u64])
             .set_attr("units", AttrValue::String("degrees".into()))
-            .with_chunks(&[n_chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.shuffled_1d());
         grp.create_dataset("lon")
             .with_data::<f64>(&lons)
             .with_shape(&[n as u64])
             .set_attr("units", AttrValue::String("degrees".into()))
-            .with_chunks(&[n_chunk])
-            .with_shuffle()
-            .with_deflate(DeflateLevel::Six);
-        // `variant_path`: 256 B rows → chunk at CHUNK_SIZE/256 rows
+            .with_create_properties(properties.shuffled_1d());
         grp.create_dataset("variant_path")
             .with_data::<u8>(&vp_flat)
             .with_shape(&[n as u64, 256])
@@ -618,9 +627,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 "encoding",
                 AttrValue::String("UTF-8 null-padded to 256 bytes, max 255 content bytes".into()),
             )
-            .with_chunks(&[vp_row_chunk, 256])
-            .with_deflate(DeflateLevel::Six);
-        // annotation: 512 B rows → chunk at CHUNK_SIZE/512 rows
+            .with_create_properties(properties.rows_256());
         grp.create_dataset("annotation")
             .with_data::<u8>(&ann_flat)
             .with_shape(&[n as u64, 512])
@@ -628,8 +635,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 "encoding",
                 AttrValue::String("UTF-8 null-padded to 512 bytes, empty = no annotation".into()),
             )
-            .with_chunks(&[ann_row_chunk, 512])
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(DatasetProperties::fixed_width_rows(512));
         fb.add_group(grp.finish());
     }
 
@@ -669,16 +675,11 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
             )?);
         }
 
-        let m_chunk = (CHUNK_SIZE / 256).max(1);
-        let icon_chunk = (CHUNK_SIZE / 32).max(1);
-        let color_chunk = (CHUNK_SIZE / 8).max(1);
-
         let mut grp = fb.create_group("event_marker_styles");
         grp.create_dataset("variant_path")
             .with_data::<u8>(&vp_flat)
             .with_shape(&[m as u64, 256])
-            .with_chunks(&[m_chunk, 256])
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(properties.rows_256());
         grp.create_dataset("icon_name")
             .with_data::<u8>(&icon_flat)
             .with_shape(&[m as u64, 32])
@@ -686,8 +687,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 "encoding",
                 AttrValue::String("lowercase MarkerIcon variant name, null-padded".into()),
             )
-            .with_chunks(&[icon_chunk, 32])
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(DatasetProperties::fixed_width_rows(32));
         grp.create_dataset("color_hex")
             .with_data::<u8>(&color_flat)
             .with_shape(&[m as u64, 8])
@@ -695,8 +695,7 @@ fn write_event_markers(nav_file: &NavFile, fb: &mut FileBuilder) -> Result<(), E
                 "encoding",
                 AttrValue::String("#RRGGBB null-padded to 8 bytes".into()),
             )
-            .with_chunks(&[color_chunk, 8])
-            .with_deflate(DeflateLevel::Six);
+            .with_create_properties(DatasetProperties::fixed_width_rows(8));
         fb.add_group(grp.finish());
     }
 
@@ -713,6 +712,8 @@ pub(crate) fn decode_tracked_constellation(code: u8) -> Result<Constellation, Er
 /// (1 B for u8, 4 B for f32/u32, 8 B for f64/i64/u64), which is enough for
 /// deflate to compress effectively.
 const CHUNK_SIZE: u64 = 8_192;
+
+const DEFLATE_LEVEL: DeflateLevel = DeflateLevel::Six;
 
 /// The `units` attribute value shared by every microsecond timestamp dataset.
 const MICROS_SINCE_EPOCH_UNITS: &str = "microseconds since 1970-01-01T00:00:00Z";
@@ -732,17 +733,421 @@ pub(crate) const APPLIED_DEBUG_TIME_REPAIR_BACKWARD_JUMP_THRESHOLD_US_ATTR: &str
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::num::NonZeroU32;
 
-    use hdf5_pure::File;
+    use hdf5_pure::{File, FilterParameters, Group};
     use jiff::Timestamp;
 
     use super::*;
+    use crate::{
+        Angle, Annotation, BundledLog, Channel, EventMarker, EventMarkerIconChoice,
+        EventMarkerStyle, EventTime, NavFileBuilder, NavFix, NavFixTime, SatelliteCoverage,
+        SatelliteIdentity, SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
+        SatelliteScope, SatelliteUsage, SatelliteUsageReport,
+    };
 
     fn attrs_of_a_file_with(meta: &Meta) -> BTreeMap<String, AttrValue> {
         let mut fb = FileBuilder::new();
         set_provenance_attrs(&mut fb, meta);
         let file = File::from_bytes(fb.finish().expect("build")).expect("read");
         file.root().attrs().expect("attrs")
+    }
+
+    fn collect_dataset_settings(
+        group: &Group,
+        prefix: &str,
+        out: &mut BTreeMap<String, (Option<Vec<u64>>, Vec<FilterParameters>)>,
+    ) {
+        for name in group.datasets().expect("datasets") {
+            let dataset = group.dataset(&name).expect("dataset");
+            let path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let chunk_shape = dataset.chunk_shape().expect("chunk_shape");
+            let filters = dataset
+                .filter_pipeline()
+                .expect("filter_pipeline")
+                .into_iter()
+                .map(|filter| filter.parameters())
+                .collect();
+            out.insert(path, (chunk_shape, filters));
+        }
+        for name in group.groups().expect("groups") {
+            let subgroup = group.group(&name).expect("subgroup");
+            let next_prefix = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            collect_dataset_settings(&subgroup, &next_prefix, out);
+        }
+    }
+
+    fn full_nav_file() -> NavFile {
+        let t0 = "2026-02-01T15:00:00Z"
+            .parse::<Timestamp>()
+            .expect("valid timestamp");
+        let boot = BootTime::from_micros(1_000_000).expect("valid boot time");
+
+        let mut recorder = NavFileBuilder::new().open();
+        recorder.add_nav_fix(
+            NavFix::builder()
+                .time(NavFixTime::Receiver(t0))
+                .boot_time(boot)
+                .lat(Angle::degrees(51.5))
+                .lon(Angle::degrees(-0.1))
+                .build(),
+        );
+        recorder.add_satellite_usage_report(SatelliteUsageReport {
+            time: NavFixTime::Receiver(t0),
+            boot_time: Some(boot),
+            placement: None,
+            scope: SatelliteScope::Global,
+            coverage: SatelliteCoverage::Complete,
+            reported_count: Some(1),
+            satellites: vec![SatelliteUsage::new(
+                SatelliteIdentity::new(Constellation::Gps, 5),
+                SatelliteMembership::Used,
+            )],
+        });
+        recorder.add_satellite_observation_report(SatelliteObservationReport {
+            time: NavFixTime::Receiver(t0),
+            boot_time: Some(boot),
+            placement: None,
+            scope: SatelliteScope::Global,
+            coverage: SatelliteCoverage::Complete,
+            reported_count: Some(1),
+            satellites: vec![SatelliteObservation {
+                identity: SatelliteIdentity::new(Constellation::Gps, 5),
+                elevation: Some(45.0),
+                azimuth: Some(90.0),
+                snr: Some(32.5),
+            }],
+        });
+        recorder.add_annotation(
+            Annotation::builder()
+                .time(t0)
+                .label("mark")
+                .icon(MarkerIcon::Warning)
+                .build()
+                .expect("valid annotation"),
+        );
+        recorder.add_event_marker(
+            EventMarker::builder()
+                .time(EventTime::builder().sys_time(t0).boot_time(boot).build())
+                .variant_path("power/boot")
+                .annotation("started")
+                .build()
+                .expect("valid event marker"),
+        );
+        recorder.add_event_marker_style(
+            EventMarkerStyle::builder()
+                .variant_path("power/boot")
+                .icon(EventMarkerIconChoice::Icon(MarkerIcon::Warning))
+                .color("#ff0000")
+                .build()
+                .expect("valid event marker style"),
+        );
+
+        let scalar = Channel::builder()
+            .name("voltage")
+            .times(vec![t0])
+            .boot_times(vec![Some(boot)])
+            .values(vec![12.3])
+            .build()
+            .expect("scalar channel");
+        recorder.add_channel(scalar);
+
+        let vector = Channel::builder()
+            .name("accel")
+            .components(["x", "y", "z"])
+            .times(vec![t0])
+            .values(vec![0.1, 0.2, 9.8])
+            .build()
+            .expect("vector channel");
+        recorder.add_channel(vector);
+
+        recorder.add_bundled_log(
+            BundledLog::new("syslog", "2026-02-01T15:00:00Z boot ok\n").expect("valid log"),
+        );
+        recorder.finish().expect("finish")
+    }
+
+    #[test]
+    fn every_written_dataset_keeps_its_chunk_shape_and_filter_pipeline() {
+        let nav_file = full_nav_file();
+        let file = File::from_bytes(build_hdf5(&nav_file).expect("build")).expect("read");
+        let mut actual = BTreeMap::new();
+        collect_dataset_settings(&file.root(), "", &mut actual);
+
+        let shuffled_1 = vec![
+            FilterParameters::Shuffle(NonZeroU32::new(1).expect("non-zero")),
+            FilterParameters::Deflate(DeflateLevel::Six),
+        ];
+        let shuffled_4 = vec![
+            FilterParameters::Shuffle(NonZeroU32::new(4).expect("non-zero")),
+            FilterParameters::Deflate(DeflateLevel::Six),
+        ];
+        let shuffled_8 = vec![
+            FilterParameters::Shuffle(NonZeroU32::new(8).expect("non-zero")),
+            FilterParameters::Deflate(DeflateLevel::Six),
+        ];
+        let deflate_only = vec![FilterParameters::Deflate(DeflateLevel::Six)];
+
+        let expected: BTreeMap<String, (Option<Vec<u64>>, Vec<FilterParameters>)> = [
+            ("channels/accel/time", vec![8_192], shuffled_8.clone()),
+            ("channels/accel/value", vec![2_730, 3], shuffled_8.clone()),
+            (
+                "channels/voltage/boot_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            ("channels/voltage/time", vec![8_192], shuffled_8.clone()),
+            ("channels/voltage/value", vec![8_192], shuffled_8.clone()),
+            (
+                "event_marker_styles/color_hex",
+                vec![1_024, 8],
+                deflate_only.clone(),
+            ),
+            (
+                "event_marker_styles/icon_name",
+                vec![256, 32],
+                deflate_only.clone(),
+            ),
+            (
+                "event_marker_styles/variant_path",
+                vec![32, 256],
+                deflate_only.clone(),
+            ),
+            (
+                "event_markers/annotation",
+                vec![16, 512],
+                deflate_only.clone(),
+            ),
+            (
+                "event_markers/boot_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            ("event_markers/lat", vec![8_192], shuffled_8.clone()),
+            ("event_markers/lon", vec![8_192], shuffled_8.clone()),
+            ("event_markers/sys_time_us", vec![8_192], shuffled_8.clone()),
+            (
+                "event_markers/variant_path",
+                vec![32, 256],
+                deflate_only.clone(),
+            ),
+            ("logs/syslog/text", vec![8_192], deflate_only.clone()),
+            ("markers/icon", vec![8_192], deflate_only.clone()),
+            ("markers/label", vec![32, 256], deflate_only.clone()),
+            ("markers/lat", vec![8_192], shuffled_8.clone()),
+            ("markers/lon", vec![8_192], shuffled_8.clone()),
+            ("markers/time", vec![8_192], shuffled_8.clone()),
+            ("nav_points/boot_time_us", vec![8_192], shuffled_8.clone()),
+            ("nav_points/dimension", vec![8_192], shuffled_1.clone()),
+            ("nav_points/eph_m", vec![8_192], shuffled_8.clone()),
+            ("nav_points/gps_time_us", vec![8_192], shuffled_8.clone()),
+            ("nav_points/hdop", vec![8_192], shuffled_8.clone()),
+            ("nav_points/heading", vec![8_192], shuffled_8.clone()),
+            ("nav_points/lat", vec![8_192], shuffled_8.clone()),
+            ("nav_points/lon", vec![8_192], shuffled_8.clone()),
+            ("nav_points/method", vec![8_192], shuffled_1.clone()),
+            ("nav_points/pdop", vec![8_192], shuffled_8.clone()),
+            (
+                "nav_points/position_provenance",
+                vec![8_192],
+                shuffled_1.clone(),
+            ),
+            ("nav_points/speed_mps", vec![8_192], shuffled_8.clone()),
+            ("nav_points/state", vec![8_192], shuffled_1.clone()),
+            ("nav_points/sys_time_us", vec![8_192], shuffled_8.clone()),
+            ("nav_points/time", vec![8_192], shuffled_8.clone()),
+            ("nav_points/used_count", vec![8_192], shuffled_4.clone()),
+            ("nav_points/used_count_present", vec![8_192], shuffled_1),
+            ("nav_points/vdop", vec![8_192], shuffled_8.clone()),
+            (
+                "satellite_observation_reports/boot_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observation_reports/coverage",
+                vec![8_192],
+                deflate_only.clone(),
+            ),
+            (
+                "satellite_observation_reports/gps_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observation_reports/input_order",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observation_reports/nav_point_idx",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observation_reports/normalized_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observation_reports/reported_count",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_observation_reports/reported_count_present",
+                vec![8_192],
+                deflate_only.clone(),
+            ),
+            (
+                "satellite_observation_reports/scope",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_observation_reports/sys_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observations/azimuth",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_observations/constellation",
+                vec![8_192],
+                deflate_only.clone(),
+            ),
+            (
+                "satellite_observations/elevation",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_observations/prn",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_observations/report_idx",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_observations/snr",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_usage/constellation",
+                vec![8_192],
+                deflate_only.clone(),
+            ),
+            (
+                "satellite_usage/membership",
+                vec![8_192],
+                deflate_only.clone(),
+            ),
+            ("satellite_usage/prn", vec![8_192], shuffled_4.clone()),
+            (
+                "satellite_usage/report_idx",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_usage_reports/boot_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_usage_reports/coverage",
+                vec![8_192],
+                deflate_only.clone(),
+            ),
+            (
+                "satellite_usage_reports/gps_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_usage_reports/input_order",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_usage_reports/nav_point_idx",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_usage_reports/normalized_time_us",
+                vec![8_192],
+                shuffled_8.clone(),
+            ),
+            (
+                "satellite_usage_reports/reported_count",
+                vec![8_192],
+                shuffled_4.clone(),
+            ),
+            (
+                "satellite_usage_reports/reported_count_present",
+                vec![8_192],
+                deflate_only,
+            ),
+            ("satellite_usage_reports/scope", vec![8_192], shuffled_4),
+            (
+                "satellite_usage_reports/sys_time_us",
+                vec![8_192],
+                shuffled_8,
+            ),
+        ]
+        .into_iter()
+        .map(|(path, chunk, filters)| (path.to_owned(), (Some(chunk), filters)))
+        .collect();
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn empty_nav_file_datasets_keep_chunk_shape_and_filters() {
+        let nav_file = NavFile {
+            meta: Meta::default(),
+            debug_time_repair: None,
+            nav_points: Vec::new(),
+            markers: Vec::new(),
+            event_markers: Vec::new(),
+            event_marker_styles: Vec::new(),
+            channels: Vec::new(),
+            bundled_logs: Vec::new(),
+        };
+
+        let file = File::from_bytes(build_hdf5(&nav_file).expect("build")).expect("read");
+        let mut actual = BTreeMap::new();
+        collect_dataset_settings(&file.root(), "", &mut actual);
+
+        assert!(!actual.is_empty());
+        for (path, (chunk_shape, filters)) in actual {
+            assert_eq!(chunk_shape, Some(vec![CHUNK_SIZE]), "dataset {path}");
+            assert!(
+                matches!(
+                    filters.as_slice(),
+                    [
+                        FilterParameters::Shuffle(_),
+                        FilterParameters::Deflate(DeflateLevel::Six),
+                    ]
+                ),
+                "dataset {path}: unexpected filters {filters:?}"
+            );
+        }
     }
 
     #[test]
