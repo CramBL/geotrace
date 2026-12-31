@@ -10,6 +10,11 @@ the app).
 ### Changed
 
 - **Breaking:** The C++ SDK requires C++20.
+- **Breaking:** C++ `Channel::description` and `ChannelView::description` use `std::optional<std::string>`.
+
+### Fixed
+
+- Fixed C++ channel descriptions becoming absent when set to an empty string.
 
 ## [0.8.0] - 2026-12-31
 

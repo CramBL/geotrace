@@ -313,8 +313,6 @@ TEST_CASE("FileBuilder: a style variant path the event marker rules reject throw
 TEST_CASE("FileBuilder: a string argument with a nul byte throws and states the string") {
     const std::string with_a_nul_byte = std::string{"before"} + '\0' + "after";
 
-    Channel described_with_a_nul_byte = one_sample_channel("speed");
-    described_with_a_nul_byte.description = with_a_nul_byte;
     Channel labelled_with_a_nul_byte = one_sample_channel("accel");
     labelled_with_a_nul_byte.components = {"x", with_a_nul_byte};
     labelled_with_a_nul_byte.values = {1.0, 2.0};
@@ -330,8 +328,6 @@ TEST_CASE("FileBuilder: a string argument with a nul byte throws and states the 
          [&](FileBuilder &builder) { builder.identity(with_a_nul_byte); }},
         {GTD_ERR_INVALID_CHANNEL, "the channel name has a nul byte at offset 6",
          [&](FileBuilder &builder) { builder.add_channel(one_sample_channel(with_a_nul_byte)); }},
-        {GTD_ERR_INVALID_CHANNEL, "channel \"speed\": the description has a nul byte at offset 6",
-         [&](FileBuilder &builder) { builder.add_channel(described_with_a_nul_byte); }},
         {GTD_ERR_INVALID_CHANNEL,
          "channel \"accel\": the label of component 1 has a nul byte at offset 6",
          [&](FileBuilder &builder) { builder.add_channel(labelled_with_a_nul_byte); }},

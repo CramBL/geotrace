@@ -46,8 +46,6 @@ TEST_CASE("channels: scalar and vector survive write → from_bytes → read") {
         accel.times = {fix_timestamp(), after_fix_timestamp(std::chrono::seconds{1})};
         accel.values = {0.1, 0.2, 0.98, -0.1, 0.3, 1.02};
 
-        // A bare channel with no unit, period, or description exercises the
-        // empty-means-none marshalling on both write and read.
         Channel temp{};
         temp.name = "temp";
         temp.times = {fix_timestamp()};
@@ -88,7 +86,7 @@ TEST_CASE("channels: scalar and vector survive write → from_bytes → read") {
     auto temp = file.channel(2);
     CHECK(temp.name == "temp");
     CHECK(!temp.unit.has_value());
-    CHECK(temp.description.empty());
+    CHECK_FALSE(temp.description.has_value());
     CHECK_FALSE(temp.period.has_value());
 }
 
