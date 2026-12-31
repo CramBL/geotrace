@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.0 - 2026-12-31
+
 ### Added
 
 - **Plots:** Acceleration derived from consecutive fixes is available as a plot metric.
