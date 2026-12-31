@@ -14,6 +14,7 @@ the app).
 
 ### Fixed
 
+- Fixed C++ timestamp parsing accepting a valid prefix before a nul byte in an ISO timestamp string.
 - Fixed readers silently discarding conflicting navigation time columns in version 2 and 3 recordings.
 - Fixed C++ channel descriptions becoming absent when set to an empty string.
 - Fixed readers accepting channel value datasets with incorrect dimensions when the element count matches the timestamps and components.
