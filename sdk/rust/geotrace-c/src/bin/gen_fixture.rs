@@ -345,17 +345,17 @@ fn file_builder_with_one_nav_point(time_micros: i64) -> FileBuilder {
 /// One nav point and one satellite report whose `nav_point_idx` is 5, written
 /// through `hdf5_pure`.
 fn nav_point_idx_past_the_nav_points() -> Vec<u8> {
-    let t0 = 1_700_000_000_000_000u64;
+    let t0 = 1_700_000_000_000_000i64;
 
     let mut fb = FileBuilder::new();
     fb.set_attr("geotrace_version", AttrValue::String("2".into()));
 
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_data::<i64>(&[0])
+        .with_data::<i64>(&[t0])
         .with_shape(&[1]);
     np.create_dataset("gps_time_us")
-        .with_data::<u64>(&[t0])
+        .with_data::<u64>(&[t0.unsigned_abs()])
         .with_shape(&[1]);
     np.create_dataset("lat")
         .with_data::<f64>(&[51.5074])
@@ -376,7 +376,7 @@ fn nav_point_idx_past_the_nav_points() -> Vec<u8> {
         .with_data::<u64>(&[5])
         .with_shape(&[1]);
     sr.create_dataset("gps_time_us")
-        .with_data::<u64>(&[t0])
+        .with_data::<u64>(&[t0.unsigned_abs()])
         .with_shape(&[1]);
     fb.add_group(sr.finish());
 
@@ -419,3 +419,30 @@ const METADATA_WITH_A_NUL_BYTE: [(&str, &str); 5] = [
     ("meta_identity", "identity\0after"),
     ("meta_travel_mode", "car\0after"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use geotrace_sdk::{Error, NavFile};
+
+    #[test]
+    fn satellite_index_fixture_matches_the_generator() {
+        assert_eq!(
+            super::nav_point_idx_past_the_nav_points(),
+            include_bytes!("../../../../c/tests/fixtures/nav_point_idx_past_the_nav_points.gtd")
+                .as_slice()
+        );
+    }
+
+    #[test]
+    fn generated_satellite_index_fixture_reaches_the_index_error() {
+        let bytes = super::nav_point_idx_past_the_nav_points();
+        let result = NavFile::read(bytes.as_slice());
+        let Err(error @ Error::IndexPastTable { .. }) = result else {
+            panic!("expected IndexPastTable, got: {result:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "sat_reports/nav_point_idx: record 0 holds index 5, past the row count of nav_points (1)"
+        );
+    }
+}

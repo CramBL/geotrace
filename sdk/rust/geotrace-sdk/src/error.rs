@@ -550,6 +550,20 @@ pub enum Error {
         name: String,
     },
 
+    /// The navigation time axis differs from the receiver timestamp, or the host timestamp when
+    /// receiver time is absent.
+    #[error(
+        "nav_points/time: record {record} has {stored_time_us} microseconds, expected {effective_time_us} from the recorded clocks"
+    )]
+    NavigationTimeMismatch {
+        /// Zero-based navigation row.
+        record: usize,
+        /// Signed microseconds stored in `nav_points/time`.
+        stored_time_us: i64,
+        /// Signed microseconds from the effective timestamp.
+        effective_time_us: i64,
+    },
+
     #[error("failed to parse {unit} from {input:?}: {reason}")]
     ParseError {
         unit: &'static str,

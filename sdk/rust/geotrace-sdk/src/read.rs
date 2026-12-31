@@ -16,7 +16,7 @@ use crate::fixed_width_string::{
     AnnotationField, ColorHexField, FixedWidthString, FixedWidthStringError, IconNameField,
     MarkerLabelField, VariantPathField,
 };
-use crate::format_version::SUPPORTED_FORMAT_VERSIONS;
+use crate::format_version::{NAVIGATION_TIME_CONSISTENCY_MIN_VERSION, SUPPORTED_FORMAT_VERSIONS};
 use crate::provenance;
 use crate::size_checked_file::{ColumnContext, SizeCheckedFile, SizeCheckedGroup};
 use crate::types::{
@@ -230,13 +230,20 @@ fn read_nav_points(file: &SizeCheckedFile, version: u32) -> Result<Vec<NavPoint>
         .zip(speeds.iter())
         .zip(sys_times.iter())
         .zip(ephs.iter())
+        .zip(times.iter())
         .enumerate()
         .map(
             |(
                 record,
                 (
-                    (((((gps_time_us, lat_deg), lon_deg), heading_deg), speed_mps), sys_time_us),
-                    eph_val,
+                    (
+                        (
+                            ((((gps_time_us, lat_deg), lon_deg), heading_deg), speed_mps),
+                            sys_time_us,
+                        ),
+                        eph_val,
+                    ),
+                    stored_time_us,
                 ),
             )| {
                 let recorded = RecordedFixTimestamps {
@@ -260,6 +267,16 @@ fn read_nav_points(file: &SizeCheckedFile, version: u32) -> Result<Vec<NavPoint>
                 let Some(time) = NavFixTime::from_recorded(recorded) else {
                     return Err(Error::FixWithoutTimestamp { record });
                 };
+                let effective_time_us = time.effective().as_microsecond();
+                if version >= NAVIGATION_TIME_CONSISTENCY_MIN_VERSION
+                    && *stored_time_us != effective_time_us
+                {
+                    return Err(Error::NavigationTimeMismatch {
+                        record,
+                        stored_time_us: *stored_time_us,
+                        effective_time_us,
+                    });
+                }
                 Ok(NavPoint::from_legacy(
                     NavFix {
                         time,
