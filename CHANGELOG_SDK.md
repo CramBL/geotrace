@@ -18,6 +18,7 @@ the app).
 - Fixed readers silently discarding conflicting navigation time columns in version 2 and 3 recordings.
 - Fixed C++ channel descriptions becoming absent when set to an empty string.
 - Fixed readers accepting channel value datasets with incorrect dimensions when the element count matches the timestamps and components.
+- Fixed readers accepting multidimensional or scalar channel timestamp datasets when the element count matches the channel values.
 - Fixed readers discarding an incomplete final event marker style row when its variant path bytes extend past the complete rows.
 
 ## [0.8.0] - 2026-12-31
