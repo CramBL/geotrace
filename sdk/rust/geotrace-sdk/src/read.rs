@@ -3,9 +3,7 @@ use std::mem;
 use std::path::Path;
 
 use geotrace_sdk_units::{ChannelUnit, snr};
-use hdf5_pure::{
-    AttrValue, Dataset, Datatype, DatatypeByteOrder, FixedPointType, FloatingPointType,
-};
+use hdf5_pure::{AttrValue, Dataset, NumericKind};
 use jiff::Timestamp;
 use strum::IntoEnumIterator as _;
 
@@ -165,7 +163,7 @@ pub(crate) fn read_boot_times(
     rows: usize,
 ) -> Result<Vec<Option<BootTime>>, Error> {
     let Some(column) =
-        group.optional_typed_column(context, "boot_time_us", rows, &BOOT_TIME_DATATYPE)?
+        group.optional_typed_column(context, "boot_time_us", rows, NumericKind::U64)?
     else {
         return Ok(vec![None; rows]);
     };
@@ -182,10 +180,10 @@ fn navigation_column(
     group: &SizeCheckedGroup,
     dataset: &'static str,
     rows: usize,
-    expected_datatype: &Datatype,
+    expected_kind: NumericKind,
 ) -> Result<Dataset, Error> {
     group
-        .optional_typed_column(&ColumnContext::Navigation, dataset, rows, expected_datatype)?
+        .optional_typed_column(&ColumnContext::Navigation, dataset, rows, expected_kind)?
         .ok_or(Error::MissingNavigationColumn { dataset })
 }
 
@@ -327,45 +325,28 @@ fn read_navigation_metadata(
     group: &SizeCheckedGroup,
     points: &mut [NavPoint],
 ) -> Result<(), Error> {
-    let values =
-        navigation_column(group, "state", points.len(), &NAVIGATION_TAG_DATATYPE)?.read::<u8>()?;
+    let values = navigation_column(group, "state", points.len(), NumericKind::U8)?.read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.state = SolutionState::from_optional_wire_code(code, record)?;
     }
-    let values =
-        navigation_column(group, "method", points.len(), &NAVIGATION_TAG_DATATYPE)?.read::<u8>()?;
+    let values = navigation_column(group, "method", points.len(), NumericKind::U8)?.read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.method = SolutionMethod::from_optional_wire_code(code, record)?;
     }
-    let values = navigation_column(group, "dimension", points.len(), &NAVIGATION_TAG_DATATYPE)?
-        .read::<u8>()?;
+    let values =
+        navigation_column(group, "dimension", points.len(), NumericKind::U8)?.read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.dimension = SolutionDimension::from_optional_wire_code(code, record)?;
     }
-    let values = navigation_column(
-        group,
-        "position_provenance",
-        points.len(),
-        &NAVIGATION_TAG_DATATYPE,
-    )?
-    .read::<u8>()?;
+    let values = navigation_column(group, "position_provenance", points.len(), NumericKind::U8)?
+        .read::<u8>()?;
     for (record, (point, code)) in points.iter_mut().zip(values).enumerate() {
         point.fix.position_provenance = PositionProvenance::from_optional_wire_code(code, record)?;
     }
-    let counts = navigation_column(
-        group,
-        "used_count",
-        points.len(),
-        &NAVIGATION_COUNT_DATATYPE,
-    )?
-    .read::<u32>()?;
-    let presence = navigation_column(
-        group,
-        "used_count_present",
-        points.len(),
-        &NAVIGATION_TAG_DATATYPE,
-    )?
-    .read::<u8>()?;
+    let counts =
+        navigation_column(group, "used_count", points.len(), NumericKind::U32)?.read::<u32>()?;
+    let presence = navigation_column(group, "used_count_present", points.len(), NumericKind::U8)?
+        .read::<u8>()?;
     for (record, ((point, count), present)) in
         points.iter_mut().zip(counts).zip(presence).enumerate()
     {
@@ -381,18 +362,15 @@ fn read_navigation_metadata(
             }
         };
     }
-    let values =
-        navigation_column(group, "hdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read::<f64>()?;
+    let values = navigation_column(group, "hdop", points.len(), NumericKind::F64)?.read::<f64>()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.hdop = (!value.is_nan()).then_some(value);
     }
-    let values =
-        navigation_column(group, "vdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read::<f64>()?;
+    let values = navigation_column(group, "vdop", points.len(), NumericKind::F64)?.read::<f64>()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.vdop = (!value.is_nan()).then_some(value);
     }
-    let values =
-        navigation_column(group, "pdop", points.len(), &NAVIGATION_DOP_DATATYPE)?.read::<f64>()?;
+    let values = navigation_column(group, "pdop", points.len(), NumericKind::F64)?.read::<f64>()?;
     for (point, value) in points.iter_mut().zip(values) {
         point.fix.pdop = (!value.is_nan()).then_some(value);
     }
@@ -1919,11 +1897,3 @@ pub(crate) const MAX_LISTED_ENTRIES: usize = 20;
 const ABSENT_VALUE: &str = "—";
 
 const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
-
-const BOOT_TIME_DATATYPE: Datatype = Datatype::FixedPoint(FixedPointType::u64());
-
-const NAVIGATION_TAG_DATATYPE: Datatype = Datatype::FixedPoint(FixedPointType::u8());
-const NAVIGATION_COUNT_DATATYPE: Datatype = Datatype::FixedPoint(FixedPointType::u32());
-const NAVIGATION_DOP_DATATYPE: Datatype = Datatype::FloatingPoint(
-    FloatingPointType::ieee754_binary64(DatatypeByteOrder::LittleEndian),
-);

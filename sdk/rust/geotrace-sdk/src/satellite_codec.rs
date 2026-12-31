@@ -1,9 +1,6 @@
 use std::fmt::Write as _;
 
-use hdf5_pure::{
-    AttrValue, Dataset, Datatype, DatatypeByteOrder, FileBuilder, FixedPointType,
-    FloatingPointType, GroupBuilder,
-};
+use hdf5_pure::{AttrValue, Dataset, FileBuilder, GroupBuilder, NumericKind};
 use jiff::Timestamp;
 use strum::IntoEnumIterator as _;
 
@@ -18,27 +15,6 @@ use crate::{
     SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
     SatelliteReportPlacement, SatelliteScope, SatelliteUsage, SatelliteUsageReport,
 };
-
-#[derive(Clone, Copy)]
-enum NumericType {
-    U8,
-    U32,
-    U64,
-    F32,
-}
-
-impl NumericType {
-    fn datatype(self) -> Datatype {
-        match self {
-            Self::U8 => Datatype::FixedPoint(FixedPointType::u8()),
-            Self::U32 => Datatype::FixedPoint(FixedPointType::u32()),
-            Self::U64 => Datatype::FixedPoint(FixedPointType::u64()),
-            Self::F32 => Datatype::FloatingPoint(FloatingPointType::ieee754_binary32(
-                DatatypeByteOrder::LittleEndian,
-            )),
-        }
-    }
-}
 
 struct Columns {
     group: SizeCheckedGroup,
@@ -83,13 +59,13 @@ impl Columns {
         Ok(Some(Self { group, name, rows }))
     }
 
-    fn column(&self, name: &'static str, kind: NumericType) -> Result<Dataset, Error> {
+    fn column(&self, name: &'static str, expected_kind: NumericKind) -> Result<Dataset, Error> {
         self.group
             .optional_typed_column(
                 &ColumnContext::Satellite(self.name),
                 name,
                 self.rows,
-                &kind.datatype(),
+                expected_kind,
             )?
             .ok_or(Error::MissingSatelliteColumn {
                 group: self.name,
@@ -445,10 +421,10 @@ impl Columns {
             }
         }
         let times = self
-            .column("normalized_time_us", NumericType::U64)?
+            .column("normalized_time_us", NumericKind::U64)?
             .read::<u64>()?;
         let orders = self
-            .column("input_order", NumericType::U64)?
+            .column("input_order", NumericKind::U64)?
             .read::<u64>()?;
         let mut placements = Vec::with_capacity(self.rows);
         for (record, (time, order)) in times.into_iter().zip(orders).enumerate() {
@@ -472,21 +448,21 @@ impl Columns {
         let boot_times =
             read::read_boot_times(&self.group, &ColumnContext::Satellite(self.name), self.rows)?;
         let points = self
-            .column("nav_point_idx", NumericType::U64)?
+            .column("nav_point_idx", NumericKind::U64)?
             .read::<u64>()?;
         let gps = self
-            .column("gps_time_us", NumericType::U64)?
+            .column("gps_time_us", NumericKind::U64)?
             .read::<u64>()?;
         let sys = self
-            .column("sys_time_us", NumericType::U64)?
+            .column("sys_time_us", NumericKind::U64)?
             .read::<u64>()?;
-        let scopes = self.column("scope", NumericType::U32)?.read::<u32>()?;
-        let coverage = self.column("coverage", NumericType::U8)?.read::<u8>()?;
+        let scopes = self.column("scope", NumericKind::U32)?.read::<u32>()?;
+        let coverage = self.column("coverage", NumericKind::U8)?.read::<u8>()?;
         let counts = self
-            .column("reported_count", NumericType::U32)?
+            .column("reported_count", NumericKind::U32)?
             .read::<u32>()?;
         let count_presence = self
-            .column("reported_count_present", NumericType::U8)?
+            .column("reported_count_present", NumericKind::U8)?
             .read::<u8>()?;
         let supported_scope = Constellation::iter().fold(0_u32, |mask, constellation| {
             mask | (1 << constellation.wire_code())
@@ -575,11 +551,11 @@ impl Columns {
 
     fn read_identity_columns(&self) -> Result<IdentityColumns, Error> {
         Ok(IdentityColumns {
-            report_idx: self.column("report_idx", NumericType::U64)?.read::<u64>()?,
+            report_idx: self.column("report_idx", NumericKind::U64)?.read::<u64>()?,
             constellation: self
-                .column("constellation", NumericType::U8)?
+                .column("constellation", NumericKind::U8)?
                 .read::<u8>()?,
-            prn: self.column("prn", NumericType::U32)?.read::<u32>()?,
+            prn: self.column("prn", NumericKind::U32)?.read::<u32>()?,
         })
     }
 }
@@ -630,7 +606,7 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
         let metadata = columns.reports()?;
         let rows = usage_rows.ok_or(Error::MissingSatelliteGroup { group: USAGE_ROWS })?;
         let identity_columns = rows.read_identity_columns()?;
-        let memberships = rows.column("membership", NumericType::U8)?.read::<u8>()?;
+        let memberships = rows.column("membership", NumericKind::U8)?.read::<u8>()?;
         let row_counts = read::count_rows_per_slot(&identity_columns.report_idx, metadata.len());
         let mut report_points = Vec::with_capacity(metadata.len());
         let mut reports = Vec::with_capacity(metadata.len());
@@ -709,9 +685,9 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
             group: OBSERVATION_ROWS,
         })?;
         let identity_columns = rows.read_identity_columns()?;
-        let elevations = rows.column("elevation", NumericType::F32)?.read::<f32>()?;
-        let azimuths = rows.column("azimuth", NumericType::F32)?.read::<f32>()?;
-        let signals = rows.column("snr", NumericType::F32)?.read::<f32>()?;
+        let elevations = rows.column("elevation", NumericKind::F32)?.read::<f32>()?;
+        let azimuths = rows.column("azimuth", NumericKind::F32)?.read::<f32>()?;
+        let signals = rows.column("snr", NumericKind::F32)?.read::<f32>()?;
         let row_counts = read::count_rows_per_slot(&identity_columns.report_idx, metadata.len());
         let mut report_points = Vec::with_capacity(metadata.len());
         let mut reports = Vec::with_capacity(metadata.len());

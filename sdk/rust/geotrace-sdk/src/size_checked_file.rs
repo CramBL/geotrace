@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use hdf5_pure::{AttrValue, Dataset, Datatype, DatatypeByteOrder, File, FormatError, Group};
+use hdf5_pure::{AttrValue, Dataset, File, FormatError, Group, NumericKind};
 
 use crate::error::Error;
 
@@ -108,12 +108,12 @@ impl SizeCheckedGroup {
         context: &ColumnContext,
         dataset: &'static str,
         rows: usize,
-        expected_datatype: &Datatype,
+        expected_kind: NumericKind,
     ) -> Result<Option<Dataset>, Error> {
         let Some(column) = self.optional_dataset(dataset)? else {
             return Ok(None);
         };
-        self.check_typed_column(context, dataset, column, rows, expected_datatype)
+        self.check_typed_column(context, dataset, column, rows, expected_kind)
             .map(Some)
     }
 
@@ -146,7 +146,7 @@ impl SizeCheckedGroup {
         dataset: &'static str,
         column: Dataset,
         rows: usize,
-        expected_datatype: &Datatype,
+        expected_kind: NumericKind,
     ) -> Result<Dataset, Error> {
         let actual = column.shape()?;
         let expected = vec![rows as u64];
@@ -159,26 +159,8 @@ impl SizeCheckedGroup {
             });
         }
         let datatype = column.datatype()?;
-        let normalized_byte_order = |byte_order| match byte_order {
-            DatatypeByteOrder::BigEndian => DatatypeByteOrder::LittleEndian,
-            other => other,
-        };
-        // The wire fields occupy every bit regardless of padding flags.
-        let matches_datatype = match (&datatype, expected_datatype) {
-            (Datatype::FixedPoint(actual), Datatype::FixedPoint(expected)) => {
-                actual.size() == expected.size()
-                    && normalized_byte_order(actual.byte_order()) == expected.byte_order()
-                    && actual.with_padding(false, false).layout() == expected.layout()
-            }
-            (Datatype::FloatingPoint(actual), Datatype::FloatingPoint(expected)) => {
-                actual.size() == expected.size()
-                    && normalized_byte_order(actual.byte_order()) == expected.byte_order()
-                    && actual.with_padding(false, false, false).layout() == expected.layout()
-            }
-            _ => &datatype == expected_datatype,
-        };
-        if !matches_datatype {
-            let expected = format!("{expected_datatype:?}");
+        if datatype.numeric_kind() != Some(expected_kind) {
+            let expected = format!("{expected_kind:?}");
             let actual = format!("{datatype:?}");
             return Err(context.invalid_column_type(dataset, expected, actual));
         }
