@@ -7,8 +7,13 @@ the app).
 
 ## [unreleased]
 
+### Added
+
+- Rust `SatelliteUsageReport`, `SatelliteObservationReport` and `SatelliteReport` support optional boot-clock readings persisted in `boot_time_us` datasets.
+
 ### Changed
 
+- **Breaking:** Rust `SatelliteReport` has a `boot_time: Option<BootTime>` field.
 - **Breaking:** The C++ SDK requires C++20.
 - **Breaking:** C++ `Channel::description` and `ChannelView::description` use `std::optional<std::string>`.
 

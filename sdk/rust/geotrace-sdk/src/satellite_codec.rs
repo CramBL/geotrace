@@ -11,11 +11,12 @@ use crate::builder;
 use crate::error::{Error, FieldLocation};
 use crate::read;
 use crate::size_checked_file::{ColumnContext, SizeCheckedFile, SizeCheckedGroup};
+use crate::write;
 use crate::{
-    Constellation, ConstellationSet, NavFile, NavFixTime, NavPoint, RecordedFixTimestamps,
-    SatelliteCoverage, SatelliteEvidence, SatelliteIdentity, SatelliteMembership,
-    SatelliteObservation, SatelliteObservationReport, SatelliteReportPlacement, SatelliteScope,
-    SatelliteUsage, SatelliteUsageReport,
+    BootTime, Constellation, ConstellationSet, NavFile, NavFixTime, NavPoint,
+    RecordedFixTimestamps, SatelliteCoverage, SatelliteEvidence, SatelliteIdentity,
+    SatelliteMembership, SatelliteObservation, SatelliteObservationReport,
+    SatelliteReportPlacement, SatelliteScope, SatelliteUsage, SatelliteUsageReport,
 };
 
 #[derive(Clone, Copy)]
@@ -110,6 +111,7 @@ struct ReportColumns {
     nav_point_idx: Vec<u64>,
     gps: Vec<u64>,
     sys: Vec<u64>,
+    boot: Vec<u64>,
     scope: Vec<u32>,
     coverage: Vec<u8>,
     count: Vec<u32>,
@@ -121,6 +123,7 @@ struct ReportColumns {
 #[derive(Clone, Copy)]
 struct ReportMetadata<'a> {
     time: NavFixTime,
+    boot_time: Option<BootTime>,
     scope: &'a SatelliteScope,
     coverage: SatelliteCoverage,
     count: Option<u32>,
@@ -133,6 +136,7 @@ impl ReportColumns {
             nav_point_idx: Vec::with_capacity(capacity),
             gps: Vec::with_capacity(capacity),
             sys: Vec::with_capacity(capacity),
+            boot: Vec::with_capacity(capacity),
             scope: Vec::with_capacity(capacity),
             coverage: Vec::with_capacity(capacity),
             count: Vec::with_capacity(capacity),
@@ -166,6 +170,11 @@ impl ReportColumns {
             },
             record,
         )?);
+        self.boot.push(
+            metadata
+                .boot_time
+                .map_or(BootTime::ABSENT_MICROS, BootTime::as_micros),
+        );
         self.scope.push(match metadata.scope {
             SatelliteScope::Global => 0,
             SatelliteScope::Constellations(set) => {
@@ -214,6 +223,13 @@ impl ReportColumns {
                 .with_chunks(&[CHUNK_SIZE])
                 .with_shuffle()
                 .with_deflate(DEFLATE_LEVEL);
+        }
+        if self
+            .boot
+            .iter()
+            .any(|&reading| reading != BootTime::ABSENT_MICROS)
+        {
+            write::write_boot_times(&mut group, &self.boot, CHUNK_SIZE);
         }
         for (name, data) in [("scope", &self.scope), ("reported_count", &self.count)] {
             group
@@ -332,6 +348,7 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
                 point_index,
                 ReportMetadata {
                     time: report.time,
+                    boot_time: report.boot_time,
                     scope: &report.scope,
                     coverage: report.coverage,
                     count: report.reported_count,
@@ -354,6 +371,7 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
                 point_index,
                 ReportMetadata {
                     time: report.time,
+                    boot_time: report.boot_time,
                     scope: &report.scope,
                     coverage: report.coverage,
                     count: report.reported_count,
@@ -410,6 +428,7 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
 struct DecodedReport {
     point: u64,
     time: NavFixTime,
+    boot_time: Option<BootTime>,
     scope: SatelliteScope,
     coverage: SatelliteCoverage,
     count: Option<u32>,
@@ -459,6 +478,8 @@ impl Columns {
 
     fn reports(&self) -> Result<Vec<DecodedReport>, Error> {
         let placements = self.placements()?;
+        let boot_times =
+            read::read_boot_times(&self.group, &ColumnContext::Satellite(self.name), self.rows)?;
         let points = self
             .column("nav_point_idx", NumericType::U64)?
             .read::<u64>()?;
@@ -480,17 +501,20 @@ impl Columns {
             mask | (1 << constellation.wire_code())
         });
         let mut decoded = Vec::with_capacity(self.rows);
-        for (record, (((((((point, gps), sys), scope), coverage), count), present), placement)) in
-            points
-                .into_iter()
-                .zip(gps)
-                .zip(sys)
-                .zip(scopes)
-                .zip(coverage)
-                .zip(counts)
-                .zip(count_presence)
-                .zip(placements)
-                .enumerate()
+        for (
+            record,
+            ((((((((point, gps), sys), boot_time), scope), coverage), count), present), placement),
+        ) in points
+            .into_iter()
+            .zip(gps)
+            .zip(sys)
+            .zip(boot_times)
+            .zip(scopes)
+            .zip(coverage)
+            .zip(counts)
+            .zip(count_presence)
+            .zip(placements)
+            .enumerate()
         {
             let recorded = RecordedFixTimestamps {
                 gps: read::decode_optional_timestamp(
@@ -548,6 +572,7 @@ impl Columns {
             decoded.push(DecodedReport {
                 point,
                 time,
+                boot_time,
                 scope,
                 coverage,
                 count,
@@ -622,6 +647,7 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
             report_points.push(report.point);
             reports.push(SatelliteUsageReport {
                 time: report.time,
+                boot_time: report.boot_time,
                 placement: report.placement,
                 scope: report.scope,
                 coverage: report.coverage,
@@ -702,6 +728,7 @@ pub(crate) fn read(file: &SizeCheckedFile, points: &mut [NavPoint]) -> Result<bo
             report_points.push(report.point);
             reports.push(SatelliteObservationReport {
                 time: report.time,
+                boot_time: report.boot_time,
                 placement: report.placement,
                 scope: report.scope,
                 coverage: report.coverage,

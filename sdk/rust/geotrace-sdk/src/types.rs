@@ -226,7 +226,10 @@ pub struct NavFix {
 /// ```
 #[derive(bon::Builder, Debug, Clone, PartialEq)]
 pub struct SatelliteReport {
+    /// Original receiver and host timestamps.
     pub time: NavFixTime,
+    /// Paired with the host timestamp by the producer, independently of receiver time.
+    pub boot_time: Option<BootTime>,
     /// All satellites currently tracked (may include satellites not in the fix).
     pub tracked: Vec<Satellite>,
 }

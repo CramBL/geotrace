@@ -159,7 +159,7 @@ fn string_array_attr(attrs: &BTreeMap<String, AttrValue>, key: &str) -> Option<V
 }
 
 /// Read the boot readings of a group that stores one reading per row.
-fn read_boot_times(
+pub(crate) fn read_boot_times(
     group: &SizeCheckedGroup,
     context: &ColumnContext,
     rows: usize,
@@ -546,7 +546,11 @@ fn attach_satellite_data(
             report,
             np_idx,
         )?;
-        slot.push(SatelliteReport { time, tracked });
+        slot.push(SatelliteReport {
+            time,
+            boot_time: None,
+            tracked,
+        });
     }
     for (point, attached) in nav_points.iter_mut().zip(attached_by_point) {
         match attached {

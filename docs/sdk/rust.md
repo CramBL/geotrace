@@ -63,6 +63,8 @@ Receiver-only fixes can retain a boot reading.
 
 `EventMarker::builder().time(time)` takes the time of an event marker as one `EventTime`, which pairs the host timestamp with an optional boot-clock reading, and `Channel::builder().boot_times(readings)` records one reading per channel sample.
 `NavRecorder::add_event` and `NavRecorder::add_event_with_note` take the time of a typed event as a host timestamp, or as an `EventTime` built with `EventTime::builder()` that pairs the host timestamp with a boot-clock reading.
+`SatelliteUsageReport`, `SatelliteObservationReport` and `SatelliteReport` each have an optional `boot_time` field set with `.boot_time(BootTime::from_micros(reading_us)?)`.
+Boot-clock readings on satellite reports are raw monotonic readings and do not affect satellite association or clock normalization.
 
 The producer determines the clock's origin and suspend behavior.
 The `boot_timestamps` example simulates Linux `CLOCK_BOOTTIME`, which includes suspend time.
@@ -84,7 +86,7 @@ A receiver-only fix has no system/boot delta.
 Debug time repair changes system and receiver timestamps while preserving raw boot readings.
 
 The optional version 3 dataset `/nav_points/boot_time_us` contains one unsigned 64-bit integer per navigation point.
-The optional datasets `/event_markers/boot_time_us` and `/channels/<name>/boot_time_us` contain one unsigned 64-bit integer per event marker and per channel sample.
+The optional datasets `/event_markers/boot_time_us`, `/channels/<name>/boot_time_us`, `/satellite_usage_reports/boot_time_us` and `/satellite_observation_reports/boot_time_us` contain one unsigned 64-bit integer per event marker, channel sample, usage report and observation report.
 Each of these columns has the units attribute `microseconds since boot`, and an absent element is `u64::MAX`.
 Writers omit a column when every reading it holds is absent.
 Readers interpret a missing column as absent readings.
