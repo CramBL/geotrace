@@ -42,7 +42,19 @@ fn add_nav_points_group(fb: &mut FileBuilder, rows: &[StoredNavPointTimestampsUs
     let shape = [count as u64];
     let mut np = fb.create_group("nav_points");
     np.create_dataset("time")
-        .with_data::<i64>(&vec![0; count])
+        .with_data::<i64>(
+            &rows
+                .iter()
+                .map(|row| {
+                    if row.gps == u64::MAX {
+                        row.sys
+                    } else {
+                        row.gps
+                    }
+                    .cast_signed()
+                })
+                .collect::<Vec<_>>(),
+        )
         .with_shape(&shape);
     np.create_dataset("gps_time_us")
         .with_data::<u64>(&rows.iter().map(|row| row.gps).collect::<Vec<u64>>())
