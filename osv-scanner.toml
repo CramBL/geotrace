@@ -17,8 +17,3 @@ effectiveUntil = "2027-04-09T00:00:00Z"
 id = "RUSTSEC-2026-0372"
 reason = "Unmaintained after merger into zbus 6. Transitive dependency via eframe → accesskit_unix. accesskit_unix 0.24.2 is the latest release and requires zbus 5. See https://rustsec.org/advisories/RUSTSEC-2026-0372.html"
 effectiveUntil = "2027-04-09T00:00:00Z"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0724"
-reason = "Fixed in zbus 6.9.0. Transitive dependency via eframe → egui-winit → accesskit_winit → accesskit_unix. accesskit_unix 0.24.2 is the latest release and requires zbus 5 and atspi 0.29. See https://rustsec.org/advisories/RUSTSEC-2026-0724.html"
-effectiveUntil = "2027-03-27T00:00:00Z"
