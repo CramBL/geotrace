@@ -2,9 +2,13 @@
 #include <geotrace.h>
 #include <geotrace/geotrace.hpp>
 
+#include <array>
 #include <cstdint>
 #include <limits>
+#if GEOTRACE_CPP_EXCEPTIONS
 #include <stdexcept>
+#endif
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -57,11 +61,13 @@ TEST_CASE("try_from_seconds returns an error for a count past the range") {
     CHECK_FALSE(result.error().description.empty());
 }
 
+#if GEOTRACE_CPP_EXCEPTIONS
 TEST_CASE("from_seconds throws for a count past the range") {
     CHECK_THROWS_AS(
         static_cast<void>(Timestamp::from_seconds(std::numeric_limits<std::int64_t>::max())),
         std::out_of_range);
 }
+#endif
 
 TEST_CASE("try_from_micros returns an out-of-range error for INT64_MIN microseconds") {
     const Result<Timestamp> result =
@@ -71,11 +77,13 @@ TEST_CASE("try_from_micros returns an out-of-range error for INT64_MIN microseco
     CHECK(result.error().description == INT64_MIN_MICROS_PAST_THE_RANGE_MESSAGE);
 }
 
+#if GEOTRACE_CPP_EXCEPTIONS
 TEST_CASE("from_micros throws std::out_of_range for INT64_MIN microseconds") {
     CHECK_THROWS_AS(
         static_cast<void>(Timestamp::from_micros(std::numeric_limits<std::int64_t>::min())),
         std::out_of_range);
 }
+#endif
 
 TEST_CASE("from_iso8601 parses a timestamp to its microseconds") {
     CHECK(Timestamp::from_iso8601("2026-02-01T15:00:00+00:00").as_unix_micros() ==
@@ -103,8 +111,32 @@ TEST_CASE("try_from_iso8601 returns a parse error for a timestamp with no timezo
     CHECK(Timestamp::try_from_iso8601("2026-02-01T15:00:00").is_err());
 }
 
+#if GEOTRACE_CPP_EXCEPTIONS
 TEST_CASE("from_iso8601 throws for a string that is not a timestamp") {
     CHECK_THROWS_AS(static_cast<void>(Timestamp::from_iso8601("x")), geotrace::ParseError);
+}
+#endif
+
+TEST_CASE("ISO timestamp parsing returns a parse error for a nul byte anywhere in the string") {
+    const std::array inputs{
+        std::string{"2026-02-01T15:00:00Z\0junk", 25},
+        std::string{"2026-02-01T15:00:00Z\0", 21},
+        std::string{"\0"
+                    "2026-02-01T15:00:00Z",
+                    21},
+        std::string{"2026-02-01\0"
+                    "15:00:00Z",
+                    20},
+    };
+    for (const auto &text : inputs) {
+        const Result<Timestamp> result = Timestamp::try_from_iso8601(text);
+        REQUIRE(result.is_err());
+        CHECK(result.error().code == GTD_ERR_PARSE);
+        CHECK_FALSE(result.error().description.empty());
+#if GEOTRACE_CPP_EXCEPTIONS
+        CHECK_THROWS_AS(static_cast<void>(Timestamp::from_iso8601(text)), geotrace::ParseError);
+#endif
+    }
 }
 
 TEST_CASE("a nav fix before the epoch keeps both its timestamps through a write and a read") {

@@ -395,9 +395,14 @@ class [[nodiscard]] Timestamp {
     /**
      * An ISO 8601 / RFC 3339 timestamp with a timezone designator, such as
      * `"2026-02-01T15:00:00+00:00"`. A leap second (`:60`) converts to the
-     * microsecond count of the second after it.
+     * microsecond count of the second after it. A nul byte produces a parse error.
      */
     static Result<Timestamp> try_from_iso8601(const std::string &text) {
+        const std::size_t nul_offset = text.find('\0');
+        if (nul_offset != std::string::npos) {
+            return Status{GTD_ERR_PARSE, "ISO 8601 timestamp has a nul byte at offset " +
+                                             std::to_string(nul_offset)};
+        }
         return try_convert(text.c_str(), ::gtd_ts_from_iso8601);
     }
 
