@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "geotrace"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "axoupdater",
  "dirs",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "gt-analysis"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "gt-bench-util",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "gt-bench-util"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "mimalloc",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "gt-callout"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "gt-filter",
@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "gt-compile-fail-tests"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-filter",
  "gt-history-types",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "gt-egui-mipmap"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui_plot",
  "proptest",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "gt-fetch"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "parking_lot 0.13.0",
  "reqwest",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "gt-filter"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "gt-bench-util",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "gt-flare"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-fetch",
  "gt-flare",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "gt-flare-store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-flare",
  "gt-hdf5-archive",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "gt-fmt"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-types",
  "jiff",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "gt-geo-math"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "geo",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "gt-hdf5-archive"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "gt-bench-util",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "gt-history"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "geotrace-sdk",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "gt-history-backend-pure"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-history-types",
  "hdf5-pure",
@@ -2742,7 +2742,7 @@ dependencies = [
 
 [[package]]
 name = "gt-history-backend-sys"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-history-types",
  "hdf5-metno",
@@ -2755,7 +2755,7 @@ dependencies = [
 
 [[package]]
 name = "gt-history-types"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-types",
  "jiff",
@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "gt-icon-tessellate"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "insta",
  "lyon_tessellation",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "gt-instance-lock"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "fd-lock",
  "gt-pending-writes",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "gt-ionex"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "flate2",
  "gt-fetch",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "gt-ionex-store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "gt-bench-util",
@@ -2842,7 +2842,7 @@ dependencies = [
 
 [[package]]
 name = "gt-jam"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-fetch",
  "gt-jam",
@@ -2862,7 +2862,7 @@ dependencies = [
 
 [[package]]
 name = "gt-jam-store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-hdf5-archive",
  "gt-jam",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "gt-loaded-files"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "geotrace-sdk",
  "gt-fmt",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "gt-loader"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "geotrace-sdk",
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "gt-log-view"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "gt-bench-util",
@@ -2946,7 +2946,7 @@ dependencies = [
 
 [[package]]
 name = "gt-logfile"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "gt-bench-util",
@@ -2968,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "gt-map"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "allocation-counter",
  "bon",
@@ -3019,7 +3019,7 @@ dependencies = [
 
 [[package]]
 name = "gt-mcp"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-query",
  "gt-session-bridge",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "gt-pending-writes"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "parking_lot 0.13.0",
  "rstest",
@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "gt-plot"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "egui",
@@ -3081,7 +3081,7 @@ dependencies = [
 
 [[package]]
 name = "gt-query"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "geotrace-sdk-units",
  "gt-ionex",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "gt-query-map-harness"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-filter",
  "gt-loaded-files",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "gt-query-run"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "allocation-counter",
  "criterion",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "gt-session-bridge"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "futures-util",
  "geotrace-sdk",
@@ -3187,7 +3187,7 @@ dependencies = [
 
 [[package]]
 name = "gt-side-panel"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "egui",
@@ -3215,7 +3215,7 @@ dependencies = [
 
 [[package]]
 name = "gt-sky"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "egui",
@@ -3231,7 +3231,7 @@ dependencies = [
 
 [[package]]
 name = "gt-snap"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "geo-types",
  "gt-fetch",
@@ -3253,7 +3253,7 @@ dependencies = [
 
 [[package]]
 name = "gt-solar"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-fetch",
  "gt-fmt",
@@ -3272,7 +3272,7 @@ dependencies = [
 
 [[package]]
 name = "gt-solar-store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-hdf5-archive",
  "gt-solar",
@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "gt-store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "dirs",
  "gt-flare",
@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "gt-test-utils"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "gt-track-builder"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "criterion",
  "geotrace-sdk-units",
@@ -3364,7 +3364,7 @@ dependencies = [
 
 [[package]]
 name = "gt-types"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "allocation-counter",
  "bon",
@@ -3385,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "gt-ui-components"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "gt-ui-theme"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "gt-ui-types"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "gt-filter",
  "gt-fmt",
