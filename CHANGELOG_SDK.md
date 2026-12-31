@@ -7,6 +7,8 @@ the app).
 
 ## [unreleased]
 
+## [0.8.0] - 2026-12-31
+
 ### Added
 
 - Rust, C, C++ and Python producers can record timed navigation states without coordinates.
