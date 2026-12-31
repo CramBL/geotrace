@@ -843,7 +843,8 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
         let grp = root.group(&name)?;
         let attrs = grp.decodable_attrs()?;
 
-        let times_us = grp.dataset("time")?.read::<i64>()?;
+        let time_dataset = grp.dataset("time")?;
+        let times_us = time_dataset.read::<i64>()?;
         let value_dataset = grp.dataset("value")?;
         let values = value_dataset.read::<f64>()?;
         let components = string_array_attr(&attrs, "components").unwrap_or_default();
@@ -869,6 +870,17 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
             return Err(Error::InvalidDatasetShape {
                 group: format!("channels/{name}"),
                 dataset: "value",
+                expected: expected_shape,
+                actual: actual_shape,
+            });
+        }
+
+        let expected_shape = vec![times_us.len() as u64];
+        let actual_shape = time_dataset.shape()?;
+        if actual_shape != expected_shape {
+            return Err(Error::InvalidDatasetShape {
+                group: format!("channels/{name}"),
+                dataset: "time",
                 expected: expected_shape,
                 actual: actual_shape,
             });
