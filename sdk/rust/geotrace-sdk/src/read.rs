@@ -745,13 +745,19 @@ fn read_event_marker_styles(file: &SizeCheckedFile) -> Result<Vec<EventMarkerSty
     let icon_flat = grp.dataset("icon_name")?.read::<u8>()?;
     let color_flat = grp.dataset("color_hex")?.read::<u8>()?;
 
-    let m = vp_flat.len() / 256;
+    let m = vp_flat.len() / STYLE_VARIANT_PATH_ROW_BYTES;
     check_len("event_marker_styles", "icon_name", m * 32, icon_flat.len())?;
     check_len("event_marker_styles", "color_hex", m * 8, color_flat.len())?;
+    check_len(
+        "event_marker_styles",
+        "variant_path",
+        m * STYLE_VARIANT_PATH_ROW_BYTES,
+        vp_flat.len(),
+    )?;
 
     let mut styles = Vec::with_capacity(m);
     for (record, ((vp_row, icon_row), color_row)) in vp_flat
-        .chunks(256)
+        .chunks(STYLE_VARIANT_PATH_ROW_BYTES)
         .zip(icon_flat.chunks(32))
         .zip(color_flat.chunks(8))
         .enumerate()
@@ -1867,6 +1873,8 @@ fn icon_histogram(codes: &[u8]) -> String {
         .collect::<Vec<String>>()
         .join(", ")
 }
+
+const STYLE_VARIANT_PATH_ROW_BYTES: usize = VariantPathField::CONTENT_CAPACITY + 1;
 
 /// The most rows of a fixed-width string field the summary previews on one
 /// line, and the most unreadable rows it lists.
