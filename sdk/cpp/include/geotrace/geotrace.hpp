@@ -1,6 +1,6 @@
 /**
  * @file geotrace.hpp
- * @brief GeoTrace C++ SDK - idiomatic C++17 header-only wrapper over the GeoTrace C SDK.
+ * @brief GeoTrace C++ SDK - idiomatic C++20 header-only wrapper over the GeoTrace C SDK.
  *
  * Usage:
  * @code
@@ -21,15 +21,19 @@
 #ifndef GEOTRACE_GEOTRACE_HPP
 #define GEOTRACE_GEOTRACE_HPP
 
-#if __has_include(<version>)
-#include <version>
+#ifdef _MSVC_LANG
+#if _MSVC_LANG < 202002L
+#error "GeoTrace C++ SDK requires C++20"
 #endif
-#if __has_include(<compare>)
-#include <compare>
+#elif __cplusplus < 202002L
+#error "GeoTrace C++ SDK requires C++20"
 #endif
+
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -41,6 +45,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -74,69 +79,10 @@
 #define GEOTRACE_CPP_EXCEPTIONS 0
 #endif
 
-// Minimal std::span polyfill for C++17.  Replaced by std::span on C++20.
-#if defined(__cpp_lib_span) && __cpp_lib_span >= 202002L
-#include <span>
 namespace geotrace {
+
+/** Dynamic-extent view of contiguous elements. */
 template <typename T> using span = std::span<T>;
-}
-#else
-namespace geotrace {
-
-template <typename T> class span {
-  public:
-    using element_type = T;
-    using value_type = std::remove_cv_t<T>;
-    using size_type = std::size_t;
-    using pointer = T *;
-    using iterator = pointer;
-
-    constexpr span() noexcept = default;
-    constexpr span(pointer ptr, size_type count) noexcept : data_(ptr), size_(count) {}
-
-    // The three converting constructors are implicit and take a C array, as
-    // std::span's do.
-    // NOLINTNEXTLINE(hicpp-explicit-conversions,cppcoreguidelines-avoid-c-arrays,hicpp-avoid-c-arrays,modernize-avoid-c-arrays)
-    template <std::size_t N> constexpr span(T (&arr)[N]) noexcept : data_(arr), size_(N) {}
-
-    template <typename Container,
-              typename = std::enable_if_t<
-                  !std::is_same_v<std::decay_t<Container>, span> &&
-                  std::is_convertible_v<decltype(std::declval<Container &>().data()), pointer>>>
-    // NOLINTNEXTLINE(hicpp-explicit-conversions)
-    constexpr span(Container &container) noexcept
-        : data_(container.data()), size_(container.size()) {}
-
-    template <
-        typename Container,
-        typename = std::enable_if_t<
-            !std::is_same_v<std::decay_t<Container>, span> &&
-            std::is_convertible_v<decltype(std::declval<const Container &>().data()), const T *>>>
-    // NOLINTNEXTLINE(hicpp-explicit-conversions)
-    constexpr span(const Container &container) noexcept
-        : data_(container.data()), size_(container.size()) {}
-
-    [[nodiscard]] constexpr pointer data() const noexcept { return data_; }
-    [[nodiscard]] constexpr size_type size() const noexcept { return size_; }
-    [[nodiscard]] constexpr bool empty() const noexcept { return size_ == 0; }
-    [[nodiscard]] constexpr iterator begin() const noexcept { return data_; }
-    [[nodiscard]] constexpr iterator end() const noexcept {
-        return size_ == 0 ? data_ : std::next(data_, static_cast<std::ptrdiff_t>(size_));
-    }
-    [[nodiscard]] constexpr T &operator[](size_type index) const noexcept {
-        // The subscript is the polyfill's own bounds contract, as std::span's is.
-        return data_[index]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    }
-
-  private:
-    pointer data_ = nullptr;
-    size_type size_ = 0;
-};
-
-} // namespace geotrace
-#endif
-
-namespace geotrace {
 
 // Forward declarations
 class NavFile;
@@ -270,12 +216,8 @@ namespace detail {
 
 // Encode a filesystem path as UTF-8 for the C API.
 [[nodiscard]] inline std::string path_string(const std::filesystem::path &path) {
-#ifdef __cpp_lib_char8_t
     const auto utf8 = path.u8string();
-    return std::string(utf8.begin(), utf8.end());
-#else
-    return path.u8string();
-#endif
+    return {utf8.begin(), utf8.end()};
 }
 
 // The GTD_SOME_* and GTD_NONE_* macros expand to C99 compound-literal +
@@ -470,26 +412,7 @@ class [[nodiscard]] Timestamp {
 
     [[nodiscard]] constexpr std::int64_t as_unix_micros() const noexcept { return unix_micros_; }
 
-#if defined(__cpp_impl_three_way_comparison) && __cpp_impl_three_way_comparison >= 201907L
     auto operator<=>(const Timestamp &) const = default;
-#else
-    constexpr bool operator==(Timestamp other) const noexcept {
-        return unix_micros_ == other.unix_micros_;
-    }
-    constexpr bool operator!=(Timestamp other) const noexcept { return !(*this == other); }
-    constexpr bool operator<(Timestamp other) const noexcept {
-        return unix_micros_ < other.unix_micros_;
-    }
-    constexpr bool operator<=(Timestamp other) const noexcept {
-        return unix_micros_ <= other.unix_micros_;
-    }
-    constexpr bool operator>(Timestamp other) const noexcept {
-        return unix_micros_ > other.unix_micros_;
-    }
-    constexpr bool operator>=(Timestamp other) const noexcept {
-        return unix_micros_ >= other.unix_micros_;
-    }
-#endif
 
   private:
     friend class NavFile;
@@ -596,16 +519,7 @@ class [[nodiscard]] Angle {
     [[nodiscard]] constexpr double as_degrees() const noexcept { return deg_; }
     [[nodiscard]] double as_radians() const noexcept { return gtd_radians_from_degrees(deg_); }
 
-#if defined(__cpp_impl_three_way_comparison) && __cpp_impl_three_way_comparison >= 201907L
     auto operator<=>(const Angle &) const = default;
-#else
-    constexpr bool operator==(Angle other) const noexcept { return deg_ == other.deg_; }
-    constexpr bool operator!=(Angle other) const noexcept { return !(*this == other); }
-    constexpr bool operator<(Angle other) const noexcept { return deg_ < other.deg_; }
-    constexpr bool operator<=(Angle other) const noexcept { return deg_ <= other.deg_; }
-    constexpr bool operator>(Angle other) const noexcept { return deg_ > other.deg_; }
-    constexpr bool operator>=(Angle other) const noexcept { return deg_ >= other.deg_; }
-#endif
 
   private:
     explicit constexpr Angle(double deg) noexcept : deg_(deg) {}
@@ -628,16 +542,7 @@ class [[nodiscard]] Velocity {
     [[nodiscard]] double as_kmh() const noexcept { return gtd_kmh_from_mps(mps_); }
     [[nodiscard]] double as_knots() const noexcept { return gtd_knots_from_mps(mps_); }
 
-#if defined(__cpp_impl_three_way_comparison) && __cpp_impl_three_way_comparison >= 201907L
     auto operator<=>(const Velocity &) const = default;
-#else
-    constexpr bool operator==(Velocity other) const noexcept { return mps_ == other.mps_; }
-    constexpr bool operator!=(Velocity other) const noexcept { return !(*this == other); }
-    constexpr bool operator<(Velocity other) const noexcept { return mps_ < other.mps_; }
-    constexpr bool operator<=(Velocity other) const noexcept { return mps_ <= other.mps_; }
-    constexpr bool operator>(Velocity other) const noexcept { return mps_ > other.mps_; }
-    constexpr bool operator>=(Velocity other) const noexcept { return mps_ >= other.mps_; }
-#endif
 
   private:
     explicit constexpr Velocity(double mps) noexcept : mps_(mps) {}
@@ -1727,28 +1632,12 @@ struct SatelliteWarningView {
  */
 template <class E> struct EventEnum;
 
-namespace detail {
-template <class E, class = void> struct is_event_enum : std::false_type {};
-template <class E>
-struct is_event_enum<
-    E, std::void_t<decltype(EventEnum<E>::base), decltype(EventEnum<E>::seg(std::declval<E>()))>>
-    : std::true_type {};
-} // namespace detail
-
-#if defined(__cpp_concepts) && __cpp_concepts >= 201907L
-/**
- * C++20 Concept for a fully-formed EventEnum specialisation.
- *
- * Constrains `event_path()` and `FileBuilder::add_event()` on C++20 builds,
- * giving a clear "constraint not satisfied" diagnostic when a type lacks a
- * proper EventEnum<> specialisation.
- */
+/** Event taxonomy with a base and a segment convertible to string views. */
 template <typename E>
 concept EventEnumValue = requires(E val) {
     { EventEnum<E>::base } -> std::convertible_to<std::string_view>;
     { EventEnum<E>::seg(val) } -> std::convertible_to<std::string_view>;
 };
-#endif
 
 /**
  * A composed, slash-separated event `variant_path`.
@@ -1785,15 +1674,7 @@ template <class E> void append_event_seg(std::string &out, E value, bool with_ba
  * `"/" + seg`, so `event_path(Connectivity::Agps, Agps::Request)` yields
  * `"connectivity/agps/request"`.
  */
-#if defined(__cpp_concepts) && __cpp_concepts >= 201907L
 template <EventEnumValue E, EventEnumValue... Es> EventPath event_path(E first, Es... rest) {
-#else
-template <class E, class... Es> EventPath event_path(E first, Es... rest) {
-    static_assert(detail::is_event_enum<E>::value,
-                  "event_path: no EventEnum<> specialisation for this type");
-    static_assert((detail::is_event_enum<Es>::value && ...),
-                  "event_path: no EventEnum<> specialisation for a nested type");
-#endif
     std::string out;
     detail::append_event_seg(out, first, true);
     (detail::append_event_seg(out, rest, false), ...);
@@ -2344,13 +2225,8 @@ class FileBuilder {
      * `base + "/" + seg(v)`.  Use `event_path()` for nested taxonomies.
      * @throws InvalidPathError if the composed path is malformed.
      */
-#if defined(__cpp_concepts) && __cpp_concepts >= 201907L
     template <EventEnumValue E>
     FileBuilder &add_event(E value, Timestamp sys_time, std::string note = {}) {
-#else
-    template <class E, std::enable_if_t<detail::is_event_enum<E>::value, int> = 0>
-    FileBuilder &add_event(E value, Timestamp sys_time, std::string note = {}) {
-#endif
         return add_event(event_path(value), sys_time, std::move(note));
     }
 

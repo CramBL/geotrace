@@ -1,8 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(GeoTraceCpp VERSION 0.8.0 LANGUAGES CXX)
 
-# Default to C++17. Callers may override with -DCMAKE_CXX_STANDARD=20.
-set(CMAKE_CXX_STANDARD "17" CACHE STRING "C++ standard version")
+set(CMAKE_CXX_STANDARD "20" CACHE STRING "C++ standard version")
+if(CMAKE_CXX_STANDARD LESS 20 OR CMAKE_CXX_STANDARD EQUAL 98)
+    message(FATAL_ERROR "GeoTrace C++ SDK requires C++20")
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -19,7 +21,7 @@ target_include_directories(geotrace_cpp INTERFACE
 )
 
 target_link_libraries(geotrace_cpp INTERFACE GeoTrace::C)
-target_compile_features(geotrace_cpp INTERFACE cxx_std_17)
+target_compile_features(geotrace_cpp INTERFACE cxx_std_20)
 
 include(GNUInstallDirs)
 

@@ -268,7 +268,7 @@ void load_fixes(geotrace::FileBuilder &builder, const fs::path &base,
     // Reports at a time no fix row holds. The builder gives each one a ghost fix.
     std::map<std::pair<std::string, std::string>, std::vector<geotrace::Satellite>> orphans;
     for (const auto &row : sats) {
-        if (fix_times.find({row.gps_time, row.sys_time}) == fix_times.end()) {
+        if (!fix_times.contains({row.gps_time, row.sys_time})) {
             orphans[{row.gps_time, row.sys_time}].push_back(row.sat);
         }
     }

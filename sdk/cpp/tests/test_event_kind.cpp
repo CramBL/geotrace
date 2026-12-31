@@ -61,9 +61,8 @@ template <> struct geotrace::EventEnum<Agps> {
     }
 };
 
-// The SFINAE guard must reject types without an EventEnum<> specialisation.
-static_assert(!geotrace::detail::is_event_enum<int>::value);
-static_assert(geotrace::detail::is_event_enum<Power>::value);
+static_assert(!geotrace::EventEnumValue<int>);
+static_assert(geotrace::EventEnumValue<Power>);
 
 TEST_CASE("event_path composes base/seg and suppresses nested bases") {
     struct Case {

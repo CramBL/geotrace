@@ -19,8 +19,6 @@
 #include <string_view>
 
 namespace {
-// 2024-06-01T08:00:00Z. File-scope so the `at` lambda can read it without a
-// capture (MSVC C++17 requires capturing a local).
 constexpr std::int64_t kBase = 1717228800;
 } // namespace
 

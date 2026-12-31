@@ -1,11 +1,12 @@
 # google-runtime-int is the one check enabled from the google- family. It
 # reports a `short`, `long` or `long long` declaration in a C++ translation
 # unit. The C sources have `qa::check-fixed-width-integers` for the same rule.
+# SDK tests exercise positional aggregate initialization in the public API.
 Checks: "clang-analyzer-*,bugprone-*,cert-*,cppcoreguidelines-*,google-runtime-int,hicpp-*,\
   misc-*,modernize-*,performance-*,portability-*,readability-*,\
   -clang-analyzer-cplusplus.NewDeleteLeaks,\
-  -clang-diagnostic-c++20-designator,\
-  -modernize-use-trailing-return-type"
+  -modernize-use-trailing-return-type,\
+  -modernize-use-designated-initializers"
 WarningsAsErrors: "*"
 HeaderFilterRegex: "sdk/cpp/.*\\.hpp"
 CheckOptions:
