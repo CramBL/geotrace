@@ -70,10 +70,11 @@ jobs:
         working-directory: consumer
         run: |
           cat > src/main.rs <<'RS'
-          use geotrace_sdk::{Angle, DateTime, NavFile, NavFileBuilder, NavFix, NavFixTime, Utc};
+          use geotrace_sdk::jiff::Timestamp;
+          use geotrace_sdk::{Angle, NavFile, NavFileBuilder, NavFix, NavFixTime};
 
           fn main() -> Result<(), Box<dyn std::error::Error>> {
-              let fix_time = "2024-06-01T08:00:00Z".parse::<DateTime<Utc>>()?;
+              let fix_time = "2024-06-01T08:00:00Z".parse::<Timestamp>()?;
               let mut sink = NavFileBuilder::new().open();
               sink.add_nav_fix(
                   NavFix::builder()
