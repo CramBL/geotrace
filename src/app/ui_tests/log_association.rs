@@ -913,12 +913,16 @@ fn an_attached_log_comes_back_with_its_filters_when_the_recording_opens_again() 
     ui_tests::add_log_filter_in(&mut harness, "kernel");
     ui_tests::set_other_log_filter_effect_only(&mut harness, 0);
     ui_tests::run_until_the_log_filter_scans_land(&mut harness);
+    let expected = harness
+        .state()
+        .first_log()
+        .unwrap()
+        .filters()
+        .to_stored_stack();
     assert!(
-        harness.step_until(|_| {
-            !stored_attachments(&db_path, &db_ref)
-                .first()
-                .is_none_or(|entry| entry.attachment.settings.filters.chips().is_empty())
-        }),
+        harness.step_until(|_| stored_attachments(&db_path, &db_ref)
+            .first()
+            .is_some_and(|entry| entry.attachment.settings.filters == expected)),
         "the chip reached the stored attachment"
     );
 
@@ -2513,10 +2517,16 @@ fn the_stored_stack_holds_every_chips_mode_and_colour() {
         ui_tests::set_other_log_filter_effect_only(&mut harness, index);
         ui_tests::run_until_the_log_filter_scans_land(&mut harness);
     }
+    let expected = harness
+        .state()
+        .first_log()
+        .unwrap()
+        .filters()
+        .to_stored_stack();
     assert!(
         harness.step_until(|_| stored_attachments(&db_path, &db_ref)
             .first()
-            .is_some_and(|entry| entry.attachment.settings.filters.chips().len() == 2)),
+            .is_some_and(|entry| entry.attachment.settings.filters == expected)),
         "both chips reached the stored attachment"
     );
 
