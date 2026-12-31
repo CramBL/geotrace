@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use hdf5_pure::{
-    AttrValue, Dataset, Datatype, DatatypeByteOrder, DeflateLevel, FileBuilder, FixedPointType,
+    AttrValue, Dataset, Datatype, DatatypeByteOrder, FileBuilder, FixedPointType,
     FloatingPointType, GroupBuilder,
 };
 use jiff::Timestamp;
@@ -11,7 +11,7 @@ use crate::builder;
 use crate::error::{Error, FieldLocation};
 use crate::read;
 use crate::size_checked_file::{ColumnContext, SizeCheckedFile, SizeCheckedGroup};
-use crate::write;
+use crate::write::{self, DatasetProperties};
 use crate::{
     BootTime, Constellation, ConstellationSet, NavFile, NavFixTime, NavPoint,
     RecordedFixTimestamps, SatelliteCoverage, SatelliteEvidence, SatelliteIdentity,
@@ -207,7 +207,7 @@ impl ReportColumns {
         Ok(())
     }
 
-    fn write(&self, name: &'static str, file: &mut FileBuilder) {
+    fn write(&self, name: &'static str, file: &mut FileBuilder, properties: &DatasetProperties) {
         let mut group = file.create_group(name);
         for (name, data) in [
             ("nav_point_idx", &self.nav_point_idx),
@@ -220,25 +220,21 @@ impl ReportColumns {
                 .create_dataset(name)
                 .with_data::<u64>(data)
                 .with_shape(&[data.len() as u64])
-                .with_chunks(&[CHUNK_SIZE])
-                .with_shuffle()
-                .with_deflate(DEFLATE_LEVEL);
+                .with_create_properties(properties.shuffled_1d());
         }
         if self
             .boot
             .iter()
             .any(|&reading| reading != BootTime::ABSENT_MICROS)
         {
-            write::write_boot_times(&mut group, &self.boot, CHUNK_SIZE);
+            write::write_boot_times(&mut group, &self.boot, properties);
         }
         for (name, data) in [("scope", &self.scope), ("reported_count", &self.count)] {
             group
                 .create_dataset(name)
                 .with_data::<u32>(data)
                 .with_shape(&[data.len() as u64])
-                .with_chunks(&[CHUNK_SIZE])
-                .with_shuffle()
-                .with_deflate(DEFLATE_LEVEL);
+                .with_create_properties(properties.shuffled_1d());
         }
         for (name, data) in [
             ("coverage", &self.coverage),
@@ -248,8 +244,7 @@ impl ReportColumns {
                 .create_dataset(name)
                 .with_data::<u8>(data)
                 .with_shape(&[data.len() as u64])
-                .with_chunks(&[CHUNK_SIZE])
-                .with_deflate(DEFLATE_LEVEL);
+                .with_create_properties(properties.unshuffled_1d());
         }
         group.set_attr(
             "scope_encoding",
@@ -284,14 +279,12 @@ impl IdentityColumns {
         self.prn.push(identity.prn);
     }
 
-    fn write(&self, group: &mut GroupBuilder) {
+    fn write(&self, group: &mut GroupBuilder, properties: &DatasetProperties) {
         group
             .create_dataset("report_idx")
             .with_data::<u64>(&self.report_idx)
             .with_shape(&[self.report_idx.len() as u64])
-            .with_chunks(&[CHUNK_SIZE])
-            .with_shuffle()
-            .with_deflate(DEFLATE_LEVEL);
+            .with_create_properties(properties.shuffled_1d());
         group
             .create_dataset("constellation")
             .with_data::<u8>(&self.constellation)
@@ -300,19 +293,20 @@ impl IdentityColumns {
                 AttrValue::String(Constellation::encoding_attribute()),
             )
             .with_shape(&[self.constellation.len() as u64])
-            .with_chunks(&[CHUNK_SIZE])
-            .with_deflate(DEFLATE_LEVEL);
+            .with_create_properties(properties.unshuffled_1d());
         group
             .create_dataset("prn")
             .with_data::<u32>(&self.prn)
             .with_shape(&[self.prn.len() as u64])
-            .with_chunks(&[CHUNK_SIZE])
-            .with_shuffle()
-            .with_deflate(DEFLATE_LEVEL);
+            .with_create_properties(properties.shuffled_1d());
     }
 }
 
-pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Error> {
+pub(crate) fn write(
+    file: &NavFile,
+    output: &mut FileBuilder,
+    properties: &DatasetProperties,
+) -> Result<(), Error> {
     let mut usage_report_count = 0_usize;
     let mut observation_report_count = 0_usize;
     let mut usage_row_count = 0_usize;
@@ -387,9 +381,9 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
         }
     }
     if !usage_reports.nav_point_idx.is_empty() {
-        usage_reports.write(USAGE_REPORTS, output);
+        usage_reports.write(USAGE_REPORTS, output, properties);
         let mut group = output.create_group(USAGE_ROWS);
-        usage_rows.write(&mut group);
+        usage_rows.write(&mut group, properties);
         group
             .create_dataset("membership")
             .with_data::<u8>(&memberships)
@@ -398,14 +392,13 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
                 "encoding",
                 AttrValue::String("0=unknown,1=unused,2=used".into()),
             )
-            .with_chunks(&[CHUNK_SIZE])
-            .with_deflate(DEFLATE_LEVEL);
+            .with_create_properties(properties.unshuffled_1d());
         output.add_group(group.finish());
     }
     if !observation_reports.nav_point_idx.is_empty() {
-        observation_reports.write(OBSERVATION_REPORTS, output);
+        observation_reports.write(OBSERVATION_REPORTS, output, properties);
         let mut group = output.create_group(OBSERVATION_ROWS);
-        observation_rows.write(&mut group);
+        observation_rows.write(&mut group, properties);
         for (name, data) in [
             ("elevation", elevations),
             ("azimuth", azimuths),
@@ -416,9 +409,7 @@ pub(crate) fn write(file: &NavFile, output: &mut FileBuilder) -> Result<(), Erro
                 .with_data::<f32>(&data)
                 .with_shape(&[data.len() as u64])
                 .set_attr("nan_means", AttrValue::String("absent".into()))
-                .with_chunks(&[CHUNK_SIZE])
-                .with_shuffle()
-                .with_deflate(DEFLATE_LEVEL);
+                .with_create_properties(properties.shuffled_1d());
         }
         output.add_group(group.finish());
     }
@@ -921,11 +912,8 @@ fn inspection_timestamp_format(time: Timestamp) -> &'static str {
 }
 
 const NANOS_PER_MILLI: i32 = 1_000_000;
-const CHUNK_SIZE: u64 = 8_192;
 
 const USAGE_REPORTS: &str = "satellite_usage_reports";
 const OBSERVATION_REPORTS: &str = "satellite_observation_reports";
 const USAGE_ROWS: &str = "satellite_usage";
 const OBSERVATION_ROWS: &str = "satellite_observations";
-
-const DEFLATE_LEVEL: DeflateLevel = DeflateLevel::Six;
