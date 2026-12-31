@@ -821,10 +821,8 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
         let attrs = grp.decodable_attrs()?;
 
         let times_us = grp.dataset("time")?.read::<i64>()?;
-        // `read::<f64>` flattens the 2-D vector dataset row-major, which is exactly
-        // the layout `Channel` stores. A vector channel has one column per
-        // component, a scalar channel one column.
-        let values = grp.dataset("value")?.read::<f64>()?;
+        let value_dataset = grp.dataset("value")?;
+        let values = value_dataset.read::<f64>()?;
         let components = string_array_attr(&attrs, "components").unwrap_or_default();
         let columns = components.len().max(1);
         let expected = times_us
@@ -837,6 +835,21 @@ fn read_channels(file: &SizeCheckedFile) -> Result<Vec<Channel>, Error> {
                 actual: values.len(),
             })?;
         check_len("channels", "value", expected, values.len())?;
+
+        let expected_shape = if components.is_empty() {
+            vec![times_us.len() as u64]
+        } else {
+            vec![times_us.len() as u64, columns as u64]
+        };
+        let actual_shape = value_dataset.shape()?;
+        if actual_shape != expected_shape {
+            return Err(Error::InvalidDatasetShape {
+                group: format!("channels/{name}"),
+                dataset: "value",
+                expected: expected_shape,
+                actual: actual_shape,
+            });
+        }
 
         let times = times_us
             .into_iter()
