@@ -31,7 +31,7 @@ An event marker takes the time as one `EventTime`, which pairs the host timestam
 Omission means absent, and zero is valid.
 `BootTime::as_micros` preserves the exact integer value.
 The producer determines the clock's origin and suspend behavior.
-See [boot timestamp semantics and encoding](https://github.com/CramBL/geotrace/blob/trunk/docs/sdk/rust.md#boot-timestamps) and the `boot_timestamps` example.
+See [boot timestamp semantics and encoding](https://github.com/CramBK/geotrace/blob/trunk/docs/sdk/rust.md#boot-timestamps) and the `boot_timestamps` example.
 
 ## Channel units
 
@@ -75,11 +75,11 @@ Unknown labels in existing files are matched against recognized aliases first an
 ## Examples
 
 Runnable examples are in
-[`sdk/rust/geotrace-sdk/examples`](https://github.com/CramBL/geotrace/tree/trunk/sdk/rust/geotrace-sdk/examples).
+[`sdk/rust/geotrace-sdk/examples`](https://github.com/CramBK/geotrace/tree/trunk/sdk/rust/geotrace-sdk/examples).
 Run one with `cargo run -p geotrace-sdk --example <name>`.
 
 The list, with a line on each:
-[`docs/sdk/rust.md`](https://github.com/CramBL/geotrace/blob/trunk/docs/sdk/rust.md).
+[`docs/sdk/rust.md`](https://github.com/CramBK/geotrace/blob/trunk/docs/sdk/rust.md).
 
 ## License
 
@@ -88,4 +88,4 @@ This SDK is licensed under the **MIT License**.
 You are free to use, modify, and distribute this SDK in both open-source and closed-source commercial projects.
 Using this crate to generate data files does not subject your application to the AGPL license used by the main GeoTrace application.
 
-See the [LICENSE](https://github.com/CramBL/geotrace/blob/trunk/sdk/rust/geotrace-sdk/LICENSE) file for details.
+See the [LICENSE](https://github.com/CramBK/geotrace/blob/trunk/sdk/rust/geotrace-sdk/LICENSE) file for details.

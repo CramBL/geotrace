@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 env:
-  REPO: CramBL/geotrace
-  TAP: CramBL/homebrew-tap
+  REPO: CramBK/geotrace
+  TAP: CramBK/homebrew-tap
   VERSION: ${{ inputs.version }}
 
 defaults:

@@ -5,8 +5,8 @@ version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "Python bindings for geotrace-sdk"
-homepage = "https://github.com/CramBL/geotrace"
-repository = "https://github.com/CramBL/geotrace"
+homepage = "https://github.com/CramBK/geotrace"
+repository = "https://github.com/CramBK/geotrace"
 
 # Isolated workspace - not a member of the root workspace: a PyO3 `cdylib` needs
 # unwinding, which the root's `panic = "abort"` release profile takes away.

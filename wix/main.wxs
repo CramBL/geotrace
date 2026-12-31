@@ -200,7 +200,7 @@
         <Icon Id='Geotrace.ico' SourceFile='assets\geotrace_icon.ico'/>
         <Property Id='ARPPRODUCTICON' Value='Geotrace.ico'/>
 
-        <Property Id='ARPHELPLINK' Value='https://github.com/CramBL/geotrace'/>
+        <Property Id='ARPHELPLINK' Value='https://github.com/CramBK/geotrace'/>
 
         <UI>
             <UIRef Id='WixUI_FeatureTree'/>

@@ -98,7 +98,7 @@ RUN mkdir -p /workspace/target \
     && chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME" /workspace/target
 
 ARG SOURCE_REVISION=""
-LABEL org.opencontainers.image.source="https://github.com/CramBL/geotrace" \
+LABEL org.opencontainers.image.source="https://github.com/CramBK/geotrace" \
       org.opencontainers.image.revision="${SOURCE_REVISION}"
 
 ### Stage 2: C/C++ SDK dev ###

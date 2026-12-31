@@ -249,7 +249,7 @@ def test_bump_sdk_rewrites_the_c_page_release_tag_and_keeps_the_archive_name(
     page.parent.mkdir(parents=True)
     page.write_text(
         """\
-    URL      https://github.com/CramBL/geotrace/releases/download/geotrace-sdk-v0.5.1/geotrace-sdk-x86_64-unknown-linux-gnu.tar.gz
+    URL      https://github.com/CramBK/geotrace/releases/download/geotrace-sdk-v0.5.1/geotrace-sdk-x86_64-unknown-linux-gnu.tar.gz
     URL_HASH SHA256=<hash>)
 """,
         encoding="utf-8",

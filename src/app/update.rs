@@ -426,9 +426,9 @@ const INSTALL_STATUS_MOST_LINES: u8 = 4;
 /// The app name dist records in the install receipt and uses for installer
 /// asset names. Must match the `geotrace` package/binary name.
 const APP_NAME: &str = "geotrace";
-const REPO_OWNER: &str = "CramBL";
+const REPO_OWNER: &str = "CramBK";
 const REPO_NAME: &str = "geotrace";
-pub const RELEASES_URL: &str = "https://github.com/CramBL/geotrace/releases/latest";
+pub const RELEASES_URL: &str = "https://github.com/CramBK/geotrace/releases/latest";
 
 /// Environment variables consulted for a GitHub token, in precedence order.
 /// The first non-empty one authenticates release queries (see

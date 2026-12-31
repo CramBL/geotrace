@@ -67,7 +67,7 @@ fn headless_update_replaces_the_binary() {
 
 /// Must match the package/binary name and the repository `axoupdater` queries.
 const APP: &str = "geotrace";
-const OWNER: &str = "CramBL";
+const OWNER: &str = "CramBK";
 
 /// Environment variable that opts a run in to actually performing the network update.
 const RUN_VAR: &str = "GEOTRACE_RUN_UPDATE_TEST";

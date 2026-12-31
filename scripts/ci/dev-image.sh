@@ -6,8 +6,8 @@ command=${1:?usage: dev-image.sh reference|build|publish TARGET [IMAGE]}
 target=${2:?missing image target (rust-dev or sdk-dev)}
 
 case "$target" in
-    rust-dev) repo="ghcr.io/crambl/geotrace-dev" ;;
-    sdk-dev) repo="ghcr.io/crambl/geotrace-sdk-dev" ;;
+    rust-dev) repo="ghcr.io/crambk/geotrace-dev" ;;
+    sdk-dev) repo="ghcr.io/crambk/geotrace-sdk-dev" ;;
     *) echo "Unknown dev image target: $target" >&2; exit 1 ;;
 esac
 
