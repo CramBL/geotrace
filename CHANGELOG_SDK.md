@@ -16,6 +16,7 @@ the app).
 
 - Fixed C++ channel descriptions becoming absent when set to an empty string.
 - Fixed readers accepting channel value datasets with incorrect dimensions when the element count matches the timestamps and components.
+- Fixed readers discarding an incomplete final event marker style row when its variant path bytes extend past the complete rows.
 
 ## [0.8.0] - 2026-12-31
 
