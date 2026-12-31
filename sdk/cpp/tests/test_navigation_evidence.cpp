@@ -430,3 +430,106 @@ TEST_CASE("boot readings preserve exact microseconds and optional absence") {
         std::invalid_argument);
 #endif
 }
+
+TEST_CASE("satellite report boot readings round-trip with mixed presence") {
+    const auto maximum = std::numeric_limits<std::uint64_t>::max() - 1;
+    const std::array<std::optional<BootTime>, 4> readings{std::nullopt, BootTime::from_micros(0),
+                                                          BootTime::from_micros(maximum),
+                                                          BootTime::from_micros(42)};
+    FileBuilder builder;
+    builder.add(source(0));
+    for (std::size_t index = 0; index < readings.size(); ++index) {
+        const auto time =
+            index == 2 ? FixTime::receiver(*source(0).time.sys_time()) : source(0).time;
+        if (index == 3) {
+            builder.add(SatelliteUsageReport{time,
+                                             SatelliteScope::global(),
+                                             SatelliteCoverage::Complete,
+                                             std::nullopt,
+                                             {},
+                                             readings.at(index)});
+            builder.add(SatelliteObservationReport{time,
+                                                   SatelliteScope::global(),
+                                                   SatelliteCoverage::Complete,
+                                                   std::nullopt,
+                                                   {},
+                                                   readings.at(index)});
+        } else {
+            SatelliteUsageReport usage{time, SatelliteScope::global(), SatelliteCoverage::Complete};
+            usage.boot_time = readings.at(index);
+            builder.add(usage);
+            SatelliteObservationReport observation{time, SatelliteScope::global(),
+                                                   SatelliteCoverage::Complete};
+            observation.boot_time = readings.at(index);
+            builder.add(observation);
+        }
+    }
+    const auto built = builder.try_finish();
+    REQUIRE(built.is_ok());
+    const auto decoded = NavFile::try_from_bytes(built.value().to_bytes());
+    REQUIRE(decoded.is_ok());
+    const auto usage_reports = decoded.value().try_satellite_usage_reports(0).value();
+    const auto observation_reports = decoded.value().try_satellite_observation_reports(0).value();
+    REQUIRE(usage_reports.size() == readings.size());
+    REQUIRE(observation_reports.size() == readings.size());
+    for (std::size_t index = 0; index < readings.size(); ++index) {
+        CHECK(usage_reports.at(index).boot_time == readings.at(index));
+        CHECK(observation_reports.at(index).boot_time == readings.at(index));
+    }
+    CHECK(usage_reports.at(2).boot_time->as_micros() == maximum);
+    CHECK_FALSE(usage_reports.at(2).time.sys_time());
+    CHECK(observation_reports.at(2).boot_time->as_micros() == maximum);
+    CHECK_FALSE(observation_reports.at(2).time.sys_time());
+
+    SatelliteUsageReport usage_copy = usage_reports.at(0);
+    CHECK(usage_copy == usage_reports.at(0));
+    usage_copy.boot_time = BootTime::from_micros(0);
+    CHECK(usage_copy != usage_reports.at(0));
+    SatelliteObservationReport observation_copy = observation_reports.at(0);
+    CHECK(observation_copy == observation_reports.at(0));
+    observation_copy.boot_time = BootTime::from_micros(0);
+    CHECK(observation_copy != observation_reports.at(0));
+}
+
+TEST_CASE("satellite reports without boot_time_us read back as absent") {
+    FileBuilder builder;
+    builder.add(source(0));
+    builder.add(SatelliteUsageReport{source(0).time, SatelliteScope::global(),
+                                     SatelliteCoverage::Complete});
+    builder.add(SatelliteObservationReport{source(0).time, SatelliteScope::global(),
+                                           SatelliteCoverage::Complete});
+    const auto built = builder.try_finish();
+    REQUIRE(built.is_ok());
+    const auto decoded = NavFile::try_from_bytes(built.value().to_bytes());
+    REQUIRE(decoded.is_ok());
+    CHECK_FALSE(decoded.value().try_satellite_usage_report({0, 0}).value().boot_time);
+    CHECK_FALSE(decoded.value().try_satellite_observation_report({0, 0}).value().boot_time);
+
+    GtdFileBuilder *raw_builder = ::gtd_builder_create();
+    REQUIRE(raw_builder != nullptr);
+    GtdNavFixV2 fix = ::gtd_nav_fix_v2_init();
+    fix.sys_time = GtdTimestamp{1700000000LL * 1000000LL};
+    fix.lat_deg = 0.0;
+    fix.lon_deg = 0.0;
+    REQUIRE(::gtd_builder_add_nav_fix_v2(raw_builder, &fix) == GTD_OK);
+    const GtdSatelliteReportInput v1_report{::gtd_ts_none(), fix.sys_time,
+                                            GtdSatelliteScope{GTD_SATELLITE_SCOPE_KIND_GLOBAL, 0},
+                                            GTD_SATELLITE_COVERAGE_COMPLETE, GtdOptU32{0, 0}};
+    REQUIRE(::gtd_builder_add_satellite_usage_report(raw_builder, &v1_report, nullptr, 0) ==
+            GTD_OK);
+    REQUIRE(::gtd_builder_add_satellite_observation_report(raw_builder, &v1_report, nullptr, 0) ==
+            GTD_OK);
+    GtdNavFile *raw_file = nullptr;
+    REQUIRE(::gtd_builder_finish(raw_builder, &raw_file) == GTD_OK);
+    std::uint8_t *buffer = nullptr;
+    std::size_t length = 0;
+    const auto bytes_status = ::gtd_nav_file_to_bytes(raw_file, &buffer, &length);
+    ::gtd_nav_file_destroy(raw_file);
+    REQUIRE(bytes_status == GTD_OK);
+    const auto v1_decoded =
+        NavFile::try_from_bytes(geotrace::span<const std::uint8_t>{buffer, length});
+    ::gtd_free_bytes(buffer, length);
+    REQUIRE(v1_decoded.is_ok());
+    CHECK_FALSE(v1_decoded.value().try_satellite_usage_report({0, 0}).value().boot_time);
+    CHECK_FALSE(v1_decoded.value().try_satellite_observation_report({0, 0}).value().boot_time);
+}

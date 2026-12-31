@@ -108,6 +108,8 @@ The ordinary builder error policy also applies to status-only inputs.
 
 Set `NavFix::boot_time` to a checked `BootTime` in integer microseconds.
 `NavPointView::boot_time` returns the optional reading after decoding.
+Set `SatelliteUsageReport::boot_time` and `SatelliteObservationReport::boot_time` to record optional boot-clock readings on satellite usage and observation reports.
+`NavFile::satellite_usage_report()` and `NavFile::satellite_observation_report()` return the optional reading in `boot_time` after decoding.
 
 ```cpp
 NavFix fix{FixTime::host(Timestamp::from_seconds(1700000000)),

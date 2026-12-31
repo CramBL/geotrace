@@ -1235,20 +1235,22 @@ struct SatelliteUsageReport {
     std::optional<std::uint32_t> reported_count = std::nullopt;
     std::vector<SatelliteUsage> satellites;
     std::optional<SatelliteReportPlacement> placement = std::nullopt;
+    std::optional<BootTime> boot_time = std::nullopt;
 
     SatelliteUsageReport(FixTime source_time, SatelliteScope declared_scope,
                          SatelliteCoverage list_coverage,
                          std::optional<std::uint32_t> aggregate = std::nullopt,
-                         std::vector<SatelliteUsage> rows = {})
+                         std::vector<SatelliteUsage> rows = {},
+                         std::optional<BootTime> boot_reading = std::nullopt)
         : time(source_time), scope(declared_scope), coverage(list_coverage),
-          reported_count(aggregate), satellites(std::move(rows)) {}
+          reported_count(aggregate), satellites(std::move(rows)), boot_time(boot_reading) {}
 
     bool operator==(const SatelliteUsageReport &other) const noexcept {
         return time.gps_time() == other.time.gps_time() &&
                time.sys_time() == other.time.sys_time() &&
-               std::tie(scope, coverage, reported_count, satellites, placement) ==
+               std::tie(scope, coverage, reported_count, satellites, placement, boot_time) ==
                    std::tie(other.scope, other.coverage, other.reported_count, other.satellites,
-                            other.placement);
+                            other.placement, other.boot_time);
     }
     bool operator!=(const SatelliteUsageReport &other) const noexcept { return !(*this == other); }
 };
@@ -1277,20 +1279,22 @@ struct SatelliteObservationReport {
     std::optional<std::uint32_t> reported_count = std::nullopt;
     std::vector<SatelliteObservation> satellites;
     std::optional<SatelliteReportPlacement> placement = std::nullopt;
+    std::optional<BootTime> boot_time = std::nullopt;
 
     SatelliteObservationReport(FixTime source_time, SatelliteScope declared_scope,
                                SatelliteCoverage list_coverage,
                                std::optional<std::uint32_t> aggregate = std::nullopt,
-                               std::vector<SatelliteObservation> rows = {})
+                               std::vector<SatelliteObservation> rows = {},
+                               std::optional<BootTime> boot_reading = std::nullopt)
         : time(source_time), scope(declared_scope), coverage(list_coverage),
-          reported_count(aggregate), satellites(std::move(rows)) {}
+          reported_count(aggregate), satellites(std::move(rows)), boot_time(boot_reading) {}
 
     bool operator==(const SatelliteObservationReport &other) const noexcept {
         return time.gps_time() == other.time.gps_time() &&
                time.sys_time() == other.time.sys_time() &&
-               std::tie(scope, coverage, reported_count, satellites, placement) ==
+               std::tie(scope, coverage, reported_count, satellites, placement, boot_time) ==
                    std::tie(other.scope, other.coverage, other.reported_count, other.satellites,
-                            other.placement);
+                            other.placement, other.boot_time);
     }
     bool operator!=(const SatelliteObservationReport &other) const noexcept {
         return !(*this == other);
@@ -1976,8 +1980,8 @@ class FileBuilder {
 
     /** Copies all source rows before recording. Placement is computed by the recorder. */
     FileBuilder &add_satellite_usage_report(const SatelliteUsageReport &report) {
-        const auto metadata =
-            report_input(report.time, report.scope, report.coverage, report.reported_count);
+        const auto metadata = report_input(report.time, report.scope, report.coverage,
+                                           report.reported_count, report.boot_time);
         if (!metadata) {
             return *this;
         }
@@ -1998,15 +2002,15 @@ class FileBuilder {
             rows.push_back(GtdSatelliteUsage{*constellation, row.identity.prn, *membership});
             ++index;
         }
-        record(::gtd_builder_add_satellite_usage_report(impl_.get(), &*metadata, rows.data(),
-                                                        rows.size()));
+        record(::gtd_builder_add_satellite_usage_report_v2(impl_.get(), &*metadata, rows.data(),
+                                                           rows.size()));
         return *this;
     }
 
     /** Copies all source rows before recording. Placement is computed by the recorder. */
     FileBuilder &add_satellite_observation_report(const SatelliteObservationReport &report) {
-        const auto metadata =
-            report_input(report.time, report.scope, report.coverage, report.reported_count);
+        const auto metadata = report_input(report.time, report.scope, report.coverage,
+                                           report.reported_count, report.boot_time);
         if (!metadata) {
             return *this;
         }
@@ -2025,8 +2029,8 @@ class FileBuilder {
                 detail::to_c(row.azimuth_deg), detail::to_c(row.snr_dbhz)});
             ++index;
         }
-        record(::gtd_builder_add_satellite_observation_report(impl_.get(), &*metadata, rows.data(),
-                                                              rows.size()));
+        record(::gtd_builder_add_satellite_observation_report_v2(impl_.get(), &*metadata,
+                                                                 rows.data(), rows.size()));
         return *this;
     }
 
@@ -2298,20 +2302,25 @@ class FileBuilder {
     [[nodiscard]] constexpr const Status &status() const noexcept { return status_; }
 
   private:
-    [[nodiscard]] std::optional<GtdSatelliteReportInput>
+    [[nodiscard]] std::optional<GtdSatelliteReportInputV2>
     report_input(const FixTime &time, const SatelliteScope &scope, SatelliteCoverage coverage,
-                 std::optional<std::uint32_t> count) {
+                 std::optional<std::uint32_t> count, std::optional<BootTime> boot_time) {
         const auto code = checked_code("SatelliteCoverage", coverage, "report.coverage: ");
         if (!code) {
             return std::nullopt;
         }
-        return GtdSatelliteReportInput{
+        GtdSatelliteReportInputV2 input = ::gtd_satellite_report_input_v2_init();
+        input.report = GtdSatelliteReportInput{
             detail::to_c(time.gps_time()), detail::to_c(time.sys_time()),
             GtdSatelliteScope{static_cast<std::uint32_t>(
                                   scope.is_global() ? GTD_SATELLITE_SCOPE_KIND_GLOBAL
                                                     : GTD_SATELLITE_SCOPE_KIND_CONSTELLATIONS),
                               scope.mask_},
             *code, detail::to_c(count)};
+        if (boot_time) {
+            input.boot_time_us = GtdOptU64{boot_time->as_micros(), 1};
+        }
+        return input;
     }
 
     // Records `GTD_ERR_INVALID_ARGUMENT` and returns `std::nullopt` for a
@@ -2662,9 +2671,9 @@ class [[nodiscard]] NavFile {
 
     /** Returns an owning report, valid after this file is destroyed. */
     Result<SatelliteUsageReport> try_satellite_usage_report(SatelliteReportIndex index) const {
-        GtdSatelliteReportInfo info{};
-        const auto status = ::gtd_nav_file_get_satellite_usage_report(impl_.get(), index.nav_point,
-                                                                      index.report, &info);
+        GtdSatelliteReportInfoV2 info{};
+        const auto status = ::gtd_nav_file_get_satellite_usage_report_v2(
+            impl_.get(), index.nav_point, index.report, &info);
         if (status != GTD_OK) {
             return Status::from(status);
         }
@@ -2673,8 +2682,8 @@ class [[nodiscard]] NavFile {
             return metadata.error();
         }
         const auto &source = metadata.value();
-        SatelliteUsageReport report{source.time, source.scope, source.coverage,
-                                    source.reported_count};
+        SatelliteUsageReport report{source.time,           source.scope, source.coverage,
+                                    source.reported_count, {},           source.boot_time};
         report.placement = source.placement;
         report.satellites.reserve(info.row_count);
         for (std::size_t row_index = 0; row_index < info.row_count; ++row_index) {
@@ -2737,8 +2746,8 @@ class [[nodiscard]] NavFile {
     /** Returns an owning report, valid after this file is destroyed. */
     Result<SatelliteObservationReport>
     try_satellite_observation_report(SatelliteReportIndex index) const {
-        GtdSatelliteReportInfo info{};
-        const auto status = ::gtd_nav_file_get_satellite_observation_report(
+        GtdSatelliteReportInfoV2 info{};
+        const auto status = ::gtd_nav_file_get_satellite_observation_report_v2(
             impl_.get(), index.nav_point, index.report, &info);
         if (status != GTD_OK) {
             return Status::from(status);
@@ -2748,8 +2757,8 @@ class [[nodiscard]] NavFile {
             return metadata.error();
         }
         const auto &source = metadata.value();
-        SatelliteObservationReport report{source.time, source.scope, source.coverage,
-                                          source.reported_count};
+        SatelliteObservationReport report{source.time,           source.scope, source.coverage,
+                                          source.reported_count, {},           source.boot_time};
         report.placement = source.placement;
         report.satellites.reserve(info.row_count);
         for (std::size_t row_index = 0; row_index < info.row_count; ++row_index) {
@@ -3038,19 +3047,32 @@ class [[nodiscard]] NavFile {
         SatelliteCoverage coverage;
         std::optional<std::uint32_t> reported_count;
         std::optional<SatelliteReportPlacement> placement;
+        std::optional<BootTime> boot_time;
     };
 
     [[nodiscard]] static Result<ReportMetadata>
-    report_metadata_from_c(const GtdSatelliteReportInfo &info) {
-        const auto gps = timestamp_from_c(info.source.gps_time);
-        const auto sys = timestamp_from_c(info.source.sys_time);
+    report_metadata_from_c(const GtdSatelliteReportInfoV2 &info) {
+        const auto &report = info.source.report;
+        const auto gps = timestamp_from_c(report.gps_time);
+        const auto sys = timestamp_from_c(report.sys_time);
         const auto time = FixTime::from_recorded(RecordedFixTimestamps{gps, sys});
         if (!time) {
             return Status{GTD_ERR_PARSE, "report has no recorded clock"};
         }
-        ReportMetadata metadata{*time, SatelliteScope{info.source.scope.constellation_mask},
-                                static_cast<SatelliteCoverage>(info.source.coverage),
-                                detail::from_c(info.source.reported_count), std::nullopt};
+        std::optional<BootTime> boot_time = std::nullopt;
+        if (info.source.boot_time_us.present != 0) {
+            auto parsed = BootTime::try_from_micros(info.source.boot_time_us.value);
+            if (parsed.is_err()) {
+                return parsed.error();
+            }
+            boot_time = parsed.value();
+        }
+        ReportMetadata metadata{*time,
+                                SatelliteScope{report.scope.constellation_mask},
+                                static_cast<SatelliteCoverage>(report.coverage),
+                                detail::from_c(report.reported_count),
+                                std::nullopt,
+                                boot_time};
         if (info.placement_present != 0) {
             metadata.placement =
                 SatelliteReportPlacement{instant_from_c(info.normalized_time), info.input_order};
