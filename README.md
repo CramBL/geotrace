@@ -173,7 +173,7 @@ Install (Homebrew, prebuilt archive, or source) and examples: [`docs/sdk/c.md`](
 
 ### C++ SDK
 
-A header-only C++17 wrapper over the C SDK, with RAII types and range-based iteration.
+A header-only C++20 wrapper over the C SDK, with RAII types and range-based iteration.
 Install and examples: [`docs/sdk/cpp.md`](docs/sdk/cpp.md).
 
 ### Python SDK

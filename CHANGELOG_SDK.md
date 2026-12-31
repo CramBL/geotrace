@@ -7,6 +7,10 @@ the app).
 
 ## [unreleased]
 
+### Changed
+
+- **Breaking:** The C++ SDK requires C++20.
+
 ## [0.8.0] - 2026-12-31
 
 ### Added

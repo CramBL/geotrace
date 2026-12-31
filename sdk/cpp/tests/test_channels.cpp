@@ -203,8 +203,8 @@ TEST_CASE("channels: generated unit catalog exposes every canonical label") {
         labels.push_back(parsed.value().label());
     }
     CHECK(labels.size() == std::size_t{29});
-    std::sort(labels.begin(), labels.end());
-    CHECK(std::adjacent_find(labels.begin(), labels.end()) == labels.end());
+    std::ranges::sort(labels);
+    CHECK(std::ranges::adjacent_find(labels) == labels.end());
 }
 
 TEST_CASE("channels: try_channel reports out-of-range without throwing") {

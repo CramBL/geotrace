@@ -9,7 +9,7 @@ cmake -S sdk/cpp -B sdk/cpp/build/asan -GNinja \
       -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON \
       -DCMAKE_CXX_COMPILER=clang++ \
       -DGEOTRACE_CPP_BUILD_EXAMPLES=ON \
-      -DCMAKE_CXX_STANDARD=17 \
+      -DCMAKE_CXX_STANDARD=20 \
       -DGEOTRACE_SANITIZE=asan \
       -DGeoTraceC_DIR="$C_INSTALL/lib/cmake/GeoTraceC"
 cmake --build sdk/cpp/build/asan

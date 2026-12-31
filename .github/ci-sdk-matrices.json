@@ -77,14 +77,14 @@
     "include": [
       {
         "os": "ubuntu-latest",
-        "cxx_std": "17",
+        "cxx_std": "20",
         "cc": "llvm-20",
         "label": "llvm-20",
         "lib": "ubuntu"
       },
       {
         "os": "ubuntu-latest",
-        "cxx_std": "17",
+        "cxx_std": "20",
         "cc": "llvm-20",
         "label": "llvm-20-asan",
         "lib": "ubuntu-asan",
@@ -92,20 +92,6 @@
         "sanitize": "asan"
       },
       {
-        "os": "ubuntu-latest",
-        "cxx_std": "20",
-        "cc": "llvm-20",
-        "label": "llvm-20",
-        "lib": "ubuntu"
-      },
-      {
-        "os": "macos-latest",
-        "cxx_std": "17",
-        "cc": "appleclang",
-        "label": "appleclang",
-        "lib": "macos"
-      },
-      {
         "os": "macos-latest",
         "cxx_std": "20",
         "cc": "appleclang",
@@ -114,34 +100,10 @@
       },
       {
         "os": "macos-latest",
-        "cxx_std": "17",
-        "cc": "llvm-20",
-        "label": "llvm-20",
-        "lib": "macos"
-      },
-      {
-        "os": "macos-latest",
         "cxx_std": "20",
         "cc": "llvm-20",
         "label": "llvm-20",
         "lib": "macos"
-      },
-      {
-        "os": "windows-latest",
-        "cxx_std": "17",
-        "cc": "msvc",
-        "label": "MSBuild",
-        "lib": "windows-msvc",
-        "generator": "",
-        "cmake_extra_args": "-A x64"
-      },
-      {
-        "os": "windows-latest",
-        "cxx_std": "17",
-        "cc": "msvc",
-        "label": "Ninja",
-        "lib": "windows-msvc",
-        "generator": "Ninja"
       },
       {
         "os": "windows-latest",

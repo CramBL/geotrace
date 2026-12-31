@@ -55,7 +55,7 @@ void build_a_file_with_a_ghost_fix() {
 }
 
 bool a_message_contains(const std::vector<Record> &records, std::string_view needle) {
-    return std::any_of(records.begin(), records.end(), [needle](const Record &record) {
+    return std::ranges::any_of(records, [needle](const Record &record) {
         return record.message.find(needle) != std::string::npos;
     });
 }

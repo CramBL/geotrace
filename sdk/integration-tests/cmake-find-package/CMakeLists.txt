@@ -3,12 +3,17 @@ project(GeoTraceFindPackageSmoke C CXX)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(GeoTraceC REQUIRED)
 find_package(GeoTraceCpp REQUIRED)
+
+get_target_property(cpp_features GeoTrace::Cpp INTERFACE_COMPILE_FEATURES)
+if(NOT "cxx_std_20" IN_LIST cpp_features)
+    message(FATAL_ERROR "GeoTrace::Cpp must require C++20")
+endif()
 
 add_executable(smoke_c smoke_c.c)
 target_link_libraries(smoke_c PRIVATE GeoTrace::C)

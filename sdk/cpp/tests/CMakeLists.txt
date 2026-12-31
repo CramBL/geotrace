@@ -1,5 +1,30 @@
 cmake_minimum_required(VERSION 3.21)
 
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+foreach(cpp_standard 17 20)
+    try_compile(header_compiles
+        "${CMAKE_CURRENT_BINARY_DIR}/standard-${cpp_standard}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_cpp_standard.cpp"
+        CMAKE_FLAGS
+            "-DINCLUDE_DIRECTORIES=${CMAKE_CURRENT_SOURCE_DIR}/../include;${CMAKE_CURRENT_SOURCE_DIR}/../../c"
+        CXX_STANDARD ${cpp_standard}
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_VARIABLE compiler_output
+    )
+    if(cpp_standard LESS 20)
+        if(header_compiles OR NOT compiler_output MATCHES "GeoTrace C\\+\\+ SDK requires C\\+\\+20")
+            message(FATAL_ERROR "C++${cpp_standard} must report the SDK minimum standard:\n${compiler_output}")
+        endif()
+    elseif(NOT header_compiles)
+        message(FATAL_ERROR "C++${cpp_standard} must compile the SDK header:\n${compiler_output}")
+    endif()
+endforeach()
+unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+
+add_library(test_cpp_standard OBJECT test_cpp_standard.cpp)
+target_link_libraries(test_cpp_standard PRIVATE GeoTrace::Cpp)
+
 include(FetchContent)
 
 FetchContent_Declare(
