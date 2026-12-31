@@ -296,6 +296,30 @@ pub struct GtdOptU64 {
     pub present: u8,
 }
 
+impl GtdOptU64 {
+    pub(crate) fn to_boot_time(self) -> Result<Option<BootTime>, GtdStatus> {
+        if self.present == 0 {
+            return Ok(None);
+        }
+        match BootTime::from_micros(self.value) {
+            Ok(boot_time) => Ok(Some(boot_time)),
+            Err(error) => {
+                error::set_last_error(format!("boot_time_us: {error}"));
+                Err(GtdStatus::GTD_ERR_INVALID_ARGUMENT)
+            }
+        }
+    }
+}
+
+impl From<Option<BootTime>> for GtdOptU64 {
+    fn from(boot_time: Option<BootTime>) -> Self {
+        Self {
+            value: boot_time.map_or(0, BootTime::as_micros),
+            present: u8::from(boot_time.is_some()),
+        }
+    }
+}
+
 /// The navigation facts use the unchanged v2 layout.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -310,16 +334,7 @@ pub struct GtdNavFixV3 {
 impl GtdNavFixV3 {
     pub(crate) fn to_sdk(self) -> Result<NavFix, GtdStatus> {
         let mut fix = self.fix.to_sdk()?;
-        fix.boot_time = if self.boot_time_us.present == 0 {
-            None
-        } else {
-            Some(
-                BootTime::from_micros(self.boot_time_us.value).map_err(|error| {
-                    error::set_last_error(format!("boot_time_us: {error}"));
-                    GtdStatus::GTD_ERR_INVALID_ARGUMENT
-                })?,
-            )
-        };
+        fix.boot_time = self.boot_time_us.to_boot_time()?;
         Ok(fix)
     }
 }
@@ -328,10 +343,7 @@ impl From<NavFix> for GtdNavFixV3 {
     fn from(fix: NavFix) -> Self {
         Self {
             fix: fix.into(),
-            boot_time_us: GtdOptU64 {
-                value: fix.boot_time.map_or(0, BootTime::as_micros),
-                present: u8::from(fix.boot_time.is_some()),
-            },
+            boot_time_us: fix.boot_time.into(),
         }
     }
 }
@@ -342,10 +354,7 @@ impl From<NavFix> for GtdNavFixV3 {
 pub extern "C" fn gtd_nav_fix_v3_init() -> GtdNavFixV3 {
     GtdNavFixV3 {
         fix: gtd_nav_fix_v2_init(),
-        boot_time_us: GtdOptU64 {
-            value: 0,
-            present: 0,
-        },
+        boot_time_us: GtdOptU64::from(None),
     }
 }
 
@@ -355,9 +364,6 @@ pub extern "C" fn gtd_nav_fix_v3_init() -> GtdNavFixV3 {
 pub extern "C" fn gtd_nav_fix_v3_status_only_init(state: u32) -> GtdNavFixV3 {
     GtdNavFixV3 {
         fix: gtd_nav_fix_v2_status_only_init(state),
-        boot_time_us: GtdOptU64 {
-            value: 0,
-            present: 0,
-        },
+        boot_time_us: GtdOptU64::from(None),
     }
 }

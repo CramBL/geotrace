@@ -151,6 +151,9 @@ Both clocks are initially absent: ingestion validates the supplied clock and raw
 Use `GtdNavFixV3` and `gtd_builder_add_nav_fix_v3()` to record optional boot-clock microseconds.
 The `fix` field uses the unchanged `GtdNavFixV2` layout.
 Read the values with `gtd_nav_file_get_nav_point_v3()` into `GtdNavPointInfoV3`.
+Use `GtdSatelliteReportInputV2`, `gtd_builder_add_satellite_usage_report_v2()` and `gtd_builder_add_satellite_observation_report_v2()` to record optional boot-clock microseconds on satellite usage and observation reports.
+Initialize `GtdSatelliteReportInputV2` with `gtd_satellite_report_input_v2_init()`.
+Read the values with `gtd_nav_file_get_satellite_usage_report_v2()` and `gtd_nav_file_get_satellite_observation_report_v2()` into `GtdSatelliteReportInfoV2`.
 Existing input APIs produce absent boot time.
 
 ```c

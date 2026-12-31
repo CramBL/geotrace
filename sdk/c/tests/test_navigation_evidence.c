@@ -491,3 +491,173 @@ Test(navigation_evidence, invalid_boot_input_preserves_the_builder_and_output) {
     cr_assert_eq(point.fix.boot_time_us.present, 0);
     gtd_nav_file_destroy(file);
 }
+
+Test(navigation_evidence, satellite_report_boot_readings_round_trip_without_changing_v1) {
+    const GtdOptU64 readings[] = {GTD_NONE_U64, GTD_SOME_U64(0), GTD_SOME_U64(UINT64_MAX - 1),
+                                  GTD_SOME_U64(0)};
+    GtdTimestamp time;
+    GtdFileBuilder *builder = builder_with_a_nav_fix(&time);
+    GtdSatelliteReportInputV2 report = gtd_satellite_report_input_v2_init();
+    cr_assert(gtd_ts_is_none(report.report.gps_time));
+    cr_assert(gtd_ts_is_none(report.report.sys_time));
+    cr_assert_eq(report.report.scope.kind, GTD_SATELLITE_SCOPE_KIND_GLOBAL);
+    cr_assert_eq(report.report.scope.constellation_mask, 0);
+    cr_assert_eq(report.report.coverage, GTD_SATELLITE_COVERAGE_COMPLETE);
+    cr_assert_eq(report.report.reported_count.present, 0);
+    cr_assert_eq(report.boot_time_us.present, 0);
+    for (size_t i = 0; i < 4; ++i) {
+        report.boot_time_us = readings[i];
+        if (i == 2) {
+            report.report.gps_time = time;
+            report.report.sys_time = gtd_ts_none();
+        } else {
+            report.report.gps_time = gtd_ts_none();
+            report.report.sys_time = time;
+        }
+        cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(builder, &report, NULL, 0), GTD_OK);
+        cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(builder, &report, NULL, 0),
+                     GTD_OK);
+    }
+    GtdSatelliteReportInput legacy = report_at(time);
+    cr_assert_eq(gtd_builder_add_satellite_usage_report(builder, &legacy, NULL, 0), GTD_OK);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report(builder, &legacy, NULL, 0), GTD_OK);
+    GtdNavFile *file = NULL;
+    cr_assert_eq(gtd_builder_finish(builder, &file), GTD_OK);
+    file = reload_through_bytes(file);
+    GtdNavPointInfoV2 point;
+    cr_assert_eq(gtd_nav_file_get_nav_point_v2(file, 0, &point), GTD_OK);
+    cr_assert_eq(point.usage_report_count, 5);
+    cr_assert_eq(point.observation_report_count, 5);
+    for (size_t i = 0; i < 5; ++i) {
+        GtdSatelliteReportInfoV2 usage_v2;
+        GtdSatelliteReportInfo usage_v1;
+        cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(file, 0, i, &usage_v2), GTD_OK);
+        cr_assert_eq(gtd_nav_file_get_satellite_usage_report(file, 0, i, &usage_v1), GTD_OK);
+        cr_assert_eq(usage_v2.source.boot_time_us.present, i < 4 ? readings[i].present : 0);
+        if (usage_v2.source.boot_time_us.present != 0) {
+            cr_assert_eq(usage_v2.source.boot_time_us.value, readings[i].value);
+        }
+        cr_assert_eq(usage_v1.source.sys_time.unix_micros,
+                     usage_v2.source.report.sys_time.unix_micros);
+        cr_assert_eq(usage_v1.source.gps_time.unix_micros,
+                     usage_v2.source.report.gps_time.unix_micros);
+        cr_assert_eq(usage_v1.input_order, usage_v2.input_order);
+
+        GtdSatelliteReportInfoV2 obs_v2;
+        GtdSatelliteReportInfo obs_v1;
+        cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(file, 0, i, &obs_v2), GTD_OK);
+        cr_assert_eq(gtd_nav_file_get_satellite_observation_report(file, 0, i, &obs_v1), GTD_OK);
+        cr_assert_eq(obs_v2.source.boot_time_us.present, i < 4 ? readings[i].present : 0);
+        if (obs_v2.source.boot_time_us.present != 0) {
+            cr_assert_eq(obs_v2.source.boot_time_us.value, readings[i].value);
+        }
+        cr_assert_eq(obs_v1.source.sys_time.unix_micros, obs_v2.source.report.sys_time.unix_micros);
+        cr_assert_eq(obs_v1.source.gps_time.unix_micros, obs_v2.source.report.gps_time.unix_micros);
+        cr_assert_eq(obs_v1.input_order, obs_v2.input_order);
+    }
+    gtd_nav_file_destroy(file);
+}
+
+Test(navigation_evidence, satellite_reports_without_boot_time_read_as_absent) {
+    GtdTimestamp time;
+    GtdFileBuilder *builder = builder_with_a_nav_fix(&time);
+    GtdSatelliteReportInput legacy = report_at(time);
+    cr_assert_eq(gtd_builder_add_satellite_usage_report(builder, &legacy, NULL, 0), GTD_OK);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report(builder, &legacy, NULL, 0), GTD_OK);
+    GtdSatelliteReportInputV2 absent_with_sentinel_payload = gtd_satellite_report_input_v2_init();
+    absent_with_sentinel_payload.report.sys_time = time;
+    absent_with_sentinel_payload.boot_time_us = (GtdOptU64){UINT64_MAX, 0};
+    cr_assert_eq(
+        gtd_builder_add_satellite_usage_report_v2(builder, &absent_with_sentinel_payload, NULL, 0),
+        GTD_OK);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(
+                     builder, &absent_with_sentinel_payload, NULL, 0),
+                 GTD_OK);
+    GtdNavFile *file = NULL;
+    cr_assert_eq(gtd_builder_finish(builder, &file), GTD_OK);
+    file = reload_through_bytes(file);
+    for (size_t i = 0; i < 2; ++i) {
+        GtdSatelliteReportInfoV2 info = {0};
+        info.source.boot_time_us = GTD_SOME_U64(99);
+        cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(file, 0, i, &info), GTD_OK);
+        cr_assert_eq(info.source.boot_time_us.present, 0);
+        cr_assert_eq(info.source.boot_time_us.value, 0);
+
+        info.source.boot_time_us = GTD_SOME_U64(99);
+        cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(file, 0, i, &info), GTD_OK);
+        cr_assert_eq(info.source.boot_time_us.present, 0);
+        cr_assert_eq(info.source.boot_time_us.value, 0);
+    }
+    gtd_nav_file_destroy(file);
+}
+
+Test(navigation_evidence, invalid_satellite_report_boot_input_preserves_builder_and_output) {
+    GtdTimestamp time;
+    GtdFileBuilder *builder = builder_with_a_nav_fix(&time);
+    GtdSatelliteReportInputV2 report = gtd_satellite_report_input_v2_init();
+    report.report.sys_time = time;
+    report.boot_time_us = GTD_SOME_U64(UINT64_MAX);
+    cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(builder, &report, NULL, 0),
+                 GTD_ERR_INVALID_ARGUMENT);
+    cr_assert_not_null(strstr(gtd_last_error(), "boot_time_us"));
+    cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(builder, &report, NULL, 0),
+                 GTD_ERR_INVALID_ARGUMENT);
+    cr_assert_not_null(strstr(gtd_last_error(), "boot_time_us"));
+    cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(NULL, &report, NULL, 0),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(NULL, &report, NULL, 0),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(builder, NULL, NULL, 0),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(builder, NULL, NULL, 0),
+                 GTD_ERR_NULL_ARGUMENT);
+    report.boot_time_us = GTD_NONE_U64;
+    cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(builder, &report, NULL, 1),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(builder, &report, NULL, 1),
+                 GTD_ERR_NULL_ARGUMENT);
+    GtdSatelliteUsage usage = {GTD_CONSTELLATION_GPS, 1, GTD_SATELLITE_MEMBERSHIP_USED};
+    GtdSatelliteObservation observation = {GTD_CONSTELLATION_GPS, 1, GTD_NONE_F32, GTD_NONE_F32,
+                                           GTD_NONE_F32};
+    cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(builder, &report, &usage, SIZE_MAX),
+                 GTD_ERR_OUT_OF_RANGE);
+    cr_assert_eq(
+        gtd_builder_add_satellite_observation_report_v2(builder, &report, &observation, SIZE_MAX),
+        GTD_ERR_OUT_OF_RANGE);
+    report.boot_time_us = GTD_SOME_U64(1000);
+    cr_assert_eq(gtd_builder_add_satellite_usage_report_v2(builder, &report, &usage, 1), GTD_OK);
+    cr_assert_eq(gtd_builder_add_satellite_observation_report_v2(builder, &report, &observation, 1),
+                 GTD_OK);
+    GtdNavFile *file = NULL;
+    cr_assert_eq(gtd_builder_finish(builder, &file), GTD_OK);
+    GtdSatelliteReportInfoV2 info = {0};
+    info.source.boot_time_us = GTD_SOME_U64(42);
+    info.row_count = 123;
+    cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(NULL, 0, 0, &info),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(NULL, 0, 0, &info),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(file, 0, 0, NULL),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(file, 0, 0, NULL),
+                 GTD_ERR_NULL_ARGUMENT);
+    cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(file, 1, 0, &info),
+                 GTD_ERR_OUT_OF_RANGE);
+    cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(file, 1, 0, &info),
+                 GTD_ERR_OUT_OF_RANGE);
+    cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(file, 0, 1, &info),
+                 GTD_ERR_OUT_OF_RANGE);
+    cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(file, 0, 1, &info),
+                 GTD_ERR_OUT_OF_RANGE);
+    cr_assert_eq(info.source.boot_time_us.value, 42);
+    cr_assert_eq(info.row_count, 123);
+    cr_assert_eq(gtd_nav_file_get_satellite_usage_report_v2(file, 0, 0, &info), GTD_OK);
+    cr_assert_eq(info.source.boot_time_us.present, 1);
+    cr_assert_eq(info.source.boot_time_us.value, 1000);
+    cr_assert_eq(info.row_count, 1);
+    cr_assert_eq(gtd_nav_file_get_satellite_observation_report_v2(file, 0, 0, &info), GTD_OK);
+    cr_assert_eq(info.source.boot_time_us.present, 1);
+    cr_assert_eq(info.source.boot_time_us.value, 1000);
+    cr_assert_eq(info.row_count, 1);
+    gtd_nav_file_destroy(file);
+}

@@ -43,7 +43,8 @@ pub use optf64::GtdOptF64;
 pub use satellite::GtdSatellite;
 pub use satellite_evidence::{
     GtdSatelliteCoverage, GtdSatelliteMembership, GtdSatelliteObservation, GtdSatelliteReportInfo,
-    GtdSatelliteReportInput, GtdSatelliteScope, GtdSatelliteScopeKind, GtdSatelliteUsage,
+    GtdSatelliteReportInfoV2, GtdSatelliteReportInput, GtdSatelliteReportInputV2,
+    GtdSatelliteScope, GtdSatelliteScopeKind, GtdSatelliteUsage,
 };
 pub use satinfo::GtdSatInfo;
 pub use timestamp::GtdTimestamp;

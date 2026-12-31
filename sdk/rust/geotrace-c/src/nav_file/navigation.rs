@@ -4,7 +4,8 @@ use super::GtdNavFile;
 use crate::error::{self, GtdStatus};
 use crate::satellite_evidence::RecordedSatelliteReportMetadata;
 use crate::{
-    GtdNavFixV2, GtdNavFixV3, GtdSatelliteObservation, GtdSatelliteReportInfo, GtdSatelliteUsage,
+    GtdNavFixV2, GtdNavFixV3, GtdSatelliteObservation, GtdSatelliteReportInfo,
+    GtdSatelliteReportInfoV2, GtdSatelliteUsage,
 };
 
 /// Caller-owned navigation facts and canonical report counts.
@@ -81,6 +82,22 @@ impl GtdNavFile {
             })
     }
 
+    fn usage_report_info(
+        &self,
+        index: SatelliteReportIndex,
+    ) -> Result<GtdSatelliteReportInfoV2, GtdStatus> {
+        let report = self.usage_report(index)?;
+        GtdSatelliteReportInfoV2::try_from(RecordedSatelliteReportMetadata {
+            time: report.time,
+            boot_time: report.boot_time,
+            scope: &report.scope,
+            coverage: report.coverage,
+            reported_count: report.reported_count,
+            row_count: report.satellites.len(),
+            placement: report.placement,
+        })
+    }
+
     fn observation_report(
         &self,
         index: SatelliteReportIndex,
@@ -96,6 +113,22 @@ impl GtdNavFile {
                 ));
                 GtdStatus::GTD_ERR_OUT_OF_RANGE
             })
+    }
+
+    fn observation_report_info(
+        &self,
+        index: SatelliteReportIndex,
+    ) -> Result<GtdSatelliteReportInfoV2, GtdStatus> {
+        let report = self.observation_report(index)?;
+        GtdSatelliteReportInfoV2::try_from(RecordedSatelliteReportMetadata {
+            time: report.time,
+            boot_time: report.boot_time,
+            scope: &report.scope,
+            coverage: report.coverage,
+            reported_count: report.reported_count,
+            row_count: report.satellites.len(),
+            placement: report.placement,
+        })
     }
 }
 
@@ -153,21 +186,35 @@ pub unsafe extern "C" fn gtd_nav_file_get_satellite_usage_report(
     error::run_catching_panics(|| {
         let file = nonnull_ref!(file);
         let out = nonnull_mut!(out);
-        let result = (|| {
-            let report = file.usage_report(SatelliteReportIndex {
-                nav_point_index,
-                report_index,
-            })?;
-            GtdSatelliteReportInfo::try_from(RecordedSatelliteReportMetadata {
-                time: report.time,
-                scope: &report.scope,
-                coverage: report.coverage,
-                reported_count: report.reported_count,
-                row_count: report.satellites.len(),
-                placement: report.placement,
-            })
-        })();
-        match result {
+        match file.usage_report_info(SatelliteReportIndex {
+            nav_point_index,
+            report_index,
+        }) {
+            Ok(info) => {
+                *out = info.into();
+                GtdStatus::GTD_OK
+            }
+            Err(status) => status,
+        }
+    })
+}
+
+/// Return one canonical usage sample's metadata, including optional boot time, in @p out.
+/// Errors leave @p out unchanged and identify the invalid navigation or report index.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gtd_nav_file_get_satellite_usage_report_v2(
+    file: *const GtdNavFile,
+    nav_point_index: usize,
+    report_index: usize,
+    out: *mut GtdSatelliteReportInfoV2,
+) -> GtdStatus {
+    error::run_catching_panics(|| {
+        let file = nonnull_ref!(file);
+        let out = nonnull_mut!(out);
+        match file.usage_report_info(SatelliteReportIndex {
+            nav_point_index,
+            report_index,
+        }) {
             Ok(info) => {
                 *out = info;
                 GtdStatus::GTD_OK
@@ -223,21 +270,35 @@ pub unsafe extern "C" fn gtd_nav_file_get_satellite_observation_report(
     error::run_catching_panics(|| {
         let file = nonnull_ref!(file);
         let out = nonnull_mut!(out);
-        let result = (|| {
-            let report = file.observation_report(SatelliteReportIndex {
-                nav_point_index,
-                report_index,
-            })?;
-            GtdSatelliteReportInfo::try_from(RecordedSatelliteReportMetadata {
-                time: report.time,
-                scope: &report.scope,
-                coverage: report.coverage,
-                reported_count: report.reported_count,
-                row_count: report.satellites.len(),
-                placement: report.placement,
-            })
-        })();
-        match result {
+        match file.observation_report_info(SatelliteReportIndex {
+            nav_point_index,
+            report_index,
+        }) {
+            Ok(info) => {
+                *out = info.into();
+                GtdStatus::GTD_OK
+            }
+            Err(status) => status,
+        }
+    })
+}
+
+/// Return one canonical observation sample's metadata, including optional boot time, in @p out.
+/// Errors leave @p out unchanged and identify the invalid navigation or report index.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gtd_nav_file_get_satellite_observation_report_v2(
+    file: *const GtdNavFile,
+    nav_point_index: usize,
+    report_index: usize,
+    out: *mut GtdSatelliteReportInfoV2,
+) -> GtdStatus {
+    error::run_catching_panics(|| {
+        let file = nonnull_ref!(file);
+        let out = nonnull_mut!(out);
+        match file.observation_report_info(SatelliteReportIndex {
+            nav_point_index,
+            report_index,
+        }) {
             Ok(info) => {
                 *out = info;
                 GtdStatus::GTD_OK
