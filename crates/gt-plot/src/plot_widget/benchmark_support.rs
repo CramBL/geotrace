@@ -7,7 +7,7 @@ use std::sync::Arc;
 use egui::{Color32, Pos2, RawInput, Vec2};
 use egui_plot::{LineStyle, Plot, PlotPoint};
 use gt_filter::GlobalFilter;
-use gt_types::{LoadedFile, MetricKind, TrackRef};
+use gt_types::{FileIdx, LoadedFile, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{
     GeomagneticPoint, GeomagneticSeries, SnapErrorKind, SnapErrorPoint, SnapErrorSeries,
     TrackGeomagneticSeries,
@@ -56,6 +56,7 @@ impl SnapErrorBench {
     pub fn unsnapped_series(track: TrackRef, start_secs: f64, count: usize) -> Option<Self> {
         let points: Vec<SnapErrorPoint> = (0..count)
             .map(|index| SnapErrorPoint {
+                point: PointIdx::new(index),
                 x_secs: start_secs + index as f64,
                 error_m: None,
                 kind: SnapErrorKind::Unsnapped,
@@ -132,6 +133,7 @@ impl OverlayFrameBench {
                 let pointer = Some(plot_ui.screen_from_plot(PlotPoint::new(hover_x, hover_y)));
                 clock_offset::add_off_scale_clock_offsets(
                     plot_ui,
+                    TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
                     &series.series,
                     None,
                     viewport,
@@ -156,12 +158,15 @@ impl OverlayFrameBench {
                 let pointer = Some(plot_ui.screen_from_plot(hover));
                 utilization::add_util_anomalies(
                     plot_ui,
+                    TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
                     &series.series,
                     None,
-                    self.x_range.clone(),
+                    utilization::AnomalyViewport {
+                        x_range: self.x_range.clone(),
+                        dark_mode: false,
+                    },
                     pointer,
                     &mut nearest,
-                    false,
                 );
                 nearest.has_candidate()
             })
@@ -196,6 +201,7 @@ impl OverlayFrameBench {
                 let pointer = Some(plot_ui.screen_from_plot(PlotPoint::new(hover_x, 0.0)));
                 snap_error::add_snap_error_series(
                     plot_ui,
+                    TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
                     "",
                     None,
                     &snap.cache,

@@ -76,6 +76,7 @@ impl SnapErrorDerived {
                     *slot = Some(error);
                 }
                 Some(gt_ui_types::SnapErrorPoint {
+                    point: p.point,
                     x_secs: nav.tpv.time().as_secs_f64(),
                     error_m: p.error_m,
                     kind: Self::kind(p.kind),

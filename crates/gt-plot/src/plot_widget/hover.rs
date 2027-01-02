@@ -2,6 +2,7 @@ use std::ops::{Range, RangeInclusive};
 
 use egui::Tooltip;
 use egui_plot::{Line, PlotItem as _, PlotPoint, PlotPoints};
+use gt_types::{FixRef, TrackRef};
 
 use super::backward_time_step::BackwardTimeStepHover;
 use super::clock_offset::ClockOffsetHover;
@@ -26,10 +27,14 @@ pub(super) enum PlotHoverLabel {
 }
 
 impl PlotHoverLabel {
-    pub(super) fn metric_selection(&self) -> Option<MetricHoverSelection> {
+    pub(super) fn track_hover(&self) -> Option<PlotTrackHover> {
         match self {
-            Self::Metric(hover) => hover.selection(),
-            _ => None,
+            Self::Metric(hover) => hover.selection().map(PlotTrackHover::ExactMetric),
+            Self::Anomaly(hover) => Some(PlotTrackHover::Fix(hover.fix())),
+            Self::ClockOffset(hover) => Some(PlotTrackHover::Fix(hover.fix())),
+            Self::SnapError(hover) => Some(PlotTrackHover::Fix(hover.fix())),
+            Self::BackwardTimeStep(hover) => Some(PlotTrackHover::Track(hover.track())),
+            Self::Geomagnetic(_) | Self::Jamming(_) | Self::SolarFlare(_) | Self::Tec(_) => None,
         }
     }
 
@@ -46,6 +51,20 @@ impl PlotHoverLabel {
             Self::SolarFlare(hover) => hover.show(ui),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PlotTrackHover {
+    ExactMetric(MetricHoverSelection),
+    Fix(FixRef),
+    Track(TrackRef),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HoveredPlotTarget {
+    ContextOverlay,
+    Empty,
+    Track(PlotTrackHover),
 }
 
 pub(super) struct NearestCandidate<T> {
@@ -79,7 +98,7 @@ impl<T> Default for NearestCandidate<T> {
 #[derive(Default)]
 pub(super) struct NearestHoverLabel {
     labels: NearestCandidate<PlotHoverLabel>,
-    native_line_distance: Option<f32>,
+    native_lines: NearestCandidate<TrackRef>,
 }
 
 impl NearestHoverLabel {
@@ -90,6 +109,7 @@ impl NearestHoverLabel {
     pub(super) fn offer_native_line(
         &mut self,
         plot_ui: &egui_plot::PlotUi<'_>,
+        track_ref: TrackRef,
         points: &[PlotPoint],
         pointer: Option<egui::Pos2>,
     ) {
@@ -109,11 +129,26 @@ impl NearestHoverLabel {
                     .interact_radius
                     .powi(2)
         {
-            let distance = closest.dist_sq.sqrt();
-            self.native_line_distance = Some(
-                self.native_line_distance
-                    .map_or(distance, |previous| previous.min(distance)),
-            );
+            self.native_lines
+                .offer(closest.dist_sq.sqrt(), || track_ref);
+        }
+    }
+
+    pub(super) fn offer_native_points(
+        &mut self,
+        plot_ui: &egui_plot::PlotUi<'_>,
+        track_ref: TrackRef,
+        points: &[PlotPoint],
+        pointer: Option<egui::Pos2>,
+    ) {
+        let Some(pointer) = pointer else {
+            return;
+        };
+        let radius = plot_ui.ctx().global_style().interaction.interact_radius;
+        if let Some((distance, _)) =
+            nearest_sorted_fix_index_under_pointer(plot_ui, points, |point| *point, pointer, radius)
+        {
+            self.native_lines.offer(distance, || track_ref);
         }
     }
 
@@ -121,12 +156,27 @@ impl NearestHoverLabel {
         let (distance, label) = self.labels.closest.as_ref()?;
         if matches!(label, PlotHoverLabel::Metric(_))
             && self
-                .native_line_distance
-                .is_some_and(|native| native < *distance)
+                .native_lines
+                .closest
+                .as_ref()
+                .is_some_and(|(native, _)| *native < *distance)
         {
             return None;
         }
         Some(label)
+    }
+
+    pub(super) fn selected_target(&self) -> HoveredPlotTarget {
+        if let Some(label) = self.selected() {
+            return match label.track_hover() {
+                Some(track_hover) => HoveredPlotTarget::Track(track_hover),
+                None => HoveredPlotTarget::ContextOverlay,
+            };
+        }
+        match self.native_lines.closest {
+            Some((_, track_ref)) => HoveredPlotTarget::Track(PlotTrackHover::Track(track_ref)),
+            None => HoveredPlotTarget::Empty,
+        }
     }
 
     pub(super) fn has_candidate(&self) -> bool {
@@ -180,6 +230,18 @@ pub(super) fn nearest_sorted_fix_under_pointer<'a, T>(
     pointer: egui::Pos2,
     radius_px: f32,
 ) -> Option<(f32, &'a T)> {
+    let (distance, index) =
+        nearest_sorted_fix_index_under_pointer(plot_ui, fixes, at, pointer, radius_px)?;
+    Some((distance, fixes.get(index)?))
+}
+
+pub(super) fn nearest_sorted_fix_index_under_pointer<T>(
+    plot_ui: &egui_plot::PlotUi<'_>,
+    fixes: &[T],
+    at: impl Fn(&T) -> PlotPoint,
+    pointer: egui::Pos2,
+    radius_px: f32,
+) -> Option<(f32, usize)> {
     let search_radius = radius_px + HOVER_CLIP_PADDING_PX;
     let x0 = plot_ui
         .plot_from_screen(egui::Pos2::new(pointer.x - search_radius, pointer.y))
@@ -187,16 +249,19 @@ pub(super) fn nearest_sorted_fix_under_pointer<'a, T>(
     let x1 = plot_ui
         .plot_from_screen(egui::Pos2::new(pointer.x + search_radius, pointer.y))
         .x;
-    let candidates = if x0.is_finite() && x1.is_finite() {
-        visible_by_x(fixes, |fix| at(fix).x, x0.min(x1)..=x0.max(x1))
+    let range = if x0.is_finite() && x1.is_finite() {
+        visible_x_range(fixes, |fix| at(fix).x, x0.min(x1)..=x0.max(x1))
     } else {
-        fixes
+        0..fixes.len()
     };
-    nearest_under_pointer(
-        candidates,
-        |fix| plot_ui.screen_from_plot(at(fix)).distance(pointer),
-        radius_px,
-    )
+    let candidates = fixes.get(range.clone()).unwrap_or_default();
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(offset, fix)| (plot_ui.screen_from_plot(at(fix)).distance(pointer), offset))
+        .filter(|&(distance, _)| distance <= radius_px)
+        .min_by(|(left, _), (right, _)| left.total_cmp(right))
+        .map(|(distance, offset)| (distance, range.start + offset))
 }
 pub(super) fn show_nearest_hover_label(
     ui: &egui::Ui,

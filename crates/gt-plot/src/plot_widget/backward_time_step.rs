@@ -7,6 +7,7 @@
 use egui::epaint::{Shape, Stroke};
 use egui::{Color32, Pos2};
 use egui_plot::{PlotPoint, PlotTransform};
+use gt_types::TrackRef;
 use jiff::SignedDuration;
 
 use super::chips::ChannelVisibility;
@@ -74,6 +75,7 @@ pub(super) struct BackwardTimeStepViewport<'v> {
 /// hid contributes none.
 pub(super) fn add_backward_time_steps(
     plot_ui: &mut egui_plot::PlotUi<'_>,
+    track_ref: TrackRef,
     channels: &[ChannelSeries],
     track_label: Option<&str>,
     viewport: BackwardTimeStepViewport<'_>,
@@ -139,7 +141,11 @@ pub(super) fn add_backward_time_steps(
         let distance = MarkHover { pointer, anchor }.distance_px();
         if distance <= ANOMALY_HOVER_RADIUS_PX {
             nearest.offer(distance, || {
-                PlotHoverLabel::BackwardTimeStep(BackwardTimeStepHover::new(track_label, mark))
+                PlotHoverLabel::BackwardTimeStep(BackwardTimeStepHover::new(
+                    track_ref,
+                    track_label,
+                    mark,
+                ))
             });
         }
     }
@@ -222,6 +228,7 @@ impl MarkHover {
 
 /// Pre-formatted tooltip contents for one backward time step mark.
 pub(super) struct BackwardTimeStepHover {
+    track_ref: TrackRef,
     /// Track label, shown only when more than one track is visible.
     track: Option<String>,
     /// How many steps the mark stands for, over all its channels.
@@ -231,7 +238,11 @@ pub(super) struct BackwardTimeStepHover {
 }
 
 impl BackwardTimeStepHover {
-    fn new(track_label: Option<&str>, mark: &[ChannelBackwardTimeStep<'_>]) -> Self {
+    fn new(
+        track_ref: TrackRef,
+        track_label: Option<&str>,
+        mark: &[ChannelBackwardTimeStep<'_>],
+    ) -> Self {
         let mut names: Vec<&str> = mark.iter().map(|step| step.channel).collect();
         names.sort_unstable();
         names.dedup();
@@ -247,10 +258,15 @@ impl BackwardTimeStepHover {
             })
             .collect();
         Self {
+            track_ref,
             track: track_label.map(ToOwned::to_owned),
             step_count: mark.len(),
             channels,
         }
+    }
+
+    pub(super) fn track(&self) -> TrackRef {
+        self.track_ref
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui) {
@@ -353,6 +369,7 @@ const MIN_MARK_HEIGHT_ABOVE_EDGE: f32 = DROP_BELOW_ANCHOR + MARK_STROKE_WIDTH;
 mod tests {
     use egui_plot::{Line, PlotBounds, PlotPoints};
     use gt_test_utils::TestHarness;
+    use gt_types::{FileIdx, TrackIdx};
     use jiff::{SignedDuration, Timestamp};
     use rstest::rstest;
 
@@ -513,7 +530,11 @@ mod tests {
             ),
         ];
 
-        let hover = BackwardTimeStepHover::new(Some("ride.gtd"), &steps);
+        let hover = BackwardTimeStepHover::new(
+            TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+            Some("ride.gtd"),
+            &steps,
+        );
 
         assert_eq!(hover.track.as_deref(), Some("ride.gtd"));
         assert_eq!(hover.step_count, 3);
@@ -554,7 +575,11 @@ mod tests {
             }),
         )];
 
-        let hover = BackwardTimeStepHover::new(None, &steps);
+        let hover = BackwardTimeStepHover::new(
+            TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+            None,
+            &steps,
+        );
 
         assert_eq!(hover.step_count, 1);
         assert_eq!(hover.channels, [expected]);
@@ -632,6 +657,7 @@ mod tests {
                         ));
                         add_backward_time_steps(
                             plot_ui,
+                            TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
                             &channels,
                             None,
                             BackwardTimeStepViewport {
