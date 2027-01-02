@@ -10,6 +10,7 @@ set(GEOTRACE_CPP_EXAMPLES
     typed_events
     from_csv
     from_multiple_sources
+    log_sink
     gold_dataset
     navigation_polling
 )
@@ -43,7 +44,7 @@ endforeach()
 # `gold_dataset` needs the CSV fixtures and writes into the source tree, so it is
 # exercised separately by the `test-gold-cpp` recipe and excluded here.
 foreach(example navigation_only write_basic read_file with_satellites event_markers channels typed_events from_csv
-                from_multiple_sources navigation_polling)
+                from_multiple_sources log_sink navigation_polling)
     add_test(NAME example_${example} COMMAND ${example})
     set_tests_properties(example_${example} PROPERTIES
         ENVIRONMENT "${GEOTRACE_SANITIZE_TEST_ENVIRONMENT}"
