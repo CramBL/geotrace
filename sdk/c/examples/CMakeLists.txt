@@ -10,6 +10,7 @@ set(GEOTRACE_C_EXAMPLES
     channels
     from_csv
     from_multiple_sources
+    log_sink
     gold_dataset
 )
 
@@ -36,7 +37,7 @@ endforeach()
 # `gold_dataset` needs the CSV fixtures and writes into the source tree, so it is
 # exercised separately by the `test-gold-c` recipe and excluded here.
 foreach(example navigation_only navigation_polling write_basic read_file with_satellites event_markers channels from_csv
-                from_multiple_sources)
+                from_multiple_sources log_sink)
     add_test(NAME example_${example} COMMAND ${example})
     set_tests_properties(example_${example} PROPERTIES
         ENVIRONMENT "${GEOTRACE_SANITIZE_TEST_ENVIRONMENT}"
