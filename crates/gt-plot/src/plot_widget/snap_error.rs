@@ -3,7 +3,7 @@
 
 use egui_plot::{MarkerShape, PlotPoint, PlotPoints, Points};
 use gt_egui_mipmap::{LevelSelection, MipMap};
-use gt_types::{MetricKind, TrackRef};
+use gt_types::{FixRef, MetricKind, PointIdx, TrackRef};
 use gt_ui_types::{ArcIdentity, SnapErrorKind, SnapErrorPoint, SnapErrorSeries};
 use jiff::Timestamp;
 use rustc_hash::FxHashMap;
@@ -44,6 +44,7 @@ pub(crate) struct SnapErrorPlotCache {
     snapped: Vec<PlotPoint>,
     /// Unsnapped points at the baseline, ascending by x.
     unsnapped: Vec<PlotPoint>,
+    unsnapped_indices: Vec<PointIdx>,
 }
 
 impl SnapErrorPlotCache {
@@ -73,11 +74,11 @@ pub(super) fn sync_snap_error_cache(
             .filter(|p| p.kind == SnapErrorKind::Snapped)
             .filter_map(|p| p.error_m.map(|e| PlotPoint::new(p.x_secs, e)))
             .collect();
-        let unsnapped = points
+        let (unsnapped, unsnapped_indices): (Vec<_>, Vec<_>) = points
             .iter()
             .filter(|p| p.kind == SnapErrorKind::Unsnapped)
-            .map(|p| PlotPoint::new(p.x_secs, UNSNAPPED_MARKER_Y))
-            .collect();
+            .map(|p| (PlotPoint::new(p.x_secs, UNSNAPPED_MARKER_Y), p.point))
+            .unzip();
         cache.insert(
             track,
             SnapErrorPlotCache {
@@ -85,6 +86,7 @@ pub(super) fn sync_snap_error_cache(
                 runs,
                 snapped,
                 unsnapped,
+                unsnapped_indices,
             },
         );
     }
@@ -102,20 +104,26 @@ pub(super) struct SnapErrorStyle {
 /// snap point with a custom hover. Snapped and interpolated points hover
 /// natively through egui_plot's labels.
 pub(super) struct SnapErrorHover {
+    fix: FixRef,
     /// Track label, shown only when more than one track is visible.
     track: Option<String>,
     time: String,
 }
 
 impl SnapErrorHover {
-    fn new(track_label: Option<&str>, x_secs: f64) -> Self {
+    fn new(fix: FixRef, track_label: Option<&str>, x_secs: f64) -> Self {
         let time = Timestamp::from_second(x_secs as i64)
             .map(|dt| dt.strftime("%H:%M:%S").to_string())
             .unwrap_or_default();
         Self {
+            fix,
             track: track_label.map(ToOwned::to_owned),
             time,
         }
+    }
+
+    pub(super) fn fix(&self) -> FixRef {
+        self.fix
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui) {
@@ -185,6 +193,7 @@ fn every_shown_run_is_at_full_detail(
 )]
 pub(super) fn add_snap_error_series<'a>(
     plot_ui: &mut egui_plot::PlotUi<'a>,
+    track_ref: TrackRef,
     prefix: &str,
     track_label: Option<&str>,
     cache: &'a SnapErrorPlotCache,
@@ -196,9 +205,13 @@ pub(super) fn add_snap_error_series<'a>(
     let selections = viewport.select_run_levels(&cache.runs);
     let full_detail = every_shown_run_is_at_full_detail(&cache.runs, &selections, viewport);
     for (run, selection) in cache.runs.iter().zip(selections) {
+        let points = run.slice_at(selection);
+        if points.len() >= 2 {
+            nearest.offer_native_line(plot_ui, track_ref, points, pointer);
+        }
         metric_paint::add_line(
             plot_ui,
-            run.slice_at(selection),
+            points,
             format!("{prefix}{}", MetricKind::SnapError.label()),
             style.stroke,
         );
@@ -207,6 +220,7 @@ pub(super) fn add_snap_error_series<'a>(
     if full_detail && !cache.snapped.is_empty() {
         let visible = hover::visible_by_x(&cache.snapped, |p| p.x, viewport.x_min..=viewport.x_max);
         if !visible.is_empty() {
+            nearest.offer_native_points(plot_ui, track_ref, visible, pointer);
             plot_ui.points(
                 Points::new(
                     format!("{prefix}{} - snapped", MetricKind::SnapError.label()),
@@ -220,8 +234,17 @@ pub(super) fn add_snap_error_series<'a>(
         }
     }
 
-    let visible_unsnapped =
-        hover::visible_by_x(&cache.unsnapped, |p| p.x, viewport.x_min..=viewport.x_max);
+    debug_assert_eq!(cache.unsnapped.len(), cache.unsnapped_indices.len());
+    let visible_range =
+        hover::visible_x_range(&cache.unsnapped, |p| p.x, viewport.x_min..=viewport.x_max);
+    let visible_unsnapped = cache
+        .unsnapped
+        .get(visible_range.clone())
+        .unwrap_or_default();
+    let visible_unsnapped_indices = cache
+        .unsnapped_indices
+        .get(visible_range)
+        .unwrap_or_default();
     if !visible_unsnapped.is_empty() {
         plot_ui.points(
             Points::new("Unsnapped points", PlotPoints::Borrowed(visible_unsnapped))
@@ -235,15 +258,22 @@ pub(super) fn add_snap_error_series<'a>(
     let Some(pointer) = pointer else {
         return;
     };
-    if let Some((distance, point)) = hover::nearest_sorted_fix_under_pointer(
+    if let Some((distance, index)) = hover::nearest_sorted_fix_index_under_pointer(
         plot_ui,
         visible_unsnapped,
         |point| *point,
         pointer,
         ANOMALY_HOVER_RADIUS_PX,
+    ) && let (Some(point), Some(&point_index)) = (
+        visible_unsnapped.get(index),
+        visible_unsnapped_indices.get(index),
     ) {
         nearest.offer(distance, || {
-            PlotHoverLabel::SnapError(SnapErrorHover::new(track_label, point.x))
+            PlotHoverLabel::SnapError(SnapErrorHover::new(
+                FixRef::new(track_ref, point_index),
+                track_label,
+                point.x,
+            ))
         });
     }
 }
@@ -368,6 +398,7 @@ mod tests {
     /// Shorthand for a snap error point at time `x` with error `error_m`.
     fn sep(x: f64, error_m: Option<f64>) -> SnapErrorPoint {
         SnapErrorPoint {
+            point: PointIdx::new(usize::try_from(x as i64).unwrap_or(0)),
             x_secs: x,
             error_m,
             kind: if error_m.is_some() {

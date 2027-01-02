@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gt_types::TrackRef;
+use gt_types::{PointIdx, TrackRef};
 use rustc_hash::FxHashMap;
 
 /// Per-point match kind of a snap run, as the plot shows it. A plain mirror of
@@ -21,6 +21,7 @@ pub enum SnapErrorKind {
 /// One sent point of a snap run, resolved for plotting.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SnapErrorPoint {
+    pub point: PointIdx,
     /// Plot x: the point's time as Unix seconds (the plot's shared x-axis).
     pub x_secs: f64,
     /// Snap error in meters. `None` exactly for unsnapped points.

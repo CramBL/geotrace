@@ -1047,24 +1047,27 @@ impl App {
                         s.tree.event_marker_visibility(),
                     )
                     .with_display_mask(s.display_mask);
-                    let closest = match s.plot_state.hovered_metric_fix {
-                        Some(fix) => scope.draws(MapElementRef::Fix(fix)).then_some(fix),
-                        None => gt_plot::find_closest_tpv_matching(
-                            &s.loaded_files,
-                            cursor_time,
-                            |track_ref| {
-                                let prepared = scope.prepare_track(track_ref);
-                                if !prepared.is_in_scope() {
-                                    return None;
-                                }
-                                Some(move |point| {
-                                    prepared
-                                        .draws(MapElementRef::Fix(FixRef::new(track_ref, point)))
-                                })
-                            },
-                        )
-                        .map(|(fi, ti, pi)| FixRef::new(TrackRef::new(fi, ti), pi)),
-                    };
+                    let closest =
+                        match (s.plot_state.hovered_metric_fix, s.plot_state.hovered_track) {
+                            (Some(fix), _) => scope.draws(MapElementRef::Fix(fix)).then_some(fix),
+                            (None, Some(_)) => None,
+                            (None, None) => gt_plot::find_closest_tpv_matching(
+                                &s.loaded_files,
+                                cursor_time,
+                                |track_ref| {
+                                    let prepared = scope.prepare_track(track_ref);
+                                    if !prepared.is_in_scope() {
+                                        return None;
+                                    }
+                                    Some(move |point| {
+                                        prepared.draws(MapElementRef::Fix(FixRef::new(
+                                            track_ref, point,
+                                        )))
+                                    })
+                                },
+                            )
+                            .map(|(fi, ti, pi)| FixRef::new(TrackRef::new(fi, ti), pi)),
+                        };
                     s.highlight.plot_hover_time = closest.map(|_| cursor_time);
                     s.highlight.plot_hover_point = closest;
                     s.highlight.plot_hover_snapped =

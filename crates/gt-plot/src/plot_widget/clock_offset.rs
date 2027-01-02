@@ -28,7 +28,7 @@ use egui::epaint::{Shape, Stroke};
 use egui::{Color32, Pos2, Vec2};
 use egui_plot::{PlotPoint, PlotPoints, PlotTransform, Points};
 use gt_analysis::clock_offset::{ClockOffsetExcursion, ClockOffsetPlacement, ExcursionSample};
-use gt_types::MetricKind;
+use gt_types::{FixRef, MetricKind, PointIdx, TrackRef};
 use jiff::Timestamp;
 
 use super::chips::{MetricAvailability, MetricVisibility};
@@ -248,6 +248,16 @@ impl OverlayPainter for OffScaleMarkers {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ClockOffsetLine<'a, 'b> {
+    pub(super) track_ref: TrackRef,
+    pub(super) run: &'b FixMetricRun,
+    pub(super) points: &'a [PlotPoint],
+    pub(super) placement: &'b ClockOffsetPlacement,
+    pub(super) name: &'b str,
+    pub(super) stroke: LineStroke,
+}
+
 /// Submit the clock offset line of one track, cut where the plot holds samples
 /// off it: one line per stretch of `points` with no held-back sample between
 /// two consecutive ones, and a point where a stretch holds a single sample.
@@ -256,17 +266,24 @@ impl OverlayPainter for OffScaleMarkers {
 /// what egui_plot's hover label states.
 pub(super) fn add_clock_offset_line<'a>(
     plot_ui: &mut egui_plot::PlotUi<'a>,
-    run: &FixMetricRun,
-    points: &'a [PlotPoint],
-    placement: &ClockOffsetPlacement,
-    name: &str,
-    stroke: LineStroke,
+    line: ClockOffsetLine<'a, '_>,
+    pointer: Option<egui::Pos2>,
+    nearest: &mut NearestHoverLabel,
 ) {
+    let ClockOffsetLine {
+        track_ref,
+        run,
+        points,
+        placement,
+        name,
+        stroke,
+    } = line;
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return;
     };
     let held_back = held_back_times_within(placement, &run.fix_range, first.x..=last.x);
     for stretch in stretches_between_held_back_samples(points, held_back) {
+        nearest.offer_native_line(plot_ui, track_ref, stretch, pointer);
         match stretch {
             [_] => plot_ui.points(
                 Points::new(name, PlotPoints::Borrowed(stretch))
@@ -299,6 +316,7 @@ pub(super) struct ClockOffsetViewport<'v> {
 /// this draws nothing.
 pub(super) fn add_off_scale_clock_offsets(
     plot_ui: &mut egui_plot::PlotUi<'_>,
+    track_ref: TrackRef,
     series: &TrackSeries,
     track_label: Option<&str>,
     viewport: ClockOffsetViewport<'_>,
@@ -348,7 +366,12 @@ pub(super) fn add_off_scale_clock_offsets(
             )
         {
             nearest.offer(distance, || {
-                PlotHoverLabel::ClockOffset(ClockOffsetHover::new(track_label, *sample, cause))
+                PlotHoverLabel::ClockOffset(ClockOffsetHover::new(
+                    FixRef::new(track_ref, PointIdx::new(sample.index)),
+                    track_label,
+                    *sample,
+                    cause,
+                ))
             });
         }
     };
@@ -392,6 +415,7 @@ pub(super) fn add_off_scale_clock_offsets(
 
 /// Pre-formatted tooltip contents for one off-scale clock offset sample.
 pub(super) struct ClockOffsetHover {
+    fix: FixRef,
     /// Track label, shown only when more than one track is visible.
     track: Option<String>,
     gps_time: String,
@@ -418,7 +442,12 @@ enum FormattedCause {
 }
 
 impl ClockOffsetHover {
-    fn new(track_label: Option<&str>, sample: ExcursionSample, cause: OffScaleCause<'_>) -> Self {
+    fn new(
+        fix: FixRef,
+        track_label: Option<&str>,
+        sample: ExcursionSample,
+        cause: OffScaleCause<'_>,
+    ) -> Self {
         // The time of day alone does not say which instant either clock
         // stamped: the two clocks of an off-scale baseline are a day or more
         // apart.
@@ -428,6 +457,7 @@ impl ClockOffsetHover {
         };
         let gps_ms = (sample.t * 1000.0) as i64;
         Self {
+            fix,
             track: track_label.map(ToOwned::to_owned),
             gps_time: format_ms(gps_ms, gps_format),
             // The offset is GPS−system, so the host stamp is the GPS epoch
@@ -443,6 +473,10 @@ impl ClockOffsetHover {
                 },
             },
         }
+    }
+
+    pub(super) fn fix(&self) -> FixRef {
+        self.fix
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui) {
@@ -676,6 +710,7 @@ mod tests {
 
     use egui::{RawInput, Rect, Vec2};
     use egui_plot::{Plot, PlotBounds};
+    use gt_types::{FileIdx, TrackIdx};
     use jiff::SignedDuration;
     use vec1::{Vec1, vec1};
 
@@ -1002,6 +1037,7 @@ mod tests {
                     split_x = plot_ui.screen_from_plot(PlotPoint::new(T + 50.0, edge_y)).x;
                     add_off_scale_clock_offsets(
                         plot_ui,
+                        TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
                         track_series,
                         None,
                         viewport,
@@ -1039,6 +1075,10 @@ mod tests {
         let excursion = excursion();
         let sample = *excursion.peak();
         let hover = ClockOffsetHover::new(
+            FixRef::new(
+                TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+                PointIdx::new(sample.index),
+            ),
             Some("ride.gtd"),
             sample,
             OffScaleCause::Excursion(&excursion),
@@ -1068,7 +1108,15 @@ mod tests {
             offset_ms: OFFSET_MS,
         };
 
-        let hover = ClockOffsetHover::new(None, sample, OffScaleCause::Baseline);
+        let hover = ClockOffsetHover::new(
+            FixRef::new(
+                TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+                PointIdx::new(sample.index),
+            ),
+            None,
+            sample,
+            OffScaleCause::Baseline,
+        );
 
         assert_eq!(hover.gps_time, "2024-01-15 12:00:00 UTC");
         assert_eq!(hover.sys_time, "1968-01-15 12:00:00.000 UTC");

@@ -9,11 +9,13 @@ use gt_plot::test_util::{self, DrawnPlot, PlotPosition, PlotSources};
 use gt_solar::GeomagneticIndex;
 use gt_types::satellites::{Constellation, Satellite, Satellites};
 use gt_types::{
-    Channel, FixRef, GpsTime, LoadedFile, MetricKind, NavPoint, PointIdx, SatelliteCoverage,
-    SatelliteReportMetadata, SatelliteScope, SatelliteUsageReport, SysTime,
+    Channel, FileIdx, FixRef, GpsTime, Latitude, LoadedFile, Longitude, MetricKind, NavPoint,
+    PointIdx, SatelliteCoverage, SatelliteReportMetadata, SatelliteScope, SatelliteUsageReport,
+    SysTime, TimePositionVelocity, TrackIdx, TrackRef,
 };
 use gt_ui_types::{
-    GeomagneticPoint, IndexContextSample, TecContextSample, TecPoint, TrackGeomagneticSeries,
+    GeomagneticPoint, IndexContextSample, JammingContextSample, JammingPoint, SnapErrorKind,
+    SnapErrorPoint, TecContextSample, TecPoint, TrackGeomagneticSeries, TrackJammingSeries,
     TrackTecSeries,
 };
 use jiff::{SignedDuration, Timestamp};
@@ -153,8 +155,8 @@ fn snapshot_the_plot_labels_the_segment_endpoint_nearest_the_pointer() {
 
 /// The label names 12:00:47: the sample nearest the pointer among those the
 /// drawn level kept. A recording of 12 000 fixes draws its velocity line from
-/// a downsampled mipmap level, and the pointer rests on that line at 12:00:40,
-/// a second the recording holds a fix at.
+/// a downsampled mipmap level, and the pointer rests between fixes at
+/// 12:00:40.5, resolving `hovered_time` to the nearest fix at 12:00:41.
 #[test]
 fn snapshot_the_plot_labels_the_nearest_sample_of_the_level_it_drew() {
     let mut plot = PlotScene::of(recording(DOWNSAMPLED_FIX_COUNT, 1, Vec::new()))
@@ -169,8 +171,8 @@ fn snapshot_the_plot_labels_the_nearest_sample_of_the_level_it_drew() {
 
     assert_eq!(
         plot.state().hovered_time,
-        Some(test_util::at_second(40)),
-        "the pointer must rest on a second the recording has a fix at"
+        Some(test_util::at_second(41)),
+        "hovered_time resolves to the nearest fix under the pointer"
     );
     assert_eq!(plot.hover_label(), "Velocity (km/h)\n12:00:47\n15.00");
     plot.snapshot("hover_a_downsampled_line");
@@ -719,6 +721,8 @@ fn a_nearer_channel_segment_suppresses_the_metric_hover() {
     }));
     assert_eq!(plot.hover_label(), "Incline\n12:00:00\n0.91");
     assert_eq!(plot.state().hovered_metric_fix, None);
+    assert_eq!(plot.state().hovered_track, Some(test_util::track0()));
+    assert!(!plot.state().plot_cursor_snapped);
     plot.hover(plot.screen_position(PlotPosition {
         offset_secs: 3.0,
         y: 1.02,
@@ -728,4 +732,401 @@ fn a_nearer_channel_segment_suppresses_the_metric_hover() {
         plot.state().hovered_metric_fix,
         Some(FixRef::new(test_util::track0(), PointIdx::new(0)))
     );
+}
+
+fn track1() -> TrackRef {
+    TrackRef::new(FileIdx::new(1), TrackIdx::new(0))
+}
+
+fn fixes_with_clock_delta(
+    count: usize,
+    step_secs: i64,
+    deltas_ms: impl Fn(usize) -> i64,
+) -> Vec<NavPoint> {
+    (0..count)
+        .map(|index| {
+            let time = test_util::at_second(index as i64 * step_secs);
+            let sys_time = time - SignedDuration::from_millis(deltas_ms(index));
+            NavPoint::new(
+                TimePositionVelocity::builder()
+                    .time(GpsTime::from_utc(time))
+                    .lat(Latitude::new(55.0))
+                    .lon(Longitude::new(12.0))
+                    .sys_time(SysTime::from_utc(sys_time))
+                    .build(),
+                None,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn hovering_a_clock_delta_line_selects_the_nearer_track_and_its_fix() {
+    let file0 = test_util::recording(fixes_with_clock_delta(30, 1, |_| 100), Vec::new());
+    let file1 = test_util::recording(fixes_with_clock_delta(30, 1, |_| 500), Vec::new());
+    let mut plot = PlotState::default();
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, kind == MetricKind::ClockDeltaMs);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], PlotSources::default(), plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 15.0,
+        y: 500.0,
+    }));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(15)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 15.0,
+        y: 100.0,
+    }));
+    assert_eq!(plot.state().hovered_track, Some(test_util::track0()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(test_util::track0(), PointIdx::new(15)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_a_clock_delta_singleton_stretch_and_excursion_marker_select_their_track_fix() {
+    let file0 = test_util::recording(fixes_with_clock_delta(20, 1, |_| 100), Vec::new());
+    // Samples 9 and 11 are held-back excursions, leaving sample 10 as a
+    // single-point stretch on track 1's clock delta line.
+    let file1 = test_util::recording(
+        fixes_with_clock_delta(20, 1, |index| {
+            if index == 9 || index == 11 {
+                5_000_000
+            } else {
+                500
+            }
+        }),
+        Vec::new(),
+    );
+    let mut plot = PlotState::default();
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, kind == MetricKind::ClockDeltaMs);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], PlotSources::default(), plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 10.0,
+        y: 500.0,
+    }));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(10)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+
+    let y_max = *plot.state().visible_y_range().expect("y range").end();
+    let y_min = *plot.state().visible_y_range().expect("y range").start();
+    let top_edge_y = y_max - (y_max - y_min) * gt_plot::EDGE_MARKER_INSET;
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 9.0,
+        y: top_edge_y,
+    }));
+    assert!(plot.hover_label().contains("Clock offset excursion"));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(9)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_a_downsampled_native_line_selects_the_cursor_fix_on_that_track() {
+    let file0 = test_util::recording(
+        fixes_with_clock_delta(DOWNSAMPLED_FIX_COUNT, 1, |_| 100),
+        Vec::new(),
+    );
+    let file1 = test_util::recording(
+        fixes_with_clock_delta(DOWNSAMPLED_FIX_COUNT, 1, |_| 500),
+        Vec::new(),
+    );
+    let mut plot = PlotState::default();
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, kind == MetricKind::ClockDeltaMs);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], PlotSources::default(), plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 6000.5,
+        y: 500.0,
+    }));
+    let fix = plot
+        .state()
+        .hovered_metric_fix
+        .expect("downsampled clock delta fix");
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(fix.track, track1());
+    assert!((fix.point.as_usize() as i64 - 6000).abs() <= 30);
+    assert_eq!(
+        plot.state().hovered_time,
+        Some(test_util::at_second(fix.point.as_usize() as i64))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_a_channel_line_selects_the_nearer_track_fix() {
+    let sample_times = vec![test_util::at_second(0), test_util::at_second(29)];
+    let file0 = test_util::recording(
+        test_util::fixes(30, 1),
+        vec![scalar_channel(
+            CHANNEL_NAME,
+            sample_times.clone(),
+            vec![1.0, 1.0],
+        )],
+    );
+    let file1 = test_util::recording(
+        test_util::fixes(30, 1),
+        vec![scalar_channel(CHANNEL_NAME, sample_times, vec![8.0, 8.0])],
+    );
+    let mut plot = PlotState::default();
+    plot.show_channels = true;
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, false);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], PlotSources::default(), plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 10.0,
+        y: 8.0,
+    }));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(10)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_snap_error_line_and_unsnapped_marker_select_their_track_and_fix() {
+    let file0 = test_util::recording(test_util::fixes(20, 1), Vec::new());
+    let file1 = test_util::recording(test_util::fixes(20, 1), Vec::new());
+    let mut sources = PlotSources::default();
+    sources.snap_error.points_by_track.insert(
+        test_util::track0(),
+        Arc::new(
+            (0..20)
+                .map(|index| SnapErrorPoint {
+                    point: PointIdx::new(index),
+                    x_secs: test_util::at_second(index as i64).as_second() as f64,
+                    error_m: Some(2.0),
+                    kind: SnapErrorKind::Snapped,
+                    follows_gap: false,
+                })
+                .collect(),
+        ),
+    );
+    sources.snap_error.points_by_track.insert(
+        track1(),
+        Arc::new(
+            (0..20)
+                .map(|index| SnapErrorPoint {
+                    point: PointIdx::new(index),
+                    x_secs: test_util::at_second(index as i64).as_second() as f64,
+                    error_m: (index != 10).then_some(12.0),
+                    kind: if index == 10 {
+                        SnapErrorKind::Unsnapped
+                    } else {
+                        SnapErrorKind::Snapped
+                    },
+                    follows_gap: false,
+                })
+                .collect(),
+        ),
+    );
+    let mut plot = PlotState::default();
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, kind == MetricKind::SnapError);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], sources, plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 5.0,
+        y: 12.0,
+    }));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(5)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 10.0,
+        y: 0.0,
+    }));
+    assert!(plot.hover_label().contains("Unsnapped"));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(10)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_a_utilization_anomaly_marker_selects_its_track_and_fix() {
+    let file0 = test_util::recording(test_util::fixes(10, 1), Vec::new());
+    let mut points1 = test_util::fixes(10, 1);
+    points1[5] = NavPoint::new(
+        points1[5].tpv,
+        Some(Satellites::new(
+            Some(points1[5].tpv.time()),
+            Some(SysTime::from_utc(points1[5].tpv.time().utc())),
+            vec![Satellite::new(
+                Constellation::Gps,
+                1,
+                Some(5.0),
+                Some(120.0),
+                Some(38.0),
+                true,
+            )],
+        )),
+    );
+    let file1 = test_util::recording(points1, Vec::new());
+    let mut plot = PlotState::default();
+    plot.show_advanced_metrics = true;
+    plot.mark_masked_fix = true;
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, kind == MetricKind::UtilAll);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], PlotSources::default(), plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 5.0,
+        y: 0.0,
+    }));
+    assert!(
+        plot.hover_label()
+            .contains("Used satellites below the elevation mask")
+    );
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(5)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_a_backward_time_step_marker_selects_its_track_and_fix() {
+    let file0 = test_util::recording(test_util::fixes(20, 1), Vec::new());
+    let channel = scalar_channel(
+        CHANNEL_NAME,
+        vec![
+            test_util::at_second(0),
+            test_util::at_second(10),
+            test_util::at_second(8),
+            test_util::at_second(19),
+        ],
+        vec![1.0, 2.0, 3.0, 4.0],
+    );
+    let file1 = test_util::recording(test_util::fixes(20, 1), vec![channel]);
+    let mut plot = PlotState::default();
+    plot.show_channels = true;
+    plot.mark_backward_time_steps = true;
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, false);
+    }
+    let mut plot = test_util::drawn_plot(vec![file0, file1], PlotSources::default(), plot);
+
+    let y_range = plot.state().visible_y_range().expect("y range");
+    let anchor_y =
+        *y_range.start() + (*y_range.end() - *y_range.start()) * gt_plot::EDGE_MARKER_INSET;
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 8.0,
+        y: anchor_y,
+    }));
+    assert!(plot.hover_label().contains("Backward time step"));
+    assert_eq!(plot.state().hovered_track, Some(track1()));
+    assert_eq!(
+        plot.state().hovered_metric_fix,
+        Some(FixRef::new(track1(), PointIdx::new(8)))
+    );
+    assert!(plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn context_overlay_stays_unassociated_and_wins_over_a_nearby_track_line() {
+    let file = test_util::recording(fixes_with_clock_delta(30, 1, |_| 10), Vec::new());
+    let mut sources = PlotSources::default();
+    sources.context_lines.jamming = Arc::new(vec![JammingContextSample {
+        start_secs: test_util::at_second(0).as_second() as f64,
+        percent: Some(10.0),
+        aircraft: 100,
+        bad: 10,
+    }]);
+    sources.jamming.points_by_track.insert(
+        test_util::track0(),
+        TrackJammingSeries::new(vec![JammingPoint {
+            x_secs: test_util::at_second(0).as_second() as f64,
+            percent: Some(10.0),
+            aircraft: 100,
+            bad: 10,
+        }]),
+    );
+    let mut plot = PlotState::default();
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(
+            kind,
+            matches!(kind, MetricKind::ClockDeltaMs | MetricKind::Jamming),
+        );
+    }
+    let mut plot = test_util::drawn_plot(vec![file], sources, plot);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 15.0,
+        y: 10.0,
+    }));
+    assert!(plot.hover_label().contains("Aircraft interference (%)"));
+    assert_eq!(plot.state().hovered_track, None);
+    assert_eq!(plot.state().hovered_metric_fix, None);
+    assert!(!plot.state().plot_cursor_snapped);
+}
+
+#[test]
+fn hovering_a_fix_marker_far_from_its_own_fix_resolves_no_other_fix() {
+    // 1 Hz fixes spanning 1000 s put 1 px around 2 s, so hovering 3 px beside
+    // the unsnapped marker at t = 500 stays inside ANOMALY_HOVER_RADIUS_PX
+    // while placing the cursor several seconds from fix 500.
+    let file = test_util::recording(test_util::fixes(1000, 1), Vec::new());
+    let mut sources = PlotSources::default();
+    sources.snap_error.points_by_track.insert(
+        test_util::track0(),
+        Arc::new(vec![SnapErrorPoint {
+            point: PointIdx::new(500),
+            x_secs: test_util::at_second(500).as_second() as f64,
+            error_m: None,
+            kind: SnapErrorKind::Unsnapped,
+            follows_gap: false,
+        }]),
+    );
+    let mut plot = PlotState::default();
+    for kind in MetricKind::iter() {
+        plot.metric_vis.set(kind, kind == MetricKind::SnapError);
+    }
+    let mut plot = test_util::drawn_plot(vec![file], sources, plot);
+
+    let marker = plot.screen_position(PlotPosition {
+        offset_secs: 500.0,
+        y: 0.0,
+    });
+    plot.hover(marker + egui::vec2(3.0, 0.0));
+
+    assert!(plot.hover_label().contains("Unsnapped"));
+    assert_eq!(plot.state().hovered_track, Some(test_util::track0()));
+    assert_eq!(plot.state().hovered_metric_fix, None);
+    assert!(!plot.state().plot_cursor_snapped);
 }

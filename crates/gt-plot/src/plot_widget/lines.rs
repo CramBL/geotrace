@@ -132,14 +132,19 @@ pub(super) fn add_series_lines<'a>(
             if kind == MetricKind::ClockDeltaMs {
                 clock_offset::add_clock_offset_line(
                     plot_ui,
-                    run,
-                    points,
-                    &placed.series.clock_offset_placement,
-                    &name,
-                    stroke,
+                    clock_offset::ClockOffsetLine {
+                        track_ref: placed.track_ref(),
+                        run,
+                        points,
+                        placement: &placed.series.clock_offset_placement,
+                        name: &name,
+                        stroke,
+                    },
+                    pointer,
+                    nearest,
                 );
             } else {
-                nearest.offer_native_line(plot_ui, points, pointer);
+                nearest.offer_native_line(plot_ui, placed.track_ref(), points, pointer);
                 metric_paint::add_metric_run(
                     plot_ui,
                     points,
@@ -157,6 +162,7 @@ pub(super) fn add_series_lines<'a>(
     {
         snap_error::add_snap_error_series(
             plot_ui,
+            placed.track_ref(),
             &prefix,
             track_label,
             cache,
@@ -217,7 +223,7 @@ pub(super) fn add_series_lines<'a>(
                 .map(|(run, selection)| run.slice_at(*selection))
                 .filter(|points| points.len() >= 2)
             {
-                nearest.offer_native_line(plot_ui, points, pointer);
+                nearest.offer_native_line(plot_ui, placed.track_ref(), points, pointer);
                 metric_paint::add_line(plot_ui, points, name.clone(), stroke);
             }
         }

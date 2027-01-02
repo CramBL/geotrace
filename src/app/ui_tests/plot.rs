@@ -7,7 +7,7 @@ use geotrace_sdk::{
     SatelliteUsageReport, SignedDuration, SolutionState,
 };
 use gt_test_utils::{HarnessInteraction as _, recording_fixtures};
-use gt_types::{FixRef, MetricKind, PointIdx};
+use gt_types::{FileIdx, FixRef, MetricKind, PointIdx, TrackIdx, TrackRef};
 use gt_ui_types::{MapElementRef, MapEligibility};
 use rstest::rstest;
 use strum::IntoEnumIterator as _;
@@ -460,6 +460,142 @@ fn count_sample_hover_highlights_its_associated_fix_through_map_policy(
     assert!(!shared.plot_state.plot_cursor_snapped);
     assert_eq!(shared.plot_state.hovered_time, None);
     assert_eq!(shared.plot_state.hovered_metric_fix, None);
+    assert_eq!(shared.highlight.plot_hover_point, None);
+    assert!(!shared.highlight.plot_hover_snapped);
+}
+
+fn recording_with_clock_delta(latitude_base: f64, delta_ms: i64) -> Vec<u8> {
+    let mut recorder = NavFileBuilder::new().open();
+    for index in 0..20 {
+        let time = ui_tests::base_time() + SignedDuration::from_secs(index);
+        let sys_time = time - SignedDuration::from_millis(delta_ms);
+        recorder.add_nav_fix(
+            NavFix::builder()
+                .time(NavFixTime::Both {
+                    gps: time,
+                    sys: sys_time,
+                })
+                .lat(Angle::degrees(
+                    latitude_base + index as f64 * FIX_LATITUDE_STEP_DEG,
+                ))
+                .lon(Angle::degrees(-0.1))
+                .heading(Angle::degrees(0.0))
+                .state(SolutionState::Fix)
+                .build(),
+        );
+    }
+    let mut bytes = Vec::new();
+    recorder
+        .finish()
+        .expect("valid recording")
+        .write(&mut bytes)
+        .expect("write to memory");
+    bytes
+}
+
+fn track1_clock_delta_position(harness: &Harness<'_, App>) -> egui::Pos2 {
+    let pane = harness
+        .state()
+        .tiles_tree
+        .tiles
+        .rect(harness.state().plot_tile_id)
+        .expect("plot pane");
+    let mut track0_path: Option<&egui::epaint::PathShape> = None;
+    let mut dashed_points: Vec<egui::Pos2> = Vec::new();
+    let mut pending: Vec<_> = harness
+        .output()
+        .shapes
+        .iter()
+        .map(|clipped| &clipped.shape)
+        .collect();
+    while let Some(shape) = pending.pop() {
+        match shape {
+            Shape::Vec(children) => pending.extend(children),
+            Shape::Path(path)
+                if !path.closed
+                    && (path.stroke.width - gt_plot::DEFAULT_PLOT_LINE_WIDTH).abs() < 0.001
+                    && path.points.iter().all(|point| pane.contains(*point)) =>
+            {
+                if path.points.len() == 20 {
+                    track0_path = Some(path);
+                } else {
+                    dashed_points.extend(path.points.iter().copied());
+                }
+            }
+            Shape::LineSegment { points, stroke }
+                if (stroke.width - gt_plot::DEFAULT_PLOT_LINE_WIDTH).abs() < 0.001
+                    && points.iter().all(|point| pane.contains(*point)) =>
+            {
+                dashed_points.push(egui::pos2(
+                    (points[0].x + points[1].x) * 0.5,
+                    (points[0].y + points[1].y) * 0.5,
+                ));
+            }
+            _ => {}
+        }
+    }
+    let track0_point = track0_path
+        .expect("solid clock delta line for track 0")
+        .points[10];
+    dashed_points
+        .into_iter()
+        .filter(|point| (point.y - track0_point.y).abs() > 20.0)
+        .min_by(|a, b| {
+            (a.x - track0_point.x)
+                .abs()
+                .total_cmp(&(b.x - track0_point.x).abs())
+        })
+        .expect("dashed clock delta line for track 1")
+}
+
+#[test]
+fn clock_delta_hover_highlights_its_track_fix_and_never_falls_back_when_withheld() {
+    let mut harness = Harness::builder()
+        .with_context_setup(gt_ui_theme::install_app_style)
+        .with_wait_for_pending_images(false)
+        .build_eframe(test_util::harness::transient_app);
+    {
+        let mut shared = harness.state().shared.borrow_mut();
+        shared.plot_state.sync_to_map = false;
+        for kind in MetricKind::iter() {
+            shared
+                .plot_state
+                .metric_vis
+                .set(kind, kind == MetricKind::ClockDeltaMs);
+        }
+    }
+    test_util::harness::drop_file_and_wait_for_load(
+        &mut harness,
+        TestDroppedFile::bytes(recording_with_clock_delta(51.5, 100), "track0.gtd"),
+    );
+    test_util::harness::drop_file_and_wait_for_load(
+        &mut harness,
+        TestDroppedFile::bytes(recording_with_clock_delta(52.5, 500), "track1.gtd"),
+    );
+    harness.run_steps(3);
+    let track1_fix = FixRef::new(
+        TrackRef::new(FileIdx::new(1), TrackIdx::new(0)),
+        PointIdx::new(10),
+    );
+    let position = track1_clock_delta_position(&harness);
+    harness.hover_at_and_settle(position, 3);
+    {
+        let shared = harness.state().shared.borrow();
+        assert_eq!(shared.plot_state.hovered_track, Some(track1_fix.track));
+        assert_eq!(shared.plot_state.hovered_metric_fix, Some(track1_fix));
+        assert_eq!(shared.highlight.plot_hover_point, Some(track1_fix));
+        assert!(shared.highlight.plot_hover_snapped);
+    }
+
+    harness.state_mut().query_window.open = true;
+    harness.run_steps(3);
+    ui_tests::run_query(&mut harness, "points | where lat > 52.0 deg | hide");
+    harness.state_mut().query_window.open = false;
+    harness.run_steps(3);
+    harness.hover_at_and_settle(position, 3);
+    let shared = harness.state().shared.borrow();
+    assert_eq!(shared.plot_state.hovered_track, Some(track1_fix.track));
+    assert_eq!(shared.plot_state.hovered_metric_fix, Some(track1_fix));
     assert_eq!(shared.highlight.plot_hover_point, None);
     assert!(!shared.highlight.plot_hover_snapped);
 }

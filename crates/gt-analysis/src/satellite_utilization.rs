@@ -76,6 +76,8 @@ pub struct MaskedSat {
 /// One epoch at which at least one [`MaskedSat`] was used in the fix.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UtilAnomaly {
+    /// Index of the epoch's nav point within the track.
+    pub point_index: usize,
     /// Epoch, in Unix seconds (the marker's x-position).
     pub t: f64,
     /// All-constellations utilization-rate percentage at this epoch, used as the
@@ -115,6 +117,7 @@ impl UtilizationEpoch {
             return None;
         }
         Some(UtilAnomaly {
+            point_index: self.source.point_index,
             t: self
                 .source
                 .metadata
@@ -725,6 +728,7 @@ mod tests {
         assert_eq!(
             util.anomalies,
             [UtilAnomaly {
+                point_index: 0,
                 t: 0.0,
                 value: 0.0,
                 masked: vec![MaskedSat {

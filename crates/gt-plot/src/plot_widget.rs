@@ -41,7 +41,7 @@ use self::chips::{
 use self::clock_offset::ClockOffsetViewport;
 use self::context::{ContextLineGates, ContextPlotCaches};
 use self::flares::{FlareSpanMarking, FlareViewport};
-use self::hover::NearestHoverLabel;
+use self::hover::{HoveredPlotTarget, NearestHoverLabel, PlotTrackHover};
 use self::levels::{LineViewport, TrackLevelCache};
 use self::metric_paint::LineStroke;
 use self::snap_error::SnapErrorPlotCache;
@@ -414,8 +414,13 @@ pub struct PlotState {
     /// activates only when the cursor is genuinely near a plotted value, not
     /// just anywhere inside the plot area.
     pub plot_cursor_snapped: bool,
-    /// Associated fix of the selected count or diagnostic sample.
+    /// Associated fix of the selected metric or track-associated hover.
     pub hovered_metric_fix: Option<FixRef>,
+    /// Track of the hovered plot line or marker.
+    ///
+    /// The app skips global closest-fix fallback while this is `Some` and
+    /// [`Self::hovered_metric_fix`] is `None`.
+    pub hovered_track: Option<TrackRef>,
     /// The callouts the plot draws, and when each of them landed.
     callout_renderer: CalloutRenderer,
     /// The vertical extent of every range callout on the plot.
@@ -456,6 +461,7 @@ impl Default for PlotState {
             channel_component_colors: FxHashMap::default(),
             plot_cursor_snapped: false,
             hovered_metric_fix: None,
+            hovered_track: None,
             callout_renderer: CalloutRenderer::default(),
             callout_targets: CalloutTargets::default(),
         }
@@ -496,6 +502,7 @@ impl PlotState {
     pub fn clear_hover(&mut self) {
         self.hovered_time = None;
         self.hovered_metric_fix = None;
+        self.hovered_track = None;
         self.plot_cursor_snapped = false;
     }
 
@@ -965,6 +972,7 @@ pub fn show_track_plot<'view>(
     };
 
     let mut new_hovered_time: Option<Timestamp> = None;
+    let mut new_cursor_x_secs: Option<f64> = None;
     let mut new_level_cache_inputs: Option<LevelCacheInputs> = None;
     let mut new_level_cache: Option<Vec<TrackLevelCache>> = None;
     // The custom hover label to draw: the closest candidate offered by any
@@ -1265,6 +1273,7 @@ pub fn show_track_plot<'view>(
             );
             clock_offset::add_off_scale_clock_offsets(
                 plot_ui,
+                series.track_ref(),
                 &series.series,
                 track_label,
                 ClockOffsetViewport {
@@ -1279,6 +1288,7 @@ pub fn show_track_plot<'view>(
             );
             backward_time_step::add_backward_time_steps(
                 plot_ui,
+                series.track_ref(),
                 &series.series.channels,
                 track_label,
                 BackwardTimeStepViewport {
@@ -1294,12 +1304,15 @@ pub fn show_track_plot<'view>(
             if show_anomalies {
                 utilization::add_util_anomalies(
                     plot_ui,
+                    series.track_ref(),
                     &series.series,
                     track_label,
-                    eff_x_min..=eff_x_max,
+                    utilization::AnomalyViewport {
+                        x_range: eff_x_min..=eff_x_max,
+                        dark_mode,
+                    },
                     anomaly_pointer,
                     &mut hovered_label,
-                    dark_mode,
                 );
             }
         }
@@ -1319,9 +1332,8 @@ pub fn show_track_plot<'view>(
         }
 
         custom_hover_label_shown.set(hovered_label.has_candidate());
-        new_hovered_time = plot_ui
-            .pointer_coordinate()
-            .and_then(|c| Timestamp::from_second(c.x as i64).ok());
+        new_cursor_x_secs = plot_ui.pointer_coordinate().map(|c| c.x);
+        new_hovered_time = new_cursor_x_secs.and_then(|x| Timestamp::from_second(x as i64).ok());
         (view, applied_x_range, superseded, transition_outcome)
     });
     if !dark_mode {
@@ -1359,15 +1371,14 @@ pub fn show_track_plot<'view>(
     };
     state.last_visible_x_range = Some(actual_x);
     state.last_visible_y_range = Some(actual_y);
-    let selected_metric = hovered_label
-        .selected()
-        .and_then(|hover| hover.metric_selection());
-    state.plot_cursor_snapped = plot_response.response.hovered()
-        && (plot_response.hovered_plot_item.is_some() || selected_metric.is_some());
-    state.hovered_metric_fix = selected_metric
-        .as_ref()
-        .filter(|_| plot_response.response.hovered())
-        .map(|selection| selection.fix);
+    apply_hover_state(
+        state,
+        files,
+        plot_response.response.hovered(),
+        hovered_label.selected_target(),
+        new_cursor_x_secs,
+        new_hovered_time,
+    );
 
     hover::show_nearest_hover_label(ui, &plot_response.response, hovered_label);
 
@@ -1401,14 +1412,6 @@ pub fn show_track_plot<'view>(
         &plot_response.response,
     );
 
-    // Clear the hovered time when the cursor leaves the plot area.
-    state.hovered_time = if plot_response.response.hovered() {
-        selected_metric
-            .map(|selection| selection.time)
-            .or(new_hovered_time)
-    } else {
-        None
-    };
     PlotFrameOutcome {
         request,
         dismissed_callout,
@@ -1636,10 +1639,109 @@ where
     best.map(|(fi, ti, point, _)| (fi, ti, point))
 }
 
+fn apply_hover_state(
+    state: &mut PlotState,
+    files: &[LoadedFile],
+    hovered: bool,
+    target: HoveredPlotTarget,
+    cursor_x_secs: Option<f64>,
+    fallback_time: Option<Timestamp>,
+) {
+    if !hovered {
+        state.clear_hover();
+        return;
+    }
+    match target {
+        HoveredPlotTarget::ContextOverlay | HoveredPlotTarget::Empty => {
+            state.hovered_track = None;
+            state.hovered_metric_fix = None;
+            state.hovered_time = fallback_time;
+            state.plot_cursor_snapped = false;
+        }
+        HoveredPlotTarget::Track(track_hover) => {
+            let resolved = resolve_track_hover(files, track_hover, cursor_x_secs);
+            state.hovered_track = Some(resolved.track);
+            match resolved.fix {
+                Some((fix, time)) => {
+                    state.hovered_metric_fix = Some(fix);
+                    state.hovered_time = Some(time);
+                    state.plot_cursor_snapped = true;
+                }
+                None => {
+                    state.hovered_metric_fix = None;
+                    state.hovered_time = fallback_time;
+                    state.plot_cursor_snapped = false;
+                }
+            }
+        }
+    }
+}
+
+struct ResolvedTrackHover {
+    track: TrackRef,
+    fix: Option<(FixRef, Timestamp)>,
+}
+
+fn resolve_track_hover(
+    files: &[LoadedFile],
+    hover: PlotTrackHover,
+    cursor_x_secs: Option<f64>,
+) -> ResolvedTrackHover {
+    match hover {
+        PlotTrackHover::ExactMetric(selection) => ResolvedTrackHover {
+            track: selection.fix.track,
+            fix: Some((selection.fix, selection.time)),
+        },
+        PlotTrackHover::Fix(fix) => {
+            let Some(cursor_x) = cursor_x_secs else {
+                return ResolvedTrackHover {
+                    track: fix.track,
+                    fix: None,
+                };
+            };
+            let exact = fix
+                .track
+                .resolve(files)
+                .and_then(|track| fix.point.get(&track.points))
+                .map(|point| point.tpv.time())
+                .filter(|time| {
+                    (time.as_secs_f64_with_subseconds() - cursor_x).abs()
+                        <= MAX_FIX_TIME_DISTANCE_SECS
+                })
+                .map(|time| (fix, time.utc()));
+            ResolvedTrackHover {
+                track: fix.track,
+                fix: exact,
+            }
+        }
+        PlotTrackHover::Track(track) => ResolvedTrackHover {
+            track,
+            fix: cursor_x_secs
+                .and_then(|cursor_x| closest_fix_in_track_within(files, track, cursor_x)),
+        },
+    }
+}
+
+fn closest_fix_in_track_within(
+    files: &[LoadedFile],
+    track_ref: TrackRef,
+    cursor_x_secs: f64,
+) -> Option<(FixRef, Timestamp)> {
+    let track = track_ref.resolve(files)?;
+    let (point_idx, distance) =
+        ClosestTrackSearch::new_subsecond(cursor_x_secs).search_track(track, &mut |_| true)?;
+    if distance > MAX_FIX_TIME_DISTANCE_SECS {
+        return None;
+    }
+    let time = point_idx.get(&track.points)?.tpv.time().utc();
+    Some((FixRef::new(track_ref, point_idx), time))
+}
+
 struct ClosestTrackSearch {
     target_secs: f64,
     global_best_distance: Option<f64>,
     best_in_track: Option<(PointIdx, f64)>,
+    subsecond: bool,
 }
 
 impl ClosestTrackSearch {
@@ -1648,6 +1750,16 @@ impl ClosestTrackSearch {
             target_secs,
             global_best_distance,
             best_in_track: None,
+            subsecond: false,
+        }
+    }
+
+    fn new_subsecond(target_secs: f64) -> Self {
+        Self {
+            target_secs,
+            global_best_distance: None,
+            best_in_track: None,
+            subsecond: true,
         }
     }
 
@@ -1663,7 +1775,7 @@ impl ClosestTrackSearch {
         }
         let mut seed: Option<(usize, f64)> = None;
         for (idx, chunk) in chunks.iter().enumerate() {
-            let min_distance = chunk_min_time_distance(chunk, self.target_secs);
+            let min_distance = chunk_min_time_distance(chunk, self.target_secs, self.subsecond);
             if self
                 .global_best_distance
                 .is_some_and(|best| min_distance >= best)
@@ -1693,7 +1805,7 @@ impl ClosestTrackSearch {
             if idx == seed_idx {
                 continue;
             }
-            let min_distance = chunk_min_time_distance(chunk, self.target_secs);
+            let min_distance = chunk_min_time_distance(chunk, self.target_secs, self.subsecond);
             if self.chunk_can_improve(min_distance, chunk.slots().start) {
                 candidates.push((min_distance, idx));
             }
@@ -1725,7 +1837,12 @@ impl ClosestTrackSearch {
             if !accepts_point(index) {
                 continue;
             }
-            let distance = (point.tpv.time().as_secs_f64() - self.target_secs).abs();
+            let point_secs = if self.subsecond {
+                point.tpv.time().as_secs_f64_with_subseconds()
+            } else {
+                point.tpv.time().as_secs_f64()
+            };
+            let distance = (point_secs - self.target_secs).abs();
             let improves = match self.best_in_track {
                 None => true,
                 Some((best_point, best_distance)) => match distance.total_cmp(&best_distance) {
@@ -1761,10 +1878,11 @@ impl ClosestTrackSearch {
     }
 }
 
-fn chunk_min_time_distance(chunk: &LodChunk, target_secs: f64) -> f64 {
+fn chunk_min_time_distance(chunk: &LodChunk, target_secs: f64, subsecond: bool) -> f64 {
     let range = chunk.extent().time();
     let start_secs = gt_types::floored_unix_second(range.start) as f64;
-    let end_secs = gt_types::floored_unix_second(range.end) as f64;
+    let end_secs =
+        gt_types::floored_unix_second(range.end) as f64 + if subsecond { 1.0 } else { 0.0 };
     if target_secs < start_secs {
         start_secs - target_secs
     } else if target_secs > end_secs {
@@ -1819,6 +1937,8 @@ const BAND_DIVIDER_WIDTH: f32 = 1.0;
 /// plot's memory id from it, which is how a test reads the transform of the
 /// frame the plot last drew.
 pub const TRACK_PLOT_ID_SALT: &str = "track_plot";
+
+const MAX_FIX_TIME_DISTANCE_SECS: f64 = 1.0;
 
 /// Padding either side of the data when the view resets to fit it, as a
 /// fraction of the data's own span.
