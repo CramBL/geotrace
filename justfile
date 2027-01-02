@@ -118,9 +118,10 @@ test-backends:
     @echo "Running tests for sys backend"
     cargo nextest run -p gt-history -p gt-store --test integration --test log_attachments --no-default-features --features backend-sys
 
+# Match CI's Mesa OpenGL software rasterizer on Linux.
 [group("native")]
 test-snapshots *ARGS:
-    cargo nextest run --workspace --features geotrace/self-update -E "test(snapshot)" {{ ARGS }}
+    {{ if os() == "linux" { "WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 " } else { "" } }}cargo nextest run --workspace --features geotrace/self-update -E "test(snapshot)" {{ ARGS }}
 
 # Run one Criterion benchmark target, forwarding any trailing Criterion flags.
 [group("native")]
