@@ -20,12 +20,3 @@ error[E0506]: cannot assign to `highlight.plot_hover_point` because it is borrow
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `highlight.plot_hover_point` is assigned to here but it was already borrowed
 19 |     let _ = resolved.snapped_plot_hover_track();
    |             -------- borrow later used here
-
-warning: value assigned to `highlight` is never read
-  --> tests/compile_fail/gt-ui-types/resolved_highlight_cannot_survive_policy_change.rs:18:5
-   |
-18 |     highlight.plot_hover_point = None;
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: maybe it is overwritten before being read?
-   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default

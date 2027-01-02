@@ -311,11 +311,11 @@ impl WindowBody<'_> {
         // each frame, so it shows only while the window is driving a scrub.
         highlight.scrub_time = Some(scrub_time.utc());
 
-        // The trails window fills `plot_hover_point` only when the plot left it
-        // empty: the app writes the time-series plot's own hover into the same
-        // channel before `show()` runs. Otherwise the map point for the current
-        // instant stays highlighted the whole time the window is open.
+        // The trails window fills `plot_hover_point` only when the plot left
+        // both hover channels empty: the app writes the plot's hover before
+        // `show()` runs.
         if highlight.plot_hover_point.is_none()
+            && highlight.plot_hover_points.is_empty()
             && let Some(epoch) = trails.floor_epoch(scrub_time)
         {
             apply_scrub_highlight(highlight, track_ref, epoch);
@@ -1282,16 +1282,16 @@ mod tests {
             .ui_state(
                 move |ui, highlight: &mut MapHighlight| {
                     let mut inputs = BodyInputs {
-                        highlight: *highlight,
+                        highlight: highlight.clone(),
                         ..BodyInputs::default()
                     };
                     body(&trails, &mut inputs).ui(ui);
                     *highlight = inputs.highlight;
                 },
-                *start,
+                start.clone(),
             );
         harness.run();
-        *harness.state()
+        harness.state().clone()
     }
 
     #[test]
@@ -1306,8 +1306,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn scrub_highlight_defers_to_an_active_plot_hover() {
+    #[rstest::rstest]
+    #[case::single_point(false)]
+    #[case::nearby_points(true)]
+    fn scrub_highlight_defers_to_an_active_plot_hover(#[case] use_nearby_points: bool) {
         // The time-series plot already claimed the channel this frame (the app
         // writes it before the window runs). The window must not clobber it.
         let plots_point = FixRef::new(
@@ -1315,10 +1317,19 @@ mod tests {
             gt_types::PointIdx::new(9),
         );
         let mut start = MapHighlight::default();
-        start.plot_hover_point = Some(plots_point);
-        start.plot_hover_snapped = true;
+        if use_nearby_points {
+            start.plot_hover_points = vec![plots_point];
+        } else {
+            start.plot_hover_point = Some(plots_point);
+            start.plot_hover_snapped = true;
+        }
         let highlight = run_body_with_highlight(&start);
-        assert_eq!(highlight.plot_hover_point, Some(plots_point));
+        if use_nearby_points {
+            assert_eq!(highlight.plot_hover_point, None);
+            assert_eq!(highlight.plot_hover_points, vec![plots_point]);
+        } else {
+            assert_eq!(highlight.plot_hover_point, Some(plots_point));
+        }
     }
 
     /// Snapshot: the whole window body - the constellation filter, the trails

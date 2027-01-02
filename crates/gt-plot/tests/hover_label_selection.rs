@@ -625,6 +625,7 @@ fn overlapping_metric_segments_select_the_nearest_metric_and_annotation() {
     ));
     assert!(plot.hover_label().contains("X2.2 solar flare"));
     assert_eq!(plot.state().hovered_metric_fix, None);
+    assert!(plot.state().hovered_context_overlay);
 }
 
 #[rstest]
@@ -1093,7 +1094,16 @@ fn context_overlay_stays_unassociated_and_wins_over_a_nearby_track_line() {
     assert!(plot.hover_label().contains("Aircraft interference (%)"));
     assert_eq!(plot.state().hovered_track, None);
     assert_eq!(plot.state().hovered_metric_fix, None);
+    assert!(plot.state().hovered_context_overlay);
     assert!(!plot.state().plot_cursor_snapped);
+
+    plot.hover(plot.screen_position(PlotPosition {
+        offset_secs: 15.0,
+        y: 35.0,
+    }));
+    assert!(!plot.state().hovered_context_overlay);
+    assert_eq!(plot.state().hovered_track, None);
+    assert_eq!(plot.state().hovered_metric_fix, None);
 }
 
 #[test]

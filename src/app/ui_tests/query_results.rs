@@ -14,7 +14,7 @@ use gt_test_utils::{
     By, CROSS_BACKEND_COLOR_TOLERANCE, DEMO_BYTES, HarnessInteraction as _, TestHarness, fixtures,
     recording_fixtures,
 };
-use gt_types::{Channel, DataCategory, FileIdx, FixRef, TrackIdx, TrackRef};
+use gt_types::{Channel, DataCategory, FileIdx, TrackIdx, TrackRef};
 use gt_ui_theme::MIDDLE_DOT;
 use gt_ui_types::{DisplayCategory, MapElementRef, MapEligibility, PointVisibility, StaleRunNote};
 use jiff::civil::Date;
@@ -583,20 +583,36 @@ fn a_hovered_point_row_highlights_no_fix_the_map_leaves_out(
     assert_eq!(highlighted_fix_visibility(&harness), None);
 }
 
-/// The guard the plot-cursor cases below rest on: the cursor cross-highlights
-/// the fix it is over, which the map draws.
+/// The guard the plot-cursor cases below rest on: hovering empty plot space
+/// cross-highlights nearby fixes that the map draws without focusing a track.
 #[test]
-fn the_plot_cursor_highlights_the_fix_it_is_over() {
+fn the_plot_cursor_over_empty_space_highlights_nearby_drawn_fixes() {
     let mut harness = ui_tests::app_with_a_recording();
     harness.run_steps(3);
 
     let middle = plot_pane_point(&harness, PLOT_PANE_MIDDLE);
     harness.hover_at_and_settle(middle, HIGHLIGHT_SETTLE_FRAMES);
 
-    assert_eq!(
-        highlighted_fix_visibility(&harness),
-        Some(PointVisibility::Shown)
-    );
+    let app = harness.state();
+    let shared = app.shared.borrow();
+    assert_eq!(shared.highlight.plot_hover_point, None);
+    assert!(!shared.highlight.plot_hover_snapped);
+    assert!(!shared.highlight.plot_hover_points.is_empty());
+    let scope = MapEligibility::new(
+        shared.loaded_files.files(),
+        shared.tree.visibility(),
+        &shared.filter,
+        app.editor_query.session().matches(),
+        shared.tree.generated_marker_visibility(),
+        shared.tree.event_marker_visibility(),
+    )
+    .with_display_mask(shared.display_mask);
+    for &fix in &shared.highlight.plot_hover_points {
+        assert_eq!(
+            scope.point_visibility(MapElementRef::Fix(fix)),
+            PointVisibility::Shown
+        );
+    }
 }
 
 #[rstest]
@@ -635,13 +651,16 @@ fn the_plot_cursor_over_fixes_the_map_leaves_out_highlights_nothing(
     let middle = plot_pane_point(&harness, PLOT_PANE_MIDDLE);
     harness.hover_at_and_settle(middle, HIGHLIGHT_SETTLE_FRAMES);
 
-    assert_eq!(highlighted_fix_visibility(&harness), None);
+    let shared = harness.state().shared.borrow();
+    assert_eq!(shared.highlight.plot_hover_point, None);
+    assert!(shared.highlight.plot_hover_points.is_empty());
+    assert!(!shared.highlight.plot_hover_snapped);
 }
 
 /// The query below hides the later half of the span and leaves the earlier half
 /// drawn: the recording's fixes climb north by 0.0002 degrees each.
 #[test]
-fn the_plot_cursor_over_a_hidden_stretch_selects_the_nearest_present_fix() {
+fn the_plot_cursor_over_a_hidden_stretch_highlights_nothing_beyond_one_second() {
     let mut harness = ui_tests::app_with_query_window_open();
     // The cursor reaches the hidden stretch only where the plot does not
     // follow the map, because the plot follows the range of the fixes the
@@ -654,23 +673,11 @@ fn the_plot_cursor_over_a_hidden_stretch_selects_the_nearest_present_fix() {
     let late = plot_pane_point(&harness, PLOT_PANE_LATE);
     harness.hover_at_and_settle(late, HIGHLIGHT_SETTLE_FRAMES);
 
-    assert_eq!(
-        highlighted_fix_visibility(&harness),
-        Some(PointVisibility::Shown)
-    );
     let shared = harness.state().shared.borrow();
-    let FixRef { track, point: pi } = shared
-        .highlight
-        .plot_hover_point
-        .expect("the visible runner-up is selected");
-    let query = harness
-        .state()
-        .editor_query
-        .session()
-        .matches()
-        .expect("the hide query ran");
-    assert!(!query.is_hidden(track, pi.as_usize()));
-    assert!(query.is_hidden(track, pi.as_usize() + 1));
+    assert_eq!(shared.highlight.plot_hover_point, None);
+    assert!(shared.highlight.plot_hover_points.is_empty());
+    assert_eq!(shared.highlight.plot_hover_time, None);
+    assert!(!shared.highlight.plot_hover_snapped);
 }
 
 /// The matches table lists a track, times and counts, and the points table
@@ -1803,7 +1810,7 @@ fn query_match_row_hover_highlights_the_match() {
     harness.run_steps(2);
 
     let track = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
-    let highlight = harness.state().shared.borrow().highlight;
+    let highlight = harness.state().shared.borrow().highlight.clone();
     let hover_match = highlight.hover_match.expect("the row hover sets the match");
     assert_eq!(hover_match.track, track);
     assert!(

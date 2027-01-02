@@ -368,12 +368,13 @@ pub(crate) fn label_cell_px(zoom: f64) -> f32 {
     60.0 + (1.0 - zoom_size_factor(zoom)) * 120.0
 }
 
-pub(crate) fn draw_plot_hover_overlay(
+pub(crate) fn draw_plot_hover_ring(
     ui: &Ui,
     files: &[LoadedFile],
     present: PresentElementRef<'_>,
     style: &TpvDrawStyle,
-    transform: &crate::transform::MercTransform,
+    transform: &MercTransform,
+    viewport: egui::Rect,
 ) {
     if let Some(fix) = present.element_ref().fix()
         && let Some(point) = fix
@@ -382,29 +383,56 @@ pub(crate) fn draw_plot_hover_overlay(
             .and_then(|track| track.placed_points()?.get(fix.point.as_usize()))
     {
         let pos = transform.to_screen(point.merc());
-        let painter = ui.painter();
-        painter.circle_stroke(
-            pos,
-            style.base_arrow_size + 6.0,
-            egui::Stroke::new(
-                2.0_f32,
-                egui::Color32::from_rgba_unmultiplied(100, 200, 255, 230),
-            ),
-        );
-        painter.circle_stroke(
-            pos,
-            style.base_arrow_size + 3.0,
-            egui::Stroke::new(
-                1.0_f32,
-                egui::Color32::from_rgba_unmultiplied(100, 200, 255, 120),
-            ),
-        );
+        if viewport
+            .expand(style.base_arrow_size + PLOT_HOVER_RING_CULL_MARGIN_PX)
+            .contains(pos)
+        {
+            draw_plot_hover_ring_at(ui, pos, style);
+        }
+    }
+}
+
+pub(crate) fn draw_plot_hover_overlay(
+    ui: &Ui,
+    files: &[LoadedFile],
+    present: PresentElementRef<'_>,
+    style: &TpvDrawStyle,
+    transform: &MercTransform,
+) {
+    if let Some(fix) = present.element_ref().fix()
+        && let Some(point) = fix
+            .track
+            .resolve(files)
+            .and_then(|track| track.placed_points()?.get(fix.point.as_usize()))
+    {
+        let pos = transform.to_screen(point.merc());
+        draw_plot_hover_ring_at(ui, pos, style);
         // The detailed disc at the scrubbed point, independent of the sky
         // glyphs overlay's own variant or visibility.
         if point.fix.supports_sky_geometry(SkyGeometry::Position) {
             crate::sky_glyph_renderer::draw_hover_disc(ui, pos, point.fix, glyph_size_scale(style));
         }
     }
+}
+
+fn draw_plot_hover_ring_at(ui: &Ui, pos: Pos2, style: &TpvDrawStyle) {
+    let painter = ui.painter();
+    painter.circle_stroke(
+        pos,
+        style.base_arrow_size + PLOT_HOVER_RING_OUTER_OFFSET_PX,
+        Stroke::new(
+            PLOT_HOVER_RING_OUTER_STROKE_PX,
+            Color32::from_rgba_unmultiplied(100, 200, 255, 230),
+        ),
+    );
+    painter.circle_stroke(
+        pos,
+        style.base_arrow_size + PLOT_HOVER_RING_INNER_OFFSET_PX,
+        Stroke::new(
+            PLOT_HOVER_RING_INNER_STROKE_PX,
+            Color32::from_rgba_unmultiplied(100, 200, 255, 120),
+        ),
+    );
 }
 
 /// Color for the "fix used" count in the satellite badge, legible on the
@@ -1033,6 +1061,13 @@ const SAT_LABEL_CORNER_RADIUS_PT: f32 = 2.0;
 /// Fill behind a satellite-count label, dark enough for white digits over the
 /// track line and over the tiles.
 const SAT_LABEL_PLATE_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0, 0, 0, 160);
+
+const PLOT_HOVER_RING_OUTER_OFFSET_PX: f32 = 6.0;
+const PLOT_HOVER_RING_OUTER_STROKE_PX: f32 = 2.0;
+const PLOT_HOVER_RING_INNER_OFFSET_PX: f32 = 3.0;
+const PLOT_HOVER_RING_INNER_STROKE_PX: f32 = 1.0;
+const PLOT_HOVER_RING_CULL_MARGIN_PX: f32 =
+    PLOT_HOVER_RING_OUTER_OFFSET_PX + PLOT_HOVER_RING_OUTER_STROKE_PX;
 
 #[cfg(test)]
 mod tests;

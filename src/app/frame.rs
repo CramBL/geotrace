@@ -1031,29 +1031,50 @@ impl App {
                 ui.ctx().request_repaint();
             }
 
-            // Forward plot hover → map highlight (must happen after the tree renders
-            // so that `show_track_plot` has already written the current `hovered_time`).
-            // The pre-computed `plot_hover_point` lets TpvRenderer look up the
-            // closest point in O(1).
+            // Forward plot hover to map highlight after the tree renders so
+            // `show_track_plot` has written the current cursor state.
             let plot_visible = self.plot_is_visible();
             if plot_visible {
                 if let Some(cursor_time) = s.plot_state.hovered_time {
+                    let SharedAppState {
+                        loaded_files,
+                        tree,
+                        filter,
+                        display_mask,
+                        plot_state,
+                        highlight,
+                        ..
+                    } = &mut *s;
                     let scope = MapEligibility::new(
-                        s.loaded_files.files(),
-                        s.tree.visibility(),
-                        &s.filter,
+                        loaded_files.files(),
+                        tree.visibility(),
+                        filter,
                         query_matches,
-                        s.tree.generated_marker_visibility(),
-                        s.tree.event_marker_visibility(),
+                        tree.generated_marker_visibility(),
+                        tree.event_marker_visibility(),
                     )
-                    .with_display_mask(s.display_mask);
-                    let closest =
-                        match (s.plot_state.hovered_metric_fix, s.plot_state.hovered_track) {
-                            (Some(fix), _) => scope.draws(MapElementRef::Fix(fix)).then_some(fix),
-                            (None, Some(_)) => None,
-                            (None, None) => gt_plot::find_closest_tpv_matching(
-                                &s.loaded_files,
+                    .with_display_mask(*display_mask);
+                    match (
+                        plot_state.hovered_metric_fix,
+                        plot_state.hovered_track,
+                        plot_state.hovered_context_overlay,
+                    ) {
+                        (Some(fix), _, _) => {
+                            let closest = scope.draws(MapElementRef::Fix(fix)).then_some(fix);
+                            highlight.plot_hover_time = closest.map(|_| cursor_time);
+                            highlight.plot_hover_point = closest;
+                            highlight.plot_hover_points.clear();
+                            highlight.plot_hover_snapped =
+                                closest.is_some() && plot_state.plot_cursor_snapped;
+                        }
+                        (None, Some(_), _) | (None, None, true) => {
+                            highlight.clear_plot_hover();
+                        }
+                        (None, None, false) => {
+                            gt_plot::find_tpvs_in_window_matching(
+                                loaded_files,
                                 cursor_time,
+                                PLOT_HOVER_NEARBY_RADIUS,
                                 |track_ref| {
                                     let prepared = scope.prepare_track(track_ref);
                                     if !prepared.is_in_scope() {
@@ -1065,23 +1086,20 @@ impl App {
                                         )))
                                     })
                                 },
-                            )
-                            .map(|(fi, ti, pi)| FixRef::new(TrackRef::new(fi, ti), pi)),
-                        };
-                    s.highlight.plot_hover_time = closest.map(|_| cursor_time);
-                    s.highlight.plot_hover_point = closest;
-                    s.highlight.plot_hover_snapped =
-                        closest.is_some() && s.plot_state.plot_cursor_snapped;
+                                &mut highlight.plot_hover_points,
+                            );
+                            highlight.plot_hover_point = None;
+                            highlight.plot_hover_snapped = false;
+                            highlight.plot_hover_time =
+                                (!highlight.plot_hover_points.is_empty()).then_some(cursor_time);
+                        }
+                    }
                 } else {
-                    s.highlight.plot_hover_time = None;
-                    s.highlight.plot_hover_point = None;
-                    s.highlight.plot_hover_snapped = false;
+                    s.highlight.clear_plot_hover();
                 }
             } else {
                 s.plot_state.clear_hover();
-                s.highlight.plot_hover_time = None;
-                s.highlight.plot_hover_point = None;
-                s.highlight.plot_hover_snapped = false;
+                s.highlight.clear_plot_hover();
 
                 let btn_size = egui::vec2(28.0, 22.0);
                 let btn_rect = egui::Rect::from_min_size(
@@ -1497,6 +1515,8 @@ fn extract_match_hover_time_range(
     let time = |pi: usize| track.points.get(pi).map(|p| p.tpv.time().utc());
     Some((time(hm.start)?, time(hm.end.checked_sub(1)?)?))
 }
+
+const PLOT_HOVER_NEARBY_RADIUS: SignedDuration = SignedDuration::from_secs(1);
 
 const HISTORY_BUTTON_LABEL: &str = "History";
 const HISTORY_BUTTON_HOVER: &str = "Browse and reopen stored recordings in History";

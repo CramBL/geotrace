@@ -17,13 +17,13 @@ use gt_loaded_files::RecordingNames;
 use gt_types::satellites::ConstellationSet;
 use gt_types::{
     FileIdx, FixRef, GpsTime, LoadedFile, LoadedTrack, LodChunk, MetricKind, NavPoint, PointIdx,
-    TrackIdx, TrackRef,
+    TimeRange, TrackIdx, TrackRef,
 };
 use gt_ui_types::{
     CalloutId, CalloutPane, CalloutStore, ContextLines, GeomagneticSeries, HighlightScope,
     JammingSeries, SeriesValue, SnapErrorSeries, TecSeries, TrackDataVisibility,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator as _;
@@ -418,9 +418,10 @@ pub struct PlotState {
     pub hovered_metric_fix: Option<FixRef>,
     /// Track of the hovered plot line or marker.
     ///
-    /// The app skips global closest-fix fallback while this is `Some` and
-    /// [`Self::hovered_metric_fix`] is `None`.
+    /// The app skips the empty-space nearby-fix highlight while this is `Some`
+    /// and [`Self::hovered_metric_fix`] is `None`.
     pub hovered_track: Option<TrackRef>,
+    pub hovered_context_overlay: bool,
     /// The callouts the plot draws, and when each of them landed.
     callout_renderer: CalloutRenderer,
     /// The vertical extent of every range callout on the plot.
@@ -462,6 +463,7 @@ impl Default for PlotState {
             plot_cursor_snapped: false,
             hovered_metric_fix: None,
             hovered_track: None,
+            hovered_context_overlay: false,
             callout_renderer: CalloutRenderer::default(),
             callout_targets: CalloutTargets::default(),
         }
@@ -503,6 +505,7 @@ impl PlotState {
         self.hovered_time = None;
         self.hovered_metric_fix = None;
         self.hovered_track = None;
+        self.hovered_context_overlay = false;
         self.plot_cursor_snapped = false;
     }
 
@@ -1333,7 +1336,7 @@ pub fn show_track_plot<'view>(
 
         custom_hover_label_shown.set(hovered_label.has_candidate());
         new_cursor_x_secs = plot_ui.pointer_coordinate().map(|c| c.x);
-        new_hovered_time = new_cursor_x_secs.and_then(|x| Timestamp::from_second(x as i64).ok());
+        new_hovered_time = new_cursor_x_secs.and_then(timestamp_from_unix_secs);
         (view, applied_x_range, superseded, transition_outcome)
     });
     if !dark_mode {
@@ -1639,6 +1642,109 @@ where
     best.map(|(fi, ti, point, _)| (fi, ti, point))
 }
 
+pub fn find_tpvs_in_window_matching<P>(
+    files: &[LoadedFile],
+    target: Timestamp,
+    radius: SignedDuration,
+    mut prepare_track: impl FnMut(TrackRef) -> Option<P>,
+    out: &mut Vec<FixRef>,
+) where
+    P: FnMut(PointIdx) -> bool,
+{
+    out.clear();
+    if radius.is_negative() {
+        return;
+    }
+    let window = TimeRange::new(
+        target.checked_sub(radius).unwrap_or(Timestamp::MIN),
+        target.checked_add(radius).unwrap_or(Timestamp::MAX),
+    );
+    for (fi, file) in files.iter().enumerate() {
+        let fi = FileIdx::new(fi);
+        for (ti, track) in file.tracks.iter().enumerate() {
+            let ti = TrackIdx::new(ti);
+            let track_ref = TrackRef::new(fi, ti);
+            let Some(mut accepts_point) = prepare_track(track_ref) else {
+                continue;
+            };
+            collect_track_fixes_in_window(track, track_ref, window, &mut accepts_point, out);
+        }
+    }
+}
+
+fn collect_track_fixes_in_window(
+    track: &LoadedTrack,
+    track_ref: TrackRef,
+    window: TimeRange,
+    accepts_point: &mut impl FnMut(PointIdx) -> bool,
+    out: &mut Vec<FixRef>,
+) {
+    let chunks = track.lod.full_point_chunks();
+    if chunks.is_empty() {
+        collect_range_fixes_in_window(
+            &track.points,
+            track_ref,
+            0..track.points.len(),
+            window,
+            false,
+            accepts_point,
+            out,
+        );
+        return;
+    }
+    for chunk in chunks {
+        let chunk_time = chunk.extent().time();
+        if chunk_time.intersection(window).is_none() {
+            continue;
+        }
+        let fully_inside = window.start <= chunk_time.start && chunk_time.end <= window.end;
+        collect_range_fixes_in_window(
+            &track.points,
+            track_ref,
+            chunk.slots(),
+            window,
+            fully_inside,
+            accepts_point,
+            out,
+        );
+    }
+}
+
+fn collect_range_fixes_in_window(
+    points: &[NavPoint],
+    track_ref: TrackRef,
+    range: Range<usize>,
+    window: TimeRange,
+    skip_time_check: bool,
+    accepts_point: &mut impl FnMut(PointIdx) -> bool,
+    out: &mut Vec<FixRef>,
+) {
+    let Some(slice) = points.get(range.clone()) else {
+        return;
+    };
+    for (offset, point) in slice.iter().enumerate() {
+        if !skip_time_check && !window.contains(point.tpv.time().utc()) {
+            continue;
+        }
+        let point_idx = PointIdx::new(range.start + offset);
+        if accepts_point(point_idx) {
+            out.push(FixRef::new(track_ref, point_idx));
+        }
+    }
+}
+
+fn timestamp_from_unix_secs(secs: f64) -> Option<Timestamp> {
+    if !secs.is_finite() {
+        return None;
+    }
+    let whole_secs = secs.floor();
+    let nanos = ((secs - whole_secs) * NANOS_PER_SEC).round() as i64;
+    Timestamp::from_second(whole_secs as i64)
+        .ok()?
+        .checked_add(SignedDuration::from_nanos(nanos))
+        .ok()
+}
+
 fn apply_hover_state(
     state: &mut PlotState,
     files: &[LoadedFile],
@@ -1652,13 +1758,22 @@ fn apply_hover_state(
         return;
     }
     match target {
-        HoveredPlotTarget::ContextOverlay | HoveredPlotTarget::Empty => {
+        HoveredPlotTarget::ContextOverlay => {
             state.hovered_track = None;
             state.hovered_metric_fix = None;
+            state.hovered_context_overlay = true;
+            state.hovered_time = fallback_time;
+            state.plot_cursor_snapped = false;
+        }
+        HoveredPlotTarget::Empty => {
+            state.hovered_track = None;
+            state.hovered_metric_fix = None;
+            state.hovered_context_overlay = false;
             state.hovered_time = fallback_time;
             state.plot_cursor_snapped = false;
         }
         HoveredPlotTarget::Track(track_hover) => {
+            state.hovered_context_overlay = false;
             let resolved = resolve_track_hover(files, track_hover, cursor_x_secs);
             state.hovered_track = Some(resolved.track);
             match resolved.fix {
@@ -1939,6 +2054,7 @@ const BAND_DIVIDER_WIDTH: f32 = 1.0;
 pub const TRACK_PLOT_ID_SALT: &str = "track_plot";
 
 const MAX_FIX_TIME_DISTANCE_SECS: f64 = 1.0;
+const NANOS_PER_SEC: f64 = 1_000_000_000.0;
 
 /// Padding either side of the data when the view resets to fit it, as a
 /// fraction of the data's own span.
@@ -1957,9 +2073,11 @@ mod tests {
 
     use egui_plot::PlotPoint;
     use gt_test_utils::FileParts;
+    use gt_test_utils::fixtures::FixKind;
+    use gt_types::{Latitude, Longitude};
     use jiff::{SignedDuration, Timestamp};
 
-    use super::{AnalysisConfig, FileIdx, LoadedFile, PointIdx, TrackIdx};
+    use super::{AnalysisConfig, FileIdx, FixRef, LoadedFile, PointIdx, TrackIdx, TrackRef};
 
     /// For the tests that are not about suppression, so they need no `Cell`
     /// of their own.
@@ -2127,6 +2245,160 @@ mod tests {
 
         let rejected = super::find_closest_tpv_matching(&files, target, |_| Some(|_| false));
         assert_eq!(rejected, None);
+    }
+
+    #[test]
+    fn find_tpvs_in_window_matching_uses_inclusive_subsecond_bounds_across_tracks() {
+        let start = Timestamp::from_second(T as i64).expect("valid timestamp");
+        let offsets_ms = [0, 499, 500, 1_500, 2_500, 2_501];
+        let points_at = |offsets: &[i64]| {
+            offsets
+                .iter()
+                .map(|&ms| {
+                    gt_test_utils::fixtures::nav_point(
+                        start + SignedDuration::from_millis(ms),
+                        Latitude::new(55.0),
+                        Longitude::new(12.0),
+                        FixKind::Measured,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let files = [
+            gt_test_utils::loaded_file_with_tracks(vec![gt_test_utils::loaded_track_with_points(
+                points_at(&offsets_ms),
+            )]),
+            gt_test_utils::loaded_file_with_tracks(vec![gt_test_utils::loaded_track_with_points(
+                points_at(&[500, 1_500, 2_500]),
+            )]),
+        ];
+        let target = start + SignedDuration::from_millis(1_500);
+        let mut out = vec![FixRef::new(
+            TrackRef::new(FileIdx::new(9), TrackIdx::new(9)),
+            PointIdx::new(9),
+        )];
+
+        super::find_tpvs_in_window_matching(
+            &files,
+            target,
+            SignedDuration::from_secs(1),
+            |track_ref| {
+                Some(move |point: PointIdx| {
+                    !(track_ref == TrackRef::new(FileIdx::new(0), TrackIdx::new(0))
+                        && point == PointIdx::new(3))
+                })
+            },
+            &mut out,
+        );
+
+        let track0 = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+        let track1 = TrackRef::new(FileIdx::new(1), TrackIdx::new(0));
+        assert_eq!(
+            out,
+            vec![
+                FixRef::new(track0, PointIdx::new(2)),
+                FixRef::new(track0, PointIdx::new(4)),
+                FixRef::new(track1, PointIdx::new(0)),
+                FixRef::new(track1, PointIdx::new(1)),
+                FixRef::new(track1, PointIdx::new(2)),
+            ]
+        );
+
+        super::find_tpvs_in_window_matching(
+            &files,
+            target,
+            SignedDuration::from_secs(-1),
+            |_| Some(|_| true),
+            &mut out,
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn find_tpvs_in_window_matching_handles_chunks_and_backward_time_steps() {
+        let start = Timestamp::from_second(T as i64).expect("valid timestamp");
+        let mut points = gt_test_utils::fixtures::nav_points_from(
+            start + SignedDuration::from_secs(100),
+            160,
+            1,
+        );
+        points.extend(gt_test_utils::fixtures::nav_points_from(start, 160, 1));
+        let file = gt_test_utils::build_file("backward.gtd", &points, FileParts::default());
+        assert!(file.tracks[0].lod.full_point_chunks().len() >= 3);
+        let files = [file];
+        let track0 = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+        let mut out = Vec::new();
+
+        super::find_tpvs_in_window_matching(
+            &files,
+            start + SignedDuration::from_secs(10),
+            SignedDuration::from_secs(1),
+            |_| Some(|_| true),
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![
+                FixRef::new(track0, PointIdx::new(169)),
+                FixRef::new(track0, PointIdx::new(170)),
+                FixRef::new(track0, PointIdx::new(171)),
+            ]
+        );
+
+        // A window spanning an entire chunk exercises the `skip_time_check` fast path.
+        let chunk = &files[0].tracks[0].lod.full_point_chunks()[0];
+        let chunk_start = chunk.extent().time().start;
+        let chunk_end = chunk.extent().time().end;
+        super::find_tpvs_in_window_matching(
+            &files,
+            chunk_start + chunk_end.duration_since(chunk_start) / 2,
+            SignedDuration::from_secs(100),
+            |_| Some(|_| true),
+            &mut out,
+        );
+        assert!(out.contains(&FixRef::new(track0, PointIdx::new(0))));
+        assert!(out.contains(&FixRef::new(track0, PointIdx::new(chunk.slots().end - 1))));
+    }
+
+    #[test]
+    fn find_tpvs_in_window_matching_clamps_extreme_timestamps() {
+        let points = vec![gt_test_utils::fixtures::nav_point(
+            Timestamp::MIN,
+            Latitude::new(55.0),
+            Longitude::new(12.0),
+            FixKind::Measured,
+        )];
+        let files = [gt_test_utils::loaded_file_with_tracks(vec![
+            gt_test_utils::loaded_track_with_points(points),
+        ])];
+        let mut out = Vec::new();
+        super::find_tpvs_in_window_matching(
+            &files,
+            Timestamp::MIN,
+            SignedDuration::from_secs(1),
+            |_| Some(|_| true),
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            vec![FixRef::new(
+                TrackRef::new(FileIdx::new(0), TrackIdx::new(0)),
+                PointIdx::new(0)
+            )]
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::positive_subsecond(1_705_320_005.25, Timestamp::from_millisecond(1_705_320_005_250).ok())]
+    #[case::pre_epoch_subsecond(-0.25, Timestamp::from_millisecond(-250).ok())]
+    #[case::carry_to_next_second(0.999_999_999_9, Timestamp::from_second(1).ok())]
+    #[case::non_finite(f64::NAN, None)]
+    #[case::out_of_range(1e20, None)]
+    fn timestamp_from_unix_secs_preserves_subseconds_and_rejects_invalid_values(
+        #[case] input: f64,
+        #[case] expected: Option<Timestamp>,
+    ) {
+        assert_eq!(super::timestamp_from_unix_secs(input), expected);
     }
 
     /// 2024-01-15 12:00:00 UTC.
