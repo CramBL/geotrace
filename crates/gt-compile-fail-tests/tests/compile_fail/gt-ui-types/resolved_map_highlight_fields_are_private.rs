@@ -4,5 +4,6 @@ fn main() {
     let _ = ResolvedMapHighlight {
         highlight: &MapHighlight::default(),
         plot_hover: None,
+        plot_hover_points: Vec::new(),
     };
 }

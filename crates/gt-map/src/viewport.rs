@@ -1404,6 +1404,96 @@ mod tests {
     }
 
     #[test]
+    fn nearby_plot_hover_points_filter_withheld_fixes_draw_rings_only_and_never_focus() {
+        let files = test_util::a_recording_of(3, 0.001);
+        let visibility = TrackDataVisibility::from_loaded(&files);
+        let filter = GlobalFilter::default();
+        let generated = GeneratedMarkerVisibility::default();
+        let events = EventMarkerVisibility::default();
+        let hidden = FixRef::new(test_util::track0(), PointIdx::new(1));
+        let query = QueryMatches {
+            hidden: TrackRanges::from_iter([(hidden.track, std::iter::once(1..2).collect())]),
+            ..QueryMatches::default()
+        };
+        let plan = MapFramePlan::compute(
+            MapFrameInputs::new(
+                &files,
+                &visibility,
+                &filter,
+                Some(&query),
+                &generated,
+                &events,
+                DisplayMask::default(),
+            ),
+            ZOOM,
+        );
+        let mut highlight = MapHighlight::default();
+        highlight.plot_hover_points = vec![
+            FixRef::new(test_util::track0(), PointIdx::new(0)),
+            hidden,
+            FixRef::new(test_util::track0(), PointIdx::new(2)),
+        ];
+        let resolved = highlight.resolve(plan.presence());
+        assert_eq!(resolved.plot_hover_points().len(), 2);
+        assert!(resolved.plot_hover().is_none());
+        assert!(!resolved.hover_is_active());
+        assert_eq!(resolved.focused_track(), None);
+
+        let (lat, lon) = test_util::MID_ROUTE_MEETING_DEGREES;
+        let transform = MercTransform::for_test_view(
+            2_f64.powi(20),
+            Latitude::new(lat),
+            Longitude::new(lon),
+            VIEWPORT.center(),
+        );
+        let mut harness = test_util::harness_builder().ui(|ui| {
+            for &present in resolved.plot_hover_points() {
+                tpv_renderer::draw_plot_hover_ring(
+                    ui,
+                    &files,
+                    present,
+                    &tpv_renderer::frame_style(ZOOM),
+                    &transform,
+                    VIEWPORT,
+                );
+            }
+        });
+        harness.run();
+        let circles = harness
+            .inner
+            .output()
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape.shape, egui::Shape::Circle(_)))
+            .count();
+        assert_eq!(circles, 4);
+
+        let offscreen =
+            egui::Rect::from_min_max(egui::pos2(2000.0, 2000.0), egui::pos2(2100.0, 2100.0));
+        let mut culled_harness = test_util::harness_builder().ui(|ui| {
+            for &present in resolved.plot_hover_points() {
+                tpv_renderer::draw_plot_hover_ring(
+                    ui,
+                    &files,
+                    present,
+                    &tpv_renderer::frame_style(ZOOM),
+                    &transform,
+                    offscreen,
+                );
+            }
+        });
+        culled_harness.run();
+        let culled_circles = culled_harness
+            .inner
+            .output()
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape.shape, egui::Shape::Circle(_)))
+            .count();
+        assert_eq!(culled_circles, 0);
+    }
+
+    #[test]
     fn typical_frame_plan_stays_inside_the_inline_buffers() {
         let mut files = test_util::a_recording_of(1, 0.001);
         let file = files.first_mut().expect("fixture has one file");

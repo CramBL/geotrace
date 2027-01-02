@@ -246,6 +246,11 @@ impl Plugin for TrackLayers<'_, '_> {
         if let Some(present) = self.highlight.plot_hover() {
             tpv_renderer::draw_plot_hover_overlay(ui, self.files, present, &style, &transform);
         }
+        for &present in self.highlight.plot_hover_points() {
+            tpv_renderer::draw_plot_hover_ring(
+                ui, self.files, present, &style, &transform, max_rect,
+            );
+        }
     }
 }
 

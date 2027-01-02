@@ -5,8 +5,8 @@ pub use plot_widget::benchmark_support;
 pub use plot_widget::{
     ArchiveOverlays, DEFAULT_PLOT_LINE_WIDTH, EDGE_MARKER_INSET, LEGEND_DOCK_OFFSET,
     PLOT_LINE_WIDTH_RANGE, PlotFrameOutcome, PlotRequestOutcome, PlotState, PlotViewRequest,
-    TRACK_PLOT_ID_SALT, find_closest_tpv, find_closest_tpv_matching, legend_is_docked,
-    show_track_plot,
+    TRACK_PLOT_ID_SALT, find_closest_tpv, find_closest_tpv_matching, find_tpvs_in_window_matching,
+    legend_is_docked, show_track_plot,
 };
 pub use series_value::SeriesState;
 

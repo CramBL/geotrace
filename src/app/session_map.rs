@@ -697,7 +697,7 @@ impl SharedAppState {
             self.reject_session_map(pending, rejection);
             return None;
         }
-        let mut next_highlight = self.highlight;
+        let mut next_highlight = self.highlight.clone();
         if let Some(previous) = self.presented_session_map {
             previous.clear(map, &mut next_highlight);
         }

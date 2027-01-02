@@ -105,7 +105,7 @@ pub enum HighlightScope {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MapHighlight {
     pub hover: Option<HighlightScope>,
     pin: PinSelection,
@@ -115,6 +115,8 @@ pub struct MapHighlight {
     pub plot_hover_time: Option<Timestamp>,
     /// Resolve this persistent identity through the consuming frame's presence.
     pub plot_hover_point: Option<FixRef>,
+    /// Unsnapped fixes highlighted together without changing track focus.
+    pub plot_hover_points: Vec<FixRef>,
     /// The map draws the ring for a present unsnapped target without changing track focus.
     pub plot_hover_snapped: bool,
     /// The sky-trails scrubber's current instant, cross-highlighted on the
@@ -172,9 +174,19 @@ impl MapHighlight {
                     MapPresenceResult::Present(present) => Some(present),
                     MapPresenceResult::Missing | MapPresenceResult::Withheld(_) => None,
                 });
+        let plot_hover_points = self
+            .plot_hover_points
+            .iter()
+            .copied()
+            .filter_map(|fix| match presence.resolve(MapElementRef::Fix(fix)) {
+                MapPresenceResult::Present(present) => Some(present),
+                MapPresenceResult::Missing | MapPresenceResult::Withheld(_) => None,
+            })
+            .collect();
         ResolvedMapHighlight {
             highlight: self,
             plot_hover,
+            plot_hover_points,
         }
     }
 
@@ -201,12 +213,17 @@ impl MapHighlight {
         self.set_sticky(None);
     }
 
+    pub fn clear_plot_hover(&mut self) {
+        self.plot_hover_time = None;
+        self.plot_hover_point = None;
+        self.plot_hover_points.clear();
+        self.plot_hover_snapped = false;
+    }
+
     pub fn clear_recording_targets(&mut self) {
         self.clear_sticky();
         self.hover = None;
-        self.plot_hover_time = None;
-        self.plot_hover_point = None;
-        self.plot_hover_snapped = false;
+        self.clear_plot_hover();
         self.scrub_time = None;
         self.suppress_hover_labels = false;
         self.hover_match = None;
@@ -306,10 +323,11 @@ impl MapHighlight {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct ResolvedMapHighlight<'a> {
     highlight: &'a MapHighlight,
     plot_hover: Option<PresentElementRef<'a>>,
+    plot_hover_points: Vec<PresentElementRef<'a>>,
 }
 
 impl Deref for ResolvedMapHighlight<'_> {
@@ -323,6 +341,10 @@ impl Deref for ResolvedMapHighlight<'_> {
 impl<'a> ResolvedMapHighlight<'a> {
     pub fn plot_hover(&self) -> Option<PresentElementRef<'a>> {
         self.plot_hover
+    }
+
+    pub fn plot_hover_points(&self) -> &[PresentElementRef<'a>] {
+        &self.plot_hover_points
     }
 
     pub fn snapped_plot_hover_track(&self) -> Option<TrackRef> {
@@ -419,6 +441,7 @@ impl Default for MapHighlight {
             last_pin_revision: PinRevision::default(),
             plot_hover_time: None,
             plot_hover_point: None,
+            plot_hover_points: Vec::new(),
             plot_hover_snapped: false,
             scrub_time: None,
             suppress_hover_labels: false,

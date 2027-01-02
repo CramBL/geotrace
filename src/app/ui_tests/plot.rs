@@ -548,8 +548,7 @@ fn track1_clock_delta_position(harness: &Harness<'_, App>) -> egui::Pos2 {
         .expect("dashed clock delta line for track 1")
 }
 
-#[test]
-fn clock_delta_hover_highlights_its_track_fix_and_never_falls_back_when_withheld() {
+fn two_track_clock_delta_harness() -> Harness<'static, App> {
     let mut harness = Harness::builder()
         .with_context_setup(gt_ui_theme::install_app_style)
         .with_wait_for_pending_images(false)
@@ -573,6 +572,12 @@ fn clock_delta_hover_highlights_its_track_fix_and_never_falls_back_when_withheld
         TestDroppedFile::bytes(recording_with_clock_delta(52.5, 500), "track1.gtd"),
     );
     harness.run_steps(3);
+    harness
+}
+
+#[test]
+fn clock_delta_hover_highlights_its_track_fix_and_never_falls_back_when_withheld() {
+    let mut harness = two_track_clock_delta_harness();
     let track1_fix = FixRef::new(
         TrackRef::new(FileIdx::new(1), TrackIdx::new(0)),
         PointIdx::new(10),
@@ -598,6 +603,103 @@ fn clock_delta_hover_highlights_its_track_fix_and_never_falls_back_when_withheld
     assert_eq!(shared.plot_state.hovered_metric_fix, Some(track1_fix));
     assert_eq!(shared.highlight.plot_hover_point, None);
     assert!(!shared.highlight.plot_hover_snapped);
+}
+
+fn assert_plot_hover_cleared(harness: &Harness<'_, App>) {
+    let shared = harness.state().shared.borrow();
+    assert!(shared.highlight.plot_hover_points.is_empty());
+    assert_eq!(shared.highlight.plot_hover_point, None);
+    assert_eq!(shared.highlight.plot_hover_time, None);
+    assert!(!shared.highlight.plot_hover_snapped);
+}
+
+fn assert_nearby_fixes_within_window(
+    harness: &Harness<'_, App>,
+    track0: TrackRef,
+    track1: TrackRef,
+) -> Vec<FixRef> {
+    let shared = harness.state().shared.borrow();
+    assert_eq!(shared.plot_state.hovered_track, None);
+    assert_eq!(shared.plot_state.hovered_metric_fix, None);
+    assert!(!shared.plot_state.hovered_context_overlay);
+    assert_eq!(shared.highlight.plot_hover_point, None);
+    assert!(!shared.highlight.plot_hover_snapped);
+    let nearby = &shared.highlight.plot_hover_points;
+    assert!(nearby.contains(&FixRef::new(track0, PointIdx::new(10))));
+    assert!(nearby.contains(&FixRef::new(track1, PointIdx::new(10))));
+    assert!(
+        nearby
+            .iter()
+            .all(|fix| fix.track == track0 || fix.track == track1)
+    );
+    let cursor_time = shared.highlight.plot_hover_time.expect("cursor time");
+    for fix in nearby {
+        let point_time = fix
+            .track
+            .resolve(&shared.loaded_files)
+            .expect("loaded track")
+            .points
+            .get(fix.point.as_usize())
+            .expect("fix")
+            .tpv
+            .time()
+            .utc();
+        assert!((point_time - cursor_time).abs() <= SignedDuration::from_secs(1));
+    }
+    nearby.clone()
+}
+
+#[test]
+fn empty_plot_space_hover_highlights_eligible_fixes_across_tracks_within_one_second() {
+    let mut harness = two_track_clock_delta_harness();
+    let track1_pos = track1_clock_delta_position(&harness);
+    let empty_pos = egui::pos2(track1_pos.x, track1_pos.y + 60.0);
+    harness.hover_at_and_settle(empty_pos, 3);
+    let track0 = TrackRef::new(FileIdx::new(0), TrackIdx::new(0));
+    let track1 = TrackRef::new(FileIdx::new(1), TrackIdx::new(0));
+    let initial_points = assert_nearby_fixes_within_window(&harness, track0, track1);
+
+    harness.state_mut().query_window.open = true;
+    harness.run_steps(3);
+    ui_tests::run_query(&mut harness, "points | where lat > 52.0 deg | hide");
+    harness.state_mut().query_window.open = false;
+    harness.run_steps(3);
+    harness.hover_at_and_settle(empty_pos, 3);
+    {
+        let shared = harness.state().shared.borrow();
+        assert_eq!(shared.highlight.plot_hover_point, None);
+        assert!(!shared.highlight.plot_hover_snapped);
+        assert!(
+            shared
+                .highlight
+                .plot_hover_points
+                .iter()
+                .all(|fix| fix.track == track0)
+        );
+        assert!(shared.highlight.plot_hover_points.len() < initial_points.len());
+    }
+
+    harness.hover_at_and_settle(egui::pos2(2.0, 2.0), 3);
+    assert_plot_hover_cleared(&harness);
+
+    harness.hover_at_and_settle(empty_pos, 3);
+    assert!(
+        !harness
+            .state()
+            .shared
+            .borrow()
+            .highlight
+            .plot_hover_points
+            .is_empty()
+    );
+    let plot_tile_id = harness.state().plot_tile_id;
+    harness
+        .state_mut()
+        .tiles_tree
+        .tiles
+        .set_visible(plot_tile_id, false);
+    harness.run_steps(2);
+    assert_plot_hover_cleared(&harness);
 }
 
 const FIX_LATITUDE_STEP_DEG: f64 = 0.000_001;
